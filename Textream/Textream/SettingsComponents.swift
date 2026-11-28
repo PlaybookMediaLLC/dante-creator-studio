@@ -125,17 +125,11 @@ struct SettingsCard<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             palette.settingsCardBackground,
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
-        )
-        .shadow(
-            color: palette.isDark ? Color.clear : Color.black.opacity(0.025),
-            radius: 2,
-            x: 0,
-            y: 1
         )
     }
 }
