@@ -4,6 +4,7 @@ import {
   fetchSparkleAppcast,
   isAllowedAppcastUrl,
   isValidBase64Ed25519Signature,
+  UPSTREAM_APPCAST_URL,
   validateAppcastXmlPayload,
 } from '../src/server/appcast'
 
@@ -19,7 +20,14 @@ const VALID_APPCAST_XML = `<?xml version="1.0" encoding="UTF-8"?>
       <sparkle:version>105</sparkle:version>
       <sparkle:shortVersionString>1.9.0</sparkle:shortVersionString>
       <sparkle:releaseNotesLink>https://creators.usedante.app/changelog</sparkle:releaseNotesLink>
-      <enclosure url="https://github.com/PlaybookMediaLLC/textream/releases/download/v1.9.0/Dante-for-Creators-macOS-universal.app.zip" length="16500000" type="application/octet-stream" sparkle:edSignature="${VALID_SIG}" />
+      <enclosure url="https://github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.9.0/Dante-for-Creators-macOS-universal.app.zip" length="16500000" type="application/octet-stream" sparkle:edSignature="${VALID_SIG}" />
+    </item>
+    <item>
+      <title>Version 1.8.0</title>
+      <sparkle:version>91</sparkle:version>
+      <sparkle:shortVersionString>1.8.0</sparkle:shortVersionString>
+      <sparkle:releaseNotesLink>https://github.com/PlaybookMediaLLC/textream/releases/tag/v1.8.0</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/PlaybookMediaLLC/textream/releases/download/v1.8.0/Dante-for-Creators-macOS-universal.app.zip" length="15000000" type="application/octet-stream" sparkle:edSignature="${VALID_SIG}" />
     </item>
   </channel>
 </rss>
@@ -36,6 +44,21 @@ describe('Sparkle appcast proxy & validation', () => {
     expect(isValidBase64Ed25519Signature(ZERO_SIG)).toBe(false)
     expect(isValidBase64Ed25519Signature('not-64-bytes')).toBe(false)
     expect(validateAppcastXmlPayload(VALID_APPCAST_XML)).toBe(true)
+    expect(validateAppcastXmlPayload(VALID_APPCAST_XML.replaceAll('/textream/', '/dante-creator-studio/'))).toBe(true)
+    expect(validateAppcastXmlPayload(VALID_APPCAST_XML.replaceAll('/dante-creator-studio/', '/textream/'))).toBe(true)
+  })
+
+  it.each([
+    'http://github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1/app.zip',
+    'https://github.com.evil.example/PlaybookMediaLLC/dante-creator-studio/releases/download/v1/app.zip',
+    'https://user:pass@github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1/app.zip',
+    'https://github.com:8443/PlaybookMediaLLC/dante-creator-studio/releases/download/v1/app.zip',
+    'https://github.com/OtherOrg/dante-creator-studio/releases/download/v1/app.zip',
+    'https://github.com/PlaybookMediaLLC/another-repo/releases/download/v1/app.zip',
+    'https://github.com/PlaybookMediaLLC/dante-creator-studio-evil/releases/download/v1/app.zip',
+    'https://github.com/PlaybookMediaLLC/textream-evil/releases/download/v1/app.zip',
+  ])('rejects unsafe URLs after the repository rename: %s', (url) => {
+    expect(isAllowedAppcastUrl(url)).toBe(false)
   })
 
   it('rejects untrusted hosts, wrong repos, ports/credentials, weak signatures, bad releaseNotesLink, comments, and DOCTYPE/XXE', () => {
@@ -82,8 +105,15 @@ describe('Sparkle appcast proxy & validation', () => {
   })
 
   it('follows allowlisted HTTPS redirects and rejects untrusted redirect targets', async () => {
+    const renamedUrl = UPSTREAM_APPCAST_URL.replace('/textream/', '/dante-creator-studio/')
+    const assetUrl = 'https://release-assets.githubusercontent.com/github-production-release-asset/appcast.xml'
+    const feedResponse = new Response(VALID_APPCAST_XML, { status: 200 })
+    Object.defineProperty(feedResponse, 'url', { value: assetUrl })
     const allowedRedirectFetch = vi
       .fn()
+      .mockResolvedValueOnce(
+        new Response(null, { status: 301, headers: { location: renamedUrl } }),
+      )
       .mockResolvedValueOnce(
         new Response(null, {
           status: 302,
@@ -93,12 +123,16 @@ describe('Sparkle appcast proxy & validation', () => {
           },
         }),
       )
-      .mockResolvedValueOnce(new Response(VALID_APPCAST_XML, { status: 200 }))
+      .mockResolvedValueOnce(feedResponse)
 
     const ok = await fetchSparkleAppcast(allowedRedirectFetch as unknown as typeof fetch)
     expect(ok.ok).toBe(true)
     expect(ok.source).toBe('fresh')
-    expect(allowedRedirectFetch).toHaveBeenCalledTimes(2)
+    expect(ok.xml).toBe(VALID_APPCAST_XML)
+    expect(allowedRedirectFetch).toHaveBeenCalledTimes(3)
+    expect(allowedRedirectFetch).toHaveBeenNthCalledWith(1, UPSTREAM_APPCAST_URL, expect.objectContaining({ redirect: 'manual' }))
+    expect(allowedRedirectFetch).toHaveBeenNthCalledWith(2, renamedUrl, expect.objectContaining({ redirect: 'manual' }))
+    expect(allowedRedirectFetch).toHaveBeenNthCalledWith(3, assetUrl, expect.objectContaining({ redirect: 'manual' }))
 
     _resetAppcastCacheForTests()
 
