@@ -316,23 +316,22 @@ struct DanteSectionHeaderBand: View {
                 .foregroundStyle(palette.textTertiary)
             Spacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 7)
-        .background(palette.sectionHeaderBackground)
-        .overlay(alignment: .top) {
-            Rectangle().fill(palette.borderSubtle).frame(height: 1)
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(palette.borderSubtle).frame(height: 1)
-        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(palette.sectionHeaderBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .contentShape(Rectangle())
 
         if let onToggle {
             Button(action: onToggle) {
                 content
             }
             .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .padding(.horizontal, 8)
         } else {
             content
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 8)
         }
     }
 }
@@ -385,6 +384,7 @@ struct DanteFilterPill: View {
                     .padding(.vertical, 5)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Clear \(field.lowercased()) filter")
         }
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .overlay(

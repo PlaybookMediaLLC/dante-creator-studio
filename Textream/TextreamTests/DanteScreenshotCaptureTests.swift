@@ -41,21 +41,26 @@ final class DanteScreenshotCaptureTests: XCTestCase {
             NotchSettings.shared.appAppearance = item.appearance
             item.appearance.applyToApplication()
 
-            let rootView = ContentView(
-                initialWorkspaceView: item.view,
-                initialShowQuickComposer: item.composer
-            )
-            .preferredColorScheme(item.scheme)
-            .frame(width: 1180, height: 740)
+            for size in [NSSize(width: 1180, height: 740), NSSize(width: 840, height: 540)] {
+                let rootView = ContentView(
+                    initialWorkspaceView: item.view,
+                    initialShowQuickComposer: item.composer
+                )
+                .preferredColorScheme(item.scheme)
+                .frame(width: size.width, height: size.height)
 
-            let pngData = try renderPNG(
-                view: rootView,
-                size: NSSize(width: 1180, height: 740),
-                appearanceName: item.scheme == .dark ? .darkAqua : .aqua
-            )
-            let dest = outputDir.appendingPathComponent(item.filename)
-            try pngData.write(to: dest)
-            XCTAssertGreaterThan(pngData.count, 10_000, "Screenshot \(item.filename) unexpectedly small")
+                let pngData = try renderPNG(
+                    view: rootView,
+                    size: size,
+                    appearanceName: item.scheme == .dark ? .darkAqua : .aqua
+                )
+                let filename = size.width == 840
+                    ? item.filename.replacingOccurrences(of: ".png", with: "-compact.png")
+                    : item.filename
+                let dest = outputDir.appendingPathComponent(filename)
+                try pngData.write(to: dest)
+                XCTAssertGreaterThan(pngData.count, 10_000, "Screenshot \(filename) unexpectedly small")
+            }
         }
 
         try captureOverlayScreenshots(outputDir: outputDir)

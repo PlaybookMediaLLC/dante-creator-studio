@@ -419,18 +419,10 @@ struct ContentView: View {
                 studioSidebar
                     .frame(width: 240)
                     .background(palette.sidebarBackground)
-
-                Rectangle()
-                    .fill(palette.borderSubtle)
-                    .frame(width: 1)
-                    .ignoresSafeArea(.container, edges: .top)
             }
 
             VStack(spacing: 0) {
                 studioTopBar
-                Rectangle()
-                    .fill(palette.borderSubtle)
-                    .frame(height: 1)
 
                 Group {
                     switch workspaceView {
@@ -441,7 +433,14 @@ struct ContentView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(palette.canvasBackground)
+                .background(palette.settingsCanvasBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+                .padding(.leading, isSidebarVisible ? 0 : 8)
+                .padding([.trailing, .bottom], 8)
             }
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -1167,14 +1166,14 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Library & Templates Canvas (1:1 Screenshot 1 Aesthetic)
+    // MARK: - Library & Templates Canvas
 
     private var libraryCanvas: some View {
         VStack(spacing: 0) {
             // Page Header Row
             HStack {
                 Text("Scripts")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
                 HStack(spacing: 8) {
@@ -1197,6 +1196,7 @@ struct ContentView: View {
                                     .foregroundStyle(palette.textTertiary)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Clear script search")
                         }
                     }
                     .padding(.horizontal, 8)
@@ -1227,12 +1227,14 @@ struct ContentView: View {
                 }
             }
             .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
+            .frame(height: 44)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(palette.borderSubtle).frame(height: 1)
+            }
 
-            // Segmented Filter Strip (like "My automations | All automations | Scheduled")
+            // Library filters
             HStack(spacing: 8) {
-                HStack(spacing: 2) {
+                HStack(spacing: 6) {
                     ForEach(LibrarySegment.allCases) { segment in
                         let isSelected = librarySegment == segment
                         Button {
@@ -1246,27 +1248,22 @@ struct ContentView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
                                 .background(
-                                    isSelected ? palette.activeTabBackground : Color.clear,
+                                    isSelected ? palette.activeTabBackground : palette.surface,
                                     in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(isSelected ? palette.borderSubtle : Color.clear, lineWidth: 1)
+                                        .strokeBorder(isSelected ? palette.borderStrong : palette.borderSubtle, lineWidth: 1)
                                 )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
-                .padding(2)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
 
                 Spacer()
 
-                // Preset filter menu button (like the funnel icon on Screenshot 1 right)
+                // Preset filter menu
                 Menu {
                     Button {
                         presetFilter = nil
@@ -1302,10 +1299,10 @@ struct ContentView: View {
                 .fixedSize()
                 .help("Filter by Creator Preset")
             }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
 
-            // Active Filter Pills Row (exact Screenshot 1 pill syntax: "Preset | is | YouTube Studio | ×")
+            // Active filters
             if presetFilter != nil || !library.searchQuery.isEmpty {
                 HStack(spacing: 8) {
                     if let presetFilter {
@@ -1380,7 +1377,7 @@ struct ContentView: View {
                         }
                     }
 
-                    // Bottom 2-column Templates Grid (exact Screenshot 1 Templates section)
+                    // Creator templates
                     DanteSectionHeaderBand(
                         title: "Templates",
                         count: CreatorPreset.all.count,
@@ -1393,16 +1390,16 @@ struct ContentView: View {
                     if isTemplatesSectionExpanded {
                         LazyVGrid(
                             columns: [
-                                GridItem(.flexible(), spacing: 12),
-                                GridItem(.flexible(), spacing: 12)
+                                GridItem(.flexible(), spacing: 10),
+                                GridItem(.flexible(), spacing: 10)
                             ],
-                            spacing: 12
+                            spacing: 10
                         ) {
                             ForEach(CreatorPreset.all) { preset in
                                 templateCard(preset)
                             }
                         }
-                        .padding(16)
+                        .padding(10)
                     }
                 }
             }
@@ -1435,17 +1432,20 @@ struct ContentView: View {
                     )
 
                 Text(script.displayTitle)
-                    .font(.system(size: 13, weight: isActive ? .semibold : .medium))
+                    .font(.system(size: 13, weight: isActive ? .medium : .regular))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
 
                 Spacer(minLength: 16)
 
                 if let preset {
-                    Text(preset.name)
+                    Text(preset.shortName)
                         .font(.system(size: 11))
-                        .foregroundStyle(palette.textTertiary)
+                        .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(palette.surface, in: Capsule())
                 }
 
                 Text(script.metrics.summaryLabel)
@@ -1458,17 +1458,16 @@ struct ContentView: View {
                     .foregroundStyle(palette.textTertiary)
                     .frame(width: 44, alignment: .trailing)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .background(isHovered ? palette.surface : Color.clear)
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(palette.borderSubtle.opacity(0.6))
-                    .frame(height: 1)
-            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(
+                isHovered ? palette.surface : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.horizontal, 8)
         .onHover { hovering in
             hoveredScriptID = hovering ? script.id : (hoveredScriptID == script.id ? nil : hoveredScriptID)
         }
@@ -1496,7 +1495,7 @@ struct ContentView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.accent)
                     Text(preset.name)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
                     Spacer()
@@ -1536,7 +1535,7 @@ struct ContentView: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, minHeight: 106, alignment: .topLeading)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(palette.settingsCardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(palette.borderSubtle, lineWidth: 1)
