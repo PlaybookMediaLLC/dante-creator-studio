@@ -24,7 +24,10 @@ DC_NS = "http://purl.org/dc/elements/1.1/"
 ET.register_namespace("sparkle", SPARKLE_NS)
 ET.register_namespace("dc", DC_NS)
 
-GITHUB_REPO_PREFIX = "/PlaybookMediaLLC/textream/"
+GITHUB_REPO_PREFIXES = (
+    "/PlaybookMediaLLC/dante-creator-studio/",
+    "/PlaybookMediaLLC/textream/",  # Preserve release history from before the repository rename.
+)
 
 ALLOWED_ENCLOSURE_HOSTS = frozenset({
     "github.com",
@@ -87,7 +90,7 @@ def is_allowed_https_url(
     host = (parsed.hostname or "").lower()
     if host not in allowed_hosts:
         return False
-    if host == "github.com" and not parsed.path.startswith(GITHUB_REPO_PREFIX):
+    if host == "github.com" and not parsed.path.startswith(GITHUB_REPO_PREFIXES):
         return False
     return True
 

@@ -18,7 +18,7 @@ import generate_appcast as appcast  # noqa: E402
 VALID_SIG = base64.b64encode(b"\x42" * 64).decode("ascii")
 VALID_SIG_OLD = base64.b64encode(b"\x11" * 64).decode("ascii")
 VALID_PUBKEY = base64.b64encode(b"\xAA" * 32).decode("ascii")
-DOWNLOAD_URL = "https://github.com/PlaybookMediaLLC/textream/releases/download/v1.9.0/Dante-for-Creators-macOS-universal.app.zip"
+DOWNLOAD_URL = "https://github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.9.0/Dante-for-Creators-macOS-universal.app.zip"
 OLD_DOWNLOAD_URL = "https://github.com/PlaybookMediaLLC/textream/releases/download/v1.8.0/Dante-for-Creators-macOS-universal.app.zip"
 
 
@@ -49,12 +49,51 @@ class AppcastGeneratorTests(unittest.TestCase):
         self.assertEqual(items[0]["build"], "105")
         self.assertEqual(items[1]["version"], "1.8.0")
         self.assertEqual(items[1]["build"], "91")
+        self.assertEqual([item["url"] for item in items], [DOWNLOAD_URL, OLD_DOWNLOAD_URL])
 
         # Verify XSS payload was HTML-escaped inside <description>
         root = ET.fromstring(new_xml)
         desc = root.find("./channel/item/description").text or ""
         self.assertNotIn("<script>", desc)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", desc)
+
+    def test_preserves_history_and_release_notes_from_renamed_repository(self):
+        notes_url = "https://github.com/PlaybookMediaLLC/dante-creator-studio/releases/tag/v1.8.0"
+        previous_url = OLD_DOWNLOAD_URL.replace("/textream/", "/dante-creator-studio/")
+        previous_xml = appcast.generate_appcast_xml(
+            version="1.8.0",
+            build_number="91",
+            download_url=previous_url,
+            byte_length=5000,
+            ed_signature=VALID_SIG_OLD,
+            release_notes_url=notes_url,
+        )
+        xml_text = appcast.generate_appcast_xml(
+            version="1.9.0",
+            build_number="105",
+            download_url=DOWNLOAD_URL,
+            byte_length=6000,
+            ed_signature=VALID_SIG,
+            previous_appcast_xml=previous_xml,
+        )
+        items = appcast.validate_appcast_xml(xml_text, expected_archive_size=6000)
+        self.assertEqual([item["url"] for item in items], [DOWNLOAD_URL, previous_url])
+        prior_item = ET.fromstring(xml_text).findall("./channel/item")[1]
+        self.assertEqual(prior_item.findtext(f"{{{appcast.SPARKLE_NS}}}releaseNotesLink"), notes_url)
+
+    def test_repository_rename_keeps_url_restrictions(self):
+        for url in (
+            DOWNLOAD_URL.replace("https://", "http://"),
+            DOWNLOAD_URL.replace("github.com/", "github.com.evil.example/"),
+            DOWNLOAD_URL.replace("github.com/", "user:pass@github.com/"),
+            DOWNLOAD_URL.replace("github.com/", "github.com:8443/"),
+            DOWNLOAD_URL.replace("/PlaybookMediaLLC/", "/OtherOrg/"),
+            DOWNLOAD_URL.replace("/dante-creator-studio/", "/another-repo/"),
+            DOWNLOAD_URL.replace("/dante-creator-studio/", "/dante-creator-studio-evil/"),
+            OLD_DOWNLOAD_URL.replace("/textream/", "/textream-evil/"),
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(appcast.is_allowed_https_url(url))
 
     def test_deduplicates_matching_version_and_drops_untrusted_prior_items(self):
         poisoned_prev = f"""<?xml version="1.0" encoding="UTF-8"?>
