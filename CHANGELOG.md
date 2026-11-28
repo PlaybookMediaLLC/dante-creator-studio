@@ -1,3 +1,10 @@
+# [1.9.0](https://github.com/PlaybookMediaLLC/textream/compare/v1.8.0...v1.9.0) (2026-11-28)
+
+
+### Features
+
+* **updates:** add EdDSA-signed Sparkle 2 auto-downloading updates for Direct macOS builds ([#72](https://github.com/PlaybookMediaLLC/textream/issues/72)) ([c5a1583](https://github.com/PlaybookMediaLLC/textream/commit/c5a1583d1c7b7cf64beba65f60da67d100fef68f))
+
 # [1.8.0](https://github.com/PlaybookMediaLLC/textream/compare/v1.7.0...v1.8.0) (2026-11-28)
 
 
