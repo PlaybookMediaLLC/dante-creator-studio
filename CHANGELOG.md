@@ -1,3 +1,10 @@
+## [1.9.4](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.9.3...v1.9.4) (2026-11-28)
+
+
+### Bug Fixes
+
+* **web:** restore appcast proxy after repository rename ([cd61c0f](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/cd61c0f0f6740c28106e059687d4be5c4228c4ae))
+
 ## [1.9.3](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.9.2...v1.9.3) (2026-11-28)
 
 
