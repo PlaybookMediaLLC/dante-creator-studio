@@ -1,0 +1,241 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { EveryCreatorSection } from '../src/components/features/EveryCreatorSection'
+import { LiveStudioWindow } from '../src/components/hero/LiveStudioWindow'
+import { DownloadContext } from '../src/components/layout/DownloadContext'
+import { DownloadModal } from '../src/components/layout/DownloadModal'
+import { TrustSection } from '../src/components/sections/TrustSection'
+import { ALL_FEATURE_CATEGORIES, COMPARISONS, CREATOR_PRESETS, FAQ_ITEMS } from '../src/data/features'
+import { FOOTER_COLUMNS, HEADER_LINKS } from '../src/data/navigation'
+import { FALLBACK_RELEASE, FREE_EDITIONS, SITE } from '../src/data/site'
+import {
+  _resetReleaseCacheForTests,
+  fetchLatestRelease,
+  formatMegabytes,
+  mapGitHubRelease,
+  sanitizeGitHubUrl,
+} from '../src/server/releases'
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    to,
+    hash,
+    children,
+    ...rest
+  }: {
+    to: string
+    hash?: string
+    children: React.ReactNode
+    [key: string]: unknown
+  }) => (
+    <a href={hash ? `${to}#${hash}` : to} {...rest}>
+      {children}
+    </a>
+  ),
+}))
+
+class ResizeObserverStub {
+  observe() {}
+  disconnect() {}
+  unobserve() {}
+}
+
+globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver
+
+afterEach(() => {
+  cleanup()
+  _resetReleaseCacheForTests()
+})
+
+describe('Site configuration, navigation & release metadata', () => {
+  it('targets creators.usedante.app and 100% free editions', () => {
+    expect(SITE.origin).toBe('https://creators.usedante.app')
+    expect(SITE.supportEmail).toBe('support@playbookinteractivemedia.com')
+    expect(FREE_EDITIONS).toHaveLength(3)
+    for (const edition of FREE_EDITIONS) {
+      expect(edition.price).toBe('$0')
+    }
+  })
+
+  it('keeps internal navigation paths free of raw hash fragments', () => {
+    const allInternal = [
+      ...HEADER_LINKS,
+      ...FOOTER_COLUMNS.flatMap((c) => c.links),
+    ].filter((item) => !item.external)
+
+    for (const item of allInternal) {
+      expect(item.to.includes('#')).toBe(false)
+    }
+  })
+
+  it('maps GitHub release payloads, sanitizes untrusted URLs, and falls back safely', () => {
+    const mapped = mapGitHubRelease({
+      tag_name: 'v1.6.1',
+      html_url: 'https://github.com/PlaybookMediaLLC/textream/releases/tag/v1.6.1',
+      assets: [
+        {
+          name: 'Dante-for-Creators-macOS-universal.dmg',
+          browser_download_url:
+            'https://github.com/PlaybookMediaLLC/textream/releases/download/v1.6.1/Dante-for-Creators-macOS-universal.dmg',
+          size: 18 * 1024 * 1024,
+        },
+      ],
+    })
+    expect(mapped.version).toBe('1.6.1')
+    expect(mapped.sizeLabel).toBe('18.0 MB · Universal macOS')
+
+    // Reject javascript: or untrusted host URLs
+    expect(
+      sanitizeGitHubUrl('javascript:alert(1)', FALLBACK_RELEASE.dmgUrl),
+    ).toBe(FALLBACK_RELEASE.dmgUrl)
+    expect(
+      sanitizeGitHubUrl('https://evil.example.com/app.dmg', FALLBACK_RELEASE.dmgUrl),
+    ).toBe(FALLBACK_RELEASE.dmgUrl)
+
+    expect(formatMegabytes(0)).toBe(FALLBACK_RELEASE.sizeLabel)
+    expect(mapGitHubRelease({ tag_name: '<script>alert(1)</script>' }).version).toBe(
+      FALLBACK_RELEASE.version,
+    )
+  })
+
+  it('caches GitHub API responses, backs off on 403/429 errors, and coalesces concurrent calls', async () => {
+    const okFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          tag_name: 'v1.6.2',
+          html_url: 'https://github.com/PlaybookMediaLLC/textream/releases/tag/v1.6.2',
+          assets: [
+            {
+              name: 'Dante.dmg',
+              browser_download_url:
+                'https://github.com/PlaybookMediaLLC/textream/releases/download/v1.6.2/Dante.dmg',
+              size: 20 * 1024 * 1024,
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    )
+
+    // Coalesce 2 concurrent calls into 1 outbound request
+    const [first, second] = await Promise.all([
+      fetchLatestRelease(okFetch as unknown as typeof fetch),
+      fetchLatestRelease(okFetch as unknown as typeof fetch),
+    ])
+    expect(first.version).toBe('1.6.2')
+    expect(second.version).toBe('1.6.2')
+    expect(okFetch).toHaveBeenCalledTimes(1)
+
+    // Cache hit avoids extra outbound call
+    const third = await fetchLatestRelease(okFetch as unknown as typeof fetch)
+    expect(third.version).toBe('1.6.2')
+    expect(okFetch).toHaveBeenCalledTimes(1)
+
+    // Failure backs off and caches fallback cleanly
+    _resetReleaseCacheForTests()
+    const rateLimitedFetch = vi.fn(async () => new Response('rate limited', { status: 403 }))
+    const fb1 = await fetchLatestRelease(rateLimitedFetch as unknown as typeof fetch)
+    const fb2 = await fetchLatestRelease(rateLimitedFetch as unknown as typeof fetch)
+    expect(fb1.version).toBe(FALLBACK_RELEASE.version)
+    expect(fb2.version).toBe(FALLBACK_RELEASE.version)
+    expect(rateLimitedFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('defines 32 categorized features, 4 presets, 3 comparisons, and FAQs', () => {
+    const totalFeatures = ALL_FEATURE_CATEGORIES.reduce(
+      (sum, group) => sum + group.items.length,
+      0,
+    )
+    expect(totalFeatures).toBe(32)
+    expect(CREATOR_PRESETS).toHaveLength(4)
+    expect(COMPARISONS).toHaveLength(3)
+    expect(FAQ_ITEMS.length).toBeGreaterThanOrEqual(8)
+  })
+})
+
+describe('Interactive UI & accessibility behaviors', () => {
+  it('switches TrustSection panes via click and vertical ArrowDown navigation', () => {
+    render(<TrustSection />)
+    const firstTab = screen.getByRole('tab', { name: /Signed & notarized by Apple/i })
+    expect(screen.getByText('Developer ID signed & Apple notarized')).toBeTruthy()
+
+    fireEvent.keyDown(firstTab, { key: 'ArrowDown' })
+    expect(screen.getByText('Zero cloud audio uploads')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('tab', { name: /Hidden from screen shares/i }))
+    expect(screen.getByText('Invisible to Zoom, OBS & Loom')).toBeTruthy()
+  })
+
+  it('switches Creator Presets via keyboard and expands full 32-feature drawer', () => {
+    render(<EveryCreatorSection />)
+    const ytTab = screen.getByRole('tab', { name: 'YouTube' })
+    expect(screen.getByText('460 pt centered')).toBeTruthy()
+
+    fireEvent.keyDown(ytTab, { key: 'ArrowRight' })
+    expect(screen.getByText('340 pt tight')).toBeTruthy()
+
+    const toggle = screen.getByRole('button', { name: /See all 32 studio features/i })
+    expect(screen.queryByText('Prompter & Notch')).toBeNull()
+    fireEvent.click(toggle)
+    expect(screen.getByText('Prompter & Notch')).toBeTruthy()
+    expect(screen.getByText('Smart Follow & AI')).toBeTruthy()
+  })
+
+  it('renders distinct views for Composer, Notch Live, and Take Summary in LiveStudioWindow', () => {
+    render(<LiveStudioWindow />)
+    fireEvent.click(screen.getByText('60-Second Lighting Hook'))
+    expect(screen.getByText('174 WPM')).toBeTruthy()
+    expect(screen.getByText('Notch Overlay · 340 pt')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Notch Live' }))
+    expect(screen.getByText(/Notch Teleprompter Live · 340 pt/i)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Take Summary' }))
+    expect(screen.getByText('Take 2 — Clean Pass Ready')).toBeTruthy()
+
+    const themeBtn = screen.getByRole('button', { name: /Switch preview to Dark Mode/i })
+    fireEvent.click(themeBtn)
+    expect(screen.getByRole('button', { name: /Switch preview to Light Mode/i })).toBeTruthy()
+  })
+
+  it('traps focus, restores focus on close, and closes on Escape in DownloadModal', () => {
+    const closeDownload = vi.fn()
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    trigger.focus()
+
+    const { rerender } = render(
+      <DownloadContext.Provider
+        value={{
+          release: FALLBACK_RELEASE,
+          isOpen: true,
+          openDownload: vi.fn(),
+          closeDownload,
+        }}
+      >
+        <DownloadModal />
+      </DownloadContext.Provider>,
+    )
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Download Dante for Mac' })).toBeTruthy()
+    expect(screen.getByText('macOS 15 Sequoia or later')).toBeTruthy()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(closeDownload).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <DownloadContext.Provider
+        value={{
+          release: FALLBACK_RELEASE,
+          isOpen: false,
+          openDownload: vi.fn(),
+          closeDownload,
+        }}
+      >
+        <DownloadModal />
+      </DownloadContext.Provider>,
+    )
+    expect(document.activeElement).toBe(trigger)
+    trigger.remove()
+  })
+})

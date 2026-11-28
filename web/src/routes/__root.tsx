@@ -1,0 +1,136 @@
+import { useCallback, useMemo, useState } from 'react'
+import {
+  createRootRoute,
+  HeadContent,
+  Outlet,
+  Scripts,
+} from '@tanstack/react-router'
+import { DownloadContext } from '../components/layout/DownloadContext'
+import { DownloadModal } from '../components/layout/DownloadModal'
+import { SiteFooter } from '../components/layout/SiteFooter'
+import { SiteHeader } from '../components/layout/SiteHeader'
+import { FALLBACK_RELEASE, SITE } from '../data/site'
+import { getLatestRelease } from '../server/releases'
+import appCssUrl from '../styles/index.css?url'
+
+function buildSiteSchemas(version: string, dmgUrl: string) {
+  return [
+    {
+      '@context': 'https://schema.org',
+      '@type': 'Organization',
+      name: SITE.company,
+      url: SITE.origin,
+      logo: `${SITE.origin}/apple-touch-icon.png`,
+      email: SITE.supportEmail,
+      sameAs: [SITE.githubUrl],
+    },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'WebSite',
+      name: SITE.name,
+      url: SITE.origin,
+    },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'SoftwareApplication',
+      name: SITE.name,
+      operatingSystem: 'macOS 15.0 or later, iOS 26.0 or later',
+      applicationCategory: 'MultimediaApplication',
+      applicationSubCategory: 'Teleprompter',
+      description: SITE.description,
+      url: SITE.origin,
+      downloadUrl: dmgUrl,
+      softwareVersion: version,
+      image: `${SITE.origin}/apple-touch-icon.png`,
+      offers: {
+        '@type': 'Offer',
+        price: '0',
+        priceCurrency: 'USD',
+      },
+    },
+  ]
+}
+
+function safeJsonLd(schema: unknown): string {
+  return JSON.stringify(schema)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+}
+
+export const Route = createRootRoute({
+  staleTime: 10 * 60 * 1000,
+  headers: () => ({
+    'Cache-Control': 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'X-Frame-Options': 'DENY',
+  }),
+  loader: async () => {
+    const release = await getLatestRelease()
+    return { release }
+  },
+  head: ({ loaderData }) => {
+    const release = loaderData?.release ?? FALLBACK_RELEASE
+    const schemas = buildSiteSchemas(release.version, release.dmgUrl)
+    return {
+      meta: [
+        { charSet: 'utf-8' },
+        { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+        { title: `${SITE.name} — Native Voice Teleprompter for Mac, iPhone & iPad` },
+        { name: 'description', content: SITE.description },
+        { name: 'theme-color', content: '#fbfbfa' },
+        { property: 'og:type', content: 'website' },
+        { property: 'og:site_name', content: SITE.name },
+        { property: 'og:image', content: `${SITE.origin}/apple-touch-icon.png` },
+        { name: 'twitter:card', content: 'summary' },
+      ],
+      links: [
+        { rel: 'stylesheet', href: appCssUrl },
+        { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
+        { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
+        { rel: 'alternate', type: 'text/plain', title: 'LLM summary', href: '/llms.txt' },
+      ],
+      scripts: schemas.map((schema) => ({
+        type: 'application/ld+json',
+        children: safeJsonLd(schema),
+      })),
+    }
+  },
+  component: RootDocument,
+})
+
+function RootDocument() {
+  const { release } = Route.useLoaderData()
+  const [isOpen, setIsOpen] = useState(false)
+
+  const openDownload = useCallback(() => setIsOpen(true), [])
+  const closeDownload = useCallback(() => setIsOpen(false), [])
+
+  const ctx = useMemo(
+    () => ({ release, isOpen, openDownload, closeDownload }),
+    [release, isOpen, openDownload, closeDownload],
+  )
+
+  return (
+    <html lang="en">
+      <head>
+        <HeadContent />
+      </head>
+      <body>
+        <a href="#top" className="skip-link">
+          Skip to main content
+        </a>
+        <DownloadContext.Provider value={ctx}>
+          <SiteHeader />
+          <main id="top">
+            <Outlet />
+          </main>
+          <SiteFooter />
+          <DownloadModal />
+        </DownloadContext.Provider>
+        <Scripts />
+      </body>
+    </html>
+  )
+}

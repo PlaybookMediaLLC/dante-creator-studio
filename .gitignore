@@ -52,4 +52,7 @@ artifacts/pr-evidence/
 __pycache__/
 *.py[cod]
 
+# Cloudflare Wrangler local cache
+.wrangler/
+
 

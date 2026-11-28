@@ -1,0 +1,107 @@
+import { createFileRoute } from '@tanstack/react-router'
+import { BandFrame } from '../components/layout/BandFrame'
+import { SITE } from '../data/site'
+
+export const PRIVACY_DESCRIPTION =
+  'How Dante for Creators by Playbook Interactive Media LLC handles scripts, microphone audio, Apple Speech, local Hugging Face models, Photos saving, and local-network modes.'
+
+export const Route = createFileRoute('/privacy')({
+  head: () => ({
+    meta: [
+      { title: `Privacy Policy — ${SITE.name}` },
+      { name: 'description', content: PRIVACY_DESCRIPTION },
+      { property: 'og:title', content: `Privacy Policy — ${SITE.name}` },
+      { property: 'og:url', content: `${SITE.origin}/privacy` },
+    ],
+    links: [{ rel: 'canonical', href: `${SITE.origin}/privacy` }],
+  }),
+  component: PrivacyPage,
+})
+
+export function PrivacyPage() {
+  return (
+    <>
+      <BandFrame variant="plain">
+        <div className="subpage-hero">
+          <p className="eyebrow">Privacy Policy · Effective November 2026</p>
+          <h1>Your scripts and voice stay on your hardware.</h1>
+          <p className="lede">
+            {SITE.name} by {SITE.company} is designed to operate without user
+            accounts, developer analytics servers, or cloud audio storage.
+          </p>
+        </div>
+      </BandFrame>
+
+      <BandFrame>
+        <div className="pad prose">
+          <h2>1. Summary</h2>
+          <ul>
+            <li>
+              <strong>No accounts required:</strong> You never create an account
+              or sign in to developer servers to use Dante on Mac, iPhone, or
+              iPad.
+            </li>
+            <li>
+              <strong>No third-party tracking SDKs:</strong> Dante contains zero
+              advertising SDKs, behavioral trackers, or telemetry beacons.
+            </li>
+            <li>
+              <strong>Local-first storage:</strong> Scripts, presets, and take
+              summaries are stored locally inside Apple’s App Sandbox (with
+              optional private Apple iCloud sync controlled by your Apple ID).
+            </li>
+          </ul>
+
+          <h2>2. Microphone Audio &amp; Speech Recognition</h2>
+          <p>
+            Dante accesses your microphone solely while Smart Follow speech
+            tracking or camera recording is active:
+          </p>
+          <ul>
+            <li>
+              <strong>Local GGUF AI Models (macOS):</strong> When you opt in to
+              download a local model (such as Nemotron 3.5 Streaming, Qwen3-ASR
+              1.7B, or Canary 180M Flash) from Hugging Face, Hugging Face
+              receives standard HTTPS request metadata (such as your IP address)
+              during the file download. Once stored locally, 100% of audio
+              inference runs offline on your Mac with zero cloud audio uploads.
+            </li>
+            <li>
+              <strong>Apple Speech Framework:</strong> When Apple Speech is
+              selected, speech recognition is handled by macOS/iOS according to
+              Apple’s system privacy settings (on-device recognition is
+              preferred whenever available).
+            </li>
+          </ul>
+
+          <h2>3. Camera &amp; Photos Library (iPhone &amp; iPad)</h2>
+          <p>
+            On iPhone and iPad, Dante requests Camera, Microphone, and Photos
+            add-only write permission solely to record presenter-only videos and
+            save finished clips directly to your Photos library. If you open the
+            in-app saved-recordings gallery to preview, trim, or delete
+            Dante-created takes, iOS may request read/write Photos access scoped
+            to managing those clips. Dante never indexes or uploads your Photos
+            library to {SITE.company}.
+          </p>
+
+          <h2>4. Local-Network Modes (LAN Remote, Director &amp; OBS)</h2>
+          <p>
+            Browser Remote, LAN Director Mode, and OBS WebSocket v5 operate
+            strictly over your local area network (Wi-Fi / localhost) without
+            traversing external relay servers. Because local-network browser
+            traffic on your LAN is not end-to-end encrypted by default, only
+            enable LAN Remote or Director Mode on trusted private studio Wi-Fi
+            networks.
+          </p>
+
+          <h2>5. Contact</h2>
+          <p>
+            Questions about privacy or data handling? Email{' '}
+            <a href={`mailto:${SITE.supportEmail}`}>{SITE.supportEmail}</a>.
+          </p>
+        </div>
+      </BandFrame>
+    </>
+  )
+}
