@@ -1,6 +1,9 @@
 import { SITE } from '../data/site'
 
-const GITHUB_REPO_PREFIX = `/${SITE.githubRepo}/`
+const GITHUB_REPO_PREFIXES = [
+  `/${SITE.githubRepo}/`,
+  '/PlaybookMediaLLC/dante-creator-studio/',
+]
 
 const ALLOWED_APPCAST_HOSTS = new Set([
   'github.com',
@@ -41,7 +44,7 @@ export function isAllowedAppcastUrl(raw: string | undefined): boolean {
     if (parsed.port && parsed.port !== '443') return false
     const host = parsed.hostname.toLowerCase()
     if (!ALLOWED_APPCAST_HOSTS.has(host)) return false
-    if (host === 'github.com' && !parsed.pathname.startsWith(GITHUB_REPO_PREFIX)) {
+    if (host === 'github.com' && !GITHUB_REPO_PREFIXES.some((prefix) => parsed.pathname.startsWith(prefix))) {
       return false
     }
     return true
