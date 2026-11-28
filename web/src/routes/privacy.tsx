@@ -95,7 +95,23 @@ export function PrivacyPage() {
             networks.
           </p>
 
-          <h2>5. Contact</h2>
+          <h2>5. Software Updates (Direct macOS Builds)</h2>
+          <p>
+            Mac App Store and iOS/iPadOS builds update exclusively through
+            Apple’s App Store. Direct-download macOS builds periodically check{' '}
+            <code>https://creators.usedante.app/appcast.xml</code> to download
+            Ed25519-signed and Apple-notarized updates automatically in the
+            background. System profiling is disabled: Dante does not transmit
+            hardware specifications, CPU details, locale profiles, or personal
+            telemetry during update checks. When a signed update archive is
+            downloaded from GitHub Releases, GitHub receives standard HTTPS
+            connection metadata (such as your IP address) under GitHub’s privacy
+            statement. You can disable automatic checks or automatic background
+            downloads at any time in{' '}
+            <strong>Settings → About &amp; Reset → Software updates</strong>.
+          </p>
+
+          <h2>6. Contact</h2>
           <p>
             Questions about privacy or data handling? Email{' '}
             <a href={`mailto:${SITE.supportEmail}`}>{SITE.supportEmail}</a>.

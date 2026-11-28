@@ -78,6 +78,10 @@ jobs:
             test "$STATUS" -eq 404
           done
 
+          APPCAST_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:4173/appcast.xml")
+          echo "/appcast.xml -> HTTP ${APPCAST_STATUS}"
+          test "$APPCAST_STATUS" -eq 200 -o "$APPCAST_STATUS" -eq 503
+
           # Verify single canonical tag per HTML page and expected origin
           for page in "/" "/ios" "/docs" "/privacy" "/privacy.html" "/support" "/support.html" "/changelog" "/compare/elgato"; do
             COUNT=$(curl -sf "http://127.0.0.1:4173${page}" | grep -o 'rel="canonical"' | wc -l)

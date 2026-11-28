@@ -64,6 +64,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             TextreamService.shared.hideMainWindow()
         }
 
+        #if !APP_STORE
+        AppUpdateController.shared.scheduleStartupIfEligible()
+        #endif
         benchLog("launch.step", ["name": "updateCheck"])
 
         // Start browser server if enabled
@@ -147,6 +150,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if TextreamService.shared.launchedExternally {
             TextreamService.shared.launchedExternally = false
             NSApp.setActivationPolicy(.regular)
+            #if !APP_STORE
+            AppUpdateController.shared.scheduleStartupIfEligible()
+            #endif
         }
         if !flag {
             // Show existing window instead of letting SwiftUI create a duplicate
@@ -185,6 +191,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 struct TextreamApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var settings = NotchSettings.shared
+    #if !APP_STORE
+    @State private var updateController = AppUpdateController.shared
+    #endif
 
     var body: some Scene {
         WindowGroup {
@@ -207,6 +216,19 @@ struct TextreamApp: App {
                 Button("About Dante for Creators") {
                     NotificationCenter.default.post(name: .openAbout, object: nil)
                 }
+                #if !APP_STORE
+                Divider()
+                if let readyVersion = updateController.readyToInstallVersion {
+                    Button("Install Update (v\(readyVersion))…") {
+                        updateController.installStagedUpdateNow()
+                    }
+                } else {
+                    Button("Check for Updates…") {
+                        updateController.checkForUpdates()
+                    }
+                    .disabled(!updateController.canTriggerManualCheck)
+                }
+                #endif
             }
             CommandGroup(after: .appSettings) {
                 Button("Settings…") {

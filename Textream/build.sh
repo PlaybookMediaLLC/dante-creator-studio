@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Local universal macOS build script for Dante for Creators.
-# For App Store distribution, use `fastlane mac release` or Xcode Archive (AppStore configuration).
+# For App Store distribution, use `fastlane mac release` or Xcode Archive (TextreamAppStore scheme, AppStore configuration).
 
 SCHEME="Textream"
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -114,17 +114,65 @@ done
 # Strip extended attributes / Finder metadata before signing so codesign & Gatekeeper stay clean
 xattr -cr "$OUTPUT_APP"
 
+if [ -n "${EXPECTED_MARKETING_VERSION:-}" ] || [ -n "${EXPECTED_BUILD_NUMBER:-}" ]; then
+  python3 - "$OUTPUT_APP/Contents/Info.plist" "${EXPECTED_MARKETING_VERSION:-}" "${EXPECTED_BUILD_NUMBER:-}" <<'PY'
+import pathlib, plistlib, sys
+plist_path = pathlib.Path(sys.argv[1])
+expected_short, expected_build = sys.argv[2], sys.argv[3]
+if not plist_path.is_file():
+    sys.exit(f"Missing Info.plist at {plist_path}")
+info = plistlib.loads(plist_path.read_bytes())
+if expected_short and str(info.get("CFBundleShortVersionString", "")) != expected_short:
+    sys.exit(
+        f"CFBundleShortVersionString mismatch: expected {expected_short!r}, got {info.get('CFBundleShortVersionString')!r}"
+    )
+if expected_build and str(info.get("CFBundleVersion", "")) != expected_build:
+    sys.exit(
+        f"CFBundleVersion mismatch: expected {expected_build!r}, got {info.get('CFBundleVersion')!r}"
+    )
+PY
+fi
+
+sign_code_item() {
+  local identity="$1"
+  local target="$2"
+  shift 2
+  if [ "$#" -gt 0 ]; then
+    codesign --force --sign "$identity" "$@" "$target"
+  else
+    codesign --force --sign "$identity" "$target"
+  fi
+}
+
 sign_nested_code() {
   local identity="$1"
   shift
-  if [ -d "$OUTPUT_APP/Contents/Frameworks" ]; then
-    while IFS= read -r -d '' code; do
-      if [ "$#" -gt 0 ]; then
-        codesign --force --sign "$identity" "$@" "$code"
+  local frameworks_dir="$OUTPUT_APP/Contents/Frameworks"
+  if [ -d "$frameworks_dir" ]; then
+    # 1. Sign nested XPC services first (e.g. Sparkle Downloader.xpc, Installer.xpc).
+    #    Sparkle 2.6+ requires preserving Downloader.xpc's sandbox/network entitlements.
+    while IFS= read -r -d '' xpc; do
+      if [[ "$xpc" == */Downloader.xpc ]]; then
+        sign_code_item "$identity" "$xpc" --preserve-metadata=entitlements ${@+"$@"}
       else
-        codesign --force --sign "$identity" "$code"
+        sign_code_item "$identity" "$xpc" ${@+"$@"}
       fi
-    done < <(find "$OUTPUT_APP/Contents/Frameworks" -depth \
+    done < <(find "$frameworks_dir" -depth -type d -name '*.xpc' -print0)
+
+    # 2. Sign Sparkle's standalone Autoupdate Mach-O helper
+    while IFS= read -r -d '' helper; do
+      sign_code_item "$identity" "$helper" ${@+"$@"}
+    done < <(find "$frameworks_dir" -type f -path '*/Sparkle.framework/Versions/*/Autoupdate' -print0)
+
+    # 3. Sign nested helper apps (e.g. Sparkle Updater.app)
+    while IFS= read -r -d '' app; do
+      sign_code_item "$identity" "$app" ${@+"$@"}
+    done < <(find "$frameworks_dir" -depth -type d -name '*.app' -print0)
+
+    # 4. Sign dylibs and enclosing frameworks depth-first (including Sparkle.framework)
+    while IFS= read -r -d '' code; do
+      sign_code_item "$identity" "$code" ${@+"$@"}
+    done < <(find "$frameworks_dir" -depth \
       \( -type d -name '*.framework' -o -type f -name '*.dylib' \) -print0)
   fi
 }

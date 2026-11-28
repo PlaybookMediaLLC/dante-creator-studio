@@ -23,13 +23,30 @@ with open(os.environ["EVENT_LOG"], "a") as log:
 if os.environ.get("FAIL_COMMAND") and os.environ["FAIL_COMMAND"] in " ".join([name, *args]):
     sys.exit(9)
 if name == "xcodebuild":
+    import plistlib
     app = pathlib.Path(args[args.index("-archivePath") + 1]) / "Products/Applications/Dante.app"
-    for binary in ("MacOS/Dante", "Frameworks/Test.framework/Versions/A/Test", "Frameworks/libtest.dylib"):
+    for binary in (
+        "MacOS/Dante",
+        "Frameworks/Test.framework/Versions/A/Test",
+        "Frameworks/libtest.dylib",
+        "Frameworks/Sparkle.framework/Versions/B/Sparkle",
+        "Frameworks/Sparkle.framework/Versions/B/Autoupdate",
+        "Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater",
+        "Frameworks/Sparkle.framework/Versions/B/XPCServices/Downloader.xpc/Contents/MacOS/Downloader",
+        "Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc/Contents/MacOS/Installer",
+    ):
         target = app / "Contents" / binary
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("arm64" if "ARCHS=arm64" in args else "x86_64")
+    info_plist = app / "Contents/Info.plist"
+    info_plist.write_bytes(plistlib.dumps({
+        "CFBundleShortVersionString": os.environ.get("MOCK_SHORT_VERSION", "1.9.0"),
+        "CFBundleVersion": os.environ.get("MOCK_BUILD_NUMBER", "120"),
+    }))
 elif name == "file":
-    print("Mach-O")
+    print("XML 1.0 document" if args[-1].endswith(".plist") else "Mach-O")
+elif name == "uuidgen":
+    print("00000000-0000-0000-0000-000000000000")
 elif name == "lipo":
     if args[0] == "-create":
         pathlib.Path(args[-1]).write_text("arm64 x86_64")
@@ -67,7 +84,7 @@ class ReleaseSigningTests(unittest.TestCase):
         shim = self.bin / "mock"
         shim.write_text(f"#!{sys.executable}\n" + MOCK)
         shim.chmod(0o755)
-        for name in ("xcodebuild", "file", "lipo", "codesign", "xattr", "ditto", "hdiutil", "xcrun", "spctl", "security"):
+        for name in ("xcodebuild", "file", "lipo", "codesign", "xattr", "ditto", "hdiutil", "xcrun", "spctl", "security", "uuidgen"):
             (self.bin / name).symlink_to(shim)
         self.script = self.root / "build.sh"
         shutil.copyfile(ROOT / "Textream/build.sh", self.script)
@@ -109,14 +126,14 @@ class ReleaseSigningTests(unittest.TestCase):
                 self.assertTrue(submissions[1][3].endswith(".dmg"))
                 for submission in submissions:
                     self.assertIn("--apple-id" if auth is APPLE_ID_AUTH else "--key", submission)
-                app_staple = next(i for i, e in enumerate(events) if e[:3] == ["xcrun", "stapler", "staple"] and e[-1].endswith(".app"))
+                app_staple = next(i for i, e in enumerate(events) if e[:3] == ["xcrun", "stapler", "staple"] and e[-1].endswith("Dante.app"))
                 packaging = next(i for i, e in enumerate(events) if e[0] == "hdiutil")
                 self.assertLess(app_staple, packaging)
                 self.assertFalse(any(e[0] == "xattr" for e in events[app_staple:]))
                 self.assertEqual(len([e for e in events if e[:3] == ["xcrun", "stapler", "validate"]]), 2)
                 self.assertEqual(len([e for e in events if e[0] == "spctl"]), 2)
                 signed = [e[-1] for e in events if e[:2] == ["codesign", "--force"]]
-                self.assertLess(next(i for i, p in enumerate(signed) if p.endswith(".framework")), next(i for i, p in enumerate(signed) if p.endswith(".app")))
+                self.assertLess(next(i for i, p in enumerate(signed) if p.endswith(".framework")), next(i for i, p in enumerate(signed) if p.endswith("/Dante.app")))
 
     def test_rejected_notarization_stops_release(self):
         for suffix in (".zip", ".dmg"):
@@ -162,6 +179,51 @@ class ReleaseSigningTests(unittest.TestCase):
         result = self.run_setup(MACOS_CERT_P12_BASE64="Zml4dHVyZQ==", MACOS_CERT_PASSWORD="fake", NO_IDENTITY="1", **APPLE_ID_AUTH)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no Developer ID Application identity", result.stdout)
+
+    def test_sparkle_nested_helpers_signed_inside_out_with_hardened_runtime(self):
+        result, events = self.run_build(
+            REQUIRE_NOTARIZATION="1",
+            SIGNING_IDENTITY=IDENTITY,
+            EXPECTED_MARKETING_VERSION="1.9.0",
+            EXPECTED_BUILD_NUMBER="120",
+            **APPLE_ID_AUTH,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        signed_events = [e for e in events if e[:2] == ["codesign", "--force"]]
+        signed_paths = [e[-1] for e in signed_events]
+
+        idx_downloader = next(i for i, p in enumerate(signed_paths) if p.endswith("Downloader.xpc"))
+        idx_installer = next(i for i, p in enumerate(signed_paths) if p.endswith("Installer.xpc"))
+        idx_autoupdate = next(i for i, p in enumerate(signed_paths) if p.endswith("/Autoupdate"))
+        idx_updater_app = next(i for i, p in enumerate(signed_paths) if p.endswith("Updater.app"))
+        idx_sparkle_fw = next(i for i, p in enumerate(signed_paths) if p.endswith("Sparkle.framework"))
+        idx_dante_app = next(i for i, p in enumerate(signed_paths) if p.endswith("Dante.app"))
+
+        self.assertLess(idx_downloader, idx_sparkle_fw)
+        self.assertLess(idx_installer, idx_sparkle_fw)
+        self.assertLess(idx_autoupdate, idx_sparkle_fw)
+        self.assertLess(idx_updater_app, idx_sparkle_fw)
+        self.assertLess(idx_sparkle_fw, idx_dante_app)
+
+        for idx in (idx_downloader, idx_installer, idx_autoupdate, idx_updater_app, idx_sparkle_fw):
+            self.assertIn("--options", signed_events[idx])
+            self.assertIn("runtime", signed_events[idx])
+            self.assertIn("--timestamp", signed_events[idx])
+            self.assertNotIn("--deep", signed_events[idx])
+        self.assertIn("--preserve-metadata=entitlements", signed_events[idx_downloader])
+
+    def test_expected_version_mismatch_fails_before_signing(self):
+        result, events = self.run_build(
+            REQUIRE_NOTARIZATION="1",
+            SIGNING_IDENTITY=IDENTITY,
+            EXPECTED_MARKETING_VERSION="2.0.0",
+            EXPECTED_BUILD_NUMBER="120",
+            MOCK_SHORT_VERSION="1.0.0",
+            **APPLE_ID_AUTH,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CFBundleShortVersionString mismatch", result.stderr)
+        self.assertFalse(any(e[0] == "codesign" for e in events))
 
 
 if __name__ == "__main__":

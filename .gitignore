@@ -31,6 +31,7 @@ fastlane/Preview.html
 .build/
 .swiftpm/
 Package.resolved
+!Textream/Textream.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
 # CocoaPods
 Pods/
@@ -52,7 +53,8 @@ artifacts/pr-evidence/
 __pycache__/
 *.py[cod]
 
-# Cloudflare Wrangler local cache
+# Cloudflare Wrangler & Node caches
 .wrangler/
+node_modules/
 
 

@@ -80,7 +80,7 @@ jobs:
           rm -rf ../base/benchmarks/desktop && cp -R benchmarks/desktop ../base/benchmarks/desktop
           rm -rf ../base/benchmarks/desktop/.cache ../base/benchmarks/desktop/results
           BASE_SPM_DIR="${{ runner.temp }}/spm-source-packages"
-          if ! git diff --quiet "$base" HEAD -- Textream/Vendor; then
+          if ! git diff --quiet "$base" HEAD -- Textream/Vendor Textream/Textream.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved; then
             BASE_SPM_DIR="${{ runner.temp }}/spm-source-packages-base"
             ./Textream/scripts/resolve-spm.sh \
               --project ../base/Textream/Textream.xcodeproj \

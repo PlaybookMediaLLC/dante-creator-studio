@@ -44,8 +44,8 @@ Apple documents [app-specific passwords](https://support.apple.com/en-us/102654)
 Run the shell regression checks before pushing:
 
 ```bash
-python3 -B -m unittest discover -s tests -p 'test_release_signing.py' -v
-shellcheck Textream/build.sh
+python3 -B -m unittest tests/test_release_signing.py tests/test_spm_resolution.py tests/test_appcast_generator.py -v
+shellcheck Textream/build.sh scripts/provision-sparkle-keys.sh
 actionlint .github/workflows/release.yml
 ```
 
@@ -65,4 +65,30 @@ spctl --assess --type execute --verbose=2 /path/to/Dante.app
 
 Test the browser-downloaded app on a clean Mac with normal Gatekeeper settings, including an offline first launch. Do not remove download quarantine to make a release test pass. Apple's normal first-launch confirmation may still appear for notarized apps.
 
-The App Store `.xcarchive.zip` assets are unsigned CI archives; this Developer ID flow does not sign or submit them for the App Store. Re-running semantic-release without a releasable commit does not necessarily create a new version or replace existing release assets.
+The App Store `.xcarchive.zip` assets are unsigned CI archives built from the dedicated Sparkle-free `TextreamAppStore` scheme; this Developer ID flow does not sign or submit them for the App Store. Re-running semantic-release without a releasable commit does not necessarily create a new version or replace existing release assets.
+
+## Sparkle auto-update signing key (Direct macOS builds)
+
+Direct-distributed macOS builds use **Sparkle 2** (`SUFeedURL = https://creators.usedante.app/appcast.xml`) with automatic background downloading enabled by default and system profiling disabled (`SUEnableSystemProfiling = NO`). Mac App Store (`TextreamAppStore`) and iOS (`TextreamiOS`) builds exclude Sparkle completely.
+
+Every update archive (`Dante-for-Creators-macOS-universal.app.zip`) is verified by **both** macOS Developer ID code signing and a Sparkle **Ed25519** (`sparkle:edSignature`) signature matching `SUPublicEDKey` in `Textream/Info.plist`.
+
+### Provisioning the Ed25519 key pair (one-time)
+
+1. On a trusted macOS workstation with `gh` authenticated, run the helper script (or Sparkle's `generate_keys` directly):
+
+```bash
+./scripts/provision-sparkle-keys.sh
+```
+
+2. Back up the generated Ed25519 private key from macOS Keychain into an encrypted vault (such as 1Password). **Never lose the private key**: every installed copy of Dante verifies updates against the public key baked into its `Info.plist`, so losing the private key breaks in-place updates for existing installations.
+3. Commit the updated `SUPublicEDKey` in `Textream/Info.plist`.
+
+### CI two-way consistency guard
+
+`scripts/generate_appcast.py check-key-config` runs before building in `.github/workflows/release.yml`:
+
+- **Both `SUPublicEDKey` and `SPARKLE_ED_PRIVATE_KEY` configured:** CI signs `Dante-for-Creators-macOS-universal.app.zip` via `sign_update --ed-key-file -` (stdin only; key never written to disk), validates `release-artifacts/appcast.xml`, and publishes it with the GitHub Release.
+- **Only one configured (mismatch):** CI fails immediately before building.
+- **Neither configured yet:** CI warns and publishes the notarized DMG/ZIP without `appcast.xml`, and the app leaves automatic Sparkle checks inactive until provisioned.
+
