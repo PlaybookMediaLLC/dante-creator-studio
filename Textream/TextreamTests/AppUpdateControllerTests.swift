@@ -209,6 +209,7 @@ final class AppUpdateControllerTests: XCTestCase {
         XCTAssertEqual(AppUpdateStatus.updateAvailable(version: "1.9.0").badgeLabel, "v1.9.0 available")
     }
 
+    @MainActor
     func testControllerToggleResetAndBannerDismissalWorkWithoutStartingSparkle() {
         let controller = AppUpdateController.shared
         controller.automaticallyChecksForUpdates = false
