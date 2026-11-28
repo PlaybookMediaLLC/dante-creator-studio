@@ -1,3 +1,10 @@
+# [1.7.0](https://github.com/PlaybookMediaLLC/textream/compare/v1.6.1...v1.7.0) (2026-11-28)
+
+
+### Features
+
+* **macos:** modernize Settings into full-workspace studio layout ([#21](https://github.com/PlaybookMediaLLC/textream/issues/21)) ([6aabc55](https://github.com/PlaybookMediaLLC/textream/commit/6aabc551b983d19461bad7a4326fe8faf083ca1d))
+
 ## [1.6.1](https://github.com/PlaybookMediaLLC/textream/compare/v1.6.0...v1.6.1) (2026-11-27)
 
 
