@@ -1,3 +1,10 @@
+# [1.8.0](https://github.com/PlaybookMediaLLC/textream/compare/v1.7.0...v1.8.0) (2026-11-28)
+
+
+### Features
+
+* **web:** build TanStack Start + Vite + Cloudflare Workers public site (creators.usedante.app) ([#71](https://github.com/PlaybookMediaLLC/textream/issues/71)) ([aa9abb1](https://github.com/PlaybookMediaLLC/textream/commit/aa9abb13ad1e44c434811b8fc4291a7f52349692))
+
 # [1.7.0](https://github.com/PlaybookMediaLLC/textream/compare/v1.6.1...v1.7.0) (2026-11-28)
 
 
