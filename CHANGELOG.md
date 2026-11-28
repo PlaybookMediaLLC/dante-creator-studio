@@ -1,3 +1,11 @@
+## [1.9.1](https://github.com/PlaybookMediaLLC/textream/compare/v1.9.0...v1.9.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **updates:** align public key with provisioned signing key ([1ba3eff](https://github.com/PlaybookMediaLLC/textream/commit/1ba3eff2f0393e26cafb75808c24586e5a87432f))
+* **updates:** provision Sparkle Ed25519 public key in Info.plist ([#73](https://github.com/PlaybookMediaLLC/textream/issues/73)) ([e48e85b](https://github.com/PlaybookMediaLLC/textream/commit/e48e85bd80209920de9359df5ee9fb1a0d2b3357))
+
 # [1.9.0](https://github.com/PlaybookMediaLLC/textream/compare/v1.8.0...v1.9.0) (2026-11-28)
 
 
