@@ -26,12 +26,15 @@ struct HighlightingTextEditor: NSViewRepresentable {
     @Binding var caretPosition: Int?
     /// Continuously reported current caret position in the editor
     @Binding var editorCaretPosition: Int
+    var onUserSelectionChange: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
+        context.coordinator.isUpdating = true
+        defer { context.coordinator.isUpdating = false }
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
@@ -74,6 +77,8 @@ struct HighlightingTextEditor: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
         context.coordinator.parent = self
+        context.coordinator.isUpdating = true
+        defer { context.coordinator.isUpdating = false }
         textView.insertionPointColor = .labelColor
 
         let appearanceChanged = context.coordinator.lastColorScheme != colorScheme
@@ -93,17 +98,28 @@ struct HighlightingTextEditor: NSViewRepresentable {
         updateWritingDirection(textView, text: text)
 
         // Apply bump highlight on newly dictated range
-        if let range = highlightRange, range.location + range.length <= textView.string.count {
+        if let range = highlightRange, Range(range, in: textView.string) != nil {
             context.coordinator.applyBumpHighlight(textView, range: range)
         }
 
         // Move caret to requested position (one-shot)
-        if let pos = caretPosition, pos <= textView.string.count {
+        if let pos = caretPosition, Range(NSRange(location: pos, length: 0), in: textView.string) != nil {
             let caretRange = NSRange(location: pos, length: 0)
             textView.setSelectedRange(caretRange)
             textView.scrollRangeToVisible(caretRange)
             DispatchQueue.main.async {
-                self.caretPosition = nil
+                if self.caretPosition == pos {
+                    self.editorCaretPosition = pos
+                    self.caretPosition = nil
+                }
+            }
+        }
+        // AppKit clamps a restored selection when a different document is shorter.
+        let nativePosition = textView.selectedRange().location
+        if editorCaretPosition != nativePosition {
+            DispatchQueue.main.async {
+                guard textView.selectedRange().location == nativePosition else { return }
+                self.editorCaretPosition = nativePosition
             }
         }
     }
@@ -125,6 +141,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         weak var textView: NSTextView?
         var lastColorScheme: ColorScheme?
         var lastFont: NSFont?
+        var isUpdating = false
 
         private static let annotationPattern = try! NSRegularExpression(
             pattern: "\\[[^\\]]+\\]",
@@ -143,12 +160,13 @@ struct HighlightingTextEditor: NSViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
+            guard !isUpdating else { return }
             guard let textView = notification.object as? NSTextView else { return }
             let pos = textView.selectedRange().location
-            if parent.editorCaretPosition != pos {
-                DispatchQueue.main.async { [weak self] in
-                    self?.parent.editorCaretPosition = pos
-                }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.parent.editorCaretPosition = pos
+                self.parent.onUserSelectionChange?()
             }
         }
 
@@ -172,6 +190,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
         }
 
         func applyHighlighting(_ textView: NSTextView) {
+            let wasUpdating = isUpdating
+            isUpdating = true
+            defer { isUpdating = wasUpdating }
             guard let textStorage = textView.textStorage else { return }
             let fullRange = NSRange(location: 0, length: textStorage.length)
             let text = textStorage.string

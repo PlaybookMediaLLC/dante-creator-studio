@@ -69,6 +69,7 @@ nonisolated final class LocalSpeechEngine: @unchecked Sendable {
     private var sessionsByID: [Int: SessionState] = [:]
     private var activeSessionID: Int?
     private var generation = 0
+    private var modelOwnership = SpeechModelOwnership()
     private let wake = DispatchSemaphore(value: 0)
 
     // Worker-owned state — only touched on `queue`.
@@ -130,11 +131,29 @@ nonisolated final class LocalSpeechEngine: @unchecked Sendable {
     }
 
     /// Loads (or reuses) a model and reports its capabilities on the main queue.
-    func loadModel(at path: String, completion: @escaping (Result<LocalSpeechEngineInfo, Error>) -> Void) {
-        if isSessionActive { stop() }
+    @discardableResult
+    func loadModel(at path: String, completion: @escaping (Result<LocalSpeechEngineInfo, Error>) -> Void) -> Int {
+        bufferLock.lock()
+        let ownership = modelOwnership.claim()
+        let previousSession = activeSessionID
+        bufferLock.unlock()
+        let deliver: (Result<LocalSpeechEngineInfo, Error>) -> Void = { [self] result in
+            DispatchQueue.main.async {
+                self.bufferLock.lock()
+                let isCurrent = self.modelOwnership.isCurrent(ownership)
+                self.bufferLock.unlock()
+                if isCurrent {
+                    completion(result)
+                } else {
+                    completion(.failure(NSError(domain: "Dante.LocalSpeech", code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "Another speech session replaced this model request."])))
+                }
+            }
+        }
+        if let previousSession { stop(sessionID: previousSession) }
         queue.async { [self] in
             if loadedPath == path, let info {
-                DispatchQueue.main.async { completion(.success(info)) }
+                deliver(.success(info))
                 return
             }
             do {
@@ -155,20 +174,32 @@ nonisolated final class LocalSpeechEngine: @unchecked Sendable {
                 self.session = session
                 self.loadedPath = path
                 self.info = info
-                DispatchQueue.main.async { completion(.success(info)) }
+                deliver(.success(info))
             } catch {
                 self.model = nil
                 self.session = nil
                 self.loadedPath = nil
                 self.info = nil
-                DispatchQueue.main.async { completion(.failure(error)) }
+                deliver(.failure(error))
             }
         }
+        return ownership
     }
 
-    func unloadModel() {
-        if isSessionActive { stop() }
+    func unloadModel(ownedBy token: Int? = nil) {
+        bufferLock.lock()
+        guard let release = modelOwnership.release(ownedBy: token) else {
+            bufferLock.unlock()
+            return
+        }
+        let sessionID = activeSessionID
+        bufferLock.unlock()
+        if let sessionID { stop(sessionID: sessionID) }
         queue.async { [self] in
+            bufferLock.lock()
+            let isCurrent = modelOwnership.isCurrent(release)
+            bufferLock.unlock()
+            guard isCurrent else { return }
             stream = nil
             session = nil
             model = nil
@@ -181,6 +212,9 @@ nonisolated final class LocalSpeechEngine: @unchecked Sendable {
     /// Metal backend asserts if its device is torn down during static
     /// destruction while a model is still alive (upstream ggml constraint).
     func unloadModelSynchronously() {
+        bufferLock.lock()
+        _ = modelOwnership.release()
+        bufferLock.unlock()
         if isSessionActive { stop() }
         queue.sync { [self] in
             stream = nil
@@ -202,6 +236,7 @@ nonisolated final class LocalSpeechEngine: @unchecked Sendable {
         initialPrompt: String?,
         wordTimestamps: Bool,
         retryEmptyWindowsOnRecentAudio: Bool = false,
+        modelOwner: Int? = nil,
         onText: @escaping (
             _ text: String,
             _ stablePrefix: String,
@@ -213,12 +248,20 @@ nonisolated final class LocalSpeechEngine: @unchecked Sendable {
         onFinished: @escaping (_ sessionID: Int) -> Void
     ) -> Int {
         bufferLock.lock()
+        generation += 1
+        let sessionGeneration = generation
+        if let modelOwner, !modelOwnership.isCurrent(modelOwner) {
+            bufferLock.unlock()
+            DispatchQueue.main.async {
+                onError("Another speech session replaced this model request.", sessionGeneration)
+                onFinished(sessionGeneration)
+            }
+            return sessionGeneration
+        }
         let replacedSessionID = activeSessionID
         if let replacedSessionID, let replacedState = sessionsByID[replacedSessionID] {
             replacedState.stopRequested = true
         }
-        generation += 1
-        let sessionGeneration = generation
         sessionsByID[sessionGeneration] = SessionState(
             callbacks: SessionCallbacks(
                 onText: onText,
@@ -235,10 +278,15 @@ nonisolated final class LocalSpeechEngine: @unchecked Sendable {
         queue.async { [self] in
             bufferLock.lock()
             let sessionExists = sessionsByID[sessionGeneration] != nil
+            let ownsModel = modelOwner.map { modelOwnership.isCurrent($0) } ?? true
             bufferLock.unlock()
             // A hard-cancelled queued session has no work or callbacks left.
             guard sessionExists else { return }
             workerGeneration = sessionGeneration
+            guard ownsModel else {
+                fail("Another speech session replaced this model request.")
+                return
+            }
 
             guard let session, let info else {
                 fail("No local model is loaded.")
