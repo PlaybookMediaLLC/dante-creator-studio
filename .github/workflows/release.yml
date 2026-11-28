@@ -27,8 +27,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Test release signing gates
-        run: python3 -B -m unittest discover -s tests -p 'test_release_signing.py' -v
+      - name: Test release signing & SPM resolution gates
+        run: python3 -B -m unittest tests/test_release_signing.py tests/test_spm_resolution.py -v
 
       - name: Configure required Developer ID signing & Apple notarization
         env:
@@ -96,7 +96,26 @@ jobs:
           fi
 
       - name: Print Xcode version
-        run: xcodebuild -version
+        id: xcode
+        run: |
+          XCODE_INFO="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_INFO"
+          XCODE_KEY="$(printf '%s' "$XCODE_INFO" | tr '\n' '-' | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+          echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM source packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-source-packages
+          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', '**/Package.resolved') }}
+
+      - name: Resolve SwiftPM dependencies
+        working-directory: Textream
+        run: |
+          ./scripts/resolve-spm.sh \
+            --project Textream.xcodeproj \
+            --scheme Textream \
+            --source-packages-dir "${{ runner.temp }}/spm-source-packages"
 
       - name: Run macOS unit tests
         working-directory: Textream
@@ -106,6 +125,7 @@ jobs:
             -scheme Textream \
             -destination 'platform=macOS' \
             -only-testing:TextreamTests \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
             CODE_SIGN_IDENTITY=- \
             DEVELOPMENT_TEAM="" \
             CODE_SIGN_STYLE=Manual
@@ -120,6 +140,7 @@ jobs:
             -configuration AppStore \
             -destination 'generic/platform=macOS' \
             -archivePath build/ci/Dante-macOS-AppStore.xcarchive \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM=""
@@ -128,6 +149,7 @@ jobs:
         working-directory: Textream
         env:
           REQUIRE_NOTARIZATION: '1'
+          SPM_SOURCE_PACKAGES_DIR: ${{ runner.temp }}/spm-source-packages
         run: ./build.sh
 
       - name: Clean up signing keychain & temporary keys
@@ -164,9 +186,27 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Print Xcode & Simulator info
+        id: xcode
         run: |
-          xcodebuild -version
+          XCODE_INFO="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_INFO"
+          XCODE_KEY="$(printf '%s' "$XCODE_INFO" | tr '\n' '-' | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+          echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
           xcrun simctl list devices available
+
+      - name: Cache SwiftPM source packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-source-packages
+          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', '**/Package.resolved') }}
+
+      - name: Resolve SwiftPM dependencies
+        working-directory: Textream
+        run: |
+          ./scripts/resolve-spm.sh \
+            --project Textream.xcodeproj \
+            --scheme TextreamiOS \
+            --source-packages-dir "${{ runner.temp }}/spm-source-packages"
 
       - name: Run iOS unit tests on Simulator
         working-directory: Textream
@@ -194,6 +234,7 @@ jobs:
             -scheme TextreamiOS \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -only-testing:TextreamiOSTests \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
             CODE_SIGN_IDENTITY=- \
             DEVELOPMENT_TEAM="" \
             CODE_SIGN_STYLE=Manual
@@ -208,6 +249,7 @@ jobs:
             -configuration AppStore \
             -destination 'generic/platform=iOS' \
             -archivePath build/ci/Dante-iOS-AppStore.xcarchive \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM=""

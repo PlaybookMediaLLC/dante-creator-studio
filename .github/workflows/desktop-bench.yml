@@ -11,6 +11,8 @@ on:
     paths:
       - 'Textream/Textream/**'
       - 'Textream/Shared/**'
+      - 'Textream/Vendor/**'
+      - 'Textream/scripts/**'
       - 'benchmarks/desktop/**'
       - '.github/workflows/desktop-bench.yml'
   schedule:
@@ -30,14 +32,40 @@ jobs:
         with:
           go-version: '1.25'
 
+      - name: Detect Xcode version
+        id: xcode
+        run: |
+          XCODE_INFO="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_INFO"
+          XCODE_KEY="$(printf '%s' "$XCODE_INFO" | tr '\n' '-' | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+          echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM source packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-source-packages
+          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', '**/Package.resolved') }}
+
+      - name: Resolve SwiftPM dependencies
+        working-directory: Textream
+        run: |
+          ./scripts/resolve-spm.sh \
+            --project Textream.xcodeproj \
+            --scheme Textream \
+            --source-packages-dir "${{ runner.temp }}/spm-source-packages"
+
       - name: macOS unit tests (redraw search correctness, XCTest performance metrics)
         working-directory: Textream
         run: |
           xcodebuild test -project Textream.xcodeproj -scheme Textream -destination 'platform=macOS' \
-            -only-testing:TextreamTests CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_STYLE=Manual
+            -only-testing:TextreamTests \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
+            CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_STYLE=Manual
 
       - name: Micro benchmarks (PR head)
         working-directory: benchmarks/desktop
+        env:
+          SPM_SOURCE_PACKAGES_DIR: ${{ runner.temp }}/spm-source-packages
         run: go run run.go micro -host gha-macos-15 -runs 5
 
       - name: Micro benchmarks (merge base) and compare
@@ -51,7 +79,15 @@ jobs:
           # Measure the base with this PR's runner so both sides use the same harness.
           rm -rf ../base/benchmarks/desktop && cp -R benchmarks/desktop ../base/benchmarks/desktop
           rm -rf ../base/benchmarks/desktop/.cache ../base/benchmarks/desktop/results
-          (cd ../base/benchmarks/desktop && go run run.go micro -host gha-macos-15 -runs 5)
+          BASE_SPM_DIR="${{ runner.temp }}/spm-source-packages"
+          if ! git diff --quiet "$base" HEAD -- Textream/Vendor; then
+            BASE_SPM_DIR="${{ runner.temp }}/spm-source-packages-base"
+            ./Textream/scripts/resolve-spm.sh \
+              --project ../base/Textream/Textream.xcodeproj \
+              --scheme Textream \
+              --source-packages-dir "$BASE_SPM_DIR"
+          fi
+          (cd ../base/benchmarks/desktop && SPM_SOURCE_PACKAGES_DIR="$BASE_SPM_DIR" go run run.go micro -host gha-macos-15 -runs 5)
           cd benchmarks/desktop
           go run run.go compare ../../../base/benchmarks/desktop/results/gha-macos-15/micro.json results/gha-macos-15/micro.json -check | tee -a "$GITHUB_STEP_SUMMARY"
 

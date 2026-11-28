@@ -411,11 +411,19 @@ func ensureEngine() {
 
 func buildApp() {
 	fmt.Fprintln(os.Stderr, "building BENCHMARK app…")
-	cmd := exec.Command("xcodebuild", "-project", filepath.Join(root, "Textream", "Textream.xcodeproj"),
+	args := []string{
+		"-project", filepath.Join(root, "Textream", "Textream.xcodeproj"),
 		"-scheme", "Textream", "-configuration", "Release", "-destination", "platform=macOS",
 		"-derivedDataPath", filepath.Join(cacheDir, "dd"),
+	}
+	if spmDir := strings.TrimSpace(os.Getenv("SPM_SOURCE_PACKAGES_DIR")); spmDir != "" {
+		args = append(args, "-clonedSourcePackagesDirPath", spmDir)
+	}
+	args = append(args,
 		"CODE_SIGNING_ALLOWED=NO", "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) BENCHMARK",
-		"PRODUCT_BUNDLE_IDENTIFIER=com.playbookinteractivemediallc.app.bench", "build")
+		"PRODUCT_BUNDLE_IDENTIFIER=com.playbookinteractivemediallc.app.bench", "build",
+	)
+	cmd := exec.Command("xcodebuild", args...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
@@ -463,6 +471,12 @@ func buildEngine() {
 }
 
 func findFramework() string {
+	if spmDir := strings.TrimSpace(os.Getenv("SPM_SOURCE_PACKAGES_DIR")); spmDir != "" {
+		matches, _ := filepath.Glob(filepath.Join(spmDir, "artifacts", "*", "*", "TranscribeCpp.xcframework", "macos-*"))
+		if len(matches) > 0 {
+			return matches[0]
+		}
+	}
 	matches, _ := filepath.Glob(filepath.Join(cacheDir, "dd", "SourcePackages", "artifacts", "*", "*", "TranscribeCpp.xcframework", "macos-*"))
 	if len(matches) > 0 {
 		return matches[0]

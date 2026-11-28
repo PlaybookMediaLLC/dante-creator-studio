@@ -47,13 +47,20 @@ echo "🧹 Cleaning previous build…"
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR" "$OUTPUT_DIR"
 
+ARCHIVE_COMMON_ARGS=(
+  -project "$PROJECT_DIR/Textream.xcodeproj"
+  -scheme "$SCHEME"
+  -configuration Release
+  -destination "generic/platform=macOS"
+)
+if [ -n "${SPM_SOURCE_PACKAGES_DIR:-}" ]; then
+  ARCHIVE_COMMON_ARGS+=(-clonedSourcePackagesDirPath "$SPM_SOURCE_PACKAGES_DIR")
+fi
+
 echo "🔨 Building for Apple Silicon (arm64)…"
 xcodebuild archive \
-  -project "$PROJECT_DIR/Textream.xcodeproj" \
-  -scheme "$SCHEME" \
-  -configuration Release \
+  "${ARCHIVE_COMMON_ARGS[@]}" \
   -archivePath "$ARCHIVE_ARM" \
-  -destination "generic/platform=macOS" \
   ARCHS=arm64 \
   ONLY_ACTIVE_ARCH=NO \
   SKIP_INSTALL=NO \
@@ -65,11 +72,8 @@ xcodebuild archive \
 
 echo "🔨 Building for Intel (x86_64)…"
 xcodebuild archive \
-  -project "$PROJECT_DIR/Textream.xcodeproj" \
-  -scheme "$SCHEME" \
-  -configuration Release \
+  "${ARCHIVE_COMMON_ARGS[@]}" \
   -archivePath "$ARCHIVE_X86" \
-  -destination "generic/platform=macOS" \
   ARCHS=x86_64 \
   ONLY_ACTIVE_ARCH=NO \
   SKIP_INSTALL=NO \
