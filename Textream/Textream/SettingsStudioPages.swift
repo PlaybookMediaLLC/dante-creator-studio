@@ -1035,7 +1035,9 @@ extension SettingsView {
 
                 SettingsRow(
                     title: "Open source acknowledgements",
-                    subtitle: "View licenses for Textream, OpenDyslexic, TranscribeCpp, and local speech models.",
+                    subtitle: AppUpdateController.isSupportedByBuild
+                        ? "View licenses for Textream, OpenDyslexic, TranscribeCpp, Sparkle, and local speech models."
+                        : "View licenses for Textream, OpenDyslexic, TranscribeCpp, and local speech models.",
                     icon: "doc.text",
                     palette: palette
                 ) {
@@ -1067,6 +1069,10 @@ extension SettingsView {
                 }
             }
 
+            #if !APP_STORE
+            softwareUpdatesSection
+            #endif
+
             SettingsSection(title: "Danger zone", palette: palette) {
                 SettingsRow(
                     title: "Reset all settings",
@@ -1089,6 +1095,125 @@ extension SettingsView {
             }
         }
     }
+
+    #if !APP_STORE
+    private var softwareUpdatesStatusColor: Color {
+        switch updateController.status {
+        case .readyToInstall, .updateAvailable:
+            return palette.accent
+        case .upToDate:
+            return palette.statusSuccess
+        case .checking, .downloading:
+            return palette.statusWarning
+        case .error:
+            return palette.statusDanger
+        case .idle, .unconfigured:
+            return palette.textTertiary
+        }
+    }
+
+    private var softwareUpdatesSubtitle: String {
+        if let notice = updateController.deferralNotice {
+            return notice
+        }
+        if isPrompterActive {
+            return "Stop the active teleprompter session before checking for or installing updates."
+        }
+        if updateController.readyToInstallVersion != nil && modelDownloads.hasActiveDownload {
+            return "Wait for the active speech model download to finish before restarting to install."
+        }
+        switch updateController.status {
+        case .unconfigured:
+            return "Automatic signed updates are active in notarized release builds."
+        case .checking:
+            return "Checking creators.usedante.app for signed Dante for Creators updates…"
+        case .updateAvailable(let version):
+            return "Dante for Creators v\(version) is available. Click Check Now to review and install."
+        case .downloading(let version):
+            return "Downloading and verifying Dante for Creators v\(version) in the background…"
+        case .readyToInstall(let version):
+            return "Dante for Creators v\(version) is verified and will install automatically when you quit, or restart now."
+        case .error(let message):
+            return message
+        case .upToDate(let checkedAt):
+            return "Last checked \(checkedAt.formatted(date: .abbreviated, time: .shortened))."
+        case .idle:
+            if let lastChecked = updateController.lastUpdateCheckDate {
+                return "Last checked \(lastChecked.formatted(date: .abbreviated, time: .shortened))."
+            }
+            return "EdDSA-signed updates with zero hardware profiling or tracking."
+        }
+    }
+
+    @ViewBuilder
+    private var softwareUpdatesSection: some View {
+        SettingsSection(
+            title: "Software updates",
+            subtitle: "Direct macOS builds verify every update with Ed25519 and Apple Developer ID signatures.",
+            palette: palette,
+            trailing: {
+                SettingsStatusPill(
+                    label: updateController.status.badgeLabel,
+                    color: softwareUpdatesStatusColor,
+                    palette: palette
+                )
+            }
+        ) {
+            SettingsRow(
+                title: updateController.readyToInstallVersion != nil ? "Update ready to install" : "Check for updates",
+                subtitle: softwareUpdatesSubtitle,
+                icon: updateController.readyToInstallVersion != nil ? "arrow.clockwise.circle" : "arrow.down.circle",
+                iconColor: updateController.readyToInstallVersion != nil ? palette.accent : palette.textSecondary,
+                palette: palette
+            ) {
+                if let readyVersion = updateController.readyToInstallVersion {
+                    SettingsActionButton(
+                        "Restart to v\(readyVersion)",
+                        icon: "arrow.clockwise",
+                        isProminent: true,
+                        isDisabled: isPrompterActive || modelDownloads.hasActiveDownload,
+                        palette: palette
+                    ) {
+                        updateController.installStagedUpdateNow()
+                    }
+                } else {
+                    SettingsActionButton(
+                        "Check Now",
+                        icon: "arrow.triangle.2.circlepath",
+                        isDisabled: !updateController.canTriggerManualCheck || isPrompterActive,
+                        palette: palette
+                    ) {
+                        updateController.checkForUpdates()
+                    }
+                }
+            }
+
+            SettingsRowDivider(palette: palette)
+
+            SettingsToggleRow(
+                title: "Check for updates automatically",
+                subtitle: "Checks daily in the background when no teleprompter session is running.",
+                icon: "clock.arrow.circlepath",
+                isOn: $updateController.automaticallyChecksForUpdates,
+                palette: palette
+            )
+            .disabled(!updateController.isConfiguredForSignedUpdates)
+            .opacity(updateController.isConfiguredForSignedUpdates ? 1 : 0.55)
+
+            SettingsRowDivider(palette: palette)
+
+            SettingsToggleRow(
+                title: "Download updates automatically",
+                subtitle: "Downloads verified updates in the background and installs them on quit — never interrupts an active take.",
+                icon: "arrow.down.to.line.circle",
+                isOn: $updateController.automaticallyDownloadsUpdates,
+                palette: palette
+            )
+            .disabled(!updateController.isConfiguredForSignedUpdates || !updateController.automaticallyChecksForUpdates)
+            .opacity(updateController.isConfiguredForSignedUpdates && updateController.automaticallyChecksForUpdates ? 1 : 0.55)
+        }
+    }
+    #endif
 
     // MARK: - Shared Helpers
 

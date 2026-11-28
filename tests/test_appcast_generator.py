@@ -1,0 +1,303 @@
+"""Unit tests for Sparkle 2 appcast.xml generation, validation, and key checks."""
+
+import base64
+from datetime import datetime, timezone
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import generate_appcast as appcast  # noqa: E402
+
+VALID_SIG = base64.b64encode(b"\x42" * 64).decode("ascii")
+VALID_SIG_OLD = base64.b64encode(b"\x11" * 64).decode("ascii")
+VALID_PUBKEY = base64.b64encode(b"\xAA" * 32).decode("ascii")
+DOWNLOAD_URL = "https://github.com/PlaybookMediaLLC/textream/releases/download/v1.9.0/Dante-for-Creators-macOS-universal.app.zip"
+OLD_DOWNLOAD_URL = "https://github.com/PlaybookMediaLLC/textream/releases/download/v1.8.0/Dante-for-Creators-macOS-universal.app.zip"
+
+
+class AppcastGeneratorTests(unittest.TestCase):
+    def test_generate_and_validate_appcast_with_previous_history(self):
+        prev_xml = appcast.generate_appcast_xml(
+            version="1.8.0",
+            build_number="91",
+            download_url=OLD_DOWNLOAD_URL,
+            byte_length=15_000_000,
+            ed_signature=VALID_SIG_OLD,
+            pub_date=datetime(2026, 11, 20, 12, 0, 0, tzinfo=timezone.utc),
+        )
+        new_xml = appcast.generate_appcast_xml(
+            version="1.9.0",
+            build_number="105",
+            download_url=DOWNLOAD_URL,
+            byte_length=16_500_000,
+            ed_signature=VALID_SIG,
+            release_notes="- Automatic background updates via Sparkle 2\n- <script>alert(1)</script> escaped safely",
+            previous_appcast_xml=prev_xml,
+            pub_date=datetime(2026, 11, 28, 16, 0, 0, tzinfo=timezone.utc),
+        )
+
+        items = appcast.validate_appcast_xml(new_xml, expected_archive_size=16_500_000)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["version"], "1.9.0")
+        self.assertEqual(items[0]["build"], "105")
+        self.assertEqual(items[1]["version"], "1.8.0")
+        self.assertEqual(items[1]["build"], "91")
+
+        # Verify XSS payload was HTML-escaped inside <description>
+        root = ET.fromstring(new_xml)
+        desc = root.find("./channel/item/description").text or ""
+        self.assertNotIn("<script>", desc)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", desc)
+
+    def test_deduplicates_matching_version_and_drops_untrusted_prior_items(self):
+        poisoned_prev = f"""<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:sparkle="{appcast.SPARKLE_NS}">
+          <channel>
+            <item>
+              <sparkle:version>105</sparkle:version>
+              <sparkle:shortVersionString>1.9.0</sparkle:shortVersionString>
+              <enclosure url="{DOWNLOAD_URL}" length="100" type="application/octet-stream" sparkle:edSignature="{VALID_SIG}" />
+            </item>
+            <item>
+              <sparkle:version>80</sparkle:version>
+              <sparkle:shortVersionString>1.7.0</sparkle:shortVersionString>
+              <enclosure url="https://evil.example.com/dante.zip" length="100" type="application/octet-stream" sparkle:edSignature="{VALID_SIG_OLD}" />
+            </item>
+          </channel>
+        </rss>
+        """
+        xml_text = appcast.generate_appcast_xml(
+            version="1.9.0",
+            build_number="105",
+            download_url=DOWNLOAD_URL,
+            byte_length=12345,
+            ed_signature=VALID_SIG,
+            previous_appcast_xml=poisoned_prev,
+        )
+        items = appcast.validate_appcast_xml(xml_text, expected_archive_size=12345)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["version"], "1.9.0")
+
+    def test_rejects_bad_urls_signatures_and_versions(self):
+        with self.assertRaises(ValueError):
+            appcast.generate_appcast_xml(
+                version="1.9.0",
+                build_number="105",
+                download_url="http://github.com/PlaybookMediaLLC/textream/releases/download/v1.9.0/app.zip",
+                byte_length=100,
+                ed_signature=VALID_SIG,
+            )
+        with self.assertRaises(ValueError):
+            appcast.generate_appcast_xml(
+                version="1.9.0",
+                build_number="105",
+                download_url="https://evil.example.com/app.zip",
+                byte_length=100,
+                ed_signature=VALID_SIG,
+            )
+        with self.assertRaises(ValueError):
+            appcast.generate_appcast_xml(
+                version="1.9.0",
+                build_number="105",
+                download_url=DOWNLOAD_URL,
+                byte_length=100,
+                ed_signature=base64.b64encode(b"short").decode("ascii"),
+            )
+        with self.assertRaises(ValueError):
+            appcast.generate_appcast_xml(
+                version="not-semver",
+                build_number="105",
+                download_url=DOWNLOAD_URL,
+                byte_length=100,
+                ed_signature=VALID_SIG,
+            )
+
+    def test_two_way_sparkle_key_consistency_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plist_path = Path(tmp) / "Info.plist"
+
+            # Neither configured -> unprovisioned
+            plist_path.write_bytes(plistlib.dumps({"SUPublicEDKey": ""}))
+            self.assertEqual(appcast.check_sparkle_key_config(plist_path, private_key_present=False), "unprovisioned")
+
+            # Both configured -> enabled
+            plist_path.write_bytes(plistlib.dumps({"SUPublicEDKey": VALID_PUBKEY}))
+            self.assertEqual(appcast.check_sparkle_key_config(plist_path, private_key_present=True), "enabled")
+
+            # Mismatch: public key present without CI secret -> error
+            with self.assertRaises(ValueError):
+                appcast.check_sparkle_key_config(plist_path, private_key_present=False)
+
+            # Mismatch: CI secret present without public key -> error
+            plist_path.write_bytes(plistlib.dumps({"SUPublicEDKey": ""}))
+            with self.assertRaises(ValueError):
+                appcast.check_sparkle_key_config(plist_path, private_key_present=True)
+
+            # Malformed public key -> error
+            plist_path.write_bytes(plistlib.dumps({"SUPublicEDKey": "invalid-key"}))
+            with self.assertRaises(ValueError):
+                appcast.check_sparkle_key_config(plist_path, private_key_present=True)
+
+    def test_cli_end_to_end_generate_and_validate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "Dante.app.zip"
+            archive.write_bytes(b"PK\x03\x04" + b"x" * 2048)
+            output = Path(tmp) / "appcast.xml"
+
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/generate_appcast.py"),
+                    "generate",
+                    "--version", "1.9.0",
+                    "--build-number", "105",
+                    "--download-url", DOWNLOAD_URL,
+                    "--archive-path", str(archive),
+                    "--ed-signature", VALID_SIG,
+                    "--output", str(output),
+                ],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("v1.9.0", res.stdout)
+
+            val = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/generate_appcast.py"),
+                    "validate",
+                    str(output),
+                    "--archive-path", str(archive),
+                ],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("Valid Sparkle appcast", val.stdout)
+
+    def test_repository_plists_respect_app_store_isolation(self):
+        direct_info = plistlib.loads((ROOT / "Textream/Info.plist").read_bytes())
+        appstore_info = plistlib.loads((ROOT / "Textream/Info-AppStore.plist").read_bytes())
+
+        self.assertEqual(direct_info.get("SUFeedURL"), "https://creators.usedante.app/appcast.xml")
+        self.assertIs(direct_info.get("SUAutomaticallyUpdate"), True)
+        self.assertIs(direct_info.get("SUEnableAutomaticChecks"), True)
+        self.assertIs(direct_info.get("SUEnableSystemProfiling"), False)
+
+        leaked = [k for k in appstore_info if k.startswith("SU")]
+        self.assertEqual(leaked, [], f"Mac App Store Info-AppStore.plist must not contain Sparkle keys: {leaked}")
+
+    def test_rejects_dtd_entities_all_zero_keys_and_unscoped_github_urls(self):
+        xxe_xml = f"""<?xml version="1.0"?>
+        <!DOCTYPE lolz [<!ENTITY lol "lol">]>
+        <rss version="2.0" xmlns:sparkle="{appcast.SPARKLE_NS}">
+          <channel><item>
+            <sparkle:version>105</sparkle:version>
+            <sparkle:shortVersionString>1.9.0</sparkle:shortVersionString>
+            <enclosure url="{DOWNLOAD_URL}" length="100" type="application/octet-stream" sparkle:edSignature="{VALID_SIG}" />
+          </item></channel>
+        </rss>
+        """
+        with self.assertRaises(ValueError):
+            appcast.validate_appcast_xml(xxe_xml)
+
+        # Previous appcast with DTD is safely ignored (not parsed)
+        clean_xml = appcast.generate_appcast_xml(
+            version="1.9.0",
+            build_number="105",
+            download_url=DOWNLOAD_URL,
+            byte_length=100,
+            ed_signature=VALID_SIG,
+            previous_appcast_xml=xxe_xml,
+        )
+        self.assertEqual(len(appcast.validate_appcast_xml(clean_xml)), 1)
+
+        # All-zero 32-byte key / 64-byte sig rejected
+        self.assertFalse(appcast.is_valid_ed25519_public_key(base64.b64encode(b"\x00" * 32).decode("ascii")))
+        self.assertFalse(appcast.is_valid_ed25519_signature(base64.b64encode(b"\x00" * 64).decode("ascii")))
+
+        # Wrong GitHub repo, non-443 port, and userinfo rejected
+        self.assertFalse(appcast.is_allowed_https_url("https://github.com/OtherOrg/evil/releases/download/v1/a.zip"))
+        self.assertFalse(appcast.is_allowed_https_url("https://user:pass@github.com/PlaybookMediaLLC/textream/releases/download/v1/a.zip"))
+        self.assertFalse(appcast.is_allowed_https_url("https://github.com:8443/PlaybookMediaLLC/textream/releases/download/v1/a.zip"))
+
+    def test_reconstructs_legacy_attribute_prior_items_and_strips_raw_html(self):
+        legacy_prev = f"""<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:sparkle="{appcast.SPARKLE_NS}">
+          <channel>
+            <item>
+              <title>Old</title>
+              <description><![CDATA[<script>alert(1)</script>]]></description>
+              <sparkle:releaseNotesLink>javascript:alert(1)</sparkle:releaseNotesLink>
+              <enclosure url="{OLD_DOWNLOAD_URL}" length="5000" type="application/octet-stream" sparkle:version="91" sparkle:shortVersionString="1.8.0" sparkle:edSignature="{VALID_SIG_OLD}" />
+            </item>
+          </channel>
+        </rss>
+        """
+        xml_text = appcast.generate_appcast_xml(
+            version="1.9.0",
+            build_number="105",
+            download_url=DOWNLOAD_URL,
+            byte_length=6000,
+            ed_signature=VALID_SIG,
+            previous_appcast_xml=legacy_prev,
+        )
+        items = appcast.validate_appcast_xml(xml_text, expected_archive_size=6000)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[1]["version"], "1.8.0")
+        self.assertEqual(items[1]["build"], "91")
+        self.assertNotIn("<script>", xml_text)
+        self.assertNotIn("javascript:", xml_text)
+
+    def test_set_macos_marketing_version_updates_both_mac_targets_only(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            pbx_copy = Path(tmp) / "project.pbxproj"
+            shutil.copyfile(ROOT / "Textream/Textream.xcodeproj/project.pbxproj", pbx_copy)
+
+            res = subprocess.run(
+                [
+                    "ruby",
+                    str(ROOT / ".github/set-macos-marketing-version.rb"),
+                    "1.9.0",
+                    str(pbx_copy),
+                    "--build-number",
+                    "142",
+                ],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("Textream, TextreamAppStore", res.stdout)
+            text = pbx_copy.read_text(encoding="utf-8")
+            self.assertEqual(text.count("MARKETING_VERSION = 1.9.0;"), 6)
+            self.assertEqual(text.count("CURRENT_PROJECT_VERSION = 142;"), 6)
+            # iOS target remains untouched at 1.0.0
+            self.assertGreaterEqual(text.count("MARKETING_VERSION = 1.0.0;"), 3)
+
+            # Build number 0 must be rejected
+            bad = subprocess.run(
+                [
+                    "ruby",
+                    str(ROOT / ".github/set-macos-marketing-version.rb"),
+                    "1.9.0",
+                    str(pbx_copy),
+                    "--build-number",
+                    "0",
+                ],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -38,6 +38,9 @@ struct ContentView: View {
     @ObservedObject private var service = TextreamService.shared
     @State private var settings = NotchSettings.shared
     @State private var library = ScriptLibraryStore.shared
+    #if !APP_STORE
+    @State private var updateController = AppUpdateController.shared
+    #endif
 
     @State private var workspaceView: StudioWorkspaceView
     @State private var librarySegment: LibrarySegment = .all
@@ -748,6 +751,63 @@ struct ContentView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
             }
+
+            #if !APP_STORE
+            if let readyVersion = updateController.readyToInstallVersion,
+               !updateController.isReadyToInstallBannerDismissed,
+               !isRunning {
+                HStack(spacing: 8) {
+                    Button {
+                        updateController.installStagedUpdateNow()
+                    } label: {
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(palette.accent)
+                                .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Update v\(readyVersion) ready")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Text("Click to restart & install")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Spacer(minLength: 4)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Restart Dante for Creators to install verified update v\(readyVersion)")
+
+                    Button {
+                        updateController.dismissReadyBanner()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(palette.textTertiary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss update banner")
+                    .help("Dismiss (update will still install automatically when you quit)")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+            }
+            #endif
 
             // Bottom utility dock (Screenshot 1 bottom-left footer)
             Rectangle()
@@ -2314,6 +2374,9 @@ struct AboutView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @State private var showAcknowledgements = false
+    #if !APP_STORE
+    @State private var updateController = AppUpdateController.shared
+    #endif
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -2367,6 +2430,27 @@ struct AboutView: View {
                 }
                 .buttonStyle(.plain)
             }
+
+            #if !APP_STORE
+            if updateController.isConfiguredForSignedUpdates {
+                let isDisabled = updateController.readyToInstallVersion == nil && !updateController.canTriggerManualCheck
+                Button {
+                    if updateController.readyToInstallVersion != nil {
+                        updateController.installStagedUpdateNow()
+                    } else {
+                        updateController.checkForUpdates()
+                    }
+                } label: {
+                    aboutPillLabel(
+                        icon: updateController.readyToInstallVersion != nil ? "arrow.clockwise.circle.fill" : "arrow.down.circle.fill",
+                        title: updateController.readyToInstallVersion.map { "Install Update v\($0)" } ?? "Check for Updates…"
+                    )
+                    .opacity(isDisabled ? 0.45 : 1)
+                }
+                .buttonStyle(.plain)
+                .disabled(isDisabled)
+            }
+            #endif
 
             Rectangle().fill(palette.borderSubtle).frame(height: 1)
 

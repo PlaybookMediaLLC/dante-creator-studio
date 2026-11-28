@@ -566,7 +566,34 @@ enum SettingsSearchIndex {
             keywords: ["reset", "factory", "defaults", "restore", "danger", "clear"],
             icon: "arrow.uturn.backward.circle"
         )
-    ]
+    ] + directUpdateItems
+
+    private static let directUpdateItems: [SettingsSearchItem] = {
+        #if !APP_STORE
+        return [
+            SettingsSearchItem(
+                id: "about.updates.check",
+                tab: .about,
+                section: "Software updates",
+                title: "Check for Updates",
+                subtitle: "Check for signed Dante for Creators releases and install staged updates.",
+                keywords: ["update", "updates", "upgrade", "sparkle", "release", "latest", "version", "download"],
+                icon: "arrow.down.circle"
+            ),
+            SettingsSearchItem(
+                id: "about.updates.autoDownload",
+                tab: .about,
+                section: "Software updates",
+                title: "Automatic Background Update Downloads",
+                subtitle: "Automatically check for and download verified updates in the background without interrupting active takes.",
+                keywords: ["auto update", "automatic", "download", "background", "install", "sparkle", "updates"],
+                icon: "arrow.triangle.2.circlepath"
+            )
+        ]
+        #else
+        return []
+        #endif
+    }()
 
     static func search(_ query: String) -> [SettingsSearchItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -9,7 +9,10 @@ import SwiftUI
 
 struct OpenSourceLicensesView: View {
     @Environment(\.dismiss) private var dismiss
-    private let entries = OpenSourceLicenseCatalog.entries(includeLocalSpeechModels: true)
+    private let entries = OpenSourceLicenseCatalog.entries(
+        includeLocalSpeechModels: true,
+        includeSparkle: AppUpdateController.isSupportedByBuild
+    )
     @State private var selectedID: String = "textream"
 
     private var selectedEntry: OpenSourceLicenseEntry {

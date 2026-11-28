@@ -26,7 +26,7 @@ default_platform(:ios)
 
 PROJECT = "Textream/Textream.xcodeproj"
 IOS_SCHEME = "TextreamiOS"
-MAC_SCHEME = "Textream"
+MAC_SCHEME = "TextreamAppStore"
 CONFIGURATION = "AppStore"
 APP_IDENTIFIER = "com.playbookinteractivemediallc.app"
 DEFAULT_TEAM_ID = "T44K9669GA"

@@ -373,6 +373,43 @@ class TextreamService: NSObject, ObservableObject {
         }
     }
 
+    /// Synchronously prompts to save or discard unsaved script edits before an
+    /// immediate update restart. Returns true only when changes are saved on
+    /// disk or explicitly discarded by the user.
+    func confirmSaveOrDiscardBeforeRestart() -> Bool {
+        guard hasUnsavedChanges else { return true }
+
+        let alert = NSAlert()
+        alert.messageText = "Save changes before restarting?"
+        alert.informativeText = "Dante for Creators needs to restart to install the downloaded update."
+        alert.addButton(withTitle: "Save & Restart")
+        alert.addButton(withTitle: "Discard & Restart")
+        alert.addButton(withTitle: "Cancel")
+        alert.alertStyle = .warning
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            if let url = currentFileURL {
+                saveToURL(url)
+                return !hasUnsavedChanges
+            }
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [UTType(filenameExtension: DanteAppLinks.fileExtension) ?? .json]
+            panel.nameFieldStringValue = "Untitled.\(DanteAppLinks.fileExtension)"
+            panel.canCreateDirectories = true
+            panel.directoryURL = lastDocumentDirectoryURL
+            guard panel.runModal() == .OK, let url = panel.url else {
+                return false
+            }
+            saveToURL(url)
+            return !hasUnsavedChanges
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
+    }
+
     func openFileAtURL(_ url: URL) {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }

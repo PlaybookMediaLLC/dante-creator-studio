@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AppcastDotxmlRouteImport } from './routes/appcast[.]xml'
 import { Route as ChangelogRouteImport } from './routes/changelog'
 import { Route as IosRouteImport } from './routes/ios'
 import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
@@ -25,6 +26,11 @@ import { Route as DocsIndexRouteImport } from './routes/docs/index'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppcastDotxmlRoute = AppcastDotxmlRouteImport.update({
+  id: '/appcast.xml',
+  path: '/appcast.xml',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ChangelogRoute = ChangelogRouteImport.update({
@@ -85,6 +91,7 @@ const DocsIndexRoute = DocsIndexRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/appcast.xml': typeof AppcastDotxmlRoute
   '/changelog': typeof ChangelogRoute
   '/ios': typeof IosRoute
   '/llms.txt': typeof LlmsDottxtRoute
@@ -99,6 +106,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/appcast.xml': typeof AppcastDotxmlRoute
   '/changelog': typeof ChangelogRoute
   '/ios': typeof IosRoute
   '/llms.txt': typeof LlmsDottxtRoute
@@ -114,6 +122,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/appcast.xml': typeof AppcastDotxmlRoute
   '/changelog': typeof ChangelogRoute
   '/ios': typeof IosRoute
   '/llms.txt': typeof LlmsDottxtRoute
@@ -130,6 +139,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/appcast.xml'
     | '/changelog'
     | '/ios'
     | '/llms.txt'
@@ -144,6 +154,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/appcast.xml'
     | '/changelog'
     | '/ios'
     | '/llms.txt'
@@ -158,6 +169,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/appcast.xml'
     | '/changelog'
     | '/ios'
     | '/llms.txt'
@@ -173,6 +185,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AppcastDotxmlRoute: typeof AppcastDotxmlRoute
   ChangelogRoute: typeof ChangelogRoute
   IosRoute: typeof IosRoute
   LlmsDottxtRoute: typeof LlmsDottxtRoute
@@ -193,6 +206,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/appcast.xml': {
+      id: '/appcast.xml'
+      path: '/appcast.xml'
+      fullPath: '/appcast.xml'
+      preLoaderRoute: typeof AppcastDotxmlRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/changelog': {
@@ -277,6 +297,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AppcastDotxmlRoute: AppcastDotxmlRoute,
   ChangelogRoute: ChangelogRoute,
   IosRoute: IosRoute,
   LlmsDottxtRoute: LlmsDottxtRoute,

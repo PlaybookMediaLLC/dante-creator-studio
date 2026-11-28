@@ -1,8 +1,8 @@
 name: Release & Build Validation
 
-# Builds, tests, packages downloadable macOS & iOS artifacts, and publishes
-# semantic-release GitHub Releases on master for Dante for Creators
-# (Playbook Interactive Media LLC).
+# Builds, tests, packages downloadable macOS & iOS artifacts, signs Sparkle 2
+# auto-update feeds, and publishes semantic-release GitHub Releases on master
+# for Dante for Creators (Playbook Interactive Media LLC).
 
 on:
   push:
@@ -20,15 +20,73 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan-release:
+    name: Plan Release Version & Build Number
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.plan.outputs.should_release }}
+      next_version: ${{ steps.plan.outputs.next_version }}
+      build_number: ${{ steps.plan.outputs.build_number }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Compute next semantic version and monotonic build number
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          BUILD_NUMBER="$(git rev-list --count HEAD)"
+          LATEST_TAG="$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          FALLBACK_VERSION="${LATEST_TAG#v}"
+          if [ -z "$FALLBACK_VERSION" ]; then
+            FALLBACK_VERSION="1.0.0"
+          fi
+
+          DRY_LOG="$RUNNER_TEMP/semantic-release-dry.log"
+          set +e
+          npx --yes \
+            -p semantic-release@24 \
+            -p @semantic-release/changelog@6 \
+            -p @semantic-release/git@10 \
+            semantic-release --dry-run --no-ci > "$DRY_LOG" 2>&1
+          DRY_STATUS=$?
+          set -e
+          cat "$DRY_LOG"
+          if [ "$DRY_STATUS" -ne 0 ]; then
+            echo "::error::semantic-release --dry-run failed with exit code $DRY_STATUS; aborting release to avoid mismatched versions."
+            exit "$DRY_STATUS"
+          fi
+
+          NEXT_VERSION="$(sed -nE 's/.*The next release version is ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' "$DRY_LOG" | tail -n 1)"
+
+          if [ -n "$NEXT_VERSION" ] && [ "${{ github.ref }}" = "refs/heads/master" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "next_version=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "next_version=$FALLBACK_VERSION" >> "$GITHUB_OUTPUT"
+          fi
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+
   build-macos:
     name: Build, Test & Package macOS
     runs-on: macos-26
+    needs: [plan-release]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Test release signing & SPM resolution gates
-        run: python3 -B -m unittest tests/test_release_signing.py tests/test_spm_resolution.py -v
+      - name: Test release signing, SPM resolution & appcast gates
+        run: python3 -B -m unittest tests/test_release_signing.py tests/test_spm_resolution.py tests/test_appcast_generator.py -v
 
       - name: Configure required Developer ID signing & Apple notarization
         env:
@@ -95,6 +153,32 @@ jobs:
             echo "Configured Apple notarization via Apple ID."
           fi
 
+      - name: Check Sparkle EdDSA signing configuration
+        id: sparkle_config
+        env:
+          HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
+        run: |
+          ARGS=(--info-plist Textream/Info.plist)
+          if [ "$HAS_SPARKLE_KEY" = "true" ]; then
+            ARGS+=(--private-key-present)
+          fi
+          STATE="$(python3 scripts/generate_appcast.py check-key-config "${ARGS[@]}")"
+          echo "state=$STATE" >> "$GITHUB_OUTPUT"
+          if [ "$STATE" = "unprovisioned" ]; then
+            echo "::warning::Sparkle Ed25519 keys are not yet provisioned (SUPublicEDKey and SPARKLE_ED_PRIVATE_KEY both empty); skipping appcast.xml generation. See docs/MACOS_RELEASE_SIGNING.md."
+          else
+            echo "Sparkle Ed25519 auto-update signing is enabled."
+          fi
+
+      - name: Inject macOS marketing version and monotonic build number
+        env:
+          NEXT_VERSION: ${{ needs.plan-release.outputs.next_version }}
+          BUILD_NUMBER: ${{ needs.plan-release.outputs.build_number }}
+        run: |
+          ruby .github/set-macos-marketing-version.rb \
+            "$NEXT_VERSION" \
+            --build-number "$BUILD_NUMBER"
+
       - name: Print Xcode version
         id: xcode
         run: |
@@ -136,7 +220,7 @@ jobs:
           mkdir -p build/ci
           xcodebuild archive \
             -project Textream.xcodeproj \
-            -scheme Textream \
+            -scheme TextreamAppStore \
             -configuration AppStore \
             -destination 'generic/platform=macOS' \
             -archivePath build/ci/Dante-macOS-AppStore.xcarchive \
@@ -145,11 +229,33 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM=""
 
+      - name: Verify Mac App Store archive excludes Sparkle
+        run: |
+          APP_BUNDLE="Textream/build/ci/Dante-macOS-AppStore.xcarchive/Products/Applications/Dante.app"
+          if [ -d "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework" ]; then
+            echo "::error::Mac App Store archive must not embed Sparkle.framework"
+            exit 1
+          fi
+          if otool -L "$APP_BUNDLE/Contents/MacOS/Dante" | grep -qi "Sparkle"; then
+            echo "::error::Mac App Store binary must not link Sparkle"
+            exit 1
+          fi
+          python3 - "$APP_BUNDLE/Contents/Info.plist" <<'PY'
+          import pathlib, plistlib, sys
+          info = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          leaked = [k for k in info if k.startswith("SU")]
+          if leaked:
+              sys.exit(f"Mac App Store Info.plist must not contain Sparkle keys: {leaked}")
+          print("Verified Mac App Store archive is 100% Sparkle-free.")
+          PY
+
       - name: Build universal macOS app & DMG
         working-directory: Textream
         env:
           REQUIRE_NOTARIZATION: '1'
           SPM_SOURCE_PACKAGES_DIR: ${{ runner.temp }}/spm-source-packages
+          EXPECTED_MARKETING_VERSION: ${{ needs.plan-release.outputs.next_version }}
+          EXPECTED_BUILD_NUMBER: ${{ needs.plan-release.outputs.build_number }}
         run: ./build.sh
 
       - name: Clean up signing keychain & temporary keys
@@ -170,6 +276,80 @@ jobs:
             Textream/build/ci/Dante-macOS-AppStore.xcarchive \
             release-artifacts/Dante-for-Creators-macOS-AppStore.xcarchive.zip
           ls -lh release-artifacts/
+
+      - name: Sign update archive & generate Sparkle appcast.xml
+        if: steps.sparkle_config.outputs.state == 'enabled' && needs.plan-release.outputs.should_release == 'true'
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          NEXT_VERSION: ${{ needs.plan-release.outputs.next_version }}
+          BUILD_NUMBER: ${{ needs.plan-release.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="release-artifacts/Dante-for-Creators-macOS-universal.app.zip"
+          BUNDLED_PLIST="Textream/build/release/universal/Dante.app/Contents/Info.plist"
+          SIGN_UPDATE="$(find "${{ runner.temp }}/spm-source-packages/artifacts" -type f -name sign_update -perm +111 2>/dev/null | head -n 1 || true)"
+          if [ -z "$SIGN_UPDATE" ]; then
+            echo "Downloading Sparkle 2.10.1 CLI tools for sign_update…"
+            mkdir -p "$RUNNER_TEMP/sparkle-tools"
+            curl -fsSL "https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz" \
+              -o "$RUNNER_TEMP/sparkle-tools/Sparkle.tar.xz"
+            echo "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27  $RUNNER_TEMP/sparkle-tools/Sparkle.tar.xz" | shasum -a 256 -c -
+            tar -xf "$RUNNER_TEMP/sparkle-tools/Sparkle.tar.xz" -C "$RUNNER_TEMP/sparkle-tools"
+            SIGN_UPDATE="$(find "$RUNNER_TEMP/sparkle-tools" -type f -name sign_update -perm +111 | head -n 1 || true)"
+          fi
+          if [ -z "$SIGN_UPDATE" ] || [ ! -x "$SIGN_UPDATE" ]; then
+            echo "::error::Could not locate executable Sparkle sign_update binary"
+            exit 1
+          fi
+
+          ED_SIG="$(printf '%s\n' "$SPARKLE_ED_PRIVATE_KEY" | "$SIGN_UPDATE" --ed-key-file - -p "$ARCHIVE" | tr -d '\r\n')"
+          if [ -z "$ED_SIG" ]; then
+            echo "::error::sign_update returned an empty EdDSA signature"
+            exit 1
+          fi
+          printf '%s\n' "$SPARKLE_ED_PRIVATE_KEY" | "$SIGN_UPDATE" --ed-key-file - --verify "$ARCHIVE" "$ED_SIG"
+
+          # Cryptographically verify that ED_SIG validates the exact archive against the
+          # SUPublicEDKey embedded inside the notarized Dante.app/Contents/Info.plist.
+          BUNDLED_PUBKEY="$(python3 -c 'import pathlib, plistlib, sys; print((plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes()).get("SUPublicEDKey") or "").strip())' "$BUNDLED_PLIST")"
+          swift - "$BUNDLED_PUBKEY" "$ED_SIG" "$ARCHIVE" <<'SWIFT'
+          import CryptoKit
+          import Foundation
+
+          let args = CommandLine.arguments
+          guard args.count == 4,
+                let pubData = Data(base64Encoded: args[1]),
+                let sigData = Data(base64Encoded: args[2]),
+                let archiveData = try? Data(contentsOf: URL(fileURLWithPath: args[3]), options: .mappedIfSafe),
+                let pubKey = try? Curve25519.Signing.PublicKey(rawRepresentation: pubData),
+                pubKey.isValidSignature(sigData, for: archiveData) else {
+              fputs("ERROR: Ed25519 signature does not verify against bundled SUPublicEDKey in Dante.app/Contents/Info.plist\n", stderr)
+              exit(1)
+          }
+          print("Verified Ed25519 signature against bundled SUPublicEDKey.")
+          SWIFT
+
+          PREV_APPCAST="$RUNNER_TEMP/previous-appcast.xml"
+          curl -fsSL --max-time 10 \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml" \
+            -o "$PREV_APPCAST" || rm -f "$PREV_APPCAST"
+
+          GEN_ARGS=(
+            generate
+            --version "$NEXT_VERSION"
+            --build-number "$BUILD_NUMBER"
+            --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${NEXT_VERSION}/Dante-for-Creators-macOS-universal.app.zip"
+            --archive-path "$ARCHIVE"
+            --ed-signature "$ED_SIG"
+            --min-macos "15.0"
+            --release-notes-url "https://creators.usedante.app/changelog"
+            --output "release-artifacts/appcast.xml"
+          )
+          if [ -f "$PREV_APPCAST" ]; then
+            GEN_ARGS+=(--previous-appcast "$PREV_APPCAST")
+          fi
+          python3 scripts/generate_appcast.py "${GEN_ARGS[@]}"
+          python3 scripts/generate_appcast.py validate release-artifacts/appcast.xml --archive-path "$ARCHIVE"
 
       - name: Upload macOS build artifacts
         uses: actions/upload-artifact@v4
@@ -272,8 +452,8 @@ jobs:
   semantic-release:
     name: Semantic Release
     runs-on: ubuntu-latest
-    needs: [build-macos, build-ios]
-    if: github.ref == 'refs/heads/master'
+    needs: [plan-release, build-macos, build-ios]
+    if: github.ref == 'refs/heads/master' && needs.plan-release.outputs.should_release == 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@v4

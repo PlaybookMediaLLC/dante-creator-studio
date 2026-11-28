@@ -1,0 +1,37 @@
+import { createFileRoute } from '@tanstack/react-router'
+import { fetchSparkleAppcast } from '../server/appcast'
+
+async function handleAppcastRequest(includeBody: boolean): Promise<Response> {
+  const result = await fetchSparkleAppcast()
+  if (!result.ok || !result.xml) {
+    return new Response(
+      includeBody ? 'Sparkle appcast feed is temporarily unavailable.\n' : null,
+      {
+        status: result.status,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=60',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      },
+    )
+  }
+
+  return new Response(includeBody ? result.xml : null, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/rss+xml; charset=utf-8',
+      'Cache-Control': 'public, max-age=300, s-maxage=300, stale-while-revalidate=300',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+}
+
+export const Route = createFileRoute('/appcast.xml')({
+  server: {
+    handlers: {
+      GET: async () => handleAppcastRequest(true),
+      HEAD: async () => handleAppcastRequest(false),
+    },
+  },
+})

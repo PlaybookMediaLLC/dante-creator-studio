@@ -28,6 +28,11 @@
             "label": "Dante for Creators — macOS Universal App (.app.zip)"
           },
           {
+            "path": "release-artifacts/appcast*.xml",
+            "name": "appcast.xml",
+            "label": "Dante for Creators — Sparkle Auto-Update Feed (appcast.xml)"
+          },
+          {
             "path": "release-artifacts/Dante-for-Creators-macOS-AppStore.xcarchive.zip",
             "label": "Dante for Creators — macOS App Store Archive (.xcarchive.zip)"
           },

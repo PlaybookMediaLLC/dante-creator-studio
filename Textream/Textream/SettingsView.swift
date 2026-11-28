@@ -466,6 +466,9 @@ struct SettingsView: View {
     @State var obsPortDraft: String = ""
     @State var modelStore = LocalSpeechModelStore.shared
     @State var modelDownloads = ModelDownloadManager.shared
+    #if !APP_STORE
+    @State var updateController = AppUpdateController.shared
+    #endif
 
     init(
         settings: NotchSettings,
@@ -619,6 +622,9 @@ struct SettingsView: View {
             Button("Reset", role: .destructive) {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     settings.resetToDefaults()
+                    #if !APP_STORE
+                    updateController.resetPreferencesToDefaults()
+                    #endif
                     syncNetworkDraftsFromSettings()
                     directorPairingCode = ""
                 }
