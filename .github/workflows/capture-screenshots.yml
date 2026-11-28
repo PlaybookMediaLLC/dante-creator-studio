@@ -14,6 +14,28 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Detect Xcode version
+        id: xcode
+        run: |
+          XCODE_INFO="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_INFO"
+          XCODE_KEY="$(printf '%s' "$XCODE_INFO" | tr '\n' '-' | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+          echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM source packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-source-packages
+          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', '**/Package.resolved') }}
+
+      - name: Resolve SwiftPM dependencies
+        working-directory: Textream
+        run: |
+          ./scripts/resolve-spm.sh \
+            --project Textream.xcodeproj \
+            --scheme Textream \
+            --source-packages-dir "${{ runner.temp }}/spm-source-packages"
+
       - name: Render macOS Dark & Light studio screenshots
         working-directory: Textream
         env:
@@ -27,6 +49,7 @@ jobs:
             -scheme Textream \
             -destination 'platform=macOS' \
             -only-testing:TextreamTests \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
             CODE_SIGN_IDENTITY=- \
             DEVELOPMENT_TEAM="" \
             CODE_SIGN_STYLE=Manual | tee /tmp/macos_shots.log
@@ -51,6 +74,28 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Detect Xcode version
+        id: xcode
+        run: |
+          XCODE_INFO="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_INFO"
+          XCODE_KEY="$(printf '%s' "$XCODE_INFO" | tr '\n' '-' | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+          echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM source packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-source-packages
+          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', '**/Package.resolved') }}
+
+      - name: Resolve SwiftPM dependencies
+        working-directory: Textream
+        run: |
+          ./scripts/resolve-spm.sh \
+            --project Textream.xcodeproj \
+            --scheme TextreamiOS \
+            --source-packages-dir "${{ runner.temp }}/spm-source-packages"
 
       - name: Build & capture iOS Simulator Dark & Light screenshots
         working-directory: Textream
@@ -86,6 +131,7 @@ jobs:
             -configuration Debug \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -derivedDataPath build/sim \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
             CODE_SIGN_IDENTITY=- \
             DEVELOPMENT_TEAM="" \
             CODE_SIGN_STYLE=Manual
