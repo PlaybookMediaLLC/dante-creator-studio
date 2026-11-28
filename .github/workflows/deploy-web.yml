@@ -1,0 +1,186 @@
+name: Web Build & Cloudflare Deploy
+
+on:
+  pull_request:
+    paths:
+      - 'web/**'
+      - 'package.json'
+      - '.github/workflows/deploy-web.yml'
+  push:
+    branches:
+      - master
+    paths:
+      - 'web/**'
+      - 'package.json'
+      - '.github/workflows/deploy-web.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-cloudflare-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  build-and-verify:
+    name: Build, Typecheck & Smoke Test (TanStack Start + Vite)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run Vitest suite
+        run: npm run test
+
+      - name: Build Cloudflare Workers bundle
+        run: npm run build
+
+      - name: Smoke test SSR routes, 404 handling & canonicals in workerd preview
+        run: |
+          ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 30); do
+            kill -0 "$SERVER_PID" 2>/dev/null || { echo "Preview server exited early"; exit 1; }
+            if curl -sf http://127.0.0.1:4173/ >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          for route in "/" "/ios" "/docs" "/privacy" "/privacy.html" "/support" "/support.html" "/changelog" "/compare/elgato" "/compare/teleprompter-com" "/compare/promptsmart" "/sitemap.xml" "/robots.txt" "/llms.txt"; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:4173${route}")
+            echo "${route} -> HTTP ${STATUS}"
+            test "$STATUS" -eq 200
+          done
+
+          for missing in "/does-not-exist" "/compare/unknown-app"; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:4173${missing}")
+            echo "${missing} -> HTTP ${STATUS}"
+            test "$STATUS" -eq 404
+          done
+
+          # Verify single canonical tag per HTML page and expected origin
+          for page in "/" "/ios" "/docs" "/privacy" "/privacy.html" "/support" "/support.html" "/changelog" "/compare/elgato"; do
+            COUNT=$(curl -sf "http://127.0.0.1:4173${page}" | grep -o 'rel="canonical"' | wc -l)
+            echo "${page} canonical count -> ${COUNT}"
+            test "$COUNT" -eq 1
+          done
+
+          curl -sf http://127.0.0.1:4173/ | grep -q "Stay on script."
+          curl -sf http://127.0.0.1:4173/sitemap.xml | grep -q "https://creators.usedante.app/"
+
+  deploy-preview:
+    name: Cloudflare Workers PR Preview
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - name: Check Cloudflare credentials
+        id: cf
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          if [ "$HAS_TOKEN" = "true" ] && [ "$HAS_ACCOUNT" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not configured — skipping PR preview upload."
+          fi
+
+      - name: Checkout repository
+        if: steps.cf.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        if: steps.cf.outputs.enabled == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build preview bundle
+        if: steps.cf.outputs.enabled == 'true'
+        working-directory: web
+        run: npm ci && npm run build
+
+      - name: Upload Cloudflare Workers Preview Version
+        if: steps.cf.outputs.enabled == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: web
+          command: versions upload --preview-alias pr-${{ github.event.pull_request.number }}
+
+  deploy-production:
+    name: Deploy to creators.usedante.app (Cloudflare Workers)
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - name: Check Cloudflare credentials
+        id: cf
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          if [ "$HAS_TOKEN" = "true" ] && [ "$HAS_ACCOUNT" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID secrets are not configured; skipping production deploy to creators.usedante.app."
+          fi
+
+      - name: Checkout repository
+        if: steps.cf.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        if: steps.cf.outputs.enabled == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build production bundle
+        if: steps.cf.outputs.enabled == 'true'
+        working-directory: web
+        run: npm ci && npm run build
+
+      - name: Deploy to Cloudflare Workers (creators.usedante.app)
+        if: steps.cf.outputs.enabled == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: web
+          command: deploy

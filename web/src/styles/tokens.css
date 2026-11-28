@@ -1,0 +1,40 @@
+/* Design tokens for Dante for Creators editorial hairline theme + Polar typography */
+:root {
+  --bg: #fbfbfa;
+  --panel: #f4f3f1;
+  --card: #ffffff;
+  --line: #e8e6e2;
+  --line-soft: #eceae6;
+  --cross: #cfcbc4;
+  --ink: #161616;
+  --ink-2: #3b3b3b;
+  --muted: #63605b;
+  --blue: #235ae8;
+  --green: #167c35;
+  --gold: #f59e0b;
+
+  /* Frame sizing: min(100%, 1306px) minus outer gutters -> 1178px at >= 1306px */
+  --max: 1306px;
+  --outer: 20px;
+  --gutter: 32px;
+
+  /* Polar.sh-inspired typography stack: self-hosted Inter Variable (opsz+wght) + Geist Mono Variable */
+  --sans: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --display: var(--sans);
+  --mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --mac: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--sans);
+
+  color-scheme: light;
+}
+
+@media (min-width: 640px) {
+  :root {
+    --outer: 40px;
+  }
+}
+
+@media (min-width: 1280px) {
+  :root {
+    --outer: 64px;
+  }
+}

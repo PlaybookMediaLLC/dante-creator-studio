@@ -5,6 +5,12 @@
   "scripts": {
     "devx:video-evidence": "python3 -B tooling/pr-video-evidence/cli.py",
     "devx:video-evidence:doctor": "python3 -B tooling/pr-video-evidence/cli.py doctor",
-    "devx:video-evidence:validate": "python3 -B tooling/pr-video-evidence/cli.py validate"
+    "devx:video-evidence:validate": "python3 -B tooling/pr-video-evidence/cli.py validate",
+    "web:dev": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
+    "web:preview": "npm --prefix web run preview",
+    "web:typecheck": "npm --prefix web run typecheck",
+    "web:test": "npm --prefix web run test",
+    "web:deploy": "npm --prefix web run deploy"
   }
 }
