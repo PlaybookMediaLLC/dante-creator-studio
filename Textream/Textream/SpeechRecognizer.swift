@@ -139,6 +139,7 @@ class SpeechRecognizer {
     private var restartPolicy = RecognitionRestartPolicy()
 
     // Local (custom model) engine state
+    private var localModelOwnership: Int?
     private var localEngineInfo: LocalSpeechEngineInfo?
     private var currentLocalEngineIsActive = false
     private var localEngineSessionID: Int?
@@ -319,7 +320,7 @@ class SpeechRecognizer {
 
         let engine = LocalSpeechEngine.shared
         isStarting = true
-        engine.loadModel(at: modelURL.path) { [weak self] result in
+        localModelOwnership = engine.loadModel(at: modelURL.path) { [weak self] result in
             guard let self,
                   self.shouldListen,
                   self.sessionGeneration == generation else { return }
@@ -377,7 +378,9 @@ class SpeechRecognizer {
     /// Pauses (`stop()`/`resume()`) keep the model loaded; only real ends
     /// (dismiss, force close, failure) release it.
     private func releaseLocalModel() {
-        LocalSpeechEngine.shared.unloadModel()
+        guard let ownership = localModelOwnership else { return }
+        localModelOwnership = nil
+        LocalSpeechEngine.shared.unloadModel(ownedBy: ownership)
     }
 
     func stop() {
@@ -808,6 +811,10 @@ class SpeechRecognizer {
 
     private func startLocalEngineSession() {
         guard let info = localEngineInfo else { return }
+        guard let modelOwner = localModelOwnership else {
+            failListening("The local model must be loaded before listening can start.")
+            return
+        }
         let engine = LocalSpeechEngine.shared
         currentLocalEngineIsActive = true
 
@@ -823,6 +830,7 @@ class SpeechRecognizer {
             initialPrompt: prompt,
             wordTimestamps: false,
             retryEmptyWindowsOnRecentAudio: true,
+            modelOwner: modelOwner,
             onText: { [weak self] text, _, _, isNewWindow, engineSessionID in
                 guard let self,
                       self.shouldListen,
@@ -850,7 +858,7 @@ class SpeechRecognizer {
                       self.shouldListen,
                       self.sessionGeneration == generation,
                       self.localEngineSessionID == engineSessionID else { return }
-                self.retryCount = 0
+                self.failListening("Another speech session took over. Start listening again to resume.")
             }
         )
     }

@@ -465,6 +465,7 @@ func buildEngine() {
 	tool := exec.Command("swiftc", "-O", "-swift-version", "5", "-module-cache-path", moduleCache, "-o", engineBin,
 		"-I", work, "-L", work, "-lTranscribeCpp", "-F", framework, "-framework", "CTranscribe",
 		"-Xlinker", "-rpath", "-Xlinker", framework, "-lc++", "-lz", "-framework", "Accelerate", "-framework", "Metal", "-framework", "MetalKit",
+		filepath.Join(root, "Textream", "Shared", "SpeechModelOwnership.swift"),
 		filepath.Join(root, "Textream", "Textream", "LocalSpeechEngine.swift"), filepath.Join(here, "engine", "main.swift"))
 	tool.Stderr = os.Stderr
 	must(tool.Run())

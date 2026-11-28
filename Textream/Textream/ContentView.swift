@@ -85,11 +85,8 @@ struct ContentView: View {
     @FocusState private var isTextFocused: Bool
 
     @State private var highlightClearTimer: Timer?
-    @State private var segmentStart: Int = 0
-    @State private var segmentLength: Int = 0
-    @State private var segmentNeedsSeparator: Bool = false
-    @State private var spokenSkipOffset: Int = 0
-    @State private var lastRawSpokenLength: Int = 0
+    @State private var dictationInsertion: DictationInsertion?
+    @State private var followsDictationCaret = false
     @State private var isImporting = false
 
     private var palette: DantePalette {
@@ -134,8 +131,14 @@ struct ContentView: View {
             },
             set: { newValue in
                 guard service.currentPageIndex < service.pages.count else { return }
+                let updatesLibrary = service.currentFileURL == nil && library.activeScript?.pages == service.pages
+                if isRecording {
+                    // A manual edit owns the document from this point forward.
+                    dictation.stop()
+                    clearDictationCallbacks()
+                }
                 service.pages[service.currentPageIndex] = newValue
-                library.updateActivePages(service.pages)
+                if updatesLibrary { library.updateActivePages(service.pages) }
             }
         )
     }
@@ -145,7 +148,7 @@ struct ContentView: View {
     }
 
     private var isRecording: Bool {
-        dictation.isRecording || dictation.isStarting
+        dictation.isRecording || dictation.isStarting || dictation.isFinalizing
     }
 
     private var displayedLibraryScripts: [DanteScript] {
@@ -211,7 +214,10 @@ struct ContentView: View {
     }
 
     private func openSettings(tab: SettingsTab = .general) {
-        if isRecording { stopRecording() }
+        if isRecording {
+            stopRecording { openSettings(tab: tab) }
+            return
+        }
         if showQuickComposer { showQuickComposer = false }
         isTextFocused = false
         settingsInitialTab = tab
@@ -1569,15 +1575,11 @@ struct ContentView: View {
                         font: settings.editorFont,
                         highlightRange: dictationHighlightRange,
                         caretPosition: $dictationCaretPosition,
-                        editorCaretPosition: $editorCaretPosition
-                    )
-                    .onChange(of: editorCaretPosition) { _, newPos in
-                        guard isRecording else { return }
-                        let segmentEnd = segmentStart + segmentLength
-                        if newPos != segmentEnd {
-                            beginNewSegment()
+                        editorCaretPosition: $editorCaretPosition,
+                        onUserSelectionChange: {
+                            if isRecording { stopRecording() }
                         }
-                    }
+                    )
                     .frame(maxWidth: 820, maxHeight: .infinity)
                     .padding(.horizontal, 28)
                     Spacer(minLength: 0)
@@ -1855,13 +1857,13 @@ struct ContentView: View {
             // Dictate button
             Button {
                 if isRecording {
-                    stopRecording()
+                    stopRecording(followFinalText: true)
                 } else {
                     startRecording()
                 }
             } label: {
                 HStack(spacing: 6) {
-                    if dictation.isStarting {
+                    if dictation.isStarting || dictation.isFinalizing {
                         ProgressView()
                             .controlSize(.mini)
                     } else {
@@ -1869,7 +1871,7 @@ struct ContentView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
                     }
-                    Text(isRecording ? "Stop Dictation" : "Dictate")
+                    Text(dictation.isFinalizing ? "Finishing…" : (isRecording ? "Stop Dictation" : "Dictate"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
                 }
@@ -1885,7 +1887,8 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(isRunning)
+            .disabled(isRunning || dictation.isFinalizing)
+            .help("Dictate with " + settings.speechEngine.label + ". Moving the cursor finishes the current phrase.")
             .opacity(isRunning ? 0.45 : 1)
 
             // Primary Start Prompter CTA
@@ -2157,86 +2160,68 @@ struct ContentView: View {
         }
     }
 
-    private func beginNewSegment() {
-        let pageIndex = service.currentPageIndex
-        guard pageIndex < service.pages.count else { return }
-        let text = service.pages[pageIndex]
-        let caret = min(editorCaretPosition, text.count)
-
-        spokenSkipOffset = lastRawSpokenLength
-
-        let charBefore = caret > 0 ? text[text.index(text.startIndex, offsetBy: caret - 1)] : "\n"
-        segmentNeedsSeparator = !(charBefore == " " || charBefore == "\n" || caret == 0)
-        segmentStart = caret
-        segmentLength = 0
-    }
-
     private func startRecording() {
-        lastRawSpokenLength = 0
-        spokenSkipOffset = 0
-        beginNewSegment()
-
-        dictation.onNewSegment = { [self] in
-            lastRawSpokenLength = 0
-            spokenSkipOffset = 0
-            beginNewSegment()
-        }
-
-        dictation.onTextUpdate = { [self] spokenText in
-            lastRawSpokenLength = spokenText.count
-
-            let effectiveText: String
-            if spokenSkipOffset < spokenText.count {
-                effectiveText = String(spokenText.suffix(spokenText.count - spokenSkipOffset))
+        guard !isRecording else { return }
+        let page = service.currentPageIndex
+        guard service.pages.indices.contains(page) else { return }
+        let scriptID = library.selectedScriptID
+        let fileURL = service.currentFileURL
+        var expectedPages = service.pages
+        let updatesLibrary = fileURL == nil && library.activeScript?.pages == expectedPages
+        dictationInsertion = DictationInsertion(text: service.pages[page], caret: editorCaretPosition)
+        guard dictationInsertion != nil else { return }
+        followsDictationCaret = true
+        dictation.onTextUpdate = { [self] transcript in
+            guard var insertion = dictationInsertion,
+                  let text = insertion.update(transcript, in: expectedPages[page]) else { return }
+            let accepted: Bool
+            if updatesLibrary {
+                accepted = library.updateDictatedPage(scriptID: scriptID, page: page, replacing: expectedPages, with: text)
             } else {
-                effectiveText = ""
+                // Opened files and unsaved presentation imports do not belong to the selected library script.
+                accepted = service.currentFileURL == fileURL && library.selectedScriptID == scriptID
+                    && service.pages == expectedPages
             }
-            guard !effectiveText.isEmpty else { return }
-
-            let pageIndex = service.currentPageIndex
-            guard pageIndex < service.pages.count else { return }
-            var text = service.pages[pageIndex]
-
-            let safeStart = min(segmentStart, text.count)
-            let removeStart = text.index(text.startIndex, offsetBy: safeStart)
-            let safeLen = min(segmentLength, text.count - safeStart)
-            let removeEnd = text.index(removeStart, offsetBy: safeLen)
-            text.removeSubrange(removeStart..<removeEnd)
-
-            let sep = segmentNeedsSeparator ? " " : ""
-            let newSegment = sep + effectiveText
-            text.insert(contentsOf: newSegment, at: text.index(text.startIndex, offsetBy: min(segmentStart, text.count)))
-
-            let prevLen = segmentLength
-            segmentLength = newSegment.count
-            service.pages[pageIndex] = text
-            library.updateActivePages(service.pages)
-
-            let newChars = segmentLength - prevLen
-            if newChars > 0 {
-                let highlightStart = segmentStart + prevLen
-                dictationHighlightRange = NSRange(location: highlightStart, length: newChars)
+            guard accepted else {
+                dictation.stop()
+                clearDictationCallbacks()
+                return
             }
-
-            dictationCaretPosition = segmentStart + segmentLength
-
+            dictationInsertion = insertion
+            let previousPages = expectedPages
+            expectedPages[page] = text
+            guard service.currentFileURL == fileURL,
+                  (fileURL != nil || library.selectedScriptID == scriptID),
+                  service.pages.indices.contains(page),
+                  service.pages == previousPages else { return }
+            service.pages[page] = text
+            guard service.currentPageIndex == page, followsDictationCaret else { return }
+            dictationHighlightRange = insertion.range
+            dictationCaretPosition = NSMaxRange(insertion.range)
             highlightClearTimer?.invalidate()
-            highlightClearTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: false) { _ in
-                DispatchQueue.main.async {
-                    dictationHighlightRange = nil
-                }
+            highlightClearTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { _ in
+                DispatchQueue.main.async { dictationHighlightRange = nil }
             }
         }
-        dictation.start()
+        dictation.start(engine: settings.speechEngine)
     }
 
-    private func stopRecording() {
+    private func stopRecording(followFinalText: Bool = false, completion: @escaping () -> Void = {}) {
+        followsDictationCaret = followFinalText
+        if !followFinalText { dictationCaretPosition = nil }
+        dictation.stopAndFinalize {
+            clearDictationCallbacks()
+            completion()
+        }
+    }
+
+    private func clearDictationCallbacks() {
         highlightClearTimer?.invalidate()
         highlightClearTimer = nil
         dictationHighlightRange = nil
-        dictation.stop()
+        followsDictationCaret = false
+        dictationInsertion = nil
         dictation.onTextUpdate = nil
-        dictation.onNewSegment = nil
     }
 
     // MARK: - Actions
@@ -2316,6 +2301,10 @@ struct ContentView: View {
     }
 
     private func run() {
+        if isRecording {
+            stopRecording { run() }
+            return
+        }
         guard hasAnyContent else { return }
         isTextFocused = false
         settings.hasCompletedFirstSession = true

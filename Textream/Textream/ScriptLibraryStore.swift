@@ -133,6 +133,22 @@ final class ScriptLibraryStore {
         scheduleSync()
     }
 
+    /// Final speech may arrive after navigation; never write it into a different or edited page.
+    @discardableResult
+    func updateDictatedPage(scriptID: UUID, page: Int, replacing expectedPages: [String], with text: String) -> Bool {
+        guard let idx = allScripts.firstIndex(where: { $0.id == scriptID && !$0.isDeleted }),
+              allScripts[idx].pages.indices.contains(page),
+              allScripts[idx].pages == expectedPages else { return false }
+        guard expectedPages[page] != text else { return true }
+        allScripts[idx].pages[page] = text
+        allScripts[idx].updatedAt = Date()
+        allScripts = ScriptLibraryPersistence.sorted(allScripts)
+        scripts = allScripts.filter { !$0.isDeleted }
+        persistence.save(allScripts)
+        scheduleSync()
+        return true
+    }
+
     func updateActiveMetadata(title: String? = nil, targetWPM: Int? = nil, presetID: CreatorPresetID?? = nil) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
         if let title {

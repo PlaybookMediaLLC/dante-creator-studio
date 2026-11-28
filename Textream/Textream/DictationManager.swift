@@ -19,56 +19,41 @@ class DictationManager {
     var error: String?
     var permissionSettingsURL: URL?
 
-    /// Called on main thread with the latest recognized text for the current segment
+    /// Called on the main thread with the full transcript for this recording.
     var onTextUpdate: ((String) -> Void)?
-    /// Local models can also identify an append-only prefix. The test UI uses
-    /// it to keep completed words fixed while the newest words stay tentative.
-    var onLocalTextUpdate: ((
-        _ text: String,
-        _ stablePrefix: String,
-        _ windowOverlapPrefix: String?
-    ) -> Void)?
-    /// Called on main thread when a new recognition segment begins (after silence/restart)
-    var onNewSegment: (() -> Void)?
-    /// Called only when a rolling local-model window carries audio overlap.
-    var onLocalWindowRollover: (() -> Void)?
 
-    private var speechRecognizer: SFSpeechRecognizer?
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recognitionTask: SFSpeechRecognitionTask?
+    private var transcript = DictationTranscript()
+    private var appleSession: AppleDictationSession?
     private var audioEngine = AVAudioEngine()
     private var configurationChangeObserver: Any?
     private var suppressConfigChange: Bool = false
     private var pendingRestart: DispatchWorkItem?
     private var requestLock = NSLock()
-    private var recognitionGeneration: Int = 0
     private var shouldRecord: Bool = false
     private var retryCount: Int = 0
     private let maxRetries: Int = 10
 
-    // Local model state. Dictation normally uses Apple Speech, while the
-    // Guidance test can explicitly exercise the selected on-device model.
+    // Both the editor and Guidance use the selected engine.
     private var engine: SpeechEngine = .apple
     private var localEngineInfo: LocalSpeechEngineInfo?
-    private var ownsLocalModel = false
+    private var localModelOwnership: Int?
     private var currentLocalEngineIsActive = false
     private var localEngineSessionID: Int?
-    private var localFinalizationCompletion: (() -> Void)?
+    private var finalizationCompletion: (() -> Void)?
     private var localAudioConverter: AVAudioConverter?
     private var localConverterInputFormat: AVAudioFormat?
     private var localConverterOutputFormat: AVAudioFormat?
 
-    // Tracks the committed text from previous recognition segments
-    private var committedText: String = ""
+    private var finalizationTimeout: DispatchWorkItem?
     private var sessionGeneration: Int = 0
 
-    func start(engine: SpeechEngine = .apple) {
+    func start(engine: SpeechEngine) {
         guard !isRecording, !isStarting, !isFinalizing else { return }
         cleanup()
         releaseLocalModel()
         self.engine = engine
         localEngineInfo = nil
-        committedText = ""
+        transcript = DictationTranscript()
         audioLevels = Array(repeating: 0, count: 40)
         sessionGeneration &+= 1
         retryCount = 0
@@ -81,6 +66,9 @@ class DictationManager {
     }
 
     func stop() {
+        finalizationTimeout?.cancel()
+        finalizationTimeout = nil
+        finalizationCompletion = nil
         shouldRecord = false
         sessionGeneration &+= 1
         isRecording = false
@@ -90,32 +78,47 @@ class DictationManager {
         releaseLocalModel()
     }
 
-    /// Stops capturing and lets the local engine process its last queued audio
-    /// before releasing the model. Final text is delivered before completion.
-    func stopAndFinalizeLocal(completion: @escaping () -> Void) {
-        guard engine == .local, currentLocalEngineIsActive else {
+    /// Stop the microphone immediately, but keep callbacks alive until queued speech is finalized.
+    func stopAndFinalize(completion: @escaping () -> Void) {
+        if isFinalizing {
+            let previous = finalizationCompletion
+            finalizationCompletion = { previous?(); completion() }
+            return
+        }
+        guard isRecording else {
             stop()
             completion()
             return
         }
-        guard !isFinalizing else { return }
-
+        shouldRecord = false
         isRecording = false
         isStarting = false
         isFinalizing = true
+        finalizationCompletion = completion
         stopAudioCapture()
 
-        guard let engineSessionID = localEngineSessionID else {
-            stop()
-            completion()
-            return
+        if let appleSession {
+            appleSession.finish { [weak self] in self?.completeFinalization() }
+        } else if let engineSessionID = localEngineSessionID {
+            currentLocalEngineIsActive = false
+            LocalSpeechEngine.shared.stop(sessionID: engineSessionID)
+            let generation = sessionGeneration
+            let deadline = DispatchWorkItem { [weak self] in
+                guard let self, self.isFinalizing, self.sessionGeneration == generation else { return }
+                self.error = "The local model took too long to finish. The last available text was kept."
+                self.completeFinalization()
+            }
+            finalizationTimeout = deadline
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: deadline)
+        } else {
+            completeFinalization()
         }
-        currentLocalEngineIsActive = false
-        localFinalizationCompletion = completion
-        localAudioConverter = nil
-        localConverterInputFormat = nil
-        localConverterOutputFormat = nil
-        LocalSpeechEngine.shared.stop(sessionID: engineSessionID)
+    }
+
+    private func completeFinalization() {
+        let completion = finalizationCompletion
+        stop()
+        completion?()
     }
 
     private func requestMicrophoneAccessAndBegin(for generation: Int) {
@@ -175,8 +178,7 @@ class DictationManager {
             return
         }
 
-        ownsLocalModel = true
-        LocalSpeechEngine.shared.loadModel(at: modelURL.path) { [weak self] result in
+        localModelOwnership = LocalSpeechEngine.shared.loadModel(at: modelURL.path) { [weak self] result in
             guard let self,
                   self.shouldRecord,
                   self.sessionGeneration == generation else { return }
@@ -229,23 +231,18 @@ class DictationManager {
 
     private func cleanup() {
         stopAudioCapture()
+        appleSession?.cancel()
+        appleSession = nil
         stopLocalEngineSession()
     }
 
     private func stopAudioCapture() {
-        recognitionGeneration &+= 1
         pendingRestart?.cancel()
         pendingRestart = nil
         if let observer = configurationChangeObserver {
             NotificationCenter.default.removeObserver(observer)
             configurationChangeObserver = nil
         }
-        requestLock.lock()
-        recognitionRequest?.endAudio()
-        recognitionRequest = nil
-        requestLock.unlock()
-        recognitionTask?.cancel()
-        recognitionTask = nil
         if audioEngine.isRunning {
             audioEngine.stop()
         }
@@ -291,32 +288,23 @@ class DictationManager {
             }
         }
 
-        if usesLocalEngine {
-            speechRecognizer = nil
-            recognitionRequest = nil
-        } else {
-            speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: NotchSettings.shared.speechLocale))
-            guard let speechRecognizer else {
+        if !usesLocalEngine {
+            guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: NotchSettings.shared.speechLocale)) else {
                 fail("Speech recognition isn't supported for the selected language.")
                 return
             }
-            guard speechRecognizer.isAvailable else {
-                if retryCount < maxRetries {
-                    retryCount += 1
-                    scheduleRestart(after: 0.5)
-                } else {
-                    fail("Speech recognizer is not available.")
-                }
-                return
+            let session = AppleDictationSession(recognizer: recognizer)
+            session.onSegment = { [weak self] in self?.transcript.beginSegment() }
+            session.onText = { [weak self] text, audioRange in
+                guard let self else { return }
+                self.transcript.updateApple(text, audioRange: audioRange)
+                self.onTextUpdate?(self.transcript.text)
             }
-
-            recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
-            guard let recognitionRequest else {
-                fail("Unable to create a speech recognition request.")
-                return
+            session.onFailure = { [weak self] message in
+                guard let self else { return }
+                if self.isFinalizing { self.error = message } else { self.fail(message) }
             }
-            recognitionRequest.shouldReportPartialResults = true
-            recognitionRequest.taskHint = .dictation
+            appleSession = session
         }
 
         let inputNode = audioEngine.inputNode
@@ -346,7 +334,7 @@ class DictationManager {
             guard let self,
                   self.shouldRecord,
                   !self.suppressConfigChange else { return }
-            self.restartRecognition()
+            self.restartAudioCapture()
         }
 
         inputNode.removeTap(onBus: 0)
@@ -382,35 +370,14 @@ class DictationManager {
             }
         }
 
-        if let speechRecognizer, let recognitionRequest {
-            recognitionGeneration &+= 1
-            let currentRecognitionGeneration = recognitionGeneration
-            let currentGeneration = sessionGeneration
-            recognitionTask = speechRecognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
-                guard let self else { return }
-                if let result {
-                    let spoken = result.bestTranscription.formattedString
-                    DispatchQueue.main.async {
-                        guard self.sessionGeneration == currentGeneration,
-                              self.recognitionGeneration == currentRecognitionGeneration else { return }
-                        self.retryCount = 0
-                        self.onTextUpdate?(spoken)
-                        if result.isFinal {
-                            self.restartRecognition()
-                        }
-                    }
-                }
-                if error != nil {
-                    DispatchQueue.main.async {
-                        guard self.sessionGeneration == currentGeneration,
-                              self.recognitionGeneration == currentRecognitionGeneration,
-                              self.recognitionRequest != nil,
-                              self.shouldRecord else { return }
-                        self.restartRecognition()
-                    }
-                }
-            }
+        // Install consumers before starting capture so the first buffer is retained.
+        if usesLocalEngine {
+            transcript.beginSegment()
+            startLocalEngineSession()
+        } else {
+            appleSession?.start()
         }
+        guard shouldRecord else { return }
 
         do {
             audioEngine.prepare()
@@ -423,11 +390,6 @@ class DictationManager {
             error = nil
             isStarting = false
             isRecording = true
-            // Notify that a new recognition segment is starting
-            onNewSegment?()
-            if usesLocalEngine {
-                startLocalEngineSession()
-            }
         } catch {
             if retryCount < maxRetries {
                 retryCount += 1
@@ -439,19 +401,23 @@ class DictationManager {
     }
 
     private func appendBuffer(_ buffer: AVAudioPCMBuffer) {
+        requestLock.lock()
+        defer { requestLock.unlock() }
         if currentLocalEngineIsActive {
             feedLocalEngine(buffer)
-            return
+        } else {
+            appleSession?.append(buffer)
         }
-        requestLock.lock()
-        recognitionRequest?.append(buffer)
-        requestLock.unlock()
     }
 
     // MARK: - Local model
 
     private func startLocalEngineSession() {
         guard let info = localEngineInfo else { return }
+        guard let modelOwner = localModelOwnership else {
+            fail("The local model must be loaded before dictation can start.")
+            return
+        }
 
         let generation = sessionGeneration
         let localEngine = LocalSpeechEngine.shared
@@ -464,24 +430,22 @@ class DictationManager {
             ),
             initialPrompt: nil,
             wordTimestamps: !info.supportsStreaming,
-            onText: { [weak self] text, stablePrefix, windowOverlapPrefix, isNewWindow, engineSessionID in
+            modelOwner: modelOwner,
+            onText: { [weak self] text, _, windowOverlapPrefix, isNewWindow, engineSessionID in
                 guard let self,
-                      self.shouldRecord,
+                      (self.shouldRecord || self.isFinalizing),
                       self.sessionGeneration == generation,
                       self.localEngineSessionID == engineSessionID else { return }
                 if isNewWindow {
-                    self.onLocalWindowRollover?()
+                    self.transcript.beginSegment(overlapping: true)
                 }
                 self.retryCount = 0
-                if let onLocalTextUpdate = self.onLocalTextUpdate {
-                    onLocalTextUpdate(text, stablePrefix, windowOverlapPrefix)
-                } else {
-                    self.onTextUpdate?(text)
-                }
+                self.transcript.update(text, overlapPrefix: windowOverlapPrefix)
+                self.onTextUpdate?(self.transcript.text)
             },
             onError: { [weak self] message, engineSessionID in
                 guard let self,
-                      self.shouldRecord,
+                      (self.shouldRecord || self.isFinalizing),
                       self.sessionGeneration == generation,
                       self.localEngineSessionID == engineSessionID else { return }
                 if self.isFinalizing {
@@ -507,16 +471,9 @@ class DictationManager {
               localEngineSessionID == engineSessionID else { return }
 
         if isFinalizing {
-            shouldRecord = false
-            sessionGeneration &+= 1
-            isFinalizing = false
-            localEngineSessionID = nil
-            let completion = localFinalizationCompletion
-            localFinalizationCompletion = nil
-            releaseLocalModel()
-            completion?()
+            completeFinalization()
         } else if shouldRecord {
-            retryCount = 0
+            fail("Dictation ended because another speech session took over. Your last words were kept.")
         }
     }
 
@@ -528,7 +485,7 @@ class DictationManager {
             LocalSpeechEngine.shared.cancel(sessionID: engineSessionID)
         }
         localEngineSessionID = nil
-        localFinalizationCompletion = nil
+        finalizationCompletion = nil
 
         localAudioConverter = nil
         localConverterInputFormat = nil
@@ -536,10 +493,10 @@ class DictationManager {
     }
 
     private func releaseLocalModel() {
-        guard ownsLocalModel else { return }
-        ownsLocalModel = false
+        guard let ownership = localModelOwnership else { return }
+        localModelOwnership = nil
         localEngineInfo = nil
-        LocalSpeechEngine.shared.unloadModel()
+        LocalSpeechEngine.shared.unloadModel(ownedBy: ownership)
     }
 
     /// Converts the selected microphone's hardware format to the 16 kHz mono
@@ -631,7 +588,7 @@ class DictationManager {
             .map { String($0).lowercased() } ?? ""
     }
 
-    private func restartRecognition() {
+    private func restartAudioCapture() {
         guard shouldRecord else { return }
         isRecording = false
         isStarting = true
