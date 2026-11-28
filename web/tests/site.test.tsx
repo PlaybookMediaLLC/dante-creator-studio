@@ -151,6 +151,22 @@ describe('Site configuration, navigation & release metadata', () => {
     expect(COMPARISONS).toHaveLength(3)
     expect(FAQ_ITEMS.length).toBeGreaterThanOrEqual(8)
   })
+
+  it('self-hosts Inter Variable (opsz+wght) and Geist Mono Variable with zero external font CDNs or stale serif tokens', async () => {
+    const { readFileSync, readdirSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const stylesDir = join(process.cwd(), 'src', 'styles')
+    const cssFiles = readdirSync(stylesDir).filter((f) => f.endsWith('.css'))
+    const combinedCss = cssFiles.map((f) => readFileSync(join(stylesDir, f), 'utf8')).join('\n')
+
+    expect(combinedCss).toContain('@fontsource-variable/inter/standard.css')
+    expect(combinedCss).toContain('@fontsource-variable/geist-mono')
+    expect(combinedCss).not.toContain('fonts.googleapis.com')
+    expect(combinedCss).not.toContain('fonts.gstatic.com')
+    expect(combinedCss).not.toContain('--serif')
+    expect(combinedCss.toLowerCase()).not.toContain('garamond')
+    expect(combinedCss).not.toContain('PP Neue Montreal')
+  })
 })
 
 describe('Interactive UI & accessibility behaviors', () => {

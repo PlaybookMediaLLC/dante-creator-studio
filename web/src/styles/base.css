@@ -11,7 +11,8 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font: 400 16px/1.55 var(--sans);
+  font: 400 15.5px/1.6 var(--sans);
+  font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
@@ -24,6 +25,12 @@ a {
 img {
   display: block;
   max-width: 100%;
+}
+
+code,
+kbd,
+pre {
+  font-family: var(--mono);
 }
 
 svg.i {
@@ -43,25 +50,26 @@ h1,
 h2,
 h3 {
   margin: 0;
-  font-family: var(--serif);
+  font-family: var(--display);
   font-weight: 500;
 }
 
 h1 {
-  font-size: clamp(40px, 5.4vw, 60px);
-  line-height: 1.04;
-  letter-spacing: -0.035em;
+  font-size: clamp(38px, 5vw, 60px);
+  line-height: 1.05;
+  letter-spacing: -0.036em;
 }
 
 h2 {
-  font-size: clamp(32px, 3.9vw, 46px);
-  line-height: 1.08;
-  letter-spacing: -0.015em;
+  font-size: clamp(29px, 3.5vw, 42px);
+  line-height: 1.1;
+  letter-spacing: -0.032em;
 }
 
 h3 {
-  font-size: 20px;
-  letter-spacing: -0.005em;
+  font-size: 19px;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
 }
 
 .wrap {
@@ -70,16 +78,20 @@ h3 {
 }
 
 .eyebrow {
-  font-size: 14px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  letter-spacing: -0.01em;
   color: var(--muted);
   margin: 0 0 14px;
 }
 
 .lede {
-  font-size: 17px;
+  font-size: 16.5px;
+  line-height: 1.58;
+  letter-spacing: -0.01em;
   color: var(--ink-2);
   margin: 18px 0 0;
-  max-width: 46ch;
+  max-width: 48ch;
 }
 
 .lede a,

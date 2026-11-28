@@ -1,4 +1,4 @@
-/* Design tokens for Dante for Creators editorial hairline theme */
+/* Design tokens for Dante for Creators editorial hairline theme + Polar typography */
 :root {
   --bg: #fbfbfa;
   --panel: #f4f3f1;
@@ -18,9 +18,10 @@
   --outer: 20px;
   --gutter: 32px;
 
-  /* Editorial serif display headings + Geist UI sans */
-  --sans: "Geist Variable", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --serif: "EB Garamond", Garamond, Georgia, serif;
+  /* Polar.sh-inspired typography stack: self-hosted Inter Variable (opsz+wght) + Geist Mono Variable */
+  --sans: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --display: var(--sans);
+  --mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --mac: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--sans);
 
   color-scheme: light;

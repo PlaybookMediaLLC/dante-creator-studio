@@ -61,15 +61,16 @@
 .hero h1 {
   text-wrap: balance;
   font-weight: 500;
-  font-size: clamp(42px, 6vw, 68px);
+  font-size: clamp(40px, 5.4vw, 64px);
   line-height: 1.04;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.036em;
 }
 
 .hero-lede {
   margin: 20px auto 0;
   max-width: 560px;
-  font-size: clamp(16px, 2.2vw, 18px);
+  font-size: clamp(16px, 2vw, 17.5px);
+  letter-spacing: -0.01em;
   color: var(--ink-2);
 }
 
@@ -84,7 +85,8 @@
 
 .used-by p {
   margin: 0 0 16px;
-  font-size: 13px;
+  font-family: var(--mono);
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -102,7 +104,7 @@
   gap: 8px;
   font-size: 14px;
   font-weight: 500;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
   color: var(--muted);
   transition: color 0.2s ease;
   user-select: none;
@@ -148,7 +150,7 @@
   width: 100%;
 }
 
-/* 2. Editorial 3-column hairline workflow pillars (exact .quotes-row geometry, zero testimonials) */
+/* 2. Editorial 3-column hairline workflow pillars (zero testimonials) */
 .pillars-row {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -170,11 +172,11 @@
 
 .pillar-col p.pillar-lead {
   margin: 0;
-  font-family: var(--serif);
+  font-family: var(--display);
   font-weight: 500;
-  font-size: 23px;
-  line-height: 1.3;
-  letter-spacing: -0.005em;
+  font-size: 19.5px;
+  line-height: 1.38;
+  letter-spacing: -0.022em;
   color: var(--ink);
 }
 
@@ -328,10 +330,11 @@
 
 .proof-copy b {
   display: block;
-  font-family: var(--serif);
+  font-family: var(--display);
   font-weight: 500;
-  font-size: 22px;
+  font-size: 20px;
   line-height: 1.2;
+  letter-spacing: -0.025em;
 }
 
 .proof-copy span {
@@ -366,15 +369,17 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-family: var(--serif);
+  font-family: var(--display);
   font-weight: 500;
-  font-size: 19px;
+  font-size: 17px;
+  letter-spacing: -0.015em;
   color: var(--ink);
 }
 
 .fx-group h4 span {
-  font-family: var(--sans);
-  font-size: 12px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
   padding: 2px 8px;
   border-radius: 999px;
@@ -433,11 +438,11 @@
 
 .tpane-title {
   margin: 0 0 6px;
-  font-family: var(--serif);
+  font-family: var(--display);
   font-weight: 500;
-  font-size: 24px;
+  font-size: 21px;
   line-height: 1.2;
-  letter-spacing: -0.005em;
+  letter-spacing: -0.025em;
   color: var(--ink);
 }
 
@@ -595,8 +600,9 @@
 }
 
 .laurel b {
-  font: 500 28px/1.05 var(--serif);
-  letter-spacing: -0.01em;
+  font: 500 26px/1.05 var(--display);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
 }
 
 .laurel small {
@@ -642,7 +648,8 @@
 }
 
 .tag {
-  font-size: 12px;
+  font-family: var(--mono);
+  font-size: 11.5px;
   font-weight: 500;
   padding: 4px 10px;
   border-radius: 999px;
@@ -659,10 +666,12 @@
 }
 
 .amt b {
+  font-family: var(--display);
   font-size: 40px;
   line-height: 1;
-  font-weight: 400;
-  letter-spacing: -0.03em;
+  font-weight: 500;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
 }
 
 .amt span {
@@ -768,8 +777,8 @@ a.vs-card:hover {
 }
 
 .vs-box b {
-  font: 500 clamp(25px, 2.3vw, 33px)/1.12 var(--serif);
-  letter-spacing: -0.015em;
+  font: 500 clamp(23px, 2.1vw, 30px)/1.12 var(--display);
+  letter-spacing: -0.03em;
   color: #ffffff;
   text-align: center;
   text-wrap: balance;
@@ -926,9 +935,10 @@ a.vs-card:hover {
 }
 
 .compare-table thead th {
+  font-family: var(--mono);
   font-weight: 500;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }

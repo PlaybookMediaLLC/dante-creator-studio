@@ -1,6 +1,6 @@
-@import "@fontsource-variable/geist";
-@import "@fontsource/eb-garamond/latin-500.css";
-@import "@fontsource/eb-garamond/latin-ext-500.css";
+@import "@fontsource-variable/inter/standard.css";
+@import "@fontsource-variable/inter/standard-italic.css";
+@import "@fontsource-variable/geist-mono";
 
 @import "./tokens.css";
 @import "./base.css";
