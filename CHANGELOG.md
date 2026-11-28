@@ -1,3 +1,11 @@
+## [1.9.3](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.9.2...v1.9.3) (2026-11-28)
+
+
+### Bug Fixes
+
+* **dictation:** preserve speech, corrections, and document ownership ([#90](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/90)) ([887ad84](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/887ad848ddb810259877422ec44bc365299fa6ca))
+* **release:** accept renamed repository in appcast URLs ([#91](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/91)) ([5e4e265](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/5e4e265df9b6d12c4a98c4c15a77fdc9e64f5832))
+
 ## [1.9.2](https://github.com/PlaybookMediaLLC/textream/compare/v1.9.1...v1.9.2) (2026-11-28)
 
 
