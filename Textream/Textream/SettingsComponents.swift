@@ -1269,23 +1269,241 @@ struct SettingsColorSwatchRow: View {
     }
 }
 
+// MARK: - Font Size Stepper & Slider Controls
+
+struct SettingsFontSizeStepper: View {
+    let title: String
+    @Binding var value: CGFloat
+    let range: ClosedRange<CGFloat>
+    let step: CGFloat
+    let palette: DantePalette
+
+    private var roundedValue: Int {
+        Int(value.rounded())
+    }
+
+    private var canDecrement: Bool {
+        value - step >= range.lowerBound - 0.001
+    }
+
+    private var canIncrement: Bool {
+        value + step <= range.upperBound + 0.001
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button {
+                value = max(range.lowerBound, (value - step).rounded())
+            } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(canDecrement ? palette.textPrimary : palette.textTertiary.opacity(0.5))
+                    .frame(width: 28, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canDecrement)
+            .help("Decrease \(title.lowercased())")
+            .accessibilityLabel("Decrease \(title)")
+            .accessibilityValue("\(roundedValue) points")
+
+            Rectangle()
+                .fill(palette.borderSubtle)
+                .frame(width: 1, height: 14)
+
+            Text("\(roundedValue) pt")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(palette.textPrimary)
+                .frame(minWidth: 46)
+                .padding(.horizontal, 6)
+                .accessibilityLabel("\(title) \(roundedValue) points")
+
+            Rectangle()
+                .fill(palette.borderSubtle)
+                .frame(width: 1, height: 14)
+
+            Button {
+                value = min(range.upperBound, (value + step).rounded())
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(canIncrement ? palette.textPrimary : palette.textTertiary.opacity(0.5))
+                    .frame(width: 28, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canIncrement)
+            .help("Increase \(title.lowercased())")
+            .accessibilityLabel("Increase \(title)")
+            .accessibilityValue("\(roundedValue) points")
+        }
+        .background(
+            palette.surface,
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+        )
+        .fixedSize()
+    }
+}
+
+struct SettingsFontSizeSliderRow: View {
+    let title: String
+    let subtitle: String?
+    @Binding var value: CGFloat
+    let range: ClosedRange<CGFloat>
+    let step: CGFloat
+    let presets: [FontSizePreset]
+    let palette: DantePalette
+
+    init(
+        title: String,
+        subtitle: String? = nil,
+        value: Binding<CGFloat>,
+        range: ClosedRange<CGFloat>,
+        step: CGFloat = 1,
+        presets: [FontSizePreset] = [],
+        palette: DantePalette
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self._value = value
+        self.range = range
+        self.step = step
+        self.presets = presets
+        self.palette = palette
+    }
+
+    private var sliderBinding: Binding<Double> {
+        Binding(
+            get: { Double(value) },
+            set: { value = CGFloat($0.rounded()) }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                SettingsFontSizeStepper(
+                    title: title,
+                    value: $value,
+                    range: range,
+                    step: step,
+                    palette: palette
+                )
+            }
+
+            if !presets.isEmpty {
+                let exactPreset = FontSizePreset.exactMatch(for: value)
+                HStack(spacing: 6) {
+                    Text("Quick presets")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.textTertiary)
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 2) {
+                        ForEach(presets) { preset in
+                            let isSelected = exactPreset == preset
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    value = preset.pointSize
+                                }
+                            } label: {
+                                Text("\(preset.label) · \(Int(preset.pointSize))pt")
+                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4.5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(isSelected ? palette.activeTabBackground : Color.clear)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(isSelected ? palette.borderSubtle : Color.clear, lineWidth: 1)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Set \(title.lowercased()) to \(Int(preset.pointSize)) pt")
+                            .accessibilityLabel("\(preset.label) \(Int(preset.pointSize)) points")
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        }
+                    }
+                    .padding(3)
+                    .background(
+                        palette.surface,
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+                }
+            }
+
+            VStack(spacing: 4) {
+                Slider(
+                    value: sliderBinding,
+                    in: Double(range.lowerBound)...Double(range.upperBound),
+                    step: Double(step)
+                )
+                .tint(palette.accent)
+                .accessibilityLabel(title)
+                .accessibilityValue("\(Int(value.rounded())) points")
+
+                HStack {
+                    Text("\(Int(range.lowerBound)) pt")
+                    Spacer()
+                    Text("\(Int(range.upperBound)) pt")
+                }
+                .font(.system(size: 10.5))
+                .foregroundStyle(palette.textTertiary)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+    }
+}
+
 // MARK: - Inline Live Teleprompter Preview Strip
 
 struct SettingsInlinePrompterPreview: View {
     let fontFamily: FontFamilyPreset
-    let fontSize: FontSizePreset
+    let fontSize: CGFloat
     let highlightColor: FontColorPreset
     let cueColor: FontColorPreset
     let cueBrightness: CueBrightness
     let palette: DantePalette
 
     private var previewPointSize: CGFloat {
-        switch fontSize {
-        case .xs: return 13
-        case .sm: return 15
-        case .lg: return 18
-        case .xl: return 22
+        min(max(fontSize, 12), 36)
+    }
+
+    private var sizeDescriptor: String {
+        let rounded = Int(fontSize.rounded())
+        if let preset = FontSizePreset.exactMatch(for: fontSize) {
+            return "\(preset.label) (\(rounded)pt)"
         }
+        return "Custom (\(rounded)pt)"
     }
 
     private var previewAttributedText: AttributedString {
@@ -1312,7 +1530,7 @@ struct SettingsInlinePrompterPreview: View {
                     .foregroundStyle(Color.white.opacity(0.6))
                     .tracking(0.6)
                 Spacer()
-                Text("\(fontFamily.label) · \(fontSize.label) (\(Int(fontSize.pointSize))pt)")
+                Text("\(fontFamily.label) · \(sizeDescriptor)")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(Color.white.opacity(0.5))
             }

@@ -31,6 +31,14 @@ enum FontSizePreset: String, CaseIterable, Identifiable {
         case .xl: return 24
         }
     }
+
+    static func exactMatch(for pointSize: CGFloat) -> FontSizePreset? {
+        allCases.first { abs($0.pointSize - pointSize) < 0.5 }
+    }
+
+    static func closest(to pointSize: CGFloat) -> FontSizePreset {
+        allCases.min { abs($0.pointSize - pointSize) < abs($1.pointSize - pointSize) } ?? .lg
+    }
 }
 
 // MARK: - Font Family Preset
@@ -371,6 +379,7 @@ class NotchSettings {
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let notifyServices: Bool
+    @ObservationIgnored private var isSyncingFontSize = false
 
     var notchWidth: CGFloat {
         didSet { defaults.set(Double(notchWidth), forKey: "notchWidth") }
@@ -384,7 +393,43 @@ class NotchSettings {
     }
 
     var fontSizePreset: FontSizePreset {
-        didSet { defaults.set(fontSizePreset.rawValue, forKey: "fontSizePreset") }
+        didSet {
+            defaults.set(fontSizePreset.rawValue, forKey: "fontSizePreset")
+            if !isSyncingFontSize {
+                isSyncingFontSize = true
+                teleprompterFontSize = fontSizePreset.pointSize
+                isSyncingFontSize = false
+            }
+        }
+    }
+
+    /// Fine-grained teleprompter point size (`12...48` pt), synced with `fontSizePreset`.
+    var teleprompterFontSize: CGFloat {
+        didSet {
+            let clamped = Self.clampedFontSize(teleprompterFontSize)
+            if clamped != teleprompterFontSize {
+                teleprompterFontSize = clamped
+                return
+            }
+            defaults.set(Double(clamped), forKey: "teleprompterFontSize")
+            if !isSyncingFontSize {
+                isSyncingFontSize = true
+                fontSizePreset = FontSizePreset.closest(to: clamped)
+                isSyncingFontSize = false
+            }
+        }
+    }
+
+    /// Script editor writing text size (`12...28` pt).
+    var editorFontSize: CGFloat {
+        didSet {
+            let clamped = Self.clampedEditorFontSize(editorFontSize)
+            if clamped != editorFontSize {
+                editorFontSize = clamped
+                return
+            }
+            defaults.set(Double(clamped), forKey: "dante.mac.editorFontSize")
+        }
     }
 
     var fontFamilyPreset: FontFamilyPreset {
@@ -599,7 +644,21 @@ class NotchSettings {
     }
 
     var font: NSFont {
-        fontFamilyPreset.font(size: fontSizePreset.pointSize)
+        fontFamilyPreset.font(size: teleprompterFontSize)
+    }
+
+    var editorFont: NSFont {
+        .systemFont(ofSize: editorFontSize, weight: .regular)
+    }
+
+    /// Computes fullscreen / external display font scaled proportionally from the user's teleprompter text size.
+    /// Preserves the existing `max(48, min(96, width / 14))` sizing at the default 20pt text size.
+    func externalDisplayFont(forWidth width: CGFloat) -> NSFont {
+        let safeWidth = width.isFinite ? max(0, width) : 1440
+        let baseSize = max(48, min(96, safeWidth / 14))
+        let scale = teleprompterFontSize / Self.defaultFontSize
+        let scaledSize = min(max((baseSize * scale).rounded(), 28), 140)
+        return fontFamilyPreset.font(size: scaledSize, weight: .semibold)
     }
 
     static let defaultWidth: CGFloat = 340
@@ -612,6 +671,25 @@ class NotchSettings {
     static let minHeight: CGFloat = 100
     static let maxHeight: CGFloat = 400
 
+    static let minFontSize: CGFloat = 12
+    static let maxFontSize: CGFloat = 48
+    static let defaultFontSize: CGFloat = FontSizePreset.lg.pointSize
+    static let fontSizeStep: CGFloat = 1
+
+    static let minEditorFontSize: CGFloat = 12
+    static let maxEditorFontSize: CGFloat = 28
+    static let defaultEditorFontSize: CGFloat = 16
+
+    static func clampedFontSize(_ value: CGFloat) -> CGFloat {
+        guard value.isFinite else { return defaultFontSize }
+        return min(max(value.rounded(), minFontSize), maxFontSize)
+    }
+
+    static func clampedEditorFontSize(_ value: CGFloat) -> CGFloat {
+        guard value.isFinite else { return defaultEditorFontSize }
+        return min(max(value.rounded(), minEditorFontSize), maxEditorFontSize)
+    }
+
     init(defaults: UserDefaults = .standard, notifyServices: Bool = true) {
         self.defaults = defaults
         self.notifyServices = notifyServices
@@ -622,7 +700,20 @@ class NotchSettings {
         let preferredSpeechLocale = defaults.string(forKey: "speechLocale") ?? Self.defaultLocale
         self.speechLocale = SpeechLocaleSupport.closestSupportedLocale(to: preferredSpeechLocale)?.identifier
             ?? Self.defaultLocale
-        self.fontSizePreset = FontSizePreset(rawValue: defaults.string(forKey: "fontSizePreset") ?? "") ?? .lg
+        let savedPreset = FontSizePreset(rawValue: defaults.string(forKey: "fontSizePreset") ?? "") ?? .lg
+        if defaults.object(forKey: "teleprompterFontSize") != nil {
+            let clampedSize = Self.clampedFontSize(CGFloat(defaults.double(forKey: "teleprompterFontSize")))
+            self.teleprompterFontSize = clampedSize
+            self.fontSizePreset = FontSizePreset.closest(to: clampedSize)
+        } else {
+            self.fontSizePreset = savedPreset
+            self.teleprompterFontSize = savedPreset.pointSize
+        }
+        if defaults.object(forKey: "dante.mac.editorFontSize") != nil {
+            self.editorFontSize = Self.clampedEditorFontSize(CGFloat(defaults.double(forKey: "dante.mac.editorFontSize")))
+        } else {
+            self.editorFontSize = Self.defaultEditorFontSize
+        }
         self.fontFamilyPreset = FontFamilyPreset(rawValue: defaults.string(forKey: "fontFamilyPreset") ?? "") ?? .sans
         self.fontColorPreset = FontColorPreset(rawValue: defaults.string(forKey: "fontColorPreset") ?? "") ?? .white
         self.cueColorPreset = FontColorPreset(rawValue: defaults.string(forKey: "cueColorPreset") ?? "") ?? .white
@@ -690,6 +781,8 @@ class NotchSettings {
         textAreaHeight = Self.defaultHeight
         speechLocale = Self.defaultLocale
         fontSizePreset = .lg
+        teleprompterFontSize = Self.defaultFontSize
+        editorFontSize = Self.defaultEditorFontSize
         fontFamilyPreset = .sans
         fontColorPreset = .white
         cueColorPreset = .white

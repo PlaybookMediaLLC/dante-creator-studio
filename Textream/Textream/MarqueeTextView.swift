@@ -281,6 +281,19 @@ struct SpeechScrollView: View {
                 anchoredLayoutWidth = 0
                 anchoredParagraphBreakBeforeWordIndices = []
             }
+            .onChange(of: font) { _, _ in
+                manualOffset = 0
+                stableTopLineCenter = nil
+                stableLineAdvance = nil
+                allowsNextBackwardTrackingUpdate = false
+                hasAppliedTrackingTarget = false
+                anchoredLayoutWidth = 0
+                if highlightedCharCount == 0 && smoothWordProgress == 0 {
+                    scrollOffset = initialScrollOffset(containerHeight: containerHeight)
+                } else {
+                    recalculateTracking(containerHeight: containerHeight)
+                }
+            }
             .onChange(of: readingPosition) { _, _ in
                 manualOffset = 0
                 stableTopLineCenter = nil

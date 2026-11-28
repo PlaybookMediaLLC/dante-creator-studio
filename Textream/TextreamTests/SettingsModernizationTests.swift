@@ -168,6 +168,8 @@ final class SettingsModernizationTests: XCTestCase {
         settings.textAreaHeight = 320
         settings.speechLocale = "fr-FR"
         settings.fontSizePreset = .xl
+        settings.teleprompterFontSize = 36
+        settings.editorFontSize = 22
         settings.fontFamilyPreset = .dyslexia
         settings.fontColorPreset = .orange
         settings.cueColorPreset = .pink
@@ -214,9 +216,11 @@ final class SettingsModernizationTests: XCTestCase {
         settings.obsAutoStartTeleprompter = false
         settings.obsAutoStopTeleprompter = false
 
-        // Verify max OBS port 65535 round-trips across reload before reset
+        // Verify custom sizes & max OBS port 65535 round-trip across reload before reset
         let reloadedBeforeReset = NotchSettings(defaults: defaults, notifyServices: false)
         XCTAssertEqual(reloadedBeforeReset.obsPort, 65535)
+        XCTAssertEqual(reloadedBeforeReset.teleprompterFontSize, 36)
+        XCTAssertEqual(reloadedBeforeReset.editorFontSize, 22)
 
         settings.resetToDefaults()
 
@@ -224,6 +228,8 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(settings.textAreaHeight, NotchSettings.defaultHeight)
         XCTAssertEqual(settings.speechLocale, NotchSettings.defaultLocale)
         XCTAssertEqual(settings.fontSizePreset, .lg)
+        XCTAssertEqual(settings.teleprompterFontSize, NotchSettings.defaultFontSize)
+        XCTAssertEqual(settings.editorFontSize, NotchSettings.defaultEditorFontSize)
         XCTAssertEqual(settings.fontFamilyPreset, .sans)
         XCTAssertEqual(settings.fontColorPreset, .white)
         XCTAssertEqual(settings.cueColorPreset, .white)
@@ -269,5 +275,239 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(settings.obsPassword, "")
         XCTAssertTrue(settings.obsAutoStartTeleprompter)
         XCTAssertTrue(settings.obsAutoStopTeleprompter)
+    }
+
+    // MARK: - Opt-In Live Preview Policy
+
+    func testLivePreviewDoesNotAutoStartWhenOpeningSettings() {
+        XCTAssertFalse(SettingsPreviewPolicy.defaultShowLivePreview)
+        XCTAssertFalse(SettingsPreviewPolicy.initialLivePreviewState(enableLivePreview: true))
+        XCTAssertFalse(SettingsPreviewPolicy.initialLivePreviewState(enableLivePreview: false))
+        XCTAssertFalse(
+            SettingsPreviewPolicy.initialLivePreviewState(
+                enableLivePreview: false,
+                requestedInitialState: true
+            )
+        )
+        XCTAssertTrue(
+            SettingsPreviewPolicy.initialLivePreviewState(
+                enableLivePreview: true,
+                requestedInitialState: true
+            )
+        )
+    }
+
+    func testLivePreviewOverlayRenderingRespectsAllGuardConditions() {
+        // Off by default even when live preview capability is enabled
+        XCTAssertFalse(
+            SettingsPreviewPolicy.shouldRenderOverlay(
+                enableLivePreview: true,
+                showLivePreview: false,
+                isRunningTests: false,
+                isPrompterActive: false,
+                hasActiveSheet: false,
+                showResetConfirmation: false,
+                overlayMode: .pinned
+            )
+        )
+
+        // Renders only after explicit user opt-in in non-fullscreen idle state
+        XCTAssertTrue(
+            SettingsPreviewPolicy.shouldRenderOverlay(
+                enableLivePreview: true,
+                showLivePreview: true,
+                isRunningTests: false,
+                isPrompterActive: false,
+                hasActiveSheet: false,
+                showResetConfirmation: false,
+                overlayMode: .pinned
+            )
+        )
+        XCTAssertTrue(
+            SettingsPreviewPolicy.shouldRenderOverlay(
+                enableLivePreview: true,
+                showLivePreview: true,
+                isRunningTests: false,
+                isPrompterActive: false,
+                hasActiveSheet: false,
+                showResetConfirmation: false,
+                overlayMode: .floating
+            )
+        )
+
+        // Suppressed in fullscreen, active prompter, modal sheets, reset confirmation, or tests
+        XCTAssertFalse(
+            SettingsPreviewPolicy.shouldRenderOverlay(
+                enableLivePreview: true,
+                showLivePreview: true,
+                isRunningTests: false,
+                isPrompterActive: false,
+                hasActiveSheet: false,
+                showResetConfirmation: false,
+                overlayMode: .fullscreen
+            )
+        )
+        XCTAssertFalse(
+            SettingsPreviewPolicy.shouldRenderOverlay(
+                enableLivePreview: true,
+                showLivePreview: true,
+                isRunningTests: false,
+                isPrompterActive: true,
+                hasActiveSheet: false,
+                showResetConfirmation: false,
+                overlayMode: .pinned
+            )
+        )
+        XCTAssertFalse(
+            SettingsPreviewPolicy.shouldRenderOverlay(
+                enableLivePreview: true,
+                showLivePreview: true,
+                isRunningTests: false,
+                isPrompterActive: false,
+                hasActiveSheet: true,
+                showResetConfirmation: false,
+                overlayMode: .pinned
+            )
+        )
+        XCTAssertFalse(
+            SettingsPreviewPolicy.shouldRenderOverlay(
+                enableLivePreview: true,
+                showLivePreview: true,
+                isRunningTests: false,
+                isPrompterActive: false,
+                hasActiveSheet: false,
+                showResetConfirmation: true,
+                overlayMode: .pinned
+            )
+        )
+        XCTAssertFalse(
+            SettingsPreviewPolicy.shouldRenderOverlay(
+                enableLivePreview: true,
+                showLivePreview: true,
+                isRunningTests: true,
+                isPrompterActive: false,
+                hasActiveSheet: false,
+                showResetConfirmation: false,
+                overlayMode: .pinned
+            )
+        )
+    }
+
+    // MARK: - Teleprompter & Editor Text Sizing
+
+    func testTeleprompterFontSizeClampingSyncAndPersistence() throws {
+        let suiteName = "com.dante.tests.fontsize.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertEqual(settings.teleprompterFontSize, 20)
+        XCTAssertEqual(settings.fontSizePreset, .lg)
+        XCTAssertEqual(settings.font.pointSize, 20, accuracy: 0.01)
+
+        // Custom point size persists and updates NSFont directly
+        settings.teleprompterFontSize = 34
+        XCTAssertEqual(settings.teleprompterFontSize, 34)
+        XCTAssertEqual(settings.font.pointSize, 34, accuracy: 0.01)
+        XCTAssertEqual(settings.fontSizePreset, .xl)
+        XCTAssertNil(FontSizePreset.exactMatch(for: 34))
+
+        // Out-of-bounds and non-finite values are safely clamped
+        settings.teleprompterFontSize = 4
+        XCTAssertEqual(settings.teleprompterFontSize, NotchSettings.minFontSize)
+        XCTAssertEqual(settings.fontSizePreset, .xs)
+
+        settings.teleprompterFontSize = 180
+        XCTAssertEqual(settings.teleprompterFontSize, NotchSettings.maxFontSize)
+
+        settings.teleprompterFontSize = .nan
+        XCTAssertEqual(settings.teleprompterFontSize, NotchSettings.defaultFontSize)
+
+        settings.teleprompterFontSize = 27.6
+        XCTAssertEqual(settings.teleprompterFontSize, 28)
+
+        // Reload preserves exact custom point size
+        let reloaded = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertEqual(reloaded.teleprompterFontSize, 28)
+        XCTAssertEqual(reloaded.font.pointSize, 28, accuracy: 0.01)
+
+        // Selecting a quick preset snaps teleprompterFontSize back to the preset point size
+        reloaded.fontSizePreset = .sm
+        XCTAssertEqual(reloaded.teleprompterFontSize, FontSizePreset.sm.pointSize)
+        XCTAssertEqual(FontSizePreset.exactMatch(for: reloaded.teleprompterFontSize), .sm)
+    }
+
+    func testLegacyFontSizePresetMigratesLosslesslyWithoutExplicitPointSize() throws {
+        let suiteName = "com.dante.tests.fontsize.migration.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set(FontSizePreset.xl.rawValue, forKey: "fontSizePreset")
+
+        let migrated = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertEqual(migrated.fontSizePreset, .xl)
+        XCTAssertEqual(migrated.teleprompterFontSize, FontSizePreset.xl.pointSize)
+        XCTAssertEqual(migrated.font.pointSize, 24, accuracy: 0.01)
+    }
+
+    func testEditorFontSizeClampingAndPersistence() throws {
+        let suiteName = "com.dante.tests.editorfontsize.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertEqual(settings.editorFontSize, NotchSettings.defaultEditorFontSize)
+        XCTAssertEqual(settings.editorFont.pointSize, NotchSettings.defaultEditorFontSize, accuracy: 0.01)
+
+        settings.editorFontSize = 22
+        XCTAssertEqual(settings.editorFont.pointSize, 22, accuracy: 0.01)
+
+        settings.editorFontSize = 5
+        XCTAssertEqual(settings.editorFontSize, NotchSettings.minEditorFontSize)
+
+        settings.editorFontSize = 99
+        XCTAssertEqual(settings.editorFontSize, NotchSettings.maxEditorFontSize)
+
+        settings.editorFontSize = 19.4
+        XCTAssertEqual(settings.editorFontSize, 19)
+
+        let reloaded = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertEqual(reloaded.editorFontSize, 19)
+        XCTAssertEqual(reloaded.editorFont.pointSize, 19, accuracy: 0.01)
+    }
+
+    func testExternalDisplayFontScalesProportionallyWithTeleprompterTextSize() throws {
+        let suiteName = "com.dante.tests.externalfont.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+
+        // Default 20pt preserves baseline max(48, min(96, width / 14))
+        let baselineFont = settings.externalDisplayFont(forWidth: 1400)
+        XCTAssertEqual(baselineFont.pointSize, 96, accuracy: 0.01)
+
+        let narrowBaseline = settings.externalDisplayFont(forWidth: 840)
+        XCTAssertEqual(narrowBaseline.pointSize, 60, accuracy: 0.01)
+
+        // Doubling teleprompter size scales up proportionally (clamped <= 140)
+        settings.teleprompterFontSize = 40
+        let enlarged = settings.externalDisplayFont(forWidth: 840)
+        XCTAssertEqual(enlarged.pointSize, 120, accuracy: 0.01)
+
+        // Reducing teleprompter size scales down proportionally (clamped >= 28)
+        settings.teleprompterFontSize = 12
+        let compact = settings.externalDisplayFont(forWidth: 840)
+        XCTAssertEqual(compact.pointSize, 36, accuracy: 0.01)
+    }
+
+    func testSearchIndexFindsTeleprompterAndEditorTextSizeSettings() {
+        let textSizeResults = SettingsSearchIndex.search("text size")
+        XCTAssertTrue(textSizeResults.contains(where: { $0.id == "appearance.size" }))
+        XCTAssertTrue(textSizeResults.contains(where: { $0.id == "appearance.editorSize" }))
+        XCTAssertTrue(textSizeResults.contains(where: { $0.id == "teleprompter.dimensions" }))
+
+        let editorResults = SettingsSearchIndex.search("editor text size")
+        XCTAssertTrue(editorResults.contains(where: { $0.id == "appearance.editorSize" }))
     }
 }

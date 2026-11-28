@@ -212,7 +212,7 @@ struct NotchPreviewContent: View {
         [
             settings.listeningMode.rawValue,
             settings.fontFamilyPreset.rawValue,
-            settings.fontSizePreset.rawValue,
+            "\(Int(settings.teleprompterFontSize.rounded()))",
             settings.showParagraphDividers ? "dividers" : "continuous"
         ].joined(separator: "|")
     }
@@ -475,6 +475,7 @@ struct SettingsView: View {
         initialTab: SettingsTab = .general,
         isEmbeddedInWindow: Bool = false,
         enableLivePreview: Bool = true,
+        initialShowLivePreview: Bool = SettingsPreviewPolicy.defaultShowLivePreview,
         onClose: (() -> Void)? = nil
     ) {
         self.settings = settings
@@ -482,7 +483,12 @@ struct SettingsView: View {
         self.enableLivePreview = enableLivePreview
         self.onClose = onClose
         _selectedTab = State(initialValue: initialTab)
-        _showLivePreview = State(initialValue: enableLivePreview)
+        _showLivePreview = State(
+            initialValue: SettingsPreviewPolicy.initialLivePreviewState(
+                enableLivePreview: enableLivePreview,
+                requestedInitialState: initialShowLivePreview
+            )
+        )
         _browserPortDraft = State(initialValue: String(settings.browserServerPort))
         _directorPortDraft = State(initialValue: String(settings.directorServerPort))
         _obsHostDraft = State(initialValue: settings.obsHost)
@@ -522,13 +528,15 @@ struct SettingsView: View {
     }
 
     private var shouldRenderOverlayPreview: Bool {
-        enableLivePreview
-            && showLivePreview
-            && !isRunningTests
-            && !isPrompterActive
-            && activeSheet == nil
-            && !showResetConfirmation
-            && settings.overlayMode != .fullscreen
+        SettingsPreviewPolicy.shouldRenderOverlay(
+            enableLivePreview: enableLivePreview,
+            showLivePreview: showLivePreview,
+            isRunningTests: isRunningTests,
+            isPrompterActive: isPrompterActive,
+            hasActiveSheet: activeSheet != nil,
+            showResetConfirmation: showResetConfirmation,
+            overlayMode: settings.overlayMode
+        )
     }
 
     private var activeCreatorPresetID: CreatorPresetID {
@@ -1112,7 +1120,7 @@ struct SettingsView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .help("Toggle the live floating teleprompter preview")
+                .help(showLivePreview ? "Hide live teleprompter preview" : "Show live teleprompter preview")
                 .accessibilityLabel("Live overlay preview")
                 .accessibilityValue(showLivePreview ? "On" : "Off")
                 .accessibilityAddTraits(showLivePreview ? .isSelected : [])
@@ -1352,6 +1360,22 @@ struct SettingsView: View {
             }
 
             SettingsSection(title: "Live session", palette: palette) {
+                SettingsRow(
+                    title: "Teleprompter text size",
+                    subtitle: "Adjust reading size across notch, floating, and fullscreen views (12–48 pt).",
+                    palette: palette
+                ) {
+                    SettingsFontSizeStepper(
+                        title: "Teleprompter text size",
+                        value: $settings.teleprompterFontSize,
+                        range: NotchSettings.minFontSize...NotchSettings.maxFontSize,
+                        step: NotchSettings.fontSizeStep,
+                        palette: palette
+                    )
+                }
+
+                SettingsRowDivider(palette: palette)
+
                 SettingsToggleRow(
                     title: "Smart Retake recovery",
                     subtitle: "Automatically rewind when you restart a sentence mid-take, or press ← to rewind manually.",
@@ -1413,7 +1437,7 @@ struct SettingsView: View {
 
                     SettingsToggleRow(
                         title: "Live overlay preview",
-                        subtitle: "Keep a live teleprompter preview visible on screen while customizing settings.",
+                        subtitle: "Show a live teleprompter preview on screen while customizing settings. Stays off until enabled.",
                         isOn: $showLivePreview,
                         palette: palette
                     )
@@ -1422,7 +1446,7 @@ struct SettingsView: View {
 
             SettingsSection(
                 title: "Typography",
-                subtitle: "Choose the teleprompter font family and point size for comfortable lens reading.",
+                subtitle: "Choose the teleprompter font family and fine-tune reading and editor text sizes.",
                 palette: palette
             ) {
                 SettingsFontCardGrid(
@@ -1433,30 +1457,38 @@ struct SettingsView: View {
 
                 SettingsRowDivider(palette: palette)
 
-                SettingsRow(
-                    title: "Text size",
-                    subtitle: "Currently \(Int(settings.fontSizePreset.pointSize))pt inside the live teleprompter.",
+                SettingsFontSizeSliderRow(
+                    title: "Teleprompter text size",
+                    subtitle: "Currently \(Int(settings.teleprompterFontSize.rounded()))pt across notch, floating, and fullscreen views.",
+                    value: $settings.teleprompterFontSize,
+                    range: NotchSettings.minFontSize...NotchSettings.maxFontSize,
+                    step: NotchSettings.fontSizeStep,
+                    presets: FontSizePreset.allCases,
                     palette: palette
-                ) {
-                    SettingsSegmentedPill(
-                        options: FontSizePreset.allCases,
-                        selection: $settings.fontSizePreset,
-                        palette: palette,
-                        labelForOption: \.label
-                    )
-                }
+                )
 
                 SettingsRowDivider(palette: palette)
 
                 SettingsInlinePrompterPreview(
                     fontFamily: settings.fontFamilyPreset,
-                    fontSize: settings.fontSizePreset,
+                    fontSize: settings.teleprompterFontSize,
                     highlightColor: settings.fontColorPreset,
                     cueColor: settings.cueColorPreset,
                     cueBrightness: settings.cueBrightness,
                     palette: palette
                 )
                 .padding(14)
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsFontSizeSliderRow(
+                    title: "Script editor text size",
+                    subtitle: "Adjust script writing size in the main studio editor.",
+                    value: $settings.editorFontSize,
+                    range: NotchSettings.minEditorFontSize...NotchSettings.maxEditorFontSize,
+                    step: NotchSettings.fontSizeStep,
+                    palette: palette
+                )
             }
 
             SettingsSection(
@@ -1692,6 +1724,17 @@ struct SettingsView: View {
                     step: 10,
                     leadingLabel: "\(Int(NotchSettings.minHeight)) px",
                     trailingLabel: "\(Int(NotchSettings.maxHeight)) px",
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsFontSizeSliderRow(
+                    title: "Text size",
+                    subtitle: "Point size for live script lines inside the teleprompter.",
+                    value: $settings.teleprompterFontSize,
+                    range: NotchSettings.minFontSize...NotchSettings.maxFontSize,
+                    step: NotchSettings.fontSizeStep,
                     palette: palette
                 )
             }

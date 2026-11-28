@@ -1566,7 +1566,7 @@ struct ContentView: View {
                     Spacer(minLength: 0)
                     HighlightingTextEditor(
                         text: currentText,
-                        font: .systemFont(ofSize: 15.5, weight: .regular),
+                        font: settings.editorFont,
                         highlightRange: dictationHighlightRange,
                         caretPosition: $dictationCaretPosition,
                         editorCaretPosition: $editorCaretPosition

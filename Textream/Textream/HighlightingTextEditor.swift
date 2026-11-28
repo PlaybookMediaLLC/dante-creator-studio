@@ -60,6 +60,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         scrollView.documentView = textView
         context.coordinator.textView = textView
         context.coordinator.lastColorScheme = colorScheme
+        context.coordinator.lastFont = font
 
         // Set initial text and apply highlighting
         textView.string = text
@@ -76,15 +77,19 @@ struct HighlightingTextEditor: NSViewRepresentable {
         textView.insertionPointColor = .labelColor
 
         let appearanceChanged = context.coordinator.lastColorScheme != colorScheme
+        let fontChanged = context.coordinator.lastFont != font
         if textView.string != text {
             let selectedRanges = textView.selectedRanges
             textView.string = text
             textView.selectedRanges = selectedRanges
+            textView.font = font
             context.coordinator.applyHighlighting(textView)
-        } else if appearanceChanged {
+        } else if appearanceChanged || fontChanged {
+            textView.font = font
             context.coordinator.applyHighlighting(textView)
         }
         context.coordinator.lastColorScheme = colorScheme
+        context.coordinator.lastFont = font
         updateWritingDirection(textView, text: text)
 
         // Apply bump highlight on newly dictated range
@@ -119,6 +124,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         var parent: HighlightingTextEditor
         weak var textView: NSTextView?
         var lastColorScheme: ColorScheme?
+        var lastFont: NSFont?
 
         private static let annotationPattern = try! NSRegularExpression(
             pattern: "\\[[^\\]]+\\]",

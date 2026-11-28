@@ -254,8 +254,8 @@ enum SettingsSearchIndex {
             tab: .appearance,
             section: "Mode",
             title: "Live Overlay Preview",
-            subtitle: "Show a live teleprompter preview while adjusting appearance and layout.",
-            keywords: ["preview", "notch", "live", "overlay"],
+            subtitle: "Opt-in live teleprompter preview while adjusting appearance and layout (off by default).",
+            keywords: ["preview", "notch", "live", "overlay", "auto start", "off"],
             icon: "eye"
         ),
         SettingsSearchItem(
@@ -271,10 +271,19 @@ enum SettingsSearchIndex {
             id: "appearance.size",
             tab: .appearance,
             section: "Typography",
-            title: "Text Size",
-            subtitle: "Select XS (14pt), SM (16pt), LG (20pt), or XL (24pt) teleprompter text.",
-            keywords: ["size", "font size", "xs", "sm", "lg", "xl", "large", "small"],
+            title: "Teleprompter Text Size",
+            subtitle: "Adjust teleprompter text size from 12pt to 48pt using quick presets, stepper, or slider.",
+            keywords: ["size", "text size", "font size", "slider", "pt", "point", "xs", "sm", "lg", "xl", "large", "small", "bigger", "smaller"],
             icon: "textformat.size"
+        ),
+        SettingsSearchItem(
+            id: "appearance.editorSize",
+            tab: .appearance,
+            section: "Typography",
+            title: "Script Editor Text Size",
+            subtitle: "Adjust script writing text size from 12pt to 28pt in the main studio editor.",
+            keywords: ["editor", "script", "writing", "text size", "font size", "size", "pt", "bigger", "smaller"],
+            icon: "doc.text"
         ),
         SettingsSearchItem(
             id: "appearance.highlightColor",
@@ -345,9 +354,9 @@ enum SettingsSearchIndex {
             id: "teleprompter.dimensions",
             tab: .teleprompter,
             section: "Dimensions",
-            title: "Notch Width & Text Area Height",
-            subtitle: "Resize the teleprompter viewport from 310–500px wide and 100–400px tall.",
-            keywords: ["width", "height", "size", "dimensions", "resize", "viewport"],
+            title: "Notch Width, Height & Text Size",
+            subtitle: "Resize the teleprompter viewport (310–500px wide, 100–400px tall) and text size (12–48pt).",
+            keywords: ["width", "height", "size", "text size", "font size", "dimensions", "resize", "viewport"],
             icon: "arrow.up.left.and.arrow.down.right"
         ),
         SettingsSearchItem(
@@ -655,4 +664,37 @@ enum SettingsNetworkValidator {
         return lower.isEmpty || lower == "127.0.0.1" || lower == "localhost" || lower == "::1"
     }
 }
+
+// MARK: - Live Overlay Preview Policy
+
+enum SettingsPreviewPolicy {
+    /// Live overlay preview must stay off when opening Settings unless the user explicitly enables it.
+    static let defaultShowLivePreview = false
+
+    static func initialLivePreviewState(
+        enableLivePreview: Bool,
+        requestedInitialState: Bool = defaultShowLivePreview
+    ) -> Bool {
+        enableLivePreview && requestedInitialState
+    }
+
+    static func shouldRenderOverlay(
+        enableLivePreview: Bool,
+        showLivePreview: Bool,
+        isRunningTests: Bool,
+        isPrompterActive: Bool,
+        hasActiveSheet: Bool,
+        showResetConfirmation: Bool,
+        overlayMode: OverlayMode
+    ) -> Bool {
+        enableLivePreview
+            && showLivePreview
+            && !isRunningTests
+            && !isPrompterActive
+            && !hasActiveSheet
+            && !showResetConfirmation
+            && overlayMode != .fullscreen
+    }
+}
+
 
