@@ -552,7 +552,7 @@ struct SettingsView: View {
         HStack(spacing: 0) {
             if isSidebarVisible {
                 settingsSidebar(matchingTabs: matchingTabs, firstResult: currentSearchResults.first)
-                    .frame(width: 236)
+                    .frame(width: 240)
                     .background(palette.sidebarBackground)
                     .transition(.move(edge: .leading).combined(with: .opacity))
             }
@@ -560,31 +560,16 @@ struct SettingsView: View {
             VStack(spacing: 0) {
                 settingsTopBar
 
-                // Rounded inner detail canvas framed cleanly inside the workspace shell
-                ZStack {
-                    detailPane(searchResults: currentSearchResults)
-                }
+                detailPane(searchResults: currentSearchResults)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(palette.settingsCanvasBackground)
-                .clipShape(
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: isSidebarVisible ? 12 : 0,
-                        bottomLeadingRadius: 0,
-                        bottomTrailingRadius: 0,
-                        topTrailingRadius: 0,
-                        style: .continuous
-                    )
-                )
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: isSidebarVisible ? 12 : 0,
-                        bottomLeadingRadius: 0,
-                        bottomTrailingRadius: 0,
-                        topTrailingRadius: 0,
-                        style: .continuous
-                    )
-                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
                 )
+                .padding(.leading, isSidebarVisible ? 0 : 8)
+                .padding([.trailing, .bottom], 8)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.sidebarBackground)
@@ -1147,7 +1132,7 @@ struct SettingsView: View {
             .help("Return to Studio (Esc)")
         }
         .padding(.horizontal, 14)
-        .frame(height: 44)
+        .frame(height: 40)
     }
 
     // MARK: - Detail Pane
@@ -1163,9 +1148,9 @@ struct SettingsView: View {
                         activeTabContent
                     }
                 }
-                .frame(maxWidth: 680, alignment: .leading)
+                .frame(maxWidth: 752, alignment: .leading)
                 .padding(.horizontal, horizontalPadding)
-                .padding(.top, 34)
+                .padding(.top, 56)
                 .padding(.bottom, 52)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
