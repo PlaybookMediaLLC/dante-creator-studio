@@ -1,3 +1,10 @@
+## [1.9.2](https://github.com/PlaybookMediaLLC/textream/compare/v1.9.1...v1.9.2) (2026-11-28)
+
+
+### Bug Fixes
+
+* **settings:** make Live Preview opt-in and add teleprompter & editor text size controls ([#74](https://github.com/PlaybookMediaLLC/textream/issues/74)) ([11a3ca3](https://github.com/PlaybookMediaLLC/textream/commit/11a3ca32592cc421ab010e3a785e8142a6ae22a4))
+
 ## [1.9.1](https://github.com/PlaybookMediaLLC/textream/compare/v1.9.0...v1.9.1) (2026-11-28)
 
 
