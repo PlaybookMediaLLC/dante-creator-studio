@@ -924,8 +924,8 @@ class DirectorServer {
                     closeMeta.closeCode = .protocolCode(.policyViolation)
                     let closeCtx = NWConnection.ContentContext(
                         identifier: "ws-close",
-                        metadata: [closeMeta],
-                        isFinal: true
+                        isFinal: true,
+                        metadata: [closeMeta]
                     )
                     conn.send(content: nil, contentContext: closeCtx, isComplete: true, completion: .contentProcessed { _ in
                         DispatchQueue.main.async { conn.cancel() }
