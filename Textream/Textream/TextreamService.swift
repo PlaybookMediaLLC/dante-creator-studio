@@ -146,7 +146,7 @@ class TextreamService: NSObject, ObservableObject {
                 words: words,
                 totalCharCount: totalCharCount,
                 overlayContent: overlayController.overlayContent,
-                rawText: trimmed
+                rawText: trimmedText
             )
         }
     }
@@ -624,6 +624,7 @@ class TextreamService: NSObject, ObservableObject {
 
         ScriptLibraryStore.shared.selectScript(script)
         pages = script.pages
+        pageTitles = script.pageTitles
         savedPages = script.pages
         currentPageIndex = targetPage
         readPages = [targetPage]
@@ -920,6 +921,7 @@ class TextreamService: NSObject, ObservableObject {
 
         // Director mode is single page
         pages = [trimmed]
+        pageTitles = []
         currentPageIndex = 0
         readPages.removeAll()
         activeScriptID = nil

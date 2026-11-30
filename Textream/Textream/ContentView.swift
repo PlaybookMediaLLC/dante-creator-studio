@@ -508,6 +508,7 @@ struct ContentView: View {
         guard service.currentFileURL == nil,
               let active = library.activeScript else { return }
         service.pages = active.pages
+        service.pageTitles = active.pageTitles
         service.savedPages = active.pages
         if service.currentPageIndex >= active.pages.count {
             service.currentPageIndex = max(0, active.pages.count - 1)
@@ -519,7 +520,10 @@ struct ContentView: View {
             handleImportURLs(urls)
         }
         library.onActiveScriptUpdatedRemotely = { updated in
-            if service.currentFileURL == nil {
+            guard service.currentFileURL == nil else { return }
+            if service.isPrompterActive || isRecording {
+                pendingRemoteReload = true
+            } else {
                 loadScriptIntoEditor(updated, preservePageIndex: true)
             }
         }

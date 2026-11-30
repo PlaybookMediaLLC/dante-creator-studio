@@ -253,7 +253,7 @@ struct ScriptLibrarySheet: View {
 
             Button {
                 Task {
-                    await model.syncWithCloud()
+                    await model.syncScripts()
                 }
             } label: {
                 Image(systemName: model.syncStatus.systemImage)

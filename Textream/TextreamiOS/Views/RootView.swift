@@ -392,10 +392,11 @@ struct RootView: View {
                         .foregroundStyle(palette.textSecondary)
                     HStack(spacing: 6) {
                         if let pageCount = model.activeScript?.pages.count, pageCount > 1 {
-                            Text("Page 1 of \(pageCount)")
+                            let currentPageNumber = min(model.selectedPageIndex + 1, pageCount)
+                            Text("Page \(currentPageNumber) of \(pageCount)")
                                 .font(.caption2.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(palette.accentText)
-                                .accessibilityLabel("Editing page 1 of \(pageCount). Additional pages from Mac are preserved.")
+                                .accessibilityLabel("Editing page \(currentPageNumber) of \(pageCount). Additional pages are preserved.")
                         }
                         if let targetSeconds = model.activePreset?.targetDurationSeconds,
                            metrics.spokenWordCount > 0 {

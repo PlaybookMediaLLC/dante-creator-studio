@@ -411,7 +411,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     private var hasVerifiedZoneThisLaunch = false
     private var hasVerifiedSubscriptionThisLaunch = false
     private var hasVerifiedAccountThisLaunch = false
+    private var hasFetchedZoneFoldersThisLaunch = false
     private var cachedSystemFieldsByID: [UUID: Data] = [:]
+    private var cachedRemoteFoldersByID: [UUID: DanteFolder] = [:]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -590,6 +592,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         try await ensureZoneExists(in: db)
 
         var cursorToken = initialToken
+        if initialToken == nil {
+            cachedRemoteFoldersByID.removeAll()
+        }
         var scriptsByID: [UUID: DanteScript] = [:]
         var deletedIDs: Set<UUID> = []
         var pagesFetched = 0
@@ -611,15 +616,23 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                         scriptsByID[parsed.id] = parsed
                         deletedIDs.remove(parsed.id)
                         cacheSystemFields(from: record, for: parsed.id)
+                    } else if record.recordType == Self.folderRecordType, let parsedFolder = Self.folder(from: record) {
+                        cachedRemoteFoldersByID[parsedFolder.id] = parsedFolder
+                        cacheSystemFields(from: record, for: parsedFolder.id)
                     }
                 }
             }
 
-            for deletion in page.deletions where deletion.recordType == Self.recordType {
-                if let id = UUID(uuidString: deletion.recordID.recordName) {
+            for deletion in page.deletions {
+                if deletion.recordType == Self.recordType,
+                   let id = UUID(uuidString: deletion.recordID.recordName) {
                     scriptsByID.removeValue(forKey: id)
                     cachedSystemFieldsByID.removeValue(forKey: id)
                     deletedIDs.insert(id)
+                } else if deletion.recordType == Self.folderRecordType,
+                          let id = UUID(uuidString: deletion.recordID.recordName) {
+                    cachedRemoteFoldersByID.removeValue(forKey: id)
+                    cachedSystemFieldsByID.removeValue(forKey: id)
                 }
             }
 
@@ -637,6 +650,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         if let finalToken = cursorToken {
             saveChangeToken(finalToken)
         }
+        hasFetchedZoneFoldersThisLaunch = true
 
         return ScriptZoneChangesResult(
             changedScripts: Array(scriptsByID.values),
@@ -818,7 +832,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         hasVerifiedZoneThisLaunch = false
         hasVerifiedSubscriptionThisLaunch = false
         hasVerifiedAccountThisLaunch = false
+        hasFetchedZoneFoldersThisLaunch = false
         cachedSystemFieldsByID.removeAll()
+        cachedRemoteFoldersByID.removeAll()
         if let container = containerIfEntitled() {
             await verifyAccountFingerprintIfNeeded(in: container)
         }
@@ -833,8 +849,10 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             if let previous, previous != digest {
                 clearSavedChangeToken()
                 cachedSystemFieldsByID.removeAll()
+                cachedRemoteFoldersByID.removeAll()
                 hasVerifiedZoneThisLaunch = false
                 hasVerifiedSubscriptionThisLaunch = false
+                hasFetchedZoneFoldersThisLaunch = false
             }
             defaults.set(digest, forKey: Self.accountFingerprintDefaultsKey)
             hasVerifiedAccountThisLaunch = true
@@ -955,37 +973,11 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     }
 
     func fetchAllFolders() async throws -> [DanteFolder] {
-        guard let container = containerIfEntitled() else { return [] }
-        let db = container.privateCloudDatabase
-        try await ensureZoneExists(in: db)
-
-        var folders: [DanteFolder] = []
-        var token: CKServerChangeToken? = nil
-        var pagesFetched = 0
-
-        while pagesFetched < Self.maxPaginationPages {
-            pagesFetched += 1
-            let page = try await db.recordZoneChanges(
-                inZoneWith: Self.zoneID,
-                since: token,
-                resultsLimit: 200
-            )
-            for modification in page.modificationResultsByID.values {
-                if case .success(let change) = modification {
-                    let record = change.record
-                    if record.recordType == Self.folderRecordType,
-                       let parsed = Self.folder(from: record) {
-                        cacheSystemFields(from: record, for: parsed.id)
-                        folders.append(parsed)
-                    }
-                }
-            }
-            token = page.changeToken
-            if !page.moreComing {
-                break
-            }
+        guard containerIfEntitled() != nil else { return [] }
+        if !hasFetchedZoneFoldersThisLaunch {
+            _ = try await fetchChanges()
         }
-        return folders
+        return Array(cachedRemoteFoldersByID.values)
     }
 
     func push(folders: [DanteFolder]) async throws {
@@ -994,6 +986,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         let db = container.privateCloudDatabase
         try await ensureZoneExists(in: db)
 
+        let foldersByID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
         let records = folders.map { makeFolderRecord(from: $0) }
         let result = try await db.modifyRecords(
             saving: records,
@@ -1005,6 +998,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             if case .success(let saved) = saveOutcome,
                let id = UUID(uuidString: saved.recordID.recordName) {
                 cacheSystemFields(from: saved, for: id)
+                if let savedFolder = foldersByID[id] {
+                    cachedRemoteFoldersByID[id] = savedFolder
+                }
             } else if case .failure(let error) = saveOutcome {
                 throw error
             }

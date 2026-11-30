@@ -69,7 +69,7 @@ struct ScriptMetrics: Equatable, Sendable {
 
 // MARK: - Folders / Projects
 
-enum FolderColorToken: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
+nonisolated enum FolderColorToken: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
     case blue
     case purple
     case emerald
@@ -99,7 +99,7 @@ enum FolderColorToken: String, CaseIterable, Codable, Identifiable, Hashable, Se
     }
 }
 
-struct DanteFolder: Identifiable, Codable, Equatable, Hashable, Sendable {
+nonisolated struct DanteFolder: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var name: String
     var colorToken: FolderColorToken
@@ -244,7 +244,7 @@ struct DanteFolder: Identifiable, Codable, Equatable, Hashable, Sendable {
     }
 }
 
-enum ScriptFolderFilter: Equatable, Hashable, Sendable {
+nonisolated enum ScriptFolderFilter: Equatable, Hashable, Sendable {
     case all
     case unfiled
     case folder(UUID)

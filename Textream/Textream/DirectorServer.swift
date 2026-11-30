@@ -236,7 +236,6 @@ class DirectorServer {
     }
 
     func updateContent(words: [String], totalCharCount: Int, rawText: String? = nil) {
-        self.words = words
         self.totalCharCount = totalCharCount
         if let rawText {
             self.parsedMarkup = PromptMarkupParser.parse(Self.normalizeDirectorRawText(rawText))

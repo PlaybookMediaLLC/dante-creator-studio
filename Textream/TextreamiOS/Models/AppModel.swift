@@ -878,7 +878,7 @@ final class AppModel {
                 allScripts[idx].pageTitles.append("")
             }
         }
-        allScripts[idx].updatedAt = Date()
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         let newIndex = allScripts[idx].pages.count - 1
         refreshVisibleScripts()
         selectedPageIndex = newIndex
@@ -897,7 +897,7 @@ final class AppModel {
         if index < allScripts[idx].pageTitles.count {
             allScripts[idx].pageTitles.remove(at: index)
         }
-        allScripts[idx].updatedAt = Date()
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         let nextIndex = max(0, min(selectedPageIndex, allScripts[idx].pages.count - 1))
         let nextText = allScripts[idx].pages[nextIndex]
         refreshVisibleScripts()
@@ -914,7 +914,7 @@ final class AppModel {
         let validated = folderID.flatMap { validFolderIDs.contains($0) ? $0 : nil }
         guard allScripts[idx].folderID != validated else { return }
         allScripts[idx].folderID = validated
-        allScripts[idx].updatedAt = Date()
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         refreshVisibleScripts()
         persistLibrary()
     }
@@ -924,7 +924,7 @@ final class AppModel {
         let normalized = DanteScript.normalizedTags(tags)
         guard allScripts[idx].tags != normalized else { return }
         allScripts[idx].tags = normalized
-        allScripts[idx].updatedAt = Date()
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         refreshVisibleScripts()
         persistLibrary()
     }

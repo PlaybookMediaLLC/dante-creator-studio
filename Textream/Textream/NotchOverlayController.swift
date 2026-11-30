@@ -190,7 +190,7 @@ class NotchOverlayController: NSObject {
 
         updateKeepAwakeActivity(enabled: settings.keepScreenAwake)
 
-        benchLog("overlay.show", ["mode": settings.overlayMode.rawValue, "words": normalized.count])
+        benchLog("overlay.show", ["mode": settings.overlayMode.rawValue, "words": overlayContent.words.count])
         benchAttachProbe(to: panel, label: "overlay") { [weak speechRecognizer] in
             speechRecognizer?.recognizedCharCount ?? 0
         }

@@ -487,7 +487,11 @@ nonisolated enum StudioRemotePayloadValidator {
                 return .failure(.tooManyPages(limit: StudioBonjour.maxPagesPerScript))
             }
             let pagesBytes = script.pages.reduce(0) { $0 + $1.utf8.count }
-            let scriptBytes = titleBytes + pagesBytes
+            let normalizedTags = DanteScript.normalizedTags(script.tags)
+            let boundedPageTitles = Array(script.pageTitles.prefix(StudioBonjour.maxPagesPerScript))
+            let tagsBytes = normalizedTags.reduce(0) { $0 + $1.utf8.count }
+            let pageTitlesBytes = boundedPageTitles.reduce(0) { $0 + $1.utf8.count }
+            let scriptBytes = titleBytes + pagesBytes + tagsBytes + pageTitlesBytes
             guard scriptBytes <= StudioBonjour.maxSingleScriptBytes else {
                 return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
             }
@@ -509,7 +513,10 @@ nonisolated enum StudioRemotePayloadValidator {
                     isPinned: script.isPinned,
                     createdAt: clampedCreated,
                     updatedAt: clampedUpdated,
-                    deletedAt: clampedDeleted
+                    deletedAt: clampedDeleted,
+                    folderID: script.folderID,
+                    tags: normalizedTags,
+                    pageTitles: boundedPageTitles
                 )
             )
         }
