@@ -172,22 +172,22 @@ struct ExternalDisplayView: View {
         content: OverlayContent,
         speechRecognizer: SpeechRecognizer,
         mirrorAxis: MirrorAxis?,
-        handlesAutoNextPage: Bool
+        handlesAutoNextPage: Bool,
+        preRollSource: OverlayContent? = nil,
+        onSkipPreRoll: (() -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
     ) {
         self.content = content
         self.speechRecognizer = speechRecognizer
         self.mirrorAxis = mirrorAxis
         self.handlesAutoNextPage = handlesAutoNextPage
-        var initialRecorder = TakeTimelineRecorder(
+        self.preRollSource = preRollSource
+        self.onSkipPreRoll = onSkipPreRoll
+        self.onDismiss = onDismiss
+        let initialRecorder = TakeTimelineRecorder(
             script: content.promptScript,
             initialPageIndex: content.currentPageIndex
         )
-        if handlesAutoNextPage {
-            initialRecorder.markStart(
-                at: ProcessInfo.processInfo.systemUptime,
-                chapterTitle: content.currentPageTitle
-            )
-        }
         _timelineRecorder = State(initialValue: initialRecorder)
         _recordedPageIndex = State(initialValue: content.currentPageIndex)
     }
@@ -329,7 +329,24 @@ struct ExternalDisplayView: View {
             if handlesAutoNextPage {
                 content.liveEffectiveCharCount = effectiveCharCount
                 content.isEffectivelyListening = isEffectivelyListening
+                if activeStateSource.hasActiveTakeStarted {
+                    timelineRecorder.markStart(
+                        at: ProcessInfo.processInfo.systemUptime,
+                        chapterTitle: content.currentPageTitle
+                    )
+                }
             }
+        }
+        .onChange(of: activeStateSource.activeTakeStartRevision) { _, _ in
+            guard handlesAutoNextPage, activeStateSource.hasActiveTakeStarted else { return }
+            timelineRecorder.reset(
+                script: content.promptScript,
+                initialPageIndex: content.currentPageIndex
+            )
+            timelineRecorder.markStart(
+                at: ProcessInfo.processInfo.systemUptime,
+                chapterTitle: content.currentPageTitle
+            )
         }
         .onChange(of: isEffectivelyListening) { _, listening in
             if handlesAutoNextPage {
@@ -349,10 +366,12 @@ struct ExternalDisplayView: View {
                     script: content.promptScript,
                     initialPageIndex: content.currentPageIndex
                 )
-                timelineRecorder.markStart(
-                    at: ProcessInfo.processInfo.systemUptime,
-                    chapterTitle: content.currentPageTitle
-                )
+                if activeStateSource.hasActiveTakeStarted {
+                    timelineRecorder.markStart(
+                        at: ProcessInfo.processInfo.systemUptime,
+                        chapterTitle: content.currentPageTitle
+                    )
+                }
             }
         }
         .onChange(of: content.sessionRevision) { _, _ in
@@ -365,10 +384,12 @@ struct ExternalDisplayView: View {
                     script: content.promptScript,
                     initialPageIndex: content.currentPageIndex
                 )
-                timelineRecorder.markStart(
-                    at: ProcessInfo.processInfo.systemUptime,
-                    chapterTitle: content.currentPageTitle
-                )
+                if activeStateSource.hasActiveTakeStarted {
+                    timelineRecorder.markStart(
+                        at: ProcessInfo.processInfo.systemUptime,
+                        chapterTitle: content.currentPageTitle
+                    )
+                }
             }
         }
         .onChange(of: content.currentPageIndex) { _, newPage in

@@ -656,6 +656,8 @@ struct PromptSessionView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(isPreRollOrLaunching)
+        .opacity(isPreRollOrLaunching ? 0.45 : 1)
         .accessibilityLabel("Display ergonomics settings")
         .accessibilityIdentifier("recordDisplaySettingsButton")
     }
@@ -669,12 +671,12 @@ struct PromptSessionView: View {
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(.white.opacity(controller.hasPreviousPage ? 0.9 : 0.3))
+                            .foregroundStyle(.white.opacity(controller.hasPreviousPage && !isPreRollOrLaunching ? 0.9 : 0.3))
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(!controller.hasPreviousPage)
+                    .disabled(!controller.hasPreviousPage || isPreRollOrLaunching)
                     .accessibilityLabel("Previous page")
                     .accessibilityIdentifier("sessionPreviousPageButton")
 
@@ -695,12 +697,12 @@ struct PromptSessionView: View {
                     } label: {
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(.white.opacity(controller.hasNextPage ? 0.9 : 0.3))
+                            .foregroundStyle(.white.opacity(controller.hasNextPage && !isPreRollOrLaunching ? 0.9 : 0.3))
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(!controller.hasNextPage)
+                    .disabled(!controller.hasNextPage || isPreRollOrLaunching)
                     .accessibilityLabel("Next page")
                     .accessibilityIdentifier("sessionNextPageButton")
                 }

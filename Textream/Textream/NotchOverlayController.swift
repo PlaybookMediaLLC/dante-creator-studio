@@ -117,6 +117,8 @@ class OverlayContent {
     var preRollRemaining: Int = 0
     var preRollTotal: Int = 0
     var isPreRollActive: Bool { preRollRemaining > 0 }
+    var hasActiveTakeStarted: Bool = false
+    var activeTakeStartRevision: Int = 0
     var hotkeyMonitorStatus: GlobalHotkeyMonitorStatus = .globalActive
     var isAccessibilityBannerDismissed: Bool = false
 
@@ -124,6 +126,7 @@ class OverlayContent {
         isClassicPaused = false
         preRollRemaining = 0
         preRollTotal = 0
+        hasActiveTakeStarted = false
         showPagePicker = false
         jumpToPageIndex = nil
         livePaceWPM = 0
@@ -393,6 +396,9 @@ class NotchOverlayController: NSObject {
         guard let takeText = pendingTakeText else { return }
         pendingTakeText = nil
 
+        overlayContent.hasActiveTakeStarted = true
+        overlayContent.activeTakeStartRevision &+= 1
+
         // Word tracking & silence-paused need the microphone; classic does not
         if NotchSettings.shared.listeningMode != .classic {
             speechRecognizer.start(with: takeText)
@@ -409,6 +415,7 @@ class NotchOverlayController: NSObject {
         speechRecognizer.lastSpokenText = ""
 
         overlayContent.applyScriptText(text, hasNextPage: hasNextPage)
+        overlayContent.hasActiveTakeStarted = true
         overlayContent.showPagePicker = false
         overlayContent.jumpToPageIndex = nil
 
@@ -442,6 +449,7 @@ class NotchOverlayController: NSObject {
         speechRecognizer.shouldAdvancePage = false
 
         overlayContent.applyScriptText(text, hasNextPage: hasNextPage)
+        overlayContent.hasActiveTakeStarted = true
         overlayContent.showPagePicker = false
         overlayContent.jumpToPageIndex = nil
         overlayContent.livePaceWPM = 0
@@ -1745,13 +1753,9 @@ struct NotchOverlayView: View {
             script: content.promptScript,
             targetWPM: content.targetWPM
         ))
-        var initialRecorder = TakeTimelineRecorder(
+        let initialRecorder = TakeTimelineRecorder(
             script: content.promptScript,
             initialPageIndex: content.currentPageIndex
-        )
-        initialRecorder.markStart(
-            at: ProcessInfo.processInfo.systemUptime,
-            chapterTitle: content.currentPageTitle
         )
         _timelineRecorder = State(initialValue: initialRecorder)
         _recordedPageIndex = State(initialValue: content.currentPageIndex)
@@ -1851,6 +1855,12 @@ struct NotchOverlayView: View {
         .onAppear {
             content.liveEffectiveCharCount = effectiveCharCount
             content.isEffectivelyListening = isEffectivelyListening
+            if content.hasActiveTakeStarted {
+                timelineRecorder.markStart(
+                    at: ProcessInfo.processInfo.systemUptime,
+                    chapterTitle: content.currentPageTitle
+                )
+            }
             guard !startExpanded else { return }
             // Phase 1: Expand container with smooth easing
             withAnimation(.easeOut(duration: 0.4)) {
@@ -1945,11 +1955,24 @@ struct NotchOverlayView: View {
                 script: content.promptScript,
                 initialPageIndex: content.currentPageIndex
             )
+            if content.hasActiveTakeStarted {
+                timelineRecorder.markStart(
+                    at: ProcessInfo.processInfo.systemUptime,
+                    chapterTitle: content.currentPageTitle
+                )
+            }
+            paceSnapshot = nil
+        }
+        .onChange(of: content.activeTakeStartRevision) { _, _ in
+            guard content.hasActiveTakeStarted else { return }
+            timelineRecorder.reset(
+                script: content.promptScript,
+                initialPageIndex: content.currentPageIndex
+            )
             timelineRecorder.markStart(
                 at: ProcessInfo.processInfo.systemUptime,
                 chapterTitle: content.currentPageTitle
             )
-            paceSnapshot = nil
         }
         .onChange(of: content.currentPageIndex) { _, newPage in
             let now = ProcessInfo.processInfo.systemUptime
@@ -2756,13 +2779,9 @@ struct FloatingOverlayView: View {
             script: content.promptScript,
             targetWPM: content.targetWPM
         ))
-        var initialRecorder = TakeTimelineRecorder(
+        let initialRecorder = TakeTimelineRecorder(
             script: content.promptScript,
             initialPageIndex: content.currentPageIndex
-        )
-        initialRecorder.markStart(
-            at: ProcessInfo.processInfo.systemUptime,
-            chapterTitle: content.currentPageTitle
         )
         _timelineRecorder = State(initialValue: initialRecorder)
         _recordedPageIndex = State(initialValue: content.currentPageIndex)
@@ -2870,6 +2889,12 @@ struct FloatingOverlayView: View {
         .onAppear {
             content.liveEffectiveCharCount = effectiveCharCount
             content.isEffectivelyListening = isEffectivelyListening
+            if content.hasActiveTakeStarted {
+                timelineRecorder.markStart(
+                    at: ProcessInfo.processInfo.systemUptime,
+                    chapterTitle: content.currentPageTitle
+                )
+            }
             guard !startExpanded else { return }
             withAnimation(.easeOut(duration: 0.3)) {
                 appeared = true
@@ -2945,11 +2970,24 @@ struct FloatingOverlayView: View {
                 script: content.promptScript,
                 initialPageIndex: content.currentPageIndex
             )
+            if content.hasActiveTakeStarted {
+                timelineRecorder.markStart(
+                    at: ProcessInfo.processInfo.systemUptime,
+                    chapterTitle: content.currentPageTitle
+                )
+            }
+            paceSnapshot = nil
+        }
+        .onChange(of: content.activeTakeStartRevision) { _, _ in
+            guard content.hasActiveTakeStarted else { return }
+            timelineRecorder.reset(
+                script: content.promptScript,
+                initialPageIndex: content.currentPageIndex
+            )
             timelineRecorder.markStart(
                 at: ProcessInfo.processInfo.systemUptime,
                 chapterTitle: content.currentPageTitle
             )
-            paceSnapshot = nil
         }
         .onChange(of: content.currentPageIndex) { _, newPage in
             let now = ProcessInfo.processInfo.systemUptime

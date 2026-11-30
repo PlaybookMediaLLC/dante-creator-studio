@@ -597,9 +597,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         try await ensureZoneExists(in: db)
 
         var cursorToken = initialToken
-        if initialToken == nil {
-            cachedRemoteFoldersByID.removeAll()
-        }
+        var workingFoldersByID = initialToken == nil ? [:] : cachedRemoteFoldersByID
         var scriptsByID: [UUID: DanteScript] = [:]
         var deletedIDs: Set<UUID> = []
         var pagesFetched = 0
@@ -622,7 +620,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                         deletedIDs.remove(parsed.id)
                         cacheSystemFields(from: record, for: parsed.id)
                     } else if record.recordType == Self.folderRecordType, let parsedFolder = Self.folder(from: record) {
-                        cachedRemoteFoldersByID[parsedFolder.id] = parsedFolder
+                        workingFoldersByID[parsedFolder.id] = parsedFolder
                         cacheSystemFields(from: record, for: parsedFolder.id)
                     }
                 }
@@ -636,7 +634,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                     deletedIDs.insert(id)
                 } else if deletion.recordType == Self.folderRecordType,
                           let id = UUID(uuidString: deletion.recordID.recordName) {
-                    cachedRemoteFoldersByID.removeValue(forKey: id)
+                    workingFoldersByID.removeValue(forKey: id)
                     cachedSystemFieldsByID.removeValue(forKey: id)
                 }
             }
@@ -655,6 +653,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         if let finalToken = cursorToken {
             saveChangeToken(finalToken)
         }
+        cachedRemoteFoldersByID = workingFoldersByID
         saveCachedFolders()
 
         return ScriptZoneChangesResult(
@@ -986,36 +985,54 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         let db = container.privateCloudDatabase
         try await ensureZoneExists(in: db)
 
-        let foldersByID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
-        let records = folders.map { makeFolderRecord(from: $0) }
-        let result = try await db.modifyRecords(
-            saving: records,
-            deleting: [],
-            savePolicy: .changedKeys,
-            atomically: false
-        )
+        let foldersByID = Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
         var didSaveAny = false
-        for (_, saveOutcome) in result.saveResults {
-            if case .success(let saved) = saveOutcome,
-               let id = UUID(uuidString: saved.recordID.recordName) {
-                cacheSystemFields(from: saved, for: id)
-                if let savedFolder = foldersByID[id] {
-                    cachedRemoteFoldersByID[id] = savedFolder
-                    didSaveAny = true
-                }
-            } else if case .failure(let error) = saveOutcome {
-                throw error
+        defer {
+            if didSaveAny {
+                saveCachedFolders()
             }
         }
-        if didSaveAny {
-            saveCachedFolders()
+
+        var firstError: Error?
+        var offset = 0
+        while offset < folders.count {
+            let end = min(offset + Self.maxBatchRecordCount, folders.count)
+            let chunk = Array(folders[offset..<end])
+            offset = end
+
+            let records = chunk.map { makeFolderRecord(from: $0) }
+            let result = try await db.modifyRecords(
+                saving: records,
+                deleting: [],
+                savePolicy: .changedKeys,
+                atomically: false
+            )
+            for (_, saveOutcome) in result.saveResults {
+                if case .success(let saved) = saveOutcome,
+                   let id = UUID(uuidString: saved.recordID.recordName) {
+                    cacheSystemFields(from: saved, for: id)
+                    if let savedFolder = foldersByID[id] {
+                        cachedRemoteFoldersByID[id] = savedFolder
+                        didSaveAny = true
+                    }
+                } else if case .failure(let error) = saveOutcome, firstError == nil {
+                    firstError = error
+                }
+            }
+        }
+        if let firstError {
+            throw firstError
         }
     }
 
-    private static func loadCachedFolders(from defaults: UserDefaults) -> [UUID: DanteFolder] {
+    var needsOneTimeFolderHydration: Bool {
+        defaults.data(forKey: Self.cachedFoldersDefaultsKey) == nil
+    }
+
+    static func loadCachedFolders(from defaults: UserDefaults) -> [UUID: DanteFolder] {
         guard let data = defaults.data(forKey: cachedFoldersDefaultsKey) else { return [:] }
         let folders = ScriptLibraryJSONCodec.decodeArrayLossy(DanteFolder.self, from: data)
-        return Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+        return Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
     }
 
     private func saveCachedFolders() {

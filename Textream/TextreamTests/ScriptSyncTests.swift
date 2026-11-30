@@ -262,6 +262,47 @@ final class ScriptSyncTests: XCTestCase {
         XCTAssertEqual(transport.folderPushCallCount, 0)
     }
 
+    @MainActor
+    func testCloudKitFolderCachePersistsDeduplicatesAndGatesUpgradeHydration() async throws {
+        let suiteName = "dante.tests.cloudkit.foldercache.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let freshTransport = CloudKitScriptSyncTransport(defaults: defaults)
+        XCTAssertTrue(freshTransport.needsOneTimeFolderHydration)
+        let initialFolders = try await freshTransport.fetchAllFolders()
+        XCTAssertTrue(initialFolders.isEmpty)
+
+        // Duplicate folder IDs in UserDefaults JSON must decode safely without trapping.
+        let sharedID = UUID()
+        let older = DanteFolder(
+            id: sharedID,
+            name: "Draft",
+            colorToken: .slate,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let newer = DanteFolder(
+            id: sharedID,
+            name: "Season 2",
+            colorToken: .amber,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_100)
+        )
+        let secondFolder = DanteFolder(name: "Tutorials", colorToken: .teal)
+        let payload = try ScriptLibraryJSONCodec.encode([older, newer, secondFolder])
+        defaults.set(payload, forKey: "dante.cloudkit.cachedFolders.v1")
+
+        let decoded = CloudKitScriptSyncTransport.loadCachedFolders(from: defaults)
+        XCTAssertEqual(decoded.count, 2)
+        XCTAssertEqual(decoded[sharedID]?.name, "Season 2")
+        XCTAssertEqual(decoded[secondFolder.id]?.name, "Tutorials")
+
+        let hydratedTransport = CloudKitScriptSyncTransport(defaults: defaults)
+        XCTAssertFalse(hydratedTransport.needsOneTimeFolderHydration)
+        let restored = try await hydratedTransport.fetchAllFolders()
+        XCTAssertEqual(restored.count, 2)
+        XCTAssertTrue(restored.contains(where: { $0.id == sharedID && $0.name == "Season 2" }))
+    }
+
     func testMergeIsStrictlyCommutativeOnIdenticalTimestampTiesAndMonotonicClockAdvances() {
         let id = UUID()
         let sameDate = Date(timeIntervalSince1970: 1_750_000_000.250)
