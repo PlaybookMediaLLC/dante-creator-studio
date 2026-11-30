@@ -140,6 +140,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        TextreamService.shared.overlayController.teardownMonitorsForTermination()
         // Release the local model while the process is still fully alive: the
         // native Metal backend asserts if its device tears down during static
         // destruction while a model is still loaded (upstream ggml constraint).

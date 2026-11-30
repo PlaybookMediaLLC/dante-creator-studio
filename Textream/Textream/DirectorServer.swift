@@ -79,6 +79,7 @@ class DirectorServer {
         for conn in wsConnections { conn.cancel() }
         wsConnections.removeAll()
         authenticatedConnections.removeAll()
+        overlayContent = nil
         contentActive = false
     }
 
@@ -107,6 +108,7 @@ class DirectorServer {
 
     func hideContent() {
         contentActive = false
+        overlayContent = nil
         broadcastTimer?.invalidate()
         broadcastTimer = nil
         lastBroadcastState = nil
@@ -307,6 +309,7 @@ class DirectorServer {
         let effective = min(charCount, totalCharCount)
         let isDone = totalCharCount > 0 && effective >= totalCharCount
 
+        let preRoll = (overlayContent?.preRollRemaining ?? 0) > 0 ? overlayContent?.preRollRemaining : nil
         let state = DirectorState(
             highlightedCharCount: effective,
             totalCharCount: totalCharCount,
@@ -324,7 +327,8 @@ class DirectorServer {
             elapsedSeconds: overlayContent?.liveElapsedSeconds,
             retakeCount: speechRecognizer?.retakeCount,
             scriptTitle: TextreamService.shared.activeScriptTitle,
-            scrollSpeed: NotchSettings.shared.scrollSpeed
+            scrollSpeed: NotchSettings.shared.scrollSpeed,
+            preRollRemaining: preRoll
         )
         broadcast(state)
     }
@@ -540,9 +544,13 @@ class DirectorServer {
 
           document.getElementById('status-dot').className='active';
 
-          // Update progress
-          const pct=s.totalCharCount>0?Math.round(s.highlightedCharCount/s.totalCharCount*100):0;
-          document.getElementById('progress-text').textContent=pct+'%';
+          // Update progress or pre-roll countdown
+          if(s.preRollRemaining&&s.preRollRemaining>0){
+            document.getElementById('progress-text').textContent='Starting in '+s.preRollRemaining+'…';
+          }else{
+            const pct=s.totalCharCount>0?Math.round(s.highlightedCharCount/s.totalCharCount*100):0;
+            document.getElementById('progress-text').textContent=pct+'%';
+          }
 
           // Update read boundary
           lastReadCount=s.highlightedCharCount;

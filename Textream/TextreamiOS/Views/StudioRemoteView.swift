@@ -249,6 +249,21 @@ struct StudioRemoteView: View {
         let elapsed = state?.elapsedSeconds ?? 0
         let retakes = state?.retakeCount ?? 0
 
+        let preRollRemaining = state?.preRollRemaining ?? 0
+        let isPreRollActive = preRollRemaining > 0
+        let statusLabel: String
+        let statusColor: Color
+        if isPreRollActive {
+            statusLabel = "Starting in \(preRollRemaining)…"
+            statusColor = palette.accent
+        } else if state?.isActive == true {
+            statusLabel = state?.isListening == true ? "Live & Following" : "Paused"
+            statusColor = state?.isListening == true ? palette.statusSuccess : palette.textSecondary
+        } else {
+            statusLabel = "Standing By"
+            statusColor = palette.textSecondary
+        }
+
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -256,9 +271,10 @@ struct StudioRemoteView: View {
                         .font(.headline)
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                    Text(state?.isActive == true ? (state?.isListening == true ? "Live & Following" : "Paused") : "Standing By")
+                    Text(statusLabel)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(state?.isListening == true ? palette.statusSuccess : palette.textSecondary)
+                        .monospacedDigit()
+                        .foregroundStyle(statusColor)
                 }
                 Spacer()
                 Text("\(Int(progress * 100))%")
@@ -299,6 +315,8 @@ struct StudioRemoteView: View {
 
     private var transportDeck: some View {
         let state = effectiveRemoteState
+        let preRollRemaining = state?.preRollRemaining ?? 0
+        let isPreRollActive = preRollRemaining > 0
         let isListening = state?.isListening ?? false
         let pageIndex = (state?.pageIndex ?? 0) + 1
         let pageCount = max(1, state?.pageCount ?? 1)
@@ -309,9 +327,9 @@ struct StudioRemoteView: View {
                 client.toggleListening()
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: isListening ? "pause.fill" : "play.fill")
+                    Image(systemName: isPreRollActive ? "play.fill" : (isListening ? "pause.fill" : "play.fill"))
                         .font(.title3.weight(.bold))
-                    Text(isListening ? "Pause Prompter" : "Resume Prompter")
+                    Text(isPreRollActive ? "Start Now" : (isListening ? "Pause Prompter" : "Resume Prompter"))
                         .font(.headline)
                 }
                 .foregroundStyle(.white)
@@ -321,16 +339,16 @@ struct StudioRemoteView: View {
             .buttonStyle(.plain)
 
             HStack(spacing: 12) {
-                remoteButton(title: "Rewind Sentence", icon: "arrow.uturn.backward") {
+                remoteButton(title: "Rewind Sentence", icon: "arrow.uturn.backward", isDisabled: isPreRollActive) {
                     client.rewindSentence()
                 }
-                remoteButton(title: "Drop Marker", icon: "flag.fill") {
+                remoteButton(title: "Drop Marker", icon: "flag.fill", isDisabled: isPreRollActive) {
                     client.dropMarker()
                 }
             }
 
             HStack(spacing: 12) {
-                remoteButton(title: "Prev Page", icon: "backward.end.fill") {
+                remoteButton(title: "Prev Page", icon: "backward.end.fill", isDisabled: isPreRollActive) {
                     client.previousPage()
                 }
                 VStack(spacing: 2) {
@@ -342,13 +360,13 @@ struct StudioRemoteView: View {
                         .foregroundStyle(palette.textPrimary)
                 }
                 .frame(width: 80)
-                remoteButton(title: "Next Page", icon: "forward.end.fill") {
+                remoteButton(title: "Next Page", icon: "forward.end.fill", isDisabled: isPreRollActive) {
                     client.nextPage()
                 }
             }
 
             HStack(spacing: 12) {
-                remoteButton(title: "Slower", icon: "minus.circle") {
+                remoteButton(title: "Slower", icon: "minus.circle", isDisabled: isPreRollActive) {
                     client.adjustSpeed(delta: -0.5)
                 }
                 VStack(spacing: 2) {
@@ -360,7 +378,7 @@ struct StudioRemoteView: View {
                         .foregroundStyle(palette.textPrimary)
                 }
                 .frame(width: 80)
-                remoteButton(title: "Faster", icon: "plus.circle") {
+                remoteButton(title: "Faster", icon: "plus.circle", isDisabled: isPreRollActive) {
                     client.adjustSpeed(delta: 0.5)
                 }
             }
@@ -378,7 +396,12 @@ struct StudioRemoteView: View {
         }
     }
 
-    private func remoteButton(title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func remoteButton(
+        title: String,
+        icon: String,
+        isDisabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             VStack(spacing: 6) {
                 Image(systemName: icon)
@@ -395,5 +418,7 @@ struct StudioRemoteView: View {
             )
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.45 : 1)
     }
 }

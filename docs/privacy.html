@@ -308,6 +308,19 @@
       </section>
 
       <section>
+        <h2>Background hotkeys, clickers, and foot pedals (macOS)</h2>
+        <div class="copy">
+          <p>To keep presenter clickers, USB/Bluetooth foot pedals (<code>F13</code>–<code>F19</code>), and studio hotkeys responsive while OBS, Keynote, Zoom, or Loom is the active app, macOS requires optional <strong>Accessibility</strong> or <strong>Input Monitoring</strong> permission.</p>
+          <ul>
+            <li>Global key monitoring activates only while a teleprompter session is actively open and stops immediately when the overlay is dismissed or the app quits.</li>
+            <li>Dante inspects only virtual hardware key codes and modifier flags against your configured studio bindings; it never reads typed characters, never records or logs keystrokes, and never transmits input events.</li>
+            <li>macOS Secure Event Input (such as password fields) is strictly respected, and typing inside foreground text fields suppresses non-pedal keys automatically.</li>
+            <li>Without this permission, Dante falls back cleanly to local in-app hotkeys and background game controllers.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section>
         <h2>Software updates (Direct macOS builds)</h2>
         <div class="copy">
           <p>Mac App Store and iOS/iPadOS builds update exclusively through Apple’s App Store. Direct-download macOS builds periodically check <code>https://creators.usedante.app/appcast.xml</code> to download Ed25519-signed and Apple-notarized updates automatically in the background.</p>

@@ -26,6 +26,8 @@ final class AppModel {
         static let speechLocale = "ios.speechLocale"
         static let appAppearance = "ios.appAppearance"
         static let iCloudSyncEnabled = "ios.iCloudSyncEnabled"
+        static let preRollCountdown = "ios.preRollCountdown"
+        static let preRollAudioCueEnabled = "ios.preRollAudioCueEnabled"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -71,6 +73,12 @@ final class AppModel {
             defaults.set(iCloudSyncEnabled, forKey: Key.iCloudSyncEnabled)
             syncCoordinator.setEnabled(iCloudSyncEnabled)
         }
+    }
+    var preRollCountdown: PreRollCountdownDuration {
+        didSet { defaults.set(preRollCountdown.rawValue, forKey: Key.preRollCountdown) }
+    }
+    var preRollAudioCueEnabled: Bool {
+        didSet { defaults.set(preRollAudioCueEnabled, forKey: Key.preRollAudioCueEnabled) }
     }
     var hasCompletedOnboarding: Bool {
         didSet { defaults.set(hasCompletedOnboarding, forKey: Key.hasCompletedOnboarding) }
@@ -144,6 +152,10 @@ final class AppModel {
         overlayOpacity = savedOpacity > 0 ? savedOpacity : 0.52
         appAppearance = AppAppearance(rawValue: defaults.string(forKey: Key.appAppearance) ?? "") ?? .system
         iCloudSyncEnabled = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
+        preRollCountdown = PreRollCountdownDuration(
+            seconds: defaults.integer(forKey: Key.preRollCountdown)
+        )
+        preRollAudioCueEnabled = defaults.object(forKey: Key.preRollAudioCueEnabled) as? Bool ?? true
         hasCompletedOnboarding = defaults.bool(forKey: Key.hasCompletedOnboarding)
         if let savedLocale = defaults.string(forKey: Key.speechLocale), !savedLocale.isEmpty {
             speechLocaleIdentifier = savedLocale
@@ -421,7 +433,9 @@ final class AppModel {
             overlayOpacity: overlayOpacity,
             speechLocaleIdentifier: speechLocaleIdentifier,
             targetWPM: activeTargetWPM,
-            scriptTitle: activeScript?.displayTitle ?? "Untitled Take"
+            scriptTitle: activeScript?.displayTitle ?? "Untitled Take",
+            preRollDuration: preRollCountdown,
+            preRollAudioCueEnabled: preRollAudioCueEnabled
         )
     }
 

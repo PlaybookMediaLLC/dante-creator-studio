@@ -946,17 +946,37 @@ struct WordFlowLayout: View {
 struct ElapsedTimeView: View {
     let fontSize: CGFloat
     var color: Color = .white.opacity(0.55)
+    var isRunning: Bool = true
 
     @State private var startDate = Date()
 
+    static func formattedElapsed(since startDate: Date, at now: Date) -> String {
+        let elapsed = max(0, Int(now.timeIntervalSince(startDate)))
+        let minutes = elapsed / 60
+        let seconds = elapsed % 60
+        return String(format: "%02d:%02d", minutes, seconds)
+    }
+
     var body: some View {
-        TimelineView(.periodic(from: startDate, by: 1)) { context in
-            let elapsed = context.date.timeIntervalSince(startDate)
-            let minutes = Int(elapsed) / 60
-            let seconds = Int(elapsed) % 60
-            Text(String(format: "%02d:%02d", minutes, seconds))
-                .font(.system(size: fontSize, weight: .medium, design: .monospaced))
-                .foregroundStyle(color)
+        Group {
+            if !isRunning {
+                Text("00:00")
+                    .font(.system(size: fontSize, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(color)
+            } else {
+                TimelineView(.periodic(from: startDate, by: 1)) { context in
+                    Text(Self.formattedElapsed(since: startDate, at: context.date))
+                        .font(.system(size: fontSize, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(color)
+                }
+            }
+        }
+        .onChange(of: isRunning) { oldValue, newValue in
+            if !oldValue && newValue {
+                startDate = Date()
+            }
         }
     }
 }

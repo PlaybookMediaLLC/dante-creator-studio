@@ -722,15 +722,61 @@ extension SettingsView {
 
                 SettingsRow(
                     title: "Clickers, foot pedals & controllers",
-                    subtitle: "Presenter clickers, USB/Bluetooth foot pedals, and gamepads work automatically.",
+                    subtitle: "Presenter clickers, USB/Bluetooth foot pedals (F13–F19), and gamepads.",
                     icon: "gamecontroller",
+                    iconColor: globalHotkeyStatusColor,
                     palette: palette
                 ) {
-                    SettingsActionButton("View Bindings", palette: palette) {
-                        selectedTab = .shortcuts
+                    HStack(spacing: 10) {
+                        SettingsStatusPill(
+                            label: globalHotkeyCompactStatusLabel,
+                            color: globalHotkeyStatusColor,
+                            palette: palette
+                        )
+                        SettingsActionButton("View Bindings", palette: palette) {
+                            selectedTab = .shortcuts
+                        }
                     }
                 }
+
+                if settings.globalHotkeysEnabled && !accessibilityMonitor.canMonitorGlobally {
+                    SettingsRowDivider(palette: palette)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Local hotkeys are active. Grant macOS background input permission so clickers, foot pedals, Spacebar, ←, and M keep working while OBS, Keynote, or Zoom is focused.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(spacing: 8) {
+                            SettingsActionButton(
+                                "Grant Access…",
+                                icon: "hand.raised",
+                                isProminent: true,
+                                palette: palette
+                            ) {
+                                accessibilityMonitor.requestAccess()
+                            }
+                            .accessibilityLabel("Grant macOS background input permission")
+
+                            SettingsActionButton(
+                                "Open System Settings",
+                                icon: "gearshape",
+                                palette: palette
+                            ) {
+                                accessibilityMonitor.openSystemSettings()
+                            }
+                            .accessibilityLabel("Open macOS Privacy settings")
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
+        }
+        .onAppear {
+            accessibilityMonitor.refresh()
         }
     }
 
@@ -871,13 +917,124 @@ extension SettingsView {
 
     // MARK: - Shortcuts & Hardware Page
 
+    var globalHotkeyCompactStatusLabel: String {
+        guard settings.globalHotkeysEnabled else { return "Local Only" }
+        return accessibilityMonitor.canMonitorGlobally ? "Global Active" : "Local Only"
+    }
+
+    var globalHotkeyPermissionBadgeLabel: String {
+        guard settings.globalHotkeysEnabled else { return "Local Only" }
+        return accessibilityMonitor.canMonitorGlobally ? "Granted" : "Permission Needed"
+    }
+
+    var globalHotkeyStatusColor: Color {
+        guard settings.globalHotkeysEnabled else { return palette.textTertiary }
+        return accessibilityMonitor.canMonitorGlobally ? palette.statusSuccess : palette.statusWarning
+    }
+
     var shortcutsTab: some View {
-        VStack(alignment: .leading, spacing: 26) {
+        let isTrusted = accessibilityMonitor.canMonitorGlobally
+        let permissionTitle = accessibilityMonitor.isSandboxed
+            ? "macOS Input Monitoring permission"
+            : "macOS Accessibility permission"
+        let permissionSubtitle: String = {
+            if !settings.globalHotkeysEnabled {
+                return "Global background key monitoring is off. Hotkeys still work when Dante is focused, and Bluetooth game controllers work in the background."
+            }
+            if isTrusted {
+                return "Active — presenter clickers, USB/Bluetooth foot pedals (F13–F19), Spacebar, ←, and M keep working while OBS, Keynote, Zoom, or Loom is focused."
+            }
+            return "Falling back to local-only hotkeys until macOS background input permission is granted."
+        }()
+
+        return VStack(alignment: .leading, spacing: 26) {
             SettingsPageHeader(
                 title: SettingsTab.shortcuts.label,
                 subtitle: SettingsTab.shortcuts.subtitle,
                 palette: palette
             )
+
+            SettingsSection(
+                title: "Global hotkeys & background hardware",
+                subtitle: "Observe presenter clickers, foot pedals (F13–F19), and studio keys while OBS, Keynote, Zoom, or Loom remains foreground.",
+                palette: palette
+            ) {
+                SettingsToggleRow(
+                    title: "Enable global hotkeys & clickers",
+                    subtitle: "Keep clickers, USB/Bluetooth foot pedals, Spacebar, ←, and M active while another app has focus. Typed text is never read or logged.",
+                    icon: "keyboard",
+                    iconColor: globalHotkeyStatusColor,
+                    isOn: $settings.globalHotkeysEnabled,
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: permissionTitle,
+                    subtitle: permissionSubtitle,
+                    icon: isTrusted ? "checkmark.shield" : "hand.raised",
+                    iconColor: globalHotkeyStatusColor,
+                    palette: palette
+                ) {
+                    SettingsStatusPill(
+                        label: globalHotkeyPermissionBadgeLabel,
+                        color: globalHotkeyStatusColor,
+                        palette: palette
+                    )
+                }
+                .accessibilityElement(children: .combine)
+
+                if settings.globalHotkeysEnabled && !isTrusted {
+                    SettingsRowDivider(palette: palette)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Because Dante's teleprompter stays non-activating so OBS, Keynote, and Zoom remain focused, macOS requires background input access to observe hardware clickers and foot pedals while another app is active. Only virtual key codes are checked during live sessions, and Secure Event Input (password fields) is always respected.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(spacing: 8) {
+                            SettingsActionButton(
+                                "Grant Access…",
+                                icon: "hand.raised",
+                                isProminent: true,
+                                palette: palette
+                            ) {
+                                accessibilityMonitor.requestAccess()
+                            }
+                            .accessibilityLabel("Grant macOS background input permission")
+
+                            SettingsActionButton(
+                                "Open System Settings",
+                                icon: "gearshape",
+                                palette: palette
+                            ) {
+                                accessibilityMonitor.openSystemSettings()
+                            }
+                            .accessibilityLabel("Open macOS Privacy settings")
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Studio compatibility tip")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text("Global hotkeys are observe-only: the active app also receives shared keys (for example, Space in Keynote/Zoom or . in Keynote). Typing inside foreground text fields automatically suppresses Space/M/arrows while keeping F13–F19 foot pedals active. For Logitech Spotlight or AirTurn pedals, use keyboard/HID mode (PgUp/PgDn, Arrows, or F13–F19).")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             SettingsSection(
                 title: "Clickers, foot pedals & game controllers",
@@ -886,7 +1043,7 @@ extension SettingsView {
             ) {
                 shortcutBindingRow(
                     title: "Play or pause",
-                    subtitle: "Toggle scrolling and voice tracking mid-take.",
+                    subtitle: "Toggle scrolling and voice tracking mid-take (also skips an active pre-roll countdown).",
                     icon: "playpause",
                     keys: ["Space", ".", "F13", "Btn A"]
                 )
@@ -928,7 +1085,7 @@ extension SettingsView {
                 SettingsRowDivider(palette: palette)
                 shortcutBindingRow(
                     title: "Stop live teleprompter",
-                    subtitle: "Dismiss the active overlay and return to the studio workspace.",
+                    subtitle: "Local only — dismiss the active overlay when Dante is focused so pressing Esc in OBS or Keynote never ends a take.",
                     icon: "escape",
                     keys: ["Esc"]
                 )
@@ -970,6 +1127,9 @@ extension SettingsView {
                     keys: ["⌘,"]
                 )
             }
+        }
+        .onAppear {
+            accessibilityMonitor.refresh()
         }
     }
 

@@ -34,7 +34,8 @@ class ExternalDisplayController {
         words: [String],
         totalCharCount: Int,
         paragraphBreakBeforeWordIndices: Set<Int> = [],
-        hasNextPage: Bool = false
+        hasNextPage: Bool = false,
+        preRollSource: OverlayContent? = nil
     ) {
         let settings = NotchSettings.shared
         guard settings.externalDisplayMode != .off else { return }
@@ -46,6 +47,7 @@ class ExternalDisplayController {
         overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
         overlayContent.totalCharCount = totalCharCount
         overlayContent.hasNextPage = hasNextPage
+        overlayContent.isClassicPaused = preRollSource?.isClassicPaused ?? false
 
         let mirrorAxis = settings.externalDisplayMode == .mirror ? settings.mirrorAxis : nil
         let screenFrame = screen.frame
@@ -54,7 +56,8 @@ class ExternalDisplayController {
             content: overlayContent,
             speechRecognizer: speechRecognizer,
             mirrorAxis: mirrorAxis,
-            handlesAutoNextPage: false
+            handlesAutoNextPage: false,
+            preRollSource: preRollSource
         )
 
         let hostingView = NSHostingView(rootView: content)
@@ -68,6 +71,7 @@ class ExternalDisplayController {
         panel.isOpaque = true
         panel.backgroundColor = .black
         panel.hasShadow = false
+        panel.hidesOnDeactivate = false
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentView = hostingView
@@ -95,6 +99,9 @@ class ExternalDisplayController {
         panel?.orderOut(nil)
         panel = nil
         cancellables.removeAll()
+        overlayContent.preRollRemaining = 0
+        overlayContent.preRollTotal = 0
+        overlayContent.isClassicPaused = false
     }
 }
 
@@ -120,6 +127,21 @@ struct ExternalDisplayView: View {
     @Bindable var speechRecognizer: SpeechRecognizer
     let mirrorAxis: MirrorAxis?
     let handlesAutoNextPage: Bool
+    var preRollSource: OverlayContent? = nil
+    var onSkipPreRoll: (() -> Void)? = nil
+    var onDismiss: (() -> Void)? = nil
+
+    private var activeStateSource: OverlayContent {
+        preRollSource ?? content
+    }
+
+    private var isPreRollActive: Bool {
+        activeStateSource.isPreRollActive
+    }
+
+    private var isClassicPaused: Bool {
+        activeStateSource.isClassicPaused
+    }
 
     private var words: [String] { content.words }
     private var totalCharCount: Int { content.totalCharCount }
@@ -177,11 +199,12 @@ struct ExternalDisplayView: View {
     }
 
     private var isEffectivelyListening: Bool {
+        guard !isPreRollActive else { return false }
         switch listeningMode {
         case .wordTracking, .silencePaused:
             return speechRecognizer.isListening
         case .classic:
-            return true
+            return !isClassicPaused
         }
     }
 
@@ -194,10 +217,22 @@ struct ExternalDisplayView: View {
             } else {
                 prompterView
             }
+
+            if isPreRollActive {
+                StudioPreRollOverlayView(
+                    remaining: activeStateSource.preRollRemaining,
+                    total: activeStateSource.preRollTotal,
+                    palette: DantePalette(colorScheme: .dark),
+                    showsControls: onSkipPreRoll != nil,
+                    announcesBeats: preRollSource == nil,
+                    onSkip: onSkipPreRoll,
+                    onCancel: onDismiss
+                )
+            }
         }
         .overlay(alignment: .topTrailing) {
             if NotchSettings.shared.showElapsedTime {
-                ElapsedTimeView(fontSize: 24)
+                ElapsedTimeView(fontSize: 24, isRunning: !isPreRollActive)
                     .padding(.top, 20)
                     .padding(.trailing, 40)
             }
@@ -218,17 +253,16 @@ struct ExternalDisplayView: View {
         }
         .onDisappear { cancelCountdown() }
         // Classic and voice-activated scrolling tick every 50 ms, only while they
-        // can move: word tracking and pause used to keep a 20 Hz timer running for
-        // nothing (benchmarks/PLAN.md #5). Advances by the real elapsed time.
-        .task(id: listeningMode != .wordTracking) {
-            guard listeningMode != .wordTracking else { return }
+        // can move: word tracking, pre-roll, and pause do not spin a timer.
+        .task(id: listeningMode != .wordTracking && !isPreRollActive && !isClassicPaused) {
+            guard listeningMode != .wordTracking && !isPreRollActive && !isClassicPaused else { return }
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
                 let now = ContinuousClock.now
                 let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
                 last = now
-                guard !isDone, !isUserScrolling else { continue }
+                guard !isDone, !isUserScrolling, !isPreRollActive, !isClassicPaused else { continue }
                 let speed = NotchSettings.shared.scrollSpeed // words per second
                 switch listeningMode {
                 case .classic:
@@ -266,6 +300,7 @@ struct ExternalDisplayView: View {
                     cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
                     cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
                     onWordTap: { charOffset in
+                        guard !isPreRollActive else { return }
                         if listeningMode == .wordTracking {
                             speechRecognizer.jumpTo(charOffset: charOffset)
                         } else {
@@ -273,6 +308,7 @@ struct ExternalDisplayView: View {
                         }
                     },
                     onManualScroll: { scrolling, newProgress in
+                        guard !isPreRollActive else { return }
                         isUserScrolling = scrolling
                         if !scrolling {
                             timerWordProgress = max(0, min(Double(words.count), newProgress))
@@ -282,12 +318,14 @@ struct ExternalDisplayView: View {
                     smoothWordProgress: timerWordProgress,
                     isListening: isEffectivelyListening,
                     readingPosition: NotchSettings.shared.readingPosition,
-                paragraphBreakBeforeWordIndices: NotchSettings.shared.showParagraphDividers
-                    ? content.paragraphBreakBeforeWordIndices
-                    : []
-            )
-            .id(content.currentPageIndex)
-            .padding(.horizontal, hPad)
+                    paragraphBreakBeforeWordIndices: NotchSettings.shared.showParagraphDividers
+                        ? content.paragraphBreakBeforeWordIndices
+                        : []
+                )
+                .id(content.currentPageIndex)
+                .opacity(isPreRollActive ? 0.28 : 1.0)
+                .allowsHitTesting(!isPreRollActive)
+                .padding(.horizontal, hPad)
 
                 Spacer().frame(height: 20)
 
@@ -314,20 +352,25 @@ struct ExternalDisplayView: View {
 
                     if listeningMode != .classic {
                         Button {
-                            if speechRecognizer.isListening {
+                            if isPreRollActive {
+                                onSkipPreRoll?()
+                            } else if speechRecognizer.isListening {
                                 speechRecognizer.stop()
                             } else {
                                 speechRecognizer.resume()
                             }
                         } label: {
-                            Image(systemName: speechRecognizer.isListening ? "mic.fill" : "mic.slash.fill")
+                            Image(systemName: isPreRollActive
+                                  ? "play.fill"
+                                  : (speechRecognizer.isListening ? "mic.fill" : "mic.slash.fill"))
                                 .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(speechRecognizer.isListening ? .yellow.opacity(0.8) : .white.opacity(0.4))
+                                .foregroundStyle((isPreRollActive || speechRecognizer.isListening) ? .yellow.opacity(0.8) : .white.opacity(0.4))
                                 .frame(width: 40, height: 40)
                                 .background(.white.opacity(0.15))
                                 .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(isPreRollActive && onSkipPreRoll == nil)
                     }
                 }
                 .padding(.horizontal, hPad)

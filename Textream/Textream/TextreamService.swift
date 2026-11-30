@@ -43,14 +43,19 @@ class TextreamService: NSObject, ObservableObject {
         return pages[currentPageIndex]
     }
 
-    func readText(_ text: String) {
+    func readText(_ text: String, bypassPreRoll: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         launchedExternally = true
         hideMainWindow()
 
-        overlayController.show(text: trimmed, hasNextPage: hasNextPage, targetWPM: activeTargetWPM) { [weak self] in
+        overlayController.show(
+            text: trimmed,
+            hasNextPage: hasNextPage,
+            targetWPM: activeTargetWPM,
+            bypassPreRoll: bypassPreRoll
+        ) { [weak self] in
             self?.externalDisplayController.dismiss()
             self?.browserServer.hideContent()
             if self?.directorServer.isRunning == true {
@@ -69,7 +74,8 @@ class TextreamService: NSObject, ObservableObject {
             words: words,
             totalCharCount: totalCharCount,
             paragraphBreakBeforeWordIndices: paragraphBreaks,
-            hasNextPage: hasNextPage
+            hasNextPage: hasNextPage,
+            preRollSource: overlayController.overlayContent
         )
 
         if browserServer.isRunning {
@@ -77,7 +83,8 @@ class TextreamService: NSObject, ObservableObject {
                 speechRecognizer: overlayController.speechRecognizer,
                 words: words,
                 totalCharCount: totalCharCount,
-                hasNextPage: hasNextPage
+                hasNextPage: hasNextPage,
+                overlayContent: overlayController.overlayContent
             )
         }
         if directorServer.isRunning {
@@ -90,11 +97,11 @@ class TextreamService: NSObject, ObservableObject {
         }
     }
 
-    func readCurrentPage() {
+    func readCurrentPage(bypassPreRoll: Bool = false) {
         let trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         readPages.insert(currentPageIndex)
-        readText(trimmed)
+        readText(trimmed, bypassPreRoll: bypassPreRoll)
     }
 
     func advanceToNextPage() {
@@ -121,6 +128,9 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func jumpToPage(index: Int) {
+        guard overlayController.isShowing,
+              !overlayController.isDismissingSession,
+              !overlayController.overlayContent.isPreRollActive else { return }
         guard index >= 0 && index < pages.count else { return }
         let text = pages[index].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -510,7 +520,8 @@ class TextreamService: NSObject, ObservableObject {
             obsClient.onRecordingStarted = { [weak self] in
                 guard let self, NotchSettings.shared.obsAutoStartTeleprompter else { return }
                 if !self.overlayController.isShowing {
-                    self.readCurrentPage()
+                    // OBS is already recording; bypass pre-roll so the script is live immediately.
+                    self.readCurrentPage(bypassPreRoll: true)
                 } else {
                     self.overlayController.triggerResume()
                 }
@@ -549,7 +560,12 @@ class TextreamService: NSObject, ObservableObject {
 
         directorIsReading = true
 
-        overlayController.show(text: trimmed, hasNextPage: false, targetWPM: activeTargetWPM) { [weak self] in
+        overlayController.show(
+            text: trimmed,
+            hasNextPage: false,
+            targetWPM: activeTargetWPM,
+            bypassPreRoll: true
+        ) { [weak self] in
             self?.directorIsReading = false
             self?.directorServer.hideContent()
             self?.externalDisplayController.dismiss()
@@ -575,14 +591,16 @@ class TextreamService: NSObject, ObservableObject {
             words: words,
             totalCharCount: totalCharCount,
             paragraphBreakBeforeWordIndices: paragraphBreaks,
-            hasNextPage: false
+            hasNextPage: false,
+            preRollSource: overlayController.overlayContent
         )
         if browserServer.isRunning {
             browserServer.showContent(
                 speechRecognizer: overlayController.speechRecognizer,
                 words: words,
                 totalCharCount: totalCharCount,
-                hasNextPage: false
+                hasNextPage: false,
+                overlayContent: overlayController.overlayContent
             )
         }
     }
@@ -609,12 +627,16 @@ class TextreamService: NSObject, ObservableObject {
 
         // Update overlay content without resetting speech progress
         overlayController.overlayContent.words = words
+        overlayController.overlayContent.promptScript = PromptScript(trimmed)
         overlayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: trimmed)
         overlayController.overlayContent.totalCharCount = totalCharCount
         overlayController.overlayContent.hasNextPage = false
+        overlayController.updatePendingTakeText(trimmed)
 
-        // Update the speech recognizer with new full text but keep char count
-        overlayController.speechRecognizer.updateText(trimmed, preservingCharCount: preservedCharCount)
+        // Update the speech recognizer with new full text once active take has begun
+        if !overlayController.overlayContent.isPreRollActive {
+            overlayController.speechRecognizer.updateText(trimmed, preservingCharCount: preservedCharCount)
+        }
 
         // Update director server
         directorServer.updateContent(words: words, totalCharCount: totalCharCount)
