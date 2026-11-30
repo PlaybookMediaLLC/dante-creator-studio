@@ -1,0 +1,218 @@
+{
+  "schema_version": "1.0",
+  "epic": "PlaybookMediaLLC/dante-creator-studio#93",
+  "issue": "#106",
+  "adr": "docs/adr/ADR-002-broader-fluidaudio-evaluation.md",
+  "fluidaudio_fork": {
+    "repository": "https://github.com/PlaybookMediaLLC/FluidAudio.git",
+    "branch": "dante-clean-tts",
+    "revision": "a522d9ad9a4f2222a7a9a172873840e122c5d6e8",
+    "excluded_resources": [
+      "LuxTtsG2pResources"
+    ],
+    "excluded_capabilities": [
+      "LuxTTS voice cloning",
+      "eSpeak-NG GPL-3.0 runtime"
+    ]
+  },
+  "zero_production_replacements_in_issue_106": true,
+  "domains": [
+    {
+      "id": "asr",
+      "title": "Automatic Speech Recognition (Smart Follow)",
+      "current_production_stack": "TranscribeCpp (LocalSpeechEngine) + Apple Speech (SpeechRecognizer / SpeechFollower)",
+      "evaluated_fluidaudio_candidates": [
+        "Parakeet",
+        "NemotronTranscribeLite"
+      ],
+      "decision": "Retain",
+      "status": "Implemented Baseline / Candidate Benchmark-Only",
+      "fixture_source_dir": "benchmarks/speech-tracking/fixtures",
+      "required_fixtures": [
+        "baseline-us",
+        "accent-au",
+        "accent-gb",
+        "accent-in",
+        "accent-l1-french",
+        "accent-l1-mandarin",
+        "accent-l1-spanish",
+        "repeated-reread",
+        "skips",
+        "pauses",
+        "paraphrase-adlib",
+        "noise-babble-10",
+        "noise-hvac-5",
+        "technical-hints"
+      ],
+      "metrics": [
+        "WER",
+        "cursor_accuracy",
+        "skip_reread_recovery_ms",
+        "cold_load_ms",
+        "warm_load_ms",
+        "peak_rss_mb",
+        "cpu_gpu_ane_utilization",
+        "thermal_state",
+        "recording_compatibility"
+      ],
+      "promotion_gates": [
+        "Pass 37/37 Layer A and 108/108 Layer B speech-tracking regression gates with zero regressions",
+        "Demonstrate equal or lower cursor latency and retake recovery across all accent and noise fixtures",
+        "Zero AVCaptureSession/AVAudioEngine contention during simultaneous 4K camera capture",
+        "Dedicated reviewed implementation issue approved before any production switch"
+      ]
+    },
+    {
+      "id": "vad",
+      "title": "Voice Activity Detection & Quiet-Gap Handling",
+      "current_production_stack": "AudioLevelCoalescer RMS/silence-gap detection + PromptMatcher quiet-gap restart",
+      "evaluated_fluidaudio_candidates": [
+        "VadManager"
+      ],
+      "decision": "Retain",
+      "status": "Implemented Baseline / Experimental Benchmark Candidate",
+      "fixture_source_dir": "benchmarks/speech-tracking/fixtures",
+      "required_fixtures": [
+        "pauses",
+        "noise-babble-5",
+        "noise-babble-10",
+        "noise-hvac-5",
+        "noise-tv-5",
+        "noise-tv-10"
+      ],
+      "metrics": [
+        "speech_onset_latency_ms",
+        "false_trigger_rate_in_noise",
+        "quiet_gap_precision",
+        "peak_rss_mb",
+        "recording_compatibility"
+      ],
+      "promotion_gates": [
+        "Zero regressions on speech-tracking pause and noise-floor fixtures",
+        "No mutation of iOS CaptureController AVAudioSession during active recording",
+        "CPU overhead < 2% on Apple Silicon and iPhone 15 Pro+"
+      ]
+    },
+    {
+      "id": "diarization",
+      "title": "Multi-Host Turn Attribution & Diarization",
+      "current_production_stack": "SpeakerScriptParser raw-line-start role tags (#46 / #102)",
+      "evaluated_fluidaudio_candidates": [
+        "Sortformer",
+        "LS-EEND",
+        "OfflineDiarizer"
+      ],
+      "decision": "Extend",
+      "status": "Proposed / Gated Post-Take Opt-In Only",
+      "fixture_source_dir": "benchmarks/speech-tracking/fixtures",
+      "required_fixtures": [
+        "human-84-straight",
+        "human-174-straight",
+        "human-l2-0036-straight",
+        "human-l2-0560-straight"
+      ],
+      "privacy_invariants": [
+        "Speaker turn segmentation only (Speaker A / Speaker B)",
+        "Zero biometric voiceprint storage or cross-session identity inference",
+        "100% on-device post-take opt-in processing"
+      ],
+      "metrics": [
+        "diarization_error_rate",
+        "turn_boundary_f1",
+        "rtf",
+        "peak_rss_mb"
+      ],
+      "promotion_gates": [
+        "DER < 12% on 2-host conversational podcast fixtures",
+        "RTF < 0.25 offline on Apple Silicon",
+        "Strict privacy review confirming zero speaker-identity persistence"
+      ]
+    },
+    {
+      "id": "aec",
+      "title": "Audio Enhancement & Acoustic Echo Cancellation",
+      "current_production_stack": "AudioInputGate + AudioRoutingCoordinator (.turnBasedRehearsal + dynamic .dataPlayedBack tail drain + secondary-device routing)",
+      "evaluated_fluidaudio_candidates": [
+        "Enhancement/LocalVQE"
+      ],
+      "decision": "Retain",
+      "status": "Implemented Fail-Closed Baseline / Simultaneous-Shadowing Study (#101b)",
+      "fixture_source_dir": "benchmarks/speech-tracking/fixtures",
+      "required_fixtures": [
+        "noise-babble-10",
+        "noise-tv-10",
+        "human-84-composite",
+        "human-174-composite"
+      ],
+      "safety_invariants": [
+        "Raw human microphone recording track remains strictly immutable",
+        "Fail-closed AudioInputGate and OBS desktop-audio guards are never weakened",
+        "Simultaneous headset shadowing stays feature-flagged OFF until physical loopback tests pass"
+      ],
+      "metrics": [
+        "echo_return_loss_enhancement_db",
+        "false_asr_trigger_rate_from_far_end",
+        "double_talk_wer_delta",
+        "latency_ms",
+        "peak_rss_mb"
+      ],
+      "promotion_gates": [
+        "0% false Smart Follow cursor advances from synthetic far-end reference across 100-pass hardware loopback test",
+        "ERLE >= 20 dB without degrading human speech intelligibility",
+        "Raw microphone recording stays bit-identical to hardware input"
+      ]
+    },
+    {
+      "id": "tts",
+      "title": "On-Device Speech Synthesis Backends & SwiftPM 6.2 Traits",
+      "current_production_stack": "FluidAudioSpeechEngine (Kokoro v3 .enV3GPU / .enV3CPUBase) + AppleSpeechEngine explicit fallback",
+      "evaluated_fluidaudio_candidates": [
+        "Kokoro-v3-folded",
+        "Kokoro-v3-base",
+        "Kokoro-legacy",
+        "PocketTTS",
+        "PocketTtsSmall",
+        "Paradee-8M"
+      ],
+      "rejected_candidates": [
+        "LuxTTS"
+      ],
+      "decision": "Retain",
+      "status": "Implemented Kokoro v3 + Apple Fallback / Lightweight Backend & Trait Study",
+      "fixture_source_dir": "benchmarks/speech-tracking/fixtures",
+      "required_fixtures": [
+        "baseline-us",
+        "technical-hints",
+        "pauses"
+      ],
+      "hardware_soak_thresholds": {
+        "consecutive_crash_free_passes": 100,
+        "max_rtf": 1.0,
+        "max_cold_ttfa_ms": 1500,
+        "max_warm_ttfa_ms": 350,
+        "max_peak_rss_delta_mb": 450,
+        "max_sustained_thermal_state": "fair"
+      },
+      "swiftpm_traits_plan": {
+        "target_swift_tools_version": "6.2",
+        "objective": "Isolate TTS-only targets in FluidAudio via Package@swift-6.2.swift traits to trim unused ASR/diarization symbols and binary footprint inside DanteSynthesisKit",
+        "current_pin_file": "Textream/Vendor/DanteSynthesisKit/Package.swift"
+      },
+      "metrics": [
+        "rtf",
+        "cold_ttfa_ms",
+        "warm_ttfa_ms",
+        "peak_rss_delta_mb",
+        "binary_size_delta_kb",
+        "pack_download_mb",
+        "mos_listening_audit"
+      ],
+      "promotion_gates": [
+        "100% permissive licensing (zero GPL/AGPL/LGPL/CC-BY-SA contamination)",
+        "Zero voice-cloning capability in shipped weights or APIs",
+        "100/100 crash-free physical device soak on target Apple Silicon / allowlisted iOS hardware",
+        "RTF < 1.0, cold TTFA < 1500 ms, warm TTFA < 350 ms, peak RSS delta <= 450 MB"
+      ]
+    }
+  ]
+}
