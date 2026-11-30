@@ -287,7 +287,7 @@ final class ScriptSyncTests: XCTestCase {
             colorToken: .amber,
             updatedAt: Date(timeIntervalSince1970: 1_700_000_100)
         )
-        let secondFolder = DanteFolder(name: "Tutorials", colorToken: .teal)
+        let secondFolder = DanteFolder(name: "Tutorials", colorToken: .emerald)
         let payload = try ScriptLibraryJSONCodec.encode([older, newer, secondFolder])
         defaults.set(payload, forKey: "dante.cloudkit.cachedFolders.v1")
 
