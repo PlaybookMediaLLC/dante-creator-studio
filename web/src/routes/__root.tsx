@@ -9,6 +9,7 @@ import { DownloadContext } from '../components/layout/DownloadContext'
 import { DownloadModal } from '../components/layout/DownloadModal'
 import { SiteFooter } from '../components/layout/SiteFooter'
 import { SiteHeader } from '../components/layout/SiteHeader'
+import { safeJsonLd } from '../data/seo'
 import { FALLBACK_RELEASE, SITE } from '../data/site'
 import { getLatestRelease } from '../server/releases'
 import appCssUrl from '../styles/index.css?url'
@@ -51,13 +52,6 @@ function buildSiteSchemas(version: string, dmgUrl: string) {
   ]
 }
 
-function safeJsonLd(schema: unknown): string {
-  return JSON.stringify(schema)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-}
-
 export const Route = createRootRoute({
   staleTime: 10 * 60 * 1000,
   headers: () => ({
@@ -77,7 +71,6 @@ export const Route = createRootRoute({
       meta: [
         { charSet: 'utf-8' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-        { title: `${SITE.name} — Free Voice-Tracking Teleprompter for Mac` },
         { name: 'description', content: SITE.description },
         { name: 'theme-color', content: '#fbfbfa' },
         { property: 'og:type', content: 'website' },

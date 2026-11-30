@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EveryCreatorSection } from '../src/components/features/EveryCreatorSection'
 import { MacStudioShowcase } from '../src/components/hero/MacStudioShowcase'
 import { SiteFooter } from '../src/components/layout/SiteFooter'
-import { buildBreadcrumbSchema } from '../src/data/seo'
+import { buildBreadcrumbSchema, safeJsonLd } from '../src/data/seo'
 import { DownloadContext } from '../src/components/layout/DownloadContext'
 import { DownloadModal, isIosDevice } from '../src/components/layout/DownloadModal'
 import { TrustSection } from '../src/components/sections/TrustSection'
@@ -309,8 +309,14 @@ describe('Interactive UI & accessibility behaviors', () => {
     expect(drawer?.hidden).toBe(false)
   })
 
-  it('renders real macOS screenshots with 1x/2x WebP srcSet, tab switching, and dark/light preview in MacStudioShowcase', () => {
+  it('renders real macOS screenshots with responsive WebP srcSet, keyboard tabs, and dark/light preview in MacStudioShowcase', () => {
     render(<MacStudioShowcase />)
+    for (const tab of screen.getAllByRole('tab')) {
+      const targetId = tab.getAttribute('aria-controls')
+      expect(targetId).toBeTruthy()
+      expect(document.getElementById(targetId!)).toBeTruthy()
+    }
+
     const notchPanel = document.getElementById('showcase-panel-notch')
     const editorPanel = document.getElementById('showcase-panel-editor')
     const summaryPanel = document.getElementById('showcase-panel-summary')
@@ -319,14 +325,17 @@ describe('Interactive UI & accessibility behaviors', () => {
     expect(summaryPanel?.hidden).toBe(true)
 
     const heroImg = notchPanel?.querySelector('img')
-    expect(heroImg?.getAttribute('src')).toBe('/images/screenshots/mac-notch-light.webp')
-    expect(heroImg?.getAttribute('srcset')).toContain('mac-notch-light@2x.webp 2x')
+    expect(heroImg?.getAttribute('src')).toBe('/images/screenshots/mac-notch-light@2x.webp')
+    expect(heroImg?.getAttribute('srcset')).toContain('mac-notch-light.webp 720w')
+    expect(heroImg?.getAttribute('srcset')).toContain('mac-notch-light@2x.webp 1180w')
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Script Editor' }))
+    // Keyboard navigation: ArrowRight -> Script Editor, End -> Take Summary
+    const notchTab = screen.getByRole('tab', { name: 'Notch Prompter' })
+    fireEvent.keyDown(notchTab, { key: 'ArrowRight' })
     expect(editorPanel?.hidden).toBe(false)
     expect(notchPanel?.hidden).toBe(true)
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Take Summary' }))
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Script Editor' }), { key: 'End' })
     expect(summaryPanel?.hidden).toBe(false)
 
     const modeBtn = screen.getByRole('button', { name: /Switch screenshot preview to Dark Mode/i })
@@ -357,6 +366,7 @@ describe('Interactive UI & accessibility behaviors', () => {
     expect(schema['@type']).toBe('BreadcrumbList')
     expect(schema.itemListElement).toHaveLength(2)
     expect(schema.itemListElement[1]!.item).toBe('https://creators.usedante.app/docs')
+    expect(safeJsonLd({ html: '</script>&' })).not.toContain('</script>')
   })
 
   it('traps focus, restores focus on close, and closes on Escape in DownloadModal', () => {

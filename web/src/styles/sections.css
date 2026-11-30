@@ -187,10 +187,6 @@
   margin: 0;
 }
 
-.mac-showcase-panel[hidden] {
-  display: none;
-}
-
 .mac-showcase-frame {
   border-radius: 12px;
   overflow: hidden;

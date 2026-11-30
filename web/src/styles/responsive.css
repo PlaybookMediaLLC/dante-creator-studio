@@ -136,14 +136,6 @@
     grid-template-columns: 1fr;
   }
 
-  .screens {
-    aspect-ratio: 4 / 3;
-  }
-
-  .screens figure {
-    padding: 12px;
-  }
-
   .proof {
     flex-direction: column;
     align-items: flex-start;

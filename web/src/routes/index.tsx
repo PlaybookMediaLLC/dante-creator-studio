@@ -10,6 +10,7 @@ import { PillarsRow } from '../components/sections/PillarsRow'
 import { ProofLaurelsSection } from '../components/sections/ProofLaurelsSection'
 import { TrustSection } from '../components/sections/TrustSection'
 import { FAQ_ITEMS } from '../data/features'
+import { safeJsonLd } from '../data/seo'
 import { SITE } from '../data/site'
 
 const FAQ_SCHEMA = {
@@ -28,6 +29,7 @@ const FAQ_SCHEMA = {
 export const Route = createFileRoute('/')({
   head: () => ({
     meta: [
+      { title: `${SITE.name} — Free Voice-Tracking Teleprompter for Mac` },
       {
         property: 'og:title',
         content: `${SITE.name} — Stay on script. Never lose eye contact.`,
@@ -39,10 +41,7 @@ export const Route = createFileRoute('/')({
     scripts: [
       {
         type: 'application/ld+json',
-        children: JSON.stringify(FAQ_SCHEMA)
-          .replace(/</g, '\\u003c')
-          .replace(/>/g, '\\u003e')
-          .replace(/&/g, '\\u0026'),
+        children: safeJsonLd(FAQ_SCHEMA),
       },
     ],
   }),

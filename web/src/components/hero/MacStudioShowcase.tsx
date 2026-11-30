@@ -5,13 +5,16 @@ interface ShowcaseView {
   label: string
   caption: string
   alt: string
-  light1x: string
-  light2x: string
-  dark1x: string
-  dark2x: string
+  lightSrc: string
+  lightSrcSet?: string
+  darkSrc: string
+  darkSrcSet?: string
+  sizes?: string
   width: number
   height: number
 }
+
+const FULL_SIZES = '(max-width: 768px) calc(100vw - 64px), 1140px'
 
 const VIEWS: ShowcaseView[] = [
   {
@@ -19,10 +22,11 @@ const VIEWS: ShowcaseView[] = [
     label: 'Notch Prompter',
     caption: 'Real macOS capture: teleprompter snapped directly beneath the MacBook notch with live Smart Follow voice tracking.',
     alt: 'Dante for Creators on macOS with the teleprompter overlay snapped beneath the MacBook camera notch over the studio script editor',
-    light1x: '/images/screenshots/mac-notch-light.webp',
-    light2x: '/images/screenshots/mac-notch-light@2x.webp',
-    dark1x: '/images/screenshots/mac-notch-dark.webp',
-    dark2x: '/images/screenshots/mac-notch-dark@2x.webp',
+    lightSrc: '/images/screenshots/mac-notch-light@2x.webp',
+    lightSrcSet: '/images/screenshots/mac-notch-light.webp 720w, /images/screenshots/mac-notch-light@2x.webp 1180w',
+    darkSrc: '/images/screenshots/mac-notch-dark@2x.webp',
+    darkSrcSet: '/images/screenshots/mac-notch-dark.webp 720w, /images/screenshots/mac-notch-dark@2x.webp 1180w',
+    sizes: FULL_SIZES,
     width: 1180,
     height: 772,
   },
@@ -31,10 +35,11 @@ const VIEWS: ShowcaseView[] = [
     label: 'Script Editor',
     caption: 'Real macOS capture: multi-page script workspace with Creator Presets, read-time estimates, and inline [bracket] cues.',
     alt: 'Dante for Creators macOS script editor showing YouTube Studio preset, pages sidebar, and stage cues',
-    light1x: '/images/screenshots/mac-editor-light.webp',
-    light2x: '/images/screenshots/mac-editor-light@2x.webp',
-    dark1x: '/images/screenshots/mac-editor-dark.webp',
-    dark2x: '/images/screenshots/mac-editor-dark@2x.webp',
+    lightSrc: '/images/screenshots/mac-editor-light@2x.webp',
+    lightSrcSet: '/images/screenshots/mac-editor-light.webp 720w, /images/screenshots/mac-editor-light@2x.webp 1180w',
+    darkSrc: '/images/screenshots/mac-editor-dark@2x.webp',
+    darkSrcSet: '/images/screenshots/mac-editor-dark.webp 720w, /images/screenshots/mac-editor-dark@2x.webp 1180w',
+    sizes: FULL_SIZES,
     width: 1180,
     height: 772,
   },
@@ -43,10 +48,8 @@ const VIEWS: ShowcaseView[] = [
     label: 'Take Summary',
     caption: 'Real macOS capture: instant post-take summary with duration, speaking WPM, retake count, and one-click caption & marker exports.',
     alt: 'Dante for Creators macOS Take Complete summary showing duration, speaking pace, retakes, and .SRT and .FCPXML export buttons',
-    light1x: '/images/screenshots/mac-take-summary-light.webp',
-    light2x: '/images/screenshots/mac-take-summary-light@2x.webp',
-    dark1x: '/images/screenshots/mac-take-summary-dark.webp',
-    dark2x: '/images/screenshots/mac-take-summary-dark@2x.webp',
+    lightSrc: '/images/screenshots/mac-take-summary-light.webp',
+    darkSrc: '/images/screenshots/mac-take-summary-dark.webp',
     width: 560,
     height: 332,
   },
@@ -54,7 +57,7 @@ const VIEWS: ShowcaseView[] = [
 
 export function MacStudioShowcase() {
   const [activeId, setActiveId] = useState<ShowcaseView['id']>('notch')
-  const [appearance, setAppearance] = useState<'auto' | 'light' | 'dark'>('auto')
+  const [appearance, setAppearance] = useState<'light' | 'dark'>('light')
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
@@ -69,10 +72,6 @@ export function MacStudioShowcase() {
     const target = VIEWS[next]!
     setActiveId(target.id)
     tabRefs.current[target.id]?.focus()
-  }
-
-  const toggleAppearance = () => {
-    setAppearance((prev) => (prev === 'dark' ? 'light' : 'dark'))
   }
 
   return (
@@ -106,7 +105,7 @@ export function MacStudioShowcase() {
         <button
           type="button"
           className="mac-showcase-mode"
-          onClick={toggleAppearance}
+          onClick={() => setAppearance((prev) => (prev === 'dark' ? 'light' : 'dark'))}
           aria-label={
             appearance === 'dark'
               ? 'Switch screenshot preview to Light Mode'
@@ -121,6 +120,7 @@ export function MacStudioShowcase() {
         const active = view.id === activeId
         const isHero = view.id === 'notch'
         const isSummary = view.id === 'summary'
+        const isDark = appearance === 'dark'
 
         return (
           <figure
@@ -128,44 +128,22 @@ export function MacStudioShowcase() {
             id={`showcase-panel-${view.id}`}
             role="tabpanel"
             aria-labelledby={`showcase-tab-${view.id}`}
+            tabIndex={active ? 0 : -1}
             hidden={!active}
             className={`mac-showcase-panel${isSummary ? ' summary' : ''}`}
           >
             <div className="mac-showcase-frame">
-              {appearance === 'auto' ? (
-                <picture>
-                  <source
-                    media="(prefers-color-scheme: dark)"
-                    srcSet={`${view.dark1x} 1x, ${view.dark2x} 2x`}
-                    type="image/webp"
-                  />
-                  <img
-                    src={view.light1x}
-                    srcSet={`${view.light1x} 1x, ${view.light2x} 2x`}
-                    alt={view.alt}
-                    width={view.width}
-                    height={view.height}
-                    loading={isHero ? 'eager' : 'lazy'}
-                    decoding={isHero ? 'sync' : 'async'}
-                    fetchPriority={isHero ? 'high' : undefined}
-                  />
-                </picture>
-              ) : (
-                <img
-                  src={appearance === 'dark' ? view.dark1x : view.light1x}
-                  srcSet={
-                    appearance === 'dark'
-                      ? `${view.dark1x} 1x, ${view.dark2x} 2x`
-                      : `${view.light1x} 1x, ${view.light2x} 2x`
-                  }
-                  alt={view.alt}
-                  width={view.width}
-                  height={view.height}
-                  loading={isHero ? 'eager' : 'lazy'}
-                  decoding={isHero ? 'sync' : 'async'}
-                  fetchPriority={isHero ? 'high' : undefined}
-                />
-              )}
+              <img
+                src={isDark ? view.darkSrc : view.lightSrc}
+                srcSet={isDark ? view.darkSrcSet : view.lightSrcSet}
+                sizes={view.sizes}
+                alt={view.alt}
+                width={view.width}
+                height={view.height}
+                loading={isHero ? 'eager' : 'lazy'}
+                decoding={isHero ? 'sync' : 'async'}
+                fetchPriority={isHero ? 'high' : undefined}
+              />
             </div>
             <figcaption className="mac-showcase-cap">{view.caption}</figcaption>
           </figure>
