@@ -1,0 +1,840 @@
+"""Fast static safety, concurrency, security, schema, and vibe-coding hygiene guardrails.
+
+Designed to run in < 3 seconds locally (pre-commit / vibe coding) and in CI on
+every pull request so high-impact bugs are blocked before code ever lands.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BUDGETS_PATH = Path(__file__).resolve().parent / "budgets.json"
+
+EXCLUDED_SWIFT_DIRS: frozenset[str] = frozenset({"Vendor", ".build", "build", "DerivedData", ".swiftpm"})
+
+FORBIDDEN_ENTITLEMENTS: tuple[str, ...] = (
+    "com.apple.security.get-task-allow",
+    "com.apple.security.cs.allow-jit",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.cs.disable-executable-page-protection",
+    "com.apple.security.cs.allow-dyld-environment-variables",
+    "com.apple.security.cs.disable-library-validation",
+    "com.apple.developer.background-tasks.continued-processing.inference",
+    "com.apple.developer.coreml.neural-engine-background-execution",
+)
+
+SANDBOX_REQUIRED_ENTITLEMENTS: frozenset[str] = frozenset(
+    {
+        "Textream/Textream/Textream-AppStore.entitlements",
+        "Textream/Textream/Textream.entitlements",
+    }
+)
+
+FORBIDDEN_ASSET_PATTERNS: tuple[str, ...] = ("luxtts", "espeak")
+
+BANNED_MODEL_REPOS: frozenset[str] = frozenset(
+    {"handy-computer/moonshine-streaming-tiny-gguf"}
+)
+
+# High-confidence secret/credential patterns (must never be committed to Git).
+SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("pem_private_key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----")),
+    ("github_pat", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b")),
+    ("openai_api_key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b")),
+    ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("slack_token", re.compile(r"\bxox[baprs]-[0-9]{10,}-[A-Za-z0-9-]{10,}\b")),
+    ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{24,}\b")),
+)
+
+# Catastrophic nested quantifier patterns (ReDoS hazard).
+REDOS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\((?:\?:)?\s*\.\+\s*\)[+*]"),
+    re.compile(r"\((?:\?:)?\s*\.\*\s*\)[+*]"),
+    re.compile(r"\((?:\?:)?\s*\\[wdDsS]\+\s*\)[+*]"),
+    re.compile(r"\((?:\?:)?\s*\[[^\]]+\]\+\s*\)[+*]"),
+    re.compile(r"\((?:\?:)?\s*[A-Za-z0-9_]\+\s*\)[+*]"),
+)
+
+# Any `${{ ... }}` expression inside a GitHub Actions `run:` or `script:` block
+# referencing attacker-controlled GitHub context fields is a shell/JS injection hazard.
+GHA_EXPR_BLOCK_RE = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+UNTRUSTED_GHA_CONTEXT_RE = re.compile(
+    r"\bgithub\.event\.(?:"
+    r"pull_request\.(?:title|body|head\.ref|head\.label|head\.repo\.default_branch)|"
+    r"issue\.(?:title|body)|"
+    r"comment\.body|"
+    r"review\.body|"
+    r"review_comment\.body|"
+    r"discussion\.(?:title|body)|"
+    r"workflow_run\.(?:head_branch|head_commit\.message)|"
+    r"head_commit\.message|"
+    r"commits\[[^\]]+\]\.(?:message|author\.(?:name|email))"
+    r")\b"
+    r"|\bgithub\.head_ref\b"
+)
+
+CONFLICT_MARKER_RE = re.compile(r"^(?:<{7} |>{7} )", re.MULTILINE)
+
+CODE_EXTENSIONS_FOR_REDOS: frozenset[str] = frozenset(
+    {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".swift", ".go", ".rb"}
+)
+
+FORBIDDEN_COMMITTED_MEDIA_EXTENSIONS: frozenset[str] = frozenset(
+    {".mov", ".webm", ".wav", ".m4a", ".avi", ".mkv"}
+)
+FORBIDDEN_KEY_EXTENSIONS: frozenset[str] = frozenset(
+    {".p8", ".p12", ".pem", ".key", ".mobileprovision"}
+)
+ALLOWED_MARKETING_MEDIA: frozenset[str] = frozenset({"docs/video.mp4", "docs/video.gif"})
+
+
+@dataclass
+class CheckOutcome:
+    name: str
+    passed: bool
+    summary: str
+    errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    metrics: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "passed": self.passed,
+            "summary": self.summary,
+            "errors": self.errors,
+            "warnings": self.warnings,
+            "metrics": self.metrics,
+        }
+
+
+def load_budgets(budgets_path: Path = BUDGETS_PATH) -> dict[str, Any]:
+    return json.loads(budgets_path.read_text(encoding="utf-8"))
+
+
+def _strip_swift_comments_and_strings(text: str) -> str:
+    """Strip Swift comments (including nested /* */) and blank string literals (including
+    \"\"\" multiline and #\"...\"# raw strings) while preserving exact line numbers.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+
+        # Line comment //
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+
+        # Nested block comment /* ... */
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+
+        # Raw string delimiter #"..."# or #"""..."""# (optional leading #s before ")
+        if ch == "#":
+            j = i
+            while j < n and text[j] == "#":
+                j += 1
+            hash_count = j - i
+            if j < n and text[j] == '"':
+                is_multiline = text[j : j + 3] == '"""'
+                delim = ('"""' if is_multiline else '"') + ("#" * hash_count)
+                i = j + (3 if is_multiline else 1)
+                out.append(" ")
+                while i < n:
+                    if text[i : i + len(delim)] == delim:
+                        i += len(delim)
+                        break
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+                continue
+
+        # Standard or multiline string literal ("..." or """...""")
+        if ch == '"':
+            if text[i : i + 3] == '"""':
+                i += 3
+                out.append(" ")
+                while i < n:
+                    if text[i] == "\\" and i + 1 < n:
+                        if text[i + 1] == "\n":
+                            out.append("\n")
+                        i += 2
+                        continue
+                    if text[i : i + 3] == '"""':
+                        i += 3
+                        break
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+                continue
+            i += 1
+            out.append(" ")
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    i += 1
+                    break
+                if text[i] == "\n":
+                    out.append("\n")
+                    i += 1
+                    break
+                i += 1
+            continue
+
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _git_staged_paths(repo_root: Path) -> list[str] | None:
+    """Return NUL-split staged relative paths, or None if not a Git repo."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    return [p.decode("utf-8", errors="surrogateescape") for p in proc.stdout.split(b"\x00") if p]
+
+
+def _git_read_staged_blob(repo_root: Path, rel: str) -> bytes | None:
+    """Read exact staged blob bytes from the Git index (immune to working-tree divergence)."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "show", f":{rel}"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def _list_repo_files(repo_root: Path, staged_only: bool = False) -> list[str]:
+    """Return relative POSIX file paths (staged blobs, or tracked + untracked non-ignored files)."""
+    if staged_only:
+        staged = _git_staged_paths(repo_root)
+        if staged is not None:
+            return staged
+    else:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            files = [p.decode("utf-8", errors="surrogateescape") for p in proc.stdout.split(b"\x00") if p]
+            if files:
+                return files
+    return [
+        p.relative_to(repo_root).as_posix()
+        for p in sorted(repo_root.rglob("*"))
+        if p.is_file() and ".git" not in p.parts and "node_modules" not in p.parts
+    ]
+
+
+def _read_repo_file_bytes(repo_root: Path, rel: str, staged_only: bool) -> bytes | None:
+    if staged_only:
+        blob = _git_read_staged_blob(repo_root, rel)
+        if blob is not None:
+            return blob
+        # Fall back only when not in a Git repo (e.g. unit-test temp dir)
+        if (repo_root / ".git").exists():
+            return None
+    full_path = repo_root / rel
+    if not full_path.is_file():
+        return None
+    return full_path.read_bytes()
+
+
+def _is_likely_text(raw: bytes) -> bool:
+    return b"\x00" not in raw[:8192]
+
+
+def _has_platform_guard(cond_stack: list[str], framework: str) -> bool:
+    if framework == "AppKit":
+        allowed_tokens = ("canImport(AppKit)", "os(macOS)")
+    else:
+        allowed_tokens = ("canImport(UIKit)", "os(iOS)", "os(tvOS)", "os(visionOS)")
+    return any(any(tok in cond for tok in allowed_tokens) for cond in cond_stack)
+
+
+def check_swift_safety_and_concurrency(
+    repo_root: Path = REPO_ROOT,
+    budgets: dict[str, Any] | None = None,
+    staged_only: bool = False,
+) -> CheckOutcome:
+    """Enforce Swift 6 concurrency ratchets, crash-safety, deadlock guards, and Shared purity."""
+    budgets = budgets or load_budgets()
+    ratchets: dict[str, dict[str, int]] = budgets.get("swift_safety_ratchets", {})
+    textream_root = repo_root / "Textream"
+    if not textream_root.is_dir():
+        return CheckOutcome(
+            name="swift_safety_and_concurrency",
+            passed=True,
+            summary="No Textream/ directory found; skipped.",
+        )
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    files_scanned = 0
+
+    rule_patterns: list[tuple[str, str, re.Pattern[str]]] = [
+        ("unchecked_sendable", "@unchecked Sendable", re.compile(r"@unchecked\s+Sendable")),
+        ("try_bang", "try!", re.compile(r"\btry!")),
+        ("fatal_error", "fatalError(", re.compile(r"\bfatalError\s*\(")),
+        ("dispatch_main_sync", "DispatchQueue.main.sync", re.compile(r"DispatchQueue\.main\.sync\b")),
+    ]
+    sync_net_re = re.compile(r"\b(?:Data|String)\s*\(\s*contentsOf\s*:\s*URL\s*\(\s*string\s*:\s*\"https?://")
+    totals: dict[str, int] = {k: 0 for k, _, _ in rule_patterns}
+
+    if staged_only:
+        candidate_rels = [
+            rel
+            for rel in _list_repo_files(repo_root, staged_only=True)
+            if rel.startswith("Textream/") and rel.endswith(".swift")
+        ]
+    else:
+        candidate_rels = [
+            p.relative_to(repo_root).as_posix() for p in sorted(textream_root.rglob("*.swift"))
+        ]
+
+    for rel in candidate_rels:
+        rel_inside = rel[len("Textream/") :] if rel.startswith("Textream/") else rel
+        rel_parts = Path(rel_inside).parts
+        if any(part in EXCLUDED_SWIFT_DIRS for part in rel_parts):
+            continue
+        raw_bytes = _read_repo_file_bytes(repo_root, rel, staged_only=staged_only)
+        if raw_bytes is None:
+            continue
+        raw_text = raw_bytes.decode("utf-8", errors="ignore")
+        is_test_file = bool(rel_parts) and rel_parts[0].endswith("Tests")
+        files_scanned += 1
+        cleaned = _strip_swift_comments_and_strings(raw_text)
+
+        if not is_test_file:
+            for rule_key, label, pattern in rule_patterns:
+                count = len(pattern.findall(cleaned))
+                totals[rule_key] += count
+                allowed = int(ratchets.get(rule_key, {}).get(rel_inside, 0))
+                if count > allowed:
+                    errors.append(
+                        f"Textream/{rel_inside}: found {count} occurrence(s) of `{label}` "
+                        f"(ratchet limit: {allowed}). Use structured concurrency / safe error handling instead."
+                    )
+                elif count < allowed:
+                    warnings.append(
+                        f"Textream/{rel_inside}: `{label}` dropped from {allowed} to {count} — "
+                        "tighten tooling/guardrails/budgets.json ratchet!"
+                    )
+
+            # Check raw text (minus comments) for synchronous HTTP URL fetches so literal URLs are visible.
+            if sync_net_re.search(raw_text):
+                errors.append(
+                    f"Textream/{rel_inside}: synchronous network I/O via Data/String(contentsOf: http...) is forbidden."
+                )
+
+        if rel_parts and rel_parts[0] == "Shared":
+            cond_stack: list[str] = []
+            for lineno, line in enumerate(cleaned.splitlines(), 1):
+                stripped = line.strip()
+                if stripped.startswith("#if "):
+                    cond_stack.append(stripped[4:].strip())
+                elif stripped.startswith("#elseif "):
+                    if cond_stack:
+                        cond_stack[-1] = stripped[8:].strip()
+                elif stripped.startswith("#else"):
+                    if cond_stack:
+                        cond_stack[-1] = f"!({cond_stack[-1]})"
+                elif stripped.startswith("#endif"):
+                    if cond_stack:
+                        cond_stack.pop()
+                else:
+                    imp = re.match(r"^(?:@preconcurrency\s+)?import\s+(AppKit|UIKit)\b", stripped)
+                    if imp and not _has_platform_guard(cond_stack, imp.group(1)):
+                        errors.append(
+                            f"Textream/{rel_inside}:{lineno}: unguarded `{stripped}` in Shared/ breaks cross-platform macOS/iOS builds. "
+                            f"Guard with `#if canImport({imp.group(1)})` or keep Shared/ platform-agnostic."
+                        )
+
+    return CheckOutcome(
+        name="swift_safety_and_concurrency",
+        passed=len(errors) == 0,
+        summary=f"Scanned {files_scanned} Swift files; {len(errors)} violation(s).",
+        errors=errors,
+        warnings=warnings,
+        metrics={"swift_files_scanned": files_scanned, "ratchet_totals": totals},
+    )
+
+
+def extract_embedded_html(
+    swift_content: str,
+    server_name: str,
+    *,
+    ws_port: int = 7374,
+    auth_token: str = "test-token-123456",
+) -> tuple[str | None, str | None, str | None]:
+    """Extract embedded HTML and inline <script> JS from BrowserServer.swift or DirectorServer.swift."""
+    match = re.search(r'"""\s*(<!DOCTYPE html>.*?</html>)\s*"""', swift_content, re.DOTALL)
+    if not match:
+        return None, None, f"Could not extract embedded HTML template from {server_name}"
+    html = match.group(1)
+    html = html.replace("\\(wsPort)", str(ws_port)).replace("\\(authToken)", auth_token)
+    html = html.replace('\\"', '"').replace("\\\\", "\\")
+    scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.DOTALL)
+    if not scripts:
+        return html, None, f"No inline <script> found in {server_name} embedded HTML"
+    return html, "\n".join(scripts), None
+
+
+def check_embedded_web_servers(
+    repo_root: Path = REPO_ROOT,
+    staged_only: bool = False,
+) -> CheckOutcome:
+    """Validate JS syntax and XSS hygiene for embedded BrowserServer and DirectorServer HTML."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    checked_servers: list[str] = []
+    node_bin = shutil.which("node")
+
+    dangerous_js_patterns: tuple[tuple[str, re.Pattern[str]], ...] = (
+        ("eval()", re.compile(r"\beval\s*\(")),
+        ("new Function()", re.compile(r"\bnew\s+Function\s*\(")),
+        ("document.write()", re.compile(r"\bdocument\.write(?:ln)?\s*\(")),
+        ("outerHTML assignment", re.compile(r"\.outerHTML\s*[+]?=")),
+        ("insertAdjacentHTML()", re.compile(r"\.insertAdjacentHTML\s*\(")),
+        ("innerHTML +=", re.compile(r"\.innerHTML\s*\+=")),
+    )
+
+    staged_set = set(_list_repo_files(repo_root, staged_only=True)) if staged_only else None
+    targets = [
+        ("BrowserServer", "Textream/Textream/BrowserServer.swift"),
+        ("DirectorServer", "Textream/Textream/DirectorServer.swift"),
+    ]
+    for server_name, rel in targets:
+        if staged_set is not None and rel not in staged_set:
+            continue
+        raw_bytes = _read_repo_file_bytes(repo_root, rel, staged_only=staged_only)
+        if raw_bytes is None:
+            continue
+        checked_servers.append(server_name)
+        _html, js_code, err = extract_embedded_html(raw_bytes.decode("utf-8", errors="ignore"), server_name)
+        if err or js_code is None:
+            errors.append(err or f"Missing JS in {server_name}")
+            continue
+
+        for label, pat in dangerous_js_patterns:
+            if pat.search(js_code):
+                errors.append(f"{server_name}: forbidden unsafe JS sink `{label}` detected.")
+
+        for m in re.finditer(r"\.innerHTML\s*=\s*([^\n;]+)", js_code):
+            rhs = m.group(1).split("//", 1)[0].strip()
+            if rhs not in {"''", '""'}:
+                errors.append(
+                    f"{server_name}: dynamic `.innerHTML = {rhs}` detected; use `.textContent` or DOM nodes for XSS safety."
+                )
+
+        if node_bin:
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                tmp_path = Path(tmp_dir) / f"{server_name}.js"
+                tmp_path.write_text(js_code, encoding="utf-8")
+                proc = subprocess.run(
+                    [node_bin, "--check", str(tmp_path)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    errors.append(
+                        f"{server_name}: embedded JS syntax error (`node --check`):\n{proc.stderr.strip()}"
+                    )
+        else:
+            warnings.append("node not found in PATH; skipped embedded JS syntax parse.")
+
+    return CheckOutcome(
+        name="embedded_web_servers",
+        passed=len(errors) == 0,
+        summary=f"Validated embedded HTML/JS for {', '.join(checked_servers) or 'none'}; {len(errors)} error(s).",
+        errors=errors,
+        warnings=warnings,
+        metrics={"servers_checked": checked_servers},
+    )
+
+
+def check_plists_entitlements_and_catalog(
+    repo_root: Path = REPO_ROOT,
+    staged_only: bool = False,
+) -> CheckOutcome:
+    """Validate XML plists, PrivacyInfo manifests, entitlements, and SpeechModelCatalog.json."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    plists_checked = 0
+
+    staged_set = set(_list_repo_files(repo_root, staged_only=True)) if staged_only else None
+    textream_root = repo_root / "Textream"
+    if textream_root.is_dir():
+        if staged_set is not None:
+            plist_rels = [
+                rel
+                for rel in sorted(staged_set)
+                if rel.startswith("Textream/") and Path(rel).suffix in {".plist", ".entitlements", ".xcprivacy"}
+            ]
+        else:
+            plist_rels = sorted(
+                p.relative_to(repo_root).as_posix()
+                for ext in ("*.plist", "*.entitlements", "*.xcprivacy")
+                for p in textream_root.rglob(ext)
+            )
+
+        for rel in plist_rels:
+            rel_parts = Path(rel).parts
+            if any(part in EXCLUDED_SWIFT_DIRS for part in rel_parts):
+                continue
+            raw_bytes = _read_repo_file_bytes(repo_root, rel, staged_only=staged_only)
+            if raw_bytes is None:
+                continue
+            plists_checked += 1
+            try:
+                data = plistlib.loads(raw_bytes)
+            except Exception as exc:
+                errors.append(f"{rel}: invalid plist XML ({exc})")
+                continue
+            if not isinstance(data, dict):
+                errors.append(f"{rel}: root plist object must be a dictionary")
+                continue
+
+            p_name = Path(rel).name
+            if rel.endswith(".entitlements"):
+                for forbidden in FORBIDDEN_ENTITLEMENTS:
+                    if data.get(forbidden):
+                        errors.append(f"{rel}: forbidden entitlement `{forbidden}` enabled")
+                if rel in SANDBOX_REQUIRED_ENTITLEMENTS:
+                    if data.get("com.apple.security.app-sandbox") is not True:
+                        errors.append(f"{rel}: macOS build must keep com.apple.security.app-sandbox = true")
+
+            if p_name == "PrivacyInfo.xcprivacy":
+                if data.get("NSPrivacyTracking") is not False:
+                    errors.append(f"{rel}: NSPrivacyTracking must remain false")
+                if not isinstance(data.get("NSPrivacyAccessedAPITypes"), list) or not data["NSPrivacyAccessedAPITypes"]:
+                    errors.append(f"{rel}: NSPrivacyAccessedAPITypes must be a non-empty list")
+
+    catalog_rel = "Textream/Textream/Resources/SpeechModelCatalog.json"
+    models_checked = 0
+    if staged_set is None or catalog_rel in staged_set:
+        raw_catalog = _read_repo_file_bytes(repo_root, catalog_rel, staged_only=staged_only)
+        if raw_catalog is not None:
+            try:
+                catalog = json.loads(raw_catalog.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                errors.append(f"SpeechModelCatalog.json: invalid JSON ({exc})")
+            else:
+                ver = catalog.get("catalog_version")
+                if not isinstance(ver, int) or isinstance(ver, bool) or ver < 1:
+                    errors.append("SpeechModelCatalog.json: missing or invalid integer catalog_version")
+                models = catalog.get("models")
+                if not isinstance(models, list) or not models:
+                    errors.append("SpeechModelCatalog.json: `models` must be a non-empty array")
+                else:
+                    seen_repos: set[str] = set()
+                    hex40 = re.compile(r"^[0-9a-f]{40}$")
+                    hex64 = re.compile(r"^[0-9a-f]{64}$")
+                    for idx, model in enumerate(models):
+                        models_checked += 1
+                        repo_id = model.get("repo_id", "")
+                        if not isinstance(repo_id, str) or "/" not in repo_id:
+                            errors.append(f"SpeechModelCatalog.json: models[{idx}] invalid repo_id `{repo_id}`")
+                            continue
+                        if repo_id in BANNED_MODEL_REPOS:
+                            errors.append(f"SpeechModelCatalog.json: banned model `{repo_id}` must stay excluded")
+                        if repo_id in seen_repos:
+                            errors.append(f"SpeechModelCatalog.json: duplicate repo_id `{repo_id}`")
+                        seen_repos.add(repo_id)
+
+                        rev = model.get("revision", "")
+                        if not isinstance(rev, str) or not hex40.match(rev):
+                            errors.append(f"SpeechModelCatalog.json: {repo_id} has non-SHA1 revision `{rev}`")
+
+                        files = model.get("files")
+                        if not isinstance(files, list) or not files:
+                            errors.append(f"SpeechModelCatalog.json: {repo_id} must list at least one file")
+                            continue
+                        quants: set[str] = set()
+                        for f in files:
+                            fname = f.get("filename", "")
+                            if not isinstance(fname, str) or not fname or "/" in fname or ".." in fname:
+                                errors.append(f"SpeechModelCatalog.json: {repo_id} has unsafe filename `{fname}`")
+                            quant = f.get("quant", "")
+                            quants.add(str(quant))
+                            sha = f.get("sha256", "")
+                            size = f.get("size_bytes", 0)
+                            if not isinstance(sha, str) or not hex64.match(sha):
+                                errors.append(f"SpeechModelCatalog.json: {repo_id}/{fname} invalid sha256")
+                            if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+                                errors.append(f"SpeechModelCatalog.json: {repo_id}/{fname} invalid size_bytes")
+                        default_quant = model.get("default_quant")
+                        if default_quant not in quants:
+                            errors.append(
+                                f"SpeechModelCatalog.json: {repo_id} default_quant `{default_quant}` not in files {sorted(quants)}"
+                            )
+
+    for json_rel in ("package.json", "web/package.json", ".releaserc.json", "tooling/guardrails/budgets.json"):
+        if staged_set is not None and json_rel not in staged_set:
+            continue
+        raw_json = _read_repo_file_bytes(repo_root, json_rel, staged_only=staged_only)
+        if raw_json is not None:
+            try:
+                json.loads(raw_json.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                errors.append(f"{json_rel}: invalid JSON ({exc})")
+
+    return CheckOutcome(
+        name="plists_entitlements_and_catalog",
+        passed=len(errors) == 0,
+        summary=f"Validated {plists_checked} plist/entitlement files and {models_checked} speech catalog models; {len(errors)} error(s).",
+        errors=errors,
+        warnings=warnings,
+        metrics={"plists_checked": plists_checked, "catalog_models_checked": models_checked},
+    )
+
+
+def _find_untrusted_gha_expressions(line: str) -> list[str]:
+    hits: list[str] = []
+    for expr_match in GHA_EXPR_BLOCK_RE.finditer(line):
+        inner = expr_match.group(1)
+        if UNTRUSTED_GHA_CONTEXT_RE.search(inner):
+            hits.append(expr_match.group(0).strip())
+    return hits
+
+
+def check_github_workflows_security(
+    repo_root: Path = REPO_ROOT,
+    staged_only: bool = False,
+) -> CheckOutcome:
+    """Validate workflow files against shell/script injection and structural YAML errors."""
+    wf_dir = repo_root / ".github/workflows"
+    if not wf_dir.is_dir():
+        return CheckOutcome(name="github_workflows_security", passed=True, summary="No workflows directory.")
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    workflows_checked = 0
+
+    staged_set = set(_list_repo_files(repo_root, staged_only=True)) if staged_only else None
+    if staged_set is not None:
+        wf_rels = [
+            rel
+            for rel in sorted(staged_set)
+            if rel.startswith(".github/workflows/") and rel.endswith((".yml", ".yaml"))
+        ]
+    else:
+        wf_rels = sorted(
+            wf.relative_to(repo_root).as_posix()
+            for wf in list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml"))
+        )
+
+    block_scalar_re = re.compile(r"^[|>][+-]?\d*(?:\s+#.*)?$")
+    script_key_re = re.compile(r"^(?:-\s+)?(?:run|script):\s*(.*)$")
+
+    for rel in wf_rels:
+        raw_bytes = _read_repo_file_bytes(repo_root, rel, staged_only=staged_only)
+        if raw_bytes is None:
+            continue
+        workflows_checked += 1
+        text = raw_bytes.decode("utf-8", errors="ignore")
+        lines = text.splitlines()
+
+        if re.search(r"^[ ]*\t", text, re.MULTILINE):
+            errors.append(f"{rel}: contains tab indentation (invalid YAML).")
+
+        # Validate YAML syntax structurally when PyYAML is available.
+        try:
+            import yaml  # type: ignore[import-untyped]  # noqa: PLC0415
+
+            yaml.safe_load(text)
+        except ImportError:
+            pass
+        except Exception as exc:
+            errors.append(f"{rel}: invalid YAML syntax ({exc})")
+
+        in_exec_block = False
+        block_indent = 0
+        for lineno, line in enumerate(lines, 1):
+            stripped = line.lstrip(" ")
+            indent = len(line) - len(stripped)
+
+            if in_exec_block:
+                if not stripped:
+                    continue
+                if indent <= block_indent:
+                    in_exec_block = False
+                else:
+                    # NEVER skip `#` comments inside run:/script: — GitHub expands ${{ }} before execution!
+                    for bad in _find_untrusted_gha_expressions(line):
+                        errors.append(
+                            f"{rel}:{lineno}: untrusted expression `{bad}` interpolated directly inside `run:`/`script:` block. "
+                            "Pass it via an `env:` variable to prevent shell/script injection."
+                        )
+                    continue
+
+            if not stripped or stripped.startswith("#"):
+                continue
+
+            key_match = script_key_re.match(stripped)
+            if key_match:
+                inline_val = key_match.group(1).strip()
+                if inline_val == "" or block_scalar_re.match(inline_val):
+                    in_exec_block = True
+                    block_indent = indent
+                else:
+                    for bad in _find_untrusted_gha_expressions(inline_val):
+                        errors.append(
+                            f"{rel}:{lineno}: untrusted expression `{bad}` interpolated directly in inline `run:`/`script:`. "
+                            "Pass it via an `env:` variable."
+                        )
+
+    return CheckOutcome(
+        name="github_workflows_security",
+        passed=len(errors) == 0,
+        summary=f"Audited {workflows_checked} GitHub Actions workflows; {len(errors)} security/syntax issue(s).",
+        errors=errors,
+        warnings=warnings,
+        metrics={"workflows_checked": workflows_checked},
+    )
+
+
+def check_secrets_hygiene_and_redos(
+    repo_root: Path = REPO_ROOT,
+    budgets: dict[str, Any] | None = None,
+    staged_only: bool = False,
+) -> CheckOutcome:
+    """Scan staged blobs (or tracked+untracked files) for secrets, conflict markers, ReDoS, and banned artifacts."""
+    budgets = budgets or load_budgets()
+    hygiene_cfg = budgets.get("repo_hygiene", {})
+    max_file_bytes = int(hygiene_cfg.get("max_tracked_file_bytes", 5 * 1024 * 1024))
+    large_allowlist = set(hygiene_cfg.get("large_file_allowlist", []))
+
+    files = _list_repo_files(repo_root, staged_only=staged_only)
+    errors: list[str] = []
+    warnings: list[str] = []
+    scanned = 0
+
+    for rel in files:
+        raw_bytes = _read_repo_file_bytes(repo_root, rel, staged_only=staged_only)
+        if raw_bytes is None:
+            continue
+        scanned += 1
+        path_obj = Path(rel)
+        lower_rel = rel.lower()
+        name = path_obj.name
+        suffix = path_obj.suffix.lower()
+
+        if name == ".DS_Store" or name == ".env" or (name.startswith(".env.") and name != ".env.example"):
+            errors.append(f"{rel}: forbidden environment/OS metadata file committed to Git.")
+        if suffix in FORBIDDEN_KEY_EXTENSIONS:
+            errors.append(f"{rel}: forbidden private key/certificate file `{suffix}` must not be committed to Git.")
+        if rel.startswith(".pr-evidence/") or rel.startswith("artifacts/pr-evidence/"):
+            errors.append(f"{rel}: PR video evidence artifacts must never be committed to Git.")
+        if suffix in FORBIDDEN_COMMITTED_MEDIA_EXTENSIONS:
+            errors.append(f"{rel}: binary recording artifact `{suffix}` must not be committed to Git.")
+        if suffix == ".mp4" and rel not in ALLOWED_MARKETING_MEDIA:
+            errors.append(f"{rel}: unexpected .mp4 committed outside preserved marketing assets.")
+
+        if rel.startswith("Textream/"):
+            for banned in FORBIDDEN_ASSET_PATTERNS:
+                if banned in lower_rel:
+                    errors.append(f"{rel}: forbidden copyleft/GPL asset pattern `{banned}` in app tree.")
+
+        size_bytes = len(raw_bytes)
+        if size_bytes > max_file_bytes and rel not in large_allowlist:
+            errors.append(
+                f"{rel}: file size {size_bytes / (1024 * 1024):.2f} MB exceeds guardrail cap "
+                f"{max_file_bytes / (1024 * 1024):.2f} MB."
+            )
+
+        # Binary-sniff instead of relying on an extension allowlist so .p8/.pem/.npmrc/Makefile/etc. are scanned!
+        if not _is_likely_text(raw_bytes):
+            continue
+        try:
+            text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+
+        # NEVER exempt any file from merge-conflict or real secret scanning!
+        if CONFLICT_MARKER_RE.search(text):
+            errors.append(f"{rel}: unresolved Git merge conflict marker detected.")
+
+        for secret_name, pat in SECRET_PATTERNS:
+            if pat.search(text):
+                errors.append(f"{rel}: potential secret/credential leak detected ({secret_name}).")
+
+        # Only exempt ReDoS pattern-definition files from the ReDoS regex scan itself.
+        if suffix in CODE_EXTENSIONS_FOR_REDOS and rel not in {
+            "tooling/guardrails/static_guardrails.py",
+            "tests/test_guardrails.py",
+        }:
+            for redos_pat in REDOS_PATTERNS:
+                m = redos_pat.search(text)
+                if m:
+                    errors.append(
+                        f"{rel}: potentially catastrophic nested-quantifier regex `{m.group(0)}` (ReDoS hazard)."
+                    )
+
+    return CheckOutcome(
+        name="secrets_hygiene_and_redos",
+        passed=len(errors) == 0,
+        summary=f"Scanned {scanned} repository files ({'staged blobs' if staged_only else 'tracked+untracked'}); {len(errors)} issue(s).",
+        errors=errors,
+        warnings=warnings,
+        metrics={"files_scanned": scanned, "staged_only": staged_only},
+    )
+
+
+def run_all_static_guardrails(
+    repo_root: Path = REPO_ROOT,
+    budgets_path: Path = BUDGETS_PATH,
+    staged_only: bool = False,
+) -> dict[str, Any]:
+    budgets = load_budgets(budgets_path)
+    outcomes = [
+        check_swift_safety_and_concurrency(repo_root=repo_root, budgets=budgets, staged_only=staged_only),
+        check_embedded_web_servers(repo_root=repo_root, staged_only=staged_only),
+        check_plists_entitlements_and_catalog(repo_root=repo_root, staged_only=staged_only),
+        check_github_workflows_security(repo_root=repo_root, staged_only=staged_only),
+        check_secrets_hygiene_and_redos(repo_root=repo_root, budgets=budgets, staged_only=staged_only),
+    ]
+    passed = all(o.passed for o in outcomes)
+    return {
+        "suite": "static_guardrails",
+        "passed": passed,
+        "checks": [o.to_dict() for o in outcomes],
+        "error_count": sum(len(o.errors) for o in outcomes),
+        "warning_count": sum(len(o.warnings) for o in outcomes),
+    }
