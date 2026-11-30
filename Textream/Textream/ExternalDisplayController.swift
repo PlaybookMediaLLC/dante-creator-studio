@@ -168,6 +168,7 @@ extension NSScreen {
 // MARK: - External Display SwiftUI View
 
 struct ExternalDisplayView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var content: OverlayContent
     @Bindable var speechRecognizer: SpeechRecognizer
     let mirrorAxis: MirrorAxis?
@@ -216,6 +217,7 @@ struct ExternalDisplayView: View {
     @State private var countdownTimer: Timer? = nil
     @State private var lastHandledInlineEditRevision: Int = 0
     @State private var suppressedTelemetryOffset: Int? = nil
+    @State private var stageViewportSize: CGSize = CGSize(width: 1280, height: 720)
 
     private var isAwaitingOBSStart: Bool {
         takeSession?.isAwaitingOBSStart ?? false
@@ -299,69 +301,91 @@ struct ExternalDisplayView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            ZStack {
+                Color.black.ignoresSafeArea()
 
-            if isDone && (listeningMode == .wordTracking || hasNextPage) {
-                doneView
-            } else {
-                prompterView
-                    .opacity(isInlineEditingHere ? 0 : 1)
-                    .allowsHitTesting(!isInlineEditingHere)
-                    .accessibilityHidden(isInlineEditingHere)
-            }
+                if isDone && (listeningMode == .wordTracking || hasNextPage) {
+                    doneView
+                } else {
+                    prompterView
+                        .opacity(isInlineEditingHere ? 0 : 1)
+                        .allowsHitTesting(!isInlineEditingHere)
+                        .accessibilityHidden(isInlineEditingHere)
+                }
 
-            if isInlineEditingHere, let editContext = content.inlineEditContext {
-                StudioInlineEditOverlay(
-                    context: editContext,
-                    errorMessage: content.inlineEditError,
-                    compact: false,
-                    onSavePaused: { onSaveInlineEditPaused?($0) },
-                    onSaveAndResume: { onSaveInlineEditAndResume?($0) },
-                    onCancel: { onCancelInlineEdit?() }
-                )
-                .frame(maxWidth: 720, maxHeight: 360)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.6), radius: 24, y: 8)
-            }
+                if isInlineEditingHere, let editContext = content.inlineEditContext {
+                    StudioInlineEditOverlay(
+                        context: editContext,
+                        errorMessage: content.inlineEditError,
+                        compact: false,
+                        onSavePaused: { onSaveInlineEditPaused?($0) },
+                        onSaveAndResume: { onSaveInlineEditAndResume?($0) },
+                        onCancel: { onCancelInlineEdit?() }
+                    )
+                    .frame(maxWidth: 720, maxHeight: 360)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.6), radius: 24, y: 8)
+                }
 
-            if isPreRollActive {
-                StudioPreRollOverlayView(
-                    remaining: activeStateSource.preRollRemaining,
-                    total: activeStateSource.preRollTotal,
-                    palette: DantePalette(colorScheme: .dark),
-                    showsControls: onSkipPreRoll != nil,
-                    announcesBeats: preRollSource == nil,
-                    onSkip: onSkipPreRoll,
-                    onCancel: onDismiss
-                )
+                if isPreRollActive {
+                    StudioPreRollOverlayView(
+                        remaining: activeStateSource.preRollRemaining,
+                        total: activeStateSource.preRollTotal,
+                        palette: DantePalette(colorScheme: .dark),
+                        showsControls: onSkipPreRoll != nil,
+                        announcesBeats: preRollSource == nil,
+                        onSkip: onSkipPreRoll,
+                        onCancel: onDismiss
+                    )
+                }
             }
-        }
-        .overlay(alignment: .topLeading) {
-            if handlesAutoNextPage {
-                fullscreenOBSStatusPill
+            .overlay(alignment: .topLeading) {
+                if handlesAutoNextPage {
+                    fullscreenOBSStatusPill
+                        .padding(.top, 20)
+                        .padding(.leading, 40)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if NotchSettings.shared.showElapsedTime {
+                    ElapsedTimeView(
+                        fontSize: 24,
+                        anchorDate: takeSession?.timerAnchorDate,
+                        isHolding: isAwaitingOBSStart,
+                        isRunning: !isPreRollActive && !activeStateSource.isInlineEditing
+                    )
+                    .id(content.takeRestartRevision)
                     .padding(.top, 20)
-                    .padding(.leading, 40)
+                    .padding(.trailing, 40)
+                }
+            }
+            .scaleEffect(x: mirrorAxis?.scaleX ?? 1, y: mirrorAxis?.scaleY ?? 1)
+
+            // Un-mirrored quick Smart Text Fit controls centered at the top between
+            // fullscreenOBSStatusPill and ElapsedTimeView so HUD controls never collide
+            // in unmirrored or horizontally-mirrored modes.
+            if !(isDone && (listeningMode == .wordTracking || hasNextPage))
+                && !isPreRollActive
+                && !isInlineEditingHere
+                && !isTalkingPoints {
+                VStack {
+                    HStack {
+                        Spacer()
+                        fullscreenSmartFitBar
+                        Spacer()
+                    }
+                    .padding(.top, 16)
+                    .padding(.horizontal, 24)
+                    Spacer()
+                }
             }
         }
-        .overlay(alignment: .topTrailing) {
-            if NotchSettings.shared.showElapsedTime {
-                ElapsedTimeView(
-                    fontSize: 24,
-                    anchorDate: takeSession?.timerAnchorDate,
-                    isHolding: isAwaitingOBSStart,
-                    isRunning: !isPreRollActive && !activeStateSource.isInlineEditing
-                )
-                .id(content.takeRestartRevision)
-                .padding(.top, 20)
-                .padding(.trailing, 40)
-            }
-        }
-        .scaleEffect(x: mirrorAxis?.scaleX ?? 1, y: mirrorAxis?.scaleY ?? 1)
-        .animation(.easeInOut(duration: 0.5), value: isDone)
+        .preferredColorScheme(.dark)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.5), value: isDone)
         .onChange(of: isDone) { _, done in
             if done {
                 if listeningMode == .wordTracking {
@@ -556,69 +580,234 @@ struct ExternalDisplayView: View {
         }
     }
 
+    private var fullscreenSmartFitBar: some View {
+        let settings = NotchSettings.shared
+        let baseSize = settings.externalDisplayFont(forWidth: stageViewportSize.width).pointSize
+        let activeFontPt: Int = {
+            guard settings.smartTextFitEnabled else { return Int(baseSize.rounded()) }
+            let result = SmartTextFitCache.resolve(
+                words: words,
+                paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
+                baseFontSize: baseSize,
+                viewport: stageViewportSize,
+                configuration: settings.smartTextFitConfig,
+                bounds: .fullscreenDisplay
+            )
+            return Int(result.fontSize.rounded())
+        }()
+        let layoutAnim: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.2)
+
+        return HStack(spacing: 6) {
+            Button {
+                withAnimation(layoutAnim) {
+                    settings.applySmartFitForViewport(
+                        words: words,
+                        paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
+                        baseFontSize: baseSize,
+                        viewport: stageViewportSize,
+                        bounds: .fullscreenDisplay
+                    )
+                }
+            } label: {
+                Label("Fit Text", systemImage: "sparkles")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(DantePalette(colorScheme: .dark).accent, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Fit Text to camera viewing area")
+
+            Button {
+                withAnimation(layoutAnim) {
+                    settings.stepCompressSmartTextFit()
+                }
+            } label: {
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(width: 28, height: 28)
+                    .background(.white.opacity(0.12), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Compress text footprint")
+            .accessibilityLabel("Compress text footprint")
+
+            Button {
+                withAnimation(layoutAnim) {
+                    settings.stepExpandSmartTextFit()
+                }
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(width: 28, height: 28)
+                    .background(.white.opacity(0.12), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Expand text footprint")
+            .accessibilityLabel("Expand text footprint")
+
+            Button {
+                content.showSmartFitPopover.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("\(activeFontPt)pt")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                }
+                .foregroundStyle(.white.opacity(0.92))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(
+                    (settings.smartTextFitEnabled || content.showSmartFitPopover)
+                        ? DantePalette(colorScheme: .dark).accent.opacity(0.35)
+                        : Color.white.opacity(0.12),
+                    in: Capsule()
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Smart Text Fit settings")
+            .accessibilityLabel("Smart Text Fit settings, \(activeFontPt) points")
+            .popover(isPresented: $content.showSmartFitPopover, arrowEdge: .bottom) {
+                SmartTextFitPopoverView(
+                    settings: settings,
+                    words: words,
+                    paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
+                    baseFontSize: baseSize,
+                    viewportSize: stageViewportSize,
+                    bounds: .fullscreenDisplay
+                )
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.black.opacity(0.55), in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 1))
+    }
+
     private var prompterView: some View {
-        GeometryReader { geo in
-            let externalFont = NotchSettings.shared.externalDisplayFont(forWidth: geo.size.width)
-            let hPad = max(40, geo.size.width * 0.08)
+        let settings = NotchSettings.shared
+        return GeometryReader { outerGeo in
+            let defaultPad = max(40, outerGeo.size.width * 0.08)
 
             VStack(spacing: 0) {
                 Spacer().frame(height: 20)
 
                 if isTalkingPoints, let deck = activeStateSource.talkingPointsDeck {
+                    let externalFont = settings.externalDisplayFont(forWidth: outerGeo.size.width)
                     TalkingPointsCardView(
                         deck: deck,
                         activeCardIndex: activeStateSource.activeCardIndex,
                         cardElapsedSeconds: activeStateSource.cardElapsedSeconds,
                         fontSize: externalFont.pointSize,
-                        fontFamilyPreset: NotchSettings.shared.fontFamilyPreset,
-                        textColor: NotchSettings.shared.fontColorPreset.color,
-                        cueColor: NotchSettings.shared.cueColorPreset.color,
-                        showNextPreview: NotchSettings.shared.talkingPointsShowNextPreview,
+                        fontFamilyPreset: settings.fontFamilyPreset,
+                        textColor: settings.fontColorPreset.color,
+                        cueColor: settings.cueColorPreset.color,
+                        showNextPreview: settings.talkingPointsShowNextPreview,
                         isInteractive: handlesAutoNextPage && !isPreRollActive && !isAwaitingOBSStart,
                         onPreviousCard: handlesAutoNextPage ? onPreviousCard : nil,
                         onNextCard: handlesAutoNextPage ? onNextCard : nil
                     )
                     .opacity(isPreRollActive ? 0.28 : 1.0)
                     .allowsHitTesting(handlesAutoNextPage && !isPreRollActive)
-                    .padding(.horizontal, hPad)
+                    .padding(.horizontal, defaultPad)
                 } else {
-                    SpeechScrollView(
-                        words: words,
-                        highlightedCharCount: effectiveCharCount,
-                        font: externalFont,
-                        highlightColor: NotchSettings.shared.fontColorPreset.color,
-                        cueColor: NotchSettings.shared.cueColorPreset.color,
-                        cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
-                        cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
-                        onWordTap: { charOffset in
-                            guard !isAwaitingOBSStart, !isPreRollActive, !isInlineEditingHere else { return }
-                            if listeningMode == .wordTracking {
-                                speechRecognizer.jumpTo(charOffset: charOffset)
+                    GeometryReader { stageGeo in
+                        let baseFont = settings.externalDisplayFont(forWidth: stageGeo.size.width)
+                        let fitResult: SmartTextFitResult? = settings.smartTextFitEnabled
+                            ? SmartTextFitCache.resolve(
+                                words: words,
+                                paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
+                                baseFontSize: baseFont.pointSize,
+                                viewport: stageGeo.size,
+                                configuration: settings.smartTextFitConfig,
+                                bounds: .fullscreenDisplay
+                            )
+                            : nil
+                        let effectiveFont = fitResult.map {
+                            settings.fontFamilyPreset.font(size: $0.fontSize, weight: .semibold)
+                        } ?? baseFont
+
+                        ZStack(alignment: .topLeading) {
+                            let scrollView = SpeechScrollView(
+                                words: words,
+                                highlightedCharCount: effectiveCharCount,
+                                font: effectiveFont,
+                                highlightColor: settings.fontColorPreset.color,
+                                cueColor: settings.cueColorPreset.color,
+                                cueUnreadOpacity: settings.cueBrightness.unreadOpacity,
+                                cueReadOpacity: settings.cueBrightness.readOpacity,
+                                onWordTap: { charOffset in
+                                    guard !isAwaitingOBSStart, !isPreRollActive, !isInlineEditingHere else { return }
+                                    if listeningMode == .wordTracking {
+                                        speechRecognizer.jumpTo(charOffset: charOffset)
+                                    } else {
+                                        timerWordProgress = wordProgressForCharOffset(charOffset)
+                                    }
+                                },
+                                onManualScroll: { scrolling, newProgress in
+                                    guard !isAwaitingOBSStart, !isPreRollActive, !isInlineEditingHere else { return }
+                                    isUserScrolling = scrolling
+                                    if !scrolling {
+                                        timerWordProgress = max(0, min(Double(words.count), newProgress))
+                                    }
+                                },
+                                smoothScroll: listeningMode != .wordTracking,
+                                smoothWordProgress: timerWordProgress,
+                                isListening: isEffectivelyListening,
+                                readingPosition: settings.readingPosition,
+                                paragraphBreakBeforeWordIndices: (settings.showParagraphDividers || fitResult != nil)
+                                    ? content.paragraphBreakBeforeWordIndices
+                                    : [],
+                                scrollPreservationRevision: content.inlineEditRevision,
+                                isScrollWheelEnabled: !isInlineEditingHere,
+                                showParagraphDividerDots: settings.showParagraphDividers,
+                                lineSpacingOverride: fitResult?.extraLineSpacing,
+                                paragraphSpacingOverride: fitResult?.paragraphSpacing,
+                                centeredLines: fitResult != nil && settings.smartTextFitCenterText
+                            )
+                            .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
+                            .opacity(isPreRollActive ? 0.28 : 1.0)
+                            .allowsHitTesting(!isPreRollActive && !isInlineEditingHere)
+
+                            if let fitResult {
+                                scrollView
+                                    .padding(.horizontal, max(12, fitResult.innerMargin))
+                                    .frame(
+                                        width: fitResult.safeZoneRect.width,
+                                        height: fitResult.safeZoneRect.height
+                                    )
+                                    .clipped()
+                                    .offset(x: fitResult.safeZoneRect.minX, y: fitResult.safeZoneRect.minY)
+                                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
                             } else {
-                                timerWordProgress = wordProgressForCharOffset(charOffset)
+                                scrollView
+                                    .padding(.horizontal, defaultPad)
                             }
-                        },
-                        onManualScroll: { scrolling, newProgress in
-                            guard !isAwaitingOBSStart, !isPreRollActive, !isInlineEditingHere else { return }
-                            isUserScrolling = scrolling
-                            if !scrolling {
-                                timerWordProgress = max(0, min(Double(words.count), newProgress))
+
+                            if let fitResult, settings.smartTextFitShowGuide, !isPreRollActive {
+                                CameraSafeZoneGuideOverlay(
+                                    result: fitResult,
+                                    preset: settings.smartTextFitLensPreset,
+                                    accentColor: DantePalette(colorScheme: .dark).accent,
+                                    compact: false
+                                )
                             }
-                        },
-                        smoothScroll: listeningMode != .wordTracking,
-                        smoothWordProgress: timerWordProgress,
-                        isListening: isEffectivelyListening,
-                        readingPosition: NotchSettings.shared.readingPosition,
-                        paragraphBreakBeforeWordIndices: NotchSettings.shared.showParagraphDividers
-                            ? content.paragraphBreakBeforeWordIndices
-                            : [],
-                        scrollPreservationRevision: content.inlineEditRevision,
-                        isScrollWheelEnabled: !isInlineEditingHere
-                    )
-                    .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
-                    .opacity(isPreRollActive ? 0.28 : 1.0)
-                    .allowsHitTesting(!isPreRollActive && !isInlineEditingHere)
-                    .padding(.horizontal, hPad)
+                        }
+                        .onAppear {
+                            if stageGeo.size.width > 1 && stageGeo.size.height > 1 {
+                                stageViewportSize = stageGeo.size
+                            }
+                        }
+                        .onChange(of: stageGeo.size) { _, newSize in
+                            if newSize.width > 1 && newSize.height > 1 {
+                                stageViewportSize = newSize
+                            }
+                        }
+                    }
                 }
 
                 Spacer().frame(height: 20)
@@ -633,7 +822,7 @@ struct ExternalDisplayView: View {
                     .frame(width: 240, height: 32)
 
                     if listeningMode == .wordTracking,
-                       NotchSettings.shared.showLastSpokenWords {
+                       settings.showLastSpokenWords {
                         Text(speechRecognizer.lastSpokenText.split(separator: " ").suffix(5).joined(separator: " "))
                             .font(.system(size: 18, weight: .medium))
                             .foregroundStyle(.white.opacity(0.5))
@@ -705,7 +894,7 @@ struct ExternalDisplayView: View {
                         )
                     }
                 }
-                .padding(.horizontal, hPad)
+                .padding(.horizontal, defaultPad)
                 .padding(.bottom, 40)
             }
         }

@@ -300,6 +300,7 @@ struct PromptSessionConfiguration: Equatable {
     var displayMode: PrompterDisplayMode = .teleprompter
     var talkingPointsDefaultCardSeconds: Int = 20
     var multiTakeEnabled: Bool = false
+    var smartTextFit: SmartTextFitConfiguration = .defaultForIOS()
 
     var usesCamera: Bool { cameraEnabled || sessionMode == .record }
     var requiresAudioCapture: Bool { followMode.requiresMicrophone || sessionMode == .record }
@@ -318,11 +319,13 @@ struct PromptDisplaySettings: Equatable {
     var mirrorAxis: PromptMirrorAxis
     var readingPosition: PromptReadingPosition
     var fontSize: PromptFontSize
+    var smartTextFit: SmartTextFitConfiguration
 
     init(configuration: PromptSessionConfiguration) {
         mirrorEnabled = configuration.mirrorEnabled
         mirrorAxis = configuration.mirrorAxis
         readingPosition = configuration.readingPosition
         fontSize = configuration.fontSize
+        smartTextFit = configuration.smartTextFit
     }
 }

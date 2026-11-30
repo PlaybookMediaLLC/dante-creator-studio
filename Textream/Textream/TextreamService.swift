@@ -338,6 +338,7 @@ class TextreamService: NSObject, ObservableObject {
                 speechRecognizer: overlayController.speechRecognizer,
                 words: words,
                 totalCharCount: totalCharCount,
+                paragraphBreakBeforeWordIndices: paragraphBreaks,
                 hasNextPage: hasNextPage,
                 overlayContent: overlayController.overlayContent,
                 isHolding: { [weak self] in
@@ -383,6 +384,7 @@ class TextreamService: NSObject, ObservableObject {
             browserServer.updateContentPreservingProgress(
                 words: words,
                 totalCharCount: totalCharCount,
+                paragraphBreakBeforeWordIndices: paragraphBreaks,
                 hasNextPage: overlayController.overlayContent.hasNextPage,
                 wordProgress: preservedProgress
             )
@@ -431,6 +433,7 @@ class TextreamService: NSObject, ObservableObject {
             browserServer.updateContentPreservingProgress(
                 words: displayWords,
                 totalCharCount: totalCharCount,
+                paragraphBreakBeforeWordIndices: paragraphBreakBeforeWordIndices,
                 hasNextPage: overlayController.overlayContent.hasNextPage,
                 wordProgress: preservedWordProgress
             )
@@ -533,6 +536,7 @@ class TextreamService: NSObject, ObservableObject {
             browserServer.updateContent(
                 words: words,
                 totalCharCount: totalCharCount,
+                paragraphBreakBeforeWordIndices: paragraphBreaks,
                 hasNextPage: hasNextPage
             )
         }
@@ -1075,6 +1079,7 @@ class TextreamService: NSObject, ObservableObject {
                     speechRecognizer: overlayController.speechRecognizer,
                     words: words,
                     totalCharCount: totalCharCount,
+                    paragraphBreakBeforeWordIndices: paragraphBreaks,
                     hasNextPage: hasNext,
                     overlayContent: overlayController.overlayContent,
                     isHolding: { [weak self] in
@@ -1380,6 +1385,7 @@ class TextreamService: NSObject, ObservableObject {
                 speechRecognizer: overlayController.speechRecognizer,
                 words: words,
                 totalCharCount: totalCharCount,
+                paragraphBreakBeforeWordIndices: paragraphBreaks,
                 hasNextPage: false,
                 overlayContent: overlayController.overlayContent,
                 isHolding: { [weak self] in
@@ -1398,6 +1404,7 @@ class TextreamService: NSObject, ObservableObject {
         let words = splitTextIntoWords(trimmed)
         let totalCharCount = words.joined(separator: " ").count
         let promptScript = PromptScript(trimmed)
+        let paragraphBreaks = paragraphBreakWordIndices(in: trimmed)
 
         // Preserve only the prefix that was both recognized by the Mac and
         // locked in the director's edit snapshot. Recognition can advance
@@ -1412,7 +1419,7 @@ class TextreamService: NSObject, ObservableObject {
         // Update overlay content without resetting speech progress
         overlayController.overlayContent.words = words
         overlayController.overlayContent.promptScript = promptScript
-        overlayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: trimmed)
+        overlayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreaks
         overlayController.overlayContent.totalCharCount = totalCharCount
         overlayController.overlayContent.hasNextPage = false
         overlayController.takeSession.updateScript(
@@ -1433,12 +1440,13 @@ class TextreamService: NSObject, ObservableObject {
         // Update external display & browser
         externalDisplayController.overlayContent.words = words
         externalDisplayController.overlayContent.promptScript = promptScript
-        externalDisplayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: trimmed)
+        externalDisplayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreaks
         externalDisplayController.overlayContent.totalCharCount = totalCharCount
         if browserServer.isRunning {
             browserServer.updateContent(
                 words: words,
                 totalCharCount: totalCharCount,
+                paragraphBreakBeforeWordIndices: paragraphBreaks,
                 hasNextPage: false
             )
             browserServer.invalidateScriptPayload()

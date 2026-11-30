@@ -25,6 +25,7 @@ struct BrowserCueCard: Codable, Equatable, Sendable {
 /// 4 MB/s per client on a 50k-word script.
 struct BrowserState: Codable {
     var words: [String]?
+    var paragraphBreaks: [Int]? = nil
     let highlightedCharCount: Int
     let totalCharCount: Int
     let audioLevels: [Double]
@@ -101,6 +102,7 @@ class BrowserServer {
 
     // Content state
     private var words: [String] = []
+    private var paragraphBreaks: [Int] = []
     private var totalCharCount: Int = 0
     private var hasNextPage: Bool = false
     private weak var speechRecognizer: SpeechRecognizer?
@@ -149,6 +151,7 @@ class BrowserServer {
         speechRecognizer: SpeechRecognizer,
         words: [String],
         totalCharCount: Int,
+        paragraphBreakBeforeWordIndices: Set<Int> = [],
         hasNextPage: Bool,
         overlayContent: OverlayContent? = nil,
         isHolding: (() -> Bool)? = nil
@@ -156,6 +159,7 @@ class BrowserServer {
         self.speechRecognizer = speechRecognizer
         self.overlayContent = overlayContent
         self.words = words
+        self.paragraphBreaks = paragraphBreakBeforeWordIndices.sorted()
         self.totalCharCount = totalCharCount
         self.hasNextPage = hasNextPage
         self.timerWordProgress = 0
@@ -168,8 +172,14 @@ class BrowserServer {
         startBroadcasting()
     }
 
-    func updateContent(words: [String], totalCharCount: Int, hasNextPage: Bool) {
+    func updateContent(
+        words: [String],
+        totalCharCount: Int,
+        paragraphBreakBeforeWordIndices: Set<Int> = [],
+        hasNextPage: Bool
+    ) {
         self.words = words
+        self.paragraphBreaks = paragraphBreakBeforeWordIndices.sorted()
         self.totalCharCount = totalCharCount
         self.hasNextPage = hasNextPage
         self.timerWordProgress = 0
@@ -182,10 +192,12 @@ class BrowserServer {
     func updateContentPreservingProgress(
         words: [String],
         totalCharCount: Int,
+        paragraphBreakBeforeWordIndices: Set<Int> = [],
         hasNextPage: Bool,
         wordProgress: Double
     ) {
         self.words = words
+        self.paragraphBreaks = paragraphBreakBeforeWordIndices.sorted()
         self.totalCharCount = totalCharCount
         self.hasNextPage = hasNextPage
         self.timerWordProgress = max(0, min(wordProgress, Double(words.count)))
@@ -429,6 +441,7 @@ class BrowserServer {
             var full = state
             full.words = words
             full.wordsRevision = wordsRevision
+            full.paragraphBreaks = paragraphBreaks
             if state.displayMode == PrompterDisplayMode.talkingPoints.rawValue,
                let deck = overlayContent?.talkingPointsDeck {
                 full.cueCards = deck.cards.map { card in
@@ -513,6 +526,18 @@ class BrowserServer {
         <title>Dante for Creators</title>
         <style>
         *{margin:0;padding:0;box-sizing:border-box}
+        :root{
+          --accent:#456AF6;
+          --accent-soft:rgba(69,106,246,.22);
+          --accent-text:#7B98FF;
+          --surface:rgba(20,20,24,.84);
+          --surface-strong:rgba(26,26,31,.94);
+          --border:rgba(255,255,255,.14);
+          --text:#F4F4F5;
+          --muted:rgba(255,255,255,.62);
+          --success:#34D399;
+          --warning:#FBBF24;
+        }
         html,body{height:100%;overflow:hidden;background:#000;color:#fff;
           font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Helvetica Neue',system-ui,sans-serif}
         body{display:flex;flex-direction:column}
@@ -564,54 +589,168 @@ class BrowserServer {
         #preroll .num{font-size:clamp(84px,16vw,180px);font-weight:800;line-height:1;
           font-variant-numeric:tabular-nums;color:#facc15}
 
-        /* Prompter with fade mask */
+        /* Prompter with fade mask & camera safe-zone overlay */
         #prompter-wrap{flex:1;position:relative;overflow:hidden;transition:opacity .2s ease}
         #prompter-wrap::before,#prompter-wrap::after{
           content:'';position:absolute;left:0;right:0;z-index:2;pointer-events:none}
-        #prompter-wrap::before{top:0;height:8%;
+        #prompter-wrap::before{top:0;height:6%;
           background:linear-gradient(to bottom,#000,transparent)}
-        #prompter-wrap::after{bottom:0;height:8%;
+        #prompter-wrap::after{bottom:0;height:6%;
           background:linear-gradient(to top,#000,transparent)}
-        #prompter{height:100%;overflow-y:auto;
-          padding:20px max(40px,8%);
-          -webkit-overflow-scrolling:touch;scroll-behavior:smooth}
+        #prompter{height:100%;overflow-y:auto;overflow-x:hidden;
+          padding:64px max(40px,8%) 24px;
+          -webkit-overflow-scrolling:touch;scroll-behavior:smooth;
+          transition:padding .18s ease}
         #prompter::-webkit-scrollbar{display:none}
 
         /* Text: match ExternalDisplayView font sizing: max(48, min(96, width/14)) */
         #text-container{
           font-size:clamp(48px,calc(100vw / 14),96px);
-          font-weight:600;line-height:1.4;word-wrap:break-word}
+          font-weight:600;line-height:1.38;font-stretch:normal;
+          overflow-wrap:break-word;word-break:break-word;
+          max-width:100%;margin:0 auto;
+          transition:font-size .18s ease,line-height .18s ease,max-width .18s ease}
+        #text-container.sf-centered{text-align:center}
+        .para{margin-bottom:var(--para-gap,0.72em);transition:margin-bottom .18s ease}
+        .para:last-child{margin-bottom:0!important}
         .w{display:inline;transition:color .12s ease}
         .w.ann{font-style:italic}
 
+        /* Camera / Lens Viewing-Area Boundary Overlay */
+        #safe-zone-guide{display:none;position:absolute;inset:0;z-index:4;pointer-events:none}
+        #safe-zone-guide.visible{display:block}
+        #safe-zone-box{position:absolute;border:1px dashed rgba(69,106,246,.55);
+          border-radius:12px;
+          box-shadow:0 0 0 9999px rgba(0,0,0,.34);
+          transition:left .18s ease,top .18s ease,width .18s ease,height .18s ease,border-color .18s ease}
+        #safe-zone-box.overflowing{border-color:rgba(251,191,36,.72)}
+        .sz-corner{position:absolute;width:18px;height:18px;border-color:#456AF6;border-style:solid;border-width:0}
+        #safe-zone-box.overflowing .sz-corner{border-color:#FBBF24}
+        .sz-tl{top:-1px;left:-1px;border-top-width:2.5px;border-left-width:2.5px;border-top-left-radius:12px}
+        .sz-tr{top:-1px;right:-1px;border-top-width:2.5px;border-right-width:2.5px;border-top-right-radius:12px}
+        .sz-bl{bottom:-1px;left:-1px;border-bottom-width:2.5px;border-left-width:2.5px;border-bottom-left-radius:12px}
+        .sz-br{bottom:-1px;right:-1px;border-bottom-width:2.5px;border-right-width:2.5px;border-bottom-right-radius:12px}
+        #safe-zone-badge{position:absolute;top:-12px;left:50%;transform:translateX(-50%);
+          display:inline-flex;align-items:center;gap:6px;padding:3px 10px;
+          border-radius:999px;background:rgba(10,10,14,.92);
+          border:1px solid rgba(69,106,246,.5);
+          font:600 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;
+          color:rgba(255,255,255,.94);white-space:nowrap}
+        #safe-zone-dot{width:6px;height:6px;border-radius:50%;background:#456AF6}
+        #safe-zone-box.overflowing #safe-zone-dot{background:#FBBF24}
+        #safe-zone-crosshair{display:none;position:absolute;left:50%;top:50%;
+          transform:translate(-50%,-50%);font-size:18px;color:rgba(69,106,246,.45);line-height:1}
+        #safe-zone-box.dslr #safe-zone-crosshair{display:block}
+
         /* Bottom bar — matches ExternalDisplayView layout */
-        #bar{flex-shrink:0;padding:12px max(40px,8%) 40px;
-          display:flex;align-items:center;gap:16px}
-        #waveform{width:240px;height:32px;display:flex;align-items:center;gap:1.5px}
+        #bar{flex-shrink:0;padding:10px max(40px,8%) 28px;
+          display:flex;align-items:center;gap:16px;position:relative;z-index:5}
+        #waveform{width:220px;height:30px;display:flex;align-items:center;gap:1.5px}
         .wf{width:3px;background:rgba(255,255,255,.15);border-radius:1.5px;
           min-height:3px;transition:height .08s ease,background .12s ease;align-self:center}
-        #spoken{font-size:18px;font-weight:500;color:rgba(255,255,255,.5);
+        #spoken{font-size:16px;font-weight:500;color:rgba(255,255,255,.5);
           flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
           direction:rtl;text-align:left}
-        #mic-btn{width:40px;height:40px;border-radius:50%;
+        #mic-btn{width:38px;height:38px;border-radius:50%;
           background:rgba(255,255,255,.15);display:flex;align-items:center;
           justify-content:center;flex-shrink:0}
         #mic-dot{width:10px;height:10px;border-radius:50%;
           background:#facc15;opacity:0;transition:opacity .2s}
         #mic-dot.on{opacity:1}
 
-        /* Mirror control — sits above every screen so the rig can be set up
-           before the prompter starts, and stays unflipped when mirroring. */
-        #mirror-btn{position:fixed;top:12px;right:12px;z-index:10;
-          height:36px;padding:0 12px;border-radius:18px;border:0;
-          background:rgba(255,255,255,.12);color:rgba(255,255,255,.55);
-          display:flex;align-items:center;justify-content:center;gap:6px;
-          font:inherit;font-size:12px;font-weight:600;line-height:1;
-          cursor:pointer;-webkit-tap-highlight-color:transparent;
-          backdrop-filter:blur(8px);
-          transition:background .2s ease,color .2s ease}
-        #mirror-btn .glyph{font-size:14px}
-        #mirror-btn.on{background:rgba(250,204,21,.22);color:#facc15}
+        /* Top non-interrupting HUD bar — stays unflipped when mirroring */
+        #hud-bar{position:fixed;top:12px;left:12px;right:12px;z-index:20;
+          display:flex;align-items:center;justify-content:space-between;gap:8px;
+          pointer-events:none}
+        .hud-group{display:flex;align-items:center;gap:6px;padding:4px 6px;
+          border-radius:999px;background:var(--surface);border:1px solid var(--border);
+          backdrop-filter:blur(12px);pointer-events:auto;flex-wrap:wrap}
+        .hud-btn{height:30px;padding:0 11px;border-radius:999px;border:1px solid transparent;
+          background:rgba(255,255,255,.08);color:rgba(255,255,255,.86);
+          display:inline-flex;align-items:center;justify-content:center;gap:5px;
+          font:600 12px/1 inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;
+          transition:background .16s ease,color .16s ease,border-color .16s ease;white-space:nowrap}
+        .hud-btn:hover{background:rgba(255,255,255,.16);color:#fff}
+        .hud-btn.primary{background:var(--accent);color:#fff}
+        .hud-btn.primary:hover{background:#5778ff}
+        .hud-btn.active{background:var(--accent-soft);color:var(--accent-text);border-color:rgba(69,106,246,.45)}
+        #mirror-btn.on{background:rgba(250,204,21,.22);color:#facc15;border-color:rgba(250,204,21,.4)}
+        #font-size-indicator{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+          color:var(--accent-text);background:var(--accent-soft);
+          border:1px solid rgba(69,106,246,.35)}
+
+        /* Smart Fit Control Drawer — non-interrupting floating card */
+        #smart-panel{display:none;position:fixed;top:56px;left:12px;z-index:25;
+          width:min(368px,calc(100vw - 24px));max-height:calc(100vh - 76px);
+          overflow-y:auto;padding:16px;border-radius:16px;
+          background:var(--surface-strong);border:1px solid var(--border);
+          backdrop-filter:blur(18px);box-shadow:0 20px 50px rgba(0,0,0,.6);
+          color:var(--text)}
+        #smart-panel.open{display:block}
+        .sp-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+        .sp-title{font-size:14px;font-weight:700;display:flex;align-items:center;gap:8px}
+        .sp-badge{font:600 11px/1 ui-monospace,monospace;padding:4px 8px;border-radius:999px;
+          background:var(--accent-soft);color:var(--accent-text)}
+        .sp-close{width:28px;height:28px;border-radius:50%;border:0;
+          background:rgba(255,255,255,.1);color:#fff;cursor:pointer;font-size:14px}
+        .sp-actions{display:grid;grid-template-columns:1.25fr 1fr 1fr auto;gap:6px;margin-bottom:12px}
+        .sp-section{padding-top:11px;margin-top:11px;border-top:1px solid rgba(255,255,255,.09)}
+        .sp-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;
+          font-size:12px;color:var(--muted)}
+        .sp-row strong{color:var(--text);font-family:ui-monospace,monospace;font-size:11.5px}
+        .sp-slider{width:100%;accent-color:var(--accent);cursor:pointer;height:6px;margin-bottom:8px}
+        .sp-select{width:100%;padding:8px 10px;border-radius:9px;
+          background:rgba(255,255,255,.08);color:#fff;border:1px solid var(--border);
+          font:500 12.5px/1.2 inherit;margin-bottom:10px}
+        .sp-select option{background:#151519;color:#fff}
+        .sp-stages{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+        .stage-pill{font:600 10.5px/1 inherit;padding:4px 8px;border-radius:999px;
+          background:rgba(255,255,255,.06);color:rgba(255,255,255,.45);
+          border:1px solid rgba(255,255,255,.08)}
+        .stage-pill.active{background:var(--accent-soft);color:var(--accent-text);
+          border-color:rgba(69,106,246,.5)}
+        .sp-toggle{display:flex;align-items:center;justify-content:space-between;
+          padding:6px 0;font-size:12.5px;color:var(--text);cursor:pointer}
+        .sp-toggle input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
+        #smart-status-badge{font:600 11px/1.2 ui-monospace,monospace;
+          padding:3px 8px;border-radius:999px;background:rgba(52,211,153,.16);color:var(--success)}
+        #smart-status-badge.warn{background:rgba(251,191,36,.16);color:var(--warning)}
+
+        /* Live Preview Modal — Portrait & Landscape Teleprompter Preview */
+        #preview-modal{display:none;position:fixed;inset:0;z-index:35;
+          background:rgba(0,0,0,.74);backdrop-filter:blur(10px);
+          align-items:center;justify-content:center;padding:20px}
+        #preview-modal.open{display:flex}
+        #preview-card{width:min(760px,100%);max-height:92vh;overflow-y:auto;
+          background:var(--surface-strong);border:1px solid var(--border);
+          border-radius:18px;padding:18px;display:flex;flex-direction:column;gap:14px;
+          box-shadow:0 24px 64px rgba(0,0,0,.7)}
+        .pv-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+        .pv-title{font-size:15px;font-weight:700}
+        .pv-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+        #preview-stage-wrap{display:flex;align-items:center;justify-content:center;
+          min-height:280px;padding:12px;border-radius:14px;
+          background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07)}
+        #preview-device{position:relative;background:#050508;border-radius:14px;
+          border:2px solid rgba(255,255,255,.16);overflow:hidden;
+          transition:width .2s ease,height .2s ease}
+        #preview-device.landscape{width:540px;height:304px;max-width:100%}
+        #preview-device.portrait{width:228px;height:390px}
+        #preview-lens-dot{position:absolute;top:7px;left:50%;transform:translateX(-50%);
+          width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,.28);
+          border:1.5px solid var(--accent);z-index:6}
+        #preview-device.dslr #preview-lens-dot{top:50%;transform:translate(-50%,-50%)}
+        #preview-safe-box{position:absolute;border:1.5px dashed rgba(69,106,246,.75);
+          border-radius:8px;z-index:5;pointer-events:none;
+          transition:left .18s ease,top .18s ease,width .18s ease,height .18s ease}
+        #preview-text-area{position:absolute;overflow:hidden;color:#fff;font-weight:600;
+          text-align:center;overflow-wrap:break-word;word-break:break-word;
+          transition:all .18s ease}
+        #preview-device.mirrored #preview-text-area{transform:scaleX(-1)}
+        .pv-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+        .pv-metrics{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+          font:600 11.5px/1 ui-monospace,monospace;color:var(--muted)}
+        .pv-metrics span{padding:4px 8px;border-radius:6px;background:rgba(255,255,255,.06);color:var(--text)}
 
         /* Flip the reading surface for teleprompter glass. */
         body.mirrored #waiting,body.mirrored #main,body.mirrored #done{
@@ -631,22 +770,133 @@ class BrowserServer {
           100%{opacity:1;transform:translateY(0)}}
 
         @media(max-width:768px){
-          #prompter{padding:16px 5%}
-          #bar{padding:10px 5% 20px}
-          #waveform{width:160px;height:28px}
-          #text-container{font-size:clamp(28px,calc(100vw / 10),60px)}
-          #mirror-btn{padding:0 10px;top:10px;right:10px}
-          #mirror-btn .label{display:none}
+          #prompter{padding:64px 5% 18px}
+          #bar{padding:10px 5% 18px}
+          #waveform{width:130px;height:26px}
+          #text-container{font-size:clamp(26px,calc(100vw / 10),56px)}
+          .hud-btn{padding:0 8px;font-size:11px;height:28px}
+          .hud-btn .hide-sm{display:none}
+        }
+        @media(prefers-reduced-motion:reduce){
+          *,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}
         }
         </style>
         </head>
         <body>
 
-        <button id="mirror-btn" type="button" aria-pressed="false"
-          title="Mirror for teleprompter glass">
-          <span class="glyph" aria-hidden="true">⇄</span>
-          <span class="label">Mirror</span>
-        </button>
+        <div id="hud-bar" role="toolbar" aria-label="Teleprompter Smart Text Fit controls">
+          <div class="hud-group">
+            <button id="smart-fit-btn" class="hud-btn primary" type="button" title="Automatically fit text within camera viewing area">Fit Text</button>
+            <button id="smart-compress-btn" class="hud-btn" type="button" title="Compress text footprint">− <span class="hide-sm">Compress</span></button>
+            <button id="smart-expand-btn" class="hud-btn" type="button" title="Expand text footprint">+ <span class="hide-sm">Expand</span></button>
+            <button id="font-size-indicator" class="hud-btn" type="button" title="Current font size — click for Smart Fit controls">48px</button>
+            <button id="smart-reset-btn" class="hud-btn" type="button" title="Reset Smart Text Fit formatting">Reset</button>
+            <button id="smart-panel-btn" class="hud-btn" type="button" aria-expanded="false" aria-controls="smart-panel">Lens &amp; Fit</button>
+            <button id="smart-preview-btn" class="hud-btn" type="button">Preview</button>
+          </div>
+          <div class="hud-group">
+            <button id="fullscreen-btn" class="hud-btn" type="button" title="Toggle fullscreen">⛶ <span class="hide-sm">Fullscreen</span></button>
+            <button id="mirror-btn" class="hud-btn" type="button" aria-pressed="false" title="Mirror for teleprompter glass">
+              <span class="glyph" aria-hidden="true">⇄</span>
+              <span class="label hide-sm">Mirror</span>
+            </button>
+          </div>
+        </div>
+
+        <aside id="smart-panel" role="dialog" aria-label="Smart Text Fit settings">
+          <div class="sp-head">
+            <div class="sp-title">Smart Text Fit <span class="sp-badge" id="panel-font-badge">48px</span></div>
+            <button class="sp-close" id="smart-panel-close" type="button" aria-label="Close Smart Text Fit panel">✕</button>
+          </div>
+
+          <div class="sp-actions">
+            <button id="panel-fit-btn" class="hud-btn primary" type="button">Fit Text</button>
+            <button id="panel-compress-btn" class="hud-btn" type="button">Compress</button>
+            <button id="panel-expand-btn" class="hud-btn" type="button">Expand</button>
+            <button id="panel-reset-btn" class="hud-btn" type="button">Reset</button>
+          </div>
+
+          <div class="sp-row">
+            <span>Compress ↔ Expand</span>
+            <strong id="smart-adj-readout">0%</strong>
+            <span id="smart-status-badge">Balanced</span>
+          </div>
+          <input id="smart-slider" class="sp-slider" type="range" min="-100" max="100" step="1" value="0" aria-label="Text compression and expansion">
+
+          <div class="sp-stages" aria-label="Optimization priority order">
+            <span class="stage-pill" id="stage-line">1. Line Spacing</span>
+            <span class="stage-pill" id="stage-para">2. Paragraph</span>
+            <span class="stage-pill" id="stage-width">3. Width &amp; Margins</span>
+            <span class="stage-pill" id="stage-font">4. Font Size</span>
+          </div>
+
+          <div class="sp-section">
+            <div class="sp-row"><span>Camera / Teleprompter Lens Setup</span></div>
+            <select id="lens-preset-select" class="sp-select" aria-label="Camera or teleprompter setup">
+              <option value="smartphone">Smartphone · 6.1–6.9" Front Lens</option>
+              <option value="tablet">Tablet · 11–13" Rig</option>
+              <option value="laptopNotch">Laptop / Notch · 14–16"</option>
+              <option value="externalMonitor" selected>External Monitor · 24–32" Webcam</option>
+              <option value="dslrMirrorless">DSLR / Mirrorless · Beamsplitter</option>
+              <option value="custom">Custom Lens Safe Zone</option>
+            </select>
+
+            <div class="sp-row"><span>Horizontal Safe Zone</span><strong id="safe-width-val">62%</strong></div>
+            <input id="safe-width-slider" class="sp-slider" type="range" min="30" max="96" step="1" value="62" aria-label="Horizontal safe zone width">
+
+            <div class="sp-row"><span>Vertical Safe Zone</span><strong id="safe-height-val">52%</strong></div>
+            <input id="safe-height-slider" class="sp-slider" type="range" min="25" max="94" step="1" value="52" aria-label="Vertical safe zone height">
+
+            <div class="sp-row"><span>Lens Vertical Offset</span><strong id="safe-voffset-val">-14%</strong></div>
+            <input id="safe-voffset-slider" class="sp-slider" type="range" min="-35" max="35" step="1" value="-14" aria-label="Lens vertical offset">
+          </div>
+
+          <div class="sp-section">
+            <label class="sp-toggle">
+              <span>Automatic fitting</span>
+              <input id="smart-autofit-toggle" type="checkbox">
+            </label>
+            <label class="sp-toggle">
+              <span>Viewing-area boundary overlay</span>
+              <input id="smart-guide-toggle" type="checkbox" checked>
+            </label>
+          </div>
+        </aside>
+
+        <div id="preview-modal" role="dialog" aria-modal="true" aria-label="Live Teleprompter Preview">
+          <div id="preview-card">
+            <div class="pv-head">
+              <div class="pv-title">Live Teleprompter Preview</div>
+              <div class="pv-controls">
+                <button id="preview-landscape-btn" class="hud-btn active" type="button">Landscape</button>
+                <button id="preview-portrait-btn" class="hud-btn" type="button">Portrait</button>
+                <button id="preview-mirror-btn" class="hud-btn" type="button">Mirror</button>
+                <button id="preview-close-btn" class="sp-close" type="button" aria-label="Close live preview">✕</button>
+              </div>
+            </div>
+            <div id="preview-stage-wrap">
+              <div id="preview-device" class="landscape">
+                <div id="preview-lens-dot" aria-hidden="true"></div>
+                <div id="preview-safe-box" aria-hidden="true"></div>
+                <div id="preview-text-area"></div>
+              </div>
+            </div>
+            <div class="pv-footer">
+              <div class="pv-metrics">
+                <span id="pv-font-metric">Font: 48px</span>
+                <span id="pv-line-metric">Line: 1.38×</span>
+                <span id="pv-zone-metric">Safe Zone: 62×52%</span>
+                <span id="pv-fit-metric">Fits Lens Zone</span>
+              </div>
+              <div class="pv-controls">
+                <button id="pv-fit-btn" class="hud-btn primary" type="button">Fit Text</button>
+                <button id="pv-compress-btn" class="hud-btn" type="button">Compress</button>
+                <button id="pv-expand-btn" class="hud-btn" type="button">Expand</button>
+                <button id="pv-reset-btn" class="hud-btn" type="button">Reset</button>
+              </div>
+            </div>
+          </div>
+        </div>
 
         <div id="waiting">
           <div class="icon">📡</div>
@@ -657,6 +907,16 @@ class BrowserServer {
 
         <div id="main">
           <div id="prompter-wrap">
+            <div id="safe-zone-guide" aria-hidden="true">
+              <div id="safe-zone-box">
+                <span class="sz-corner sz-tl"></span>
+                <span class="sz-corner sz-tr"></span>
+                <span class="sz-corner sz-bl"></span>
+                <span class="sz-corner sz-br"></span>
+                <div id="safe-zone-badge"><span id="safe-zone-dot"></span><span id="safe-zone-label">Monitor · 48px</span></div>
+                <div id="safe-zone-crosshair">+</div>
+              </div>
+            </div>
             <div id="prompter"><div id="text-container"></div></div>
           </div>
           <div id="talking-points" aria-live="polite">
@@ -690,7 +950,594 @@ class BrowserServer {
         <script>
         const WSP=\(wsPort),host=location.hostname;
         const MIRROR_KEY='dante.remote.mirror';
-        let ws,rt,prevWordKey='',prevWordsRev=-1,curWords=[],curCards=[],prevCardRenderKey='',scrollTgt=null,mirrored=false;
+        const SMART_FIT_KEY='dante.remote.smartFit.v1';
+        let ws,rt,prevWordKey='',prevWordsRev=-1,curWords=[],curParagraphBreaks=[],curBreaksKey='',curWordNodes=[],curCards=[],prevCardRenderKey='',scrollTgt=null,mirrored=false,resizeRaf=0;
+
+        /* ---- Smart Text Fit Engine (exact parity with SmartTextFitEngine.swift) ---- */
+
+        const LENS_PRESETS={
+          smartphone:{label:'Phone',w:0.86,h:0.48,vo:-0.18,dslr:false},
+          tablet:{label:'Tablet',w:0.76,h:0.56,vo:-0.12,dslr:false},
+          laptopNotch:{label:'Laptop',w:0.88,h:0.78,vo:-0.06,dslr:false},
+          externalMonitor:{label:'Monitor',w:0.62,h:0.52,vo:-0.14,dslr:false},
+          dslrMirrorless:{label:'DSLR Rig',w:0.58,h:0.50,vo:0.0,dslr:true},
+          custom:{label:'Custom',w:0.74,h:0.60,vo:-0.08,dslr:false}
+        };
+
+        const BAND_LINE=0.25,BAND_PARA=0.45,BAND_WIDTH=0.70;
+        const FIT_MAX_FILL=0.92,FIT_EXP_TRIGGER=0.60,FIT_EXP_TARGET=0.82,FIT_EXP_CEIL=0.90;
+        const SAFE_VERTICAL_INSET=10;
+
+        let sfState={
+          enabled:false,
+          autoFit:false,
+          adjustment:0.0,
+          preset:'externalMonitor',
+          safeW:0.62,
+          safeH:0.52,
+          safeVO:-0.14,
+          showGuide:true,
+          previewOrientation:'landscape',
+          previewMirrored:false
+        };
+        let lastFitResult=null;
+
+        function clamp(v,lo,hi){return Math.min(hi,Math.max(lo,Number.isFinite(v)?v:lo));}
+        function lerp(a,b,t){return a+(b-a)*clamp(t,0,1);}
+        function bandProg(mag,s,e){return mag<=s?0:clamp((mag-s)/(e-s),0,1);}
+        function getLensPreset(key){
+          return (typeof key==='string'&&Object.prototype.hasOwnProperty.call(LENS_PRESETS,key))
+            ?LENS_PRESETS[key]:LENS_PRESETS.custom;
+        }
+
+        function defaultPresetForViewport(){
+          const w=window.innerWidth||1280;
+          if(w<=540)return 'smartphone';
+          if(w<=1024)return 'tablet';
+          return 'externalMonitor';
+        }
+
+        function readabilityBoundsForViewport(vw,vh){
+          const minDim=Math.min(vw,vh);
+          if(vw<=540){
+            return {minF:16,maxF:54,baseF:clamp(Math.min(vw/11,vh/16),24,40),
+              baseLH:1.38,minLH:1.12,maxLH:1.70,
+              baseP:0.72,minP:0.22,maxP:1.15,baseM:0.07,minM:0.02};
+          }
+          if(vw<=1024){
+            return {minF:18,maxF:72,baseF:clamp(Math.min(vw/16,vh/15),30,52),
+              baseLH:1.38,minLH:1.12,maxLH:1.72,
+              baseP:0.72,minP:0.22,maxP:1.15,baseM:0.08,minM:0.02};
+          }
+          return {minF:20,maxF:96,baseF:clamp(Math.min(vw/24,minDim/13),38,68),
+            baseLH:1.38,minLH:1.14,maxLH:1.72,
+            baseP:0.72,minP:0.22,maxP:1.15,baseM:0.08,minM:0.02};
+        }
+
+        function resolveSafeZoneRect(vw,vh,safeW,safeH,safeVO){
+          const sw=Math.max(1,vw),sh=Math.max(1,vh);
+          const rw=Math.max(40,Math.min(sw,sw*clamp(safeW,0.30,0.96)));
+          const rh=Math.max(40,Math.min(sh,sh*clamp(safeH,0.25,0.94)));
+          const x=(sw-rw)*0.5;
+          const cy=(sh-rh)*0.5+sh*clamp(safeVO,-0.35,0.35);
+          const y=clamp(cy,0,Math.max(0,sh-rh));
+          return {x,y,width:rw,height:rh};
+        }
+
+        function estWordWidth(word,fontSize){
+          let em=0;
+          for(const ch of word){
+            const cp=ch.codePointAt(0);
+            if((cp>=0x4E00&&cp<=0x9FFF)||(cp>=0x3040&&cp<=0x30FF))em+=1.04;
+            else if('ilI1.,:;!'.includes(ch))em+=0.34;
+            else if('mwMW'.includes(ch))em+=0.88;
+            else if(cp>=65&&cp<=90)em+=0.72;
+            else em+=0.60;
+          }
+          return Math.max(fontSize*0.32,em*fontSize);
+        }
+
+        function estLineCount(words,paraBreaks,fontSize,lineHeight,paraPx,colW,maxHeight){
+          if(!words||!words.length)return {lines:0,pBreaks:0};
+          const breakSet=paraBreaks&&paraBreaks.length?new Set(paraBreaks):null;
+          const safeW=Math.max(24,colW),spW=fontSize*0.30,linePx=fontSize*lineHeight;
+          const heightCap=Number.isFinite(maxHeight)&&maxHeight>0?maxHeight:Infinity;
+          let lines=1,curW=0,pCount=0;
+          for(let i=0;i<words.length;i++){
+            if(i>0&&breakSet&&breakSet.has(i)&&curW>0){lines++;pCount++;curW=0;}
+            const ww=estWordWidth(words[i],fontSize);
+            if(curW===0){
+              if(ww>safeW){lines+=Math.max(0,Math.ceil(ww/safeW)-1);curW=(ww%safeW)||safeW;}
+              else curW=ww;
+            } else if(curW+spW+ww>safeW){
+              lines++;
+              if(ww>safeW){lines+=Math.max(0,Math.ceil(ww/safeW)-1);curW=(ww%safeW)||safeW;}
+              else curW=ww;
+            } else {
+              curW+=spW+ww;
+            }
+            if(lines*linePx+pCount*paraPx>heightCap){
+              return {lines,pBreaks:pCount};
+            }
+          }
+          return {lines,pBreaks:pCount};
+        }
+
+        function evaluateSmartFit(adj,words,paraBreaks,vw,vh,safeW,safeH,safeVO){
+          const a=clamp(adj,-1,1);
+          const b=readabilityBoundsForViewport(vw,vh);
+          const rect=resolveSafeZoneRect(vw,vh,safeW,safeH,safeVO);
+          const mag=Math.abs(a),comp=a<-0.0005,exp=a>0.0005;
+
+          const s1=bandProg(mag,0,BAND_LINE);
+          const s2=bandProg(mag,BAND_LINE,BAND_PARA);
+          const s3=bandProg(mag,BAND_PARA,BAND_WIDTH);
+          const s4=bandProg(mag,BAND_WIDTH,1.0);
+
+          const stages=[];
+          if(s1>0)stages.push('lineSpacing');
+          if(s2>0)stages.push('paragraphSpacing');
+          if(s3>0)stages.push('marginsAndWidth');
+          if(s4>0)stages.push('fontSize');
+
+          const lineHeight=comp?lerp(b.baseLH,b.minLH,s1):(exp?lerp(b.baseLH,b.maxLH,s1):b.baseLH);
+          const paraRatio=comp?lerp(b.baseP,b.minP,s2):(exp?lerp(b.baseP,b.maxP,s2):b.baseP);
+          const marginRatio=(comp||exp)?lerp(b.baseM,b.minM,s3):b.baseM;
+          const fontSize=comp
+            ?Math.max(b.minF,lerp(b.baseF,Math.min(b.baseF,b.minF),s4))
+            :(exp?Math.min(b.maxF,lerp(b.baseF,Math.max(b.baseF,b.maxF),s4)):b.baseF);
+
+          const innerMargin=Math.min(rect.width*0.25,rect.width*marginRatio);
+          const colWidth=Math.max(40,rect.width-innerMargin*2);
+          const paraPx=Math.max(0,fontSize*paraRatio);
+          const usableH=Math.max(24,rect.height-SAFE_VERTICAL_INSET*2);
+          const capH=usableH*2.2;
+          const m=estLineCount(words,paraBreaks,fontSize,lineHeight,paraPx,colWidth,capH);
+          const estH=m.lines===0?0:(m.lines*fontSize*lineHeight+m.pBreaks*paraPx);
+          const fill=usableH>0?estH/usableH:0;
+          const fits=estH<=usableH*FIT_MAX_FILL;
+          const atFloor=comp&&s4>=0.999&&fontSize<=b.minF+0.1;
+          const atCeil=exp&&s4>=0.999&&fontSize>=b.maxF-0.1;
+
+          return {
+            fontSize,baseFontSize:b.baseF,lineHeight,paraPx,innerMargin,
+            columnWidth:colWidth,safeRect:rect,estHeight:estH,estLines:m.lines,
+            fillRatio:fill,fitsInSafeZone:fits,effectiveAdjustment:a,
+            activeStages:stages,atFloor,atCeil
+          };
+        }
+
+        function solveOptimalAdjustment(words,paraBreaks,vw,vh,safeW,safeH,safeVO){
+          if(!words||!words.length)return 0;
+          const base=evaluateSmartFit(0,words,paraBreaks,vw,vh,safeW,safeH,safeVO);
+          if(base.fillRatio>FIT_MAX_FILL){
+            const floorRes=evaluateSmartFit(-1,words,paraBreaks,vw,vh,safeW,safeH,safeVO);
+            if(floorRes.fillRatio>FIT_MAX_FILL)return -1;
+            let lo=-1,hi=0;
+            for(let i=0;i<18;i++){
+              const mid=(lo+hi)*0.5;
+              const r=evaluateSmartFit(mid,words,paraBreaks,vw,vh,safeW,safeH,safeVO);
+              if(r.fillRatio<=FIT_MAX_FILL)lo=mid;else hi=mid;
+            }
+            return clamp(Math.floor(lo*1000)/1000,-1,1);
+          }
+          if(base.fillRatio<FIT_EXP_TRIGGER){
+            let best=0,bestDist=Math.abs(base.fillRatio-FIT_EXP_TARGET),lastFit=0;
+            for(let step=1;step<=50;step++){
+              const cand=step/50;
+              const r=evaluateSmartFit(cand,words,paraBreaks,vw,vh,safeW,safeH,safeVO);
+              if(r.fillRatio<=FIT_EXP_CEIL){
+                lastFit=cand;
+                const d=Math.abs(r.fillRatio-FIT_EXP_TARGET);
+                if(d<bestDist){bestDist=d;best=cand;}
+                if(r.fillRatio>=FIT_EXP_TARGET){
+                  let lo=(step-1)/50,hi=cand;
+                  for(let k=0;k<10;k++){
+                    const mid=(lo+hi)*0.5;
+                    const rr=evaluateSmartFit(mid,words,paraBreaks,vw,vh,safeW,safeH,safeVO);
+                    if(rr.fillRatio<=FIT_EXP_TARGET)lo=mid;else hi=mid;
+                  }
+                  return clamp(Math.floor(lo*1000)/1000,-1,1);
+                }
+              } else {
+                let lo=lastFit,hi=cand;
+                for(let k=0;k<10;k++){
+                  const mid=(lo+hi)*0.5;
+                  const rr=evaluateSmartFit(mid,words,paraBreaks,vw,vh,safeW,safeH,safeVO);
+                  if(rr.fillRatio<=FIT_EXP_CEIL)lo=mid;else hi=mid;
+                }
+                return clamp(Math.floor(lo*1000)/1000,-1,1);
+              }
+            }
+            return clamp(Math.floor(best*1000)/1000,-1,1);
+          }
+          return 0;
+        }
+
+        function saveSmartFit(){
+          try{localStorage.setItem(SMART_FIT_KEY,JSON.stringify(sfState))}catch(e){}
+        }
+
+        function loadSmartFit(){
+          const defPreset=defaultPresetForViewport();
+          const pz=getLensPreset(defPreset);
+          sfState={
+            enabled:false,autoFit:false,adjustment:0.0,
+            preset:defPreset,safeW:pz.w,safeH:pz.h,safeVO:pz.vo,
+            showGuide:true,previewOrientation:'landscape',previewMirrored:false
+          };
+          try{
+            const raw=localStorage.getItem(SMART_FIT_KEY);
+            if(!raw)return;
+            const parsed=JSON.parse(raw);
+            if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return;
+            if(typeof parsed.enabled==='boolean')sfState.enabled=parsed.enabled;
+            if(typeof parsed.autoFit==='boolean')sfState.autoFit=parsed.autoFit;
+            if(typeof parsed.adjustment==='number'&&Number.isFinite(parsed.adjustment)){
+              sfState.adjustment=clamp(parsed.adjustment,-1,1);
+            }
+            if(typeof parsed.preset==='string'&&Object.prototype.hasOwnProperty.call(LENS_PRESETS,parsed.preset)){
+              sfState.preset=parsed.preset;
+            }
+            if(typeof parsed.safeW==='number'&&Number.isFinite(parsed.safeW)){
+              sfState.safeW=clamp(parsed.safeW,0.30,0.96);
+            }
+            if(typeof parsed.safeH==='number'&&Number.isFinite(parsed.safeH)){
+              sfState.safeH=clamp(parsed.safeH,0.25,0.94);
+            }
+            if(typeof parsed.safeVO==='number'&&Number.isFinite(parsed.safeVO)){
+              sfState.safeVO=clamp(parsed.safeVO,-0.35,0.35);
+            }
+            if(typeof parsed.showGuide==='boolean')sfState.showGuide=parsed.showGuide;
+            if(parsed.previewOrientation==='landscape'||parsed.previewOrientation==='portrait'){
+              sfState.previewOrientation=parsed.previewOrientation;
+            }
+            if(typeof parsed.previewMirrored==='boolean')sfState.previewMirrored=parsed.previewMirrored;
+          }catch(e){}
+        }
+
+        function getPrompterViewport(){
+          const wrap=document.getElementById('prompter-wrap');
+          const r=wrap?wrap.getBoundingClientRect():null;
+          const w=(r&&r.width>40)?r.width:(window.innerWidth||1280);
+          const h=(r&&r.height>40)?r.height:Math.max(240,(window.innerHeight||720)-110);
+          return {w,h};
+        }
+
+        function applySmartFitLayout(){
+          const vp=getPrompterViewport();
+          const prompter=document.getElementById('prompter');
+          const tc=document.getElementById('text-container');
+          const guide=document.getElementById('safe-zone-guide');
+          const box=document.getElementById('safe-zone-box');
+          const presetInfo=getLensPreset(sfState.preset);
+
+          if(!sfState.enabled){
+            const b=readabilityBoundsForViewport(vp.w,vp.h);
+            const rect=resolveSafeZoneRect(vp.w,vp.h,sfState.safeW,sfState.safeH,sfState.safeVO);
+            const neutralRes={
+              fontSize:b.baseF,baseFontSize:b.baseF,lineHeight:b.baseLH,
+              paraPx:b.baseF*b.baseP,innerMargin:rect.width*b.baseM,
+              columnWidth:Math.max(40,rect.width-rect.width*b.baseM*2),
+              safeRect:rect,estHeight:0,estLines:0,fillRatio:0,
+              fitsInSafeZone:true,effectiveAdjustment:0,activeStages:[],
+              atFloor:false,atCeil:false
+            };
+            lastFitResult=neutralRes;
+            prompter.style.padding='';
+            tc.style.fontSize='';
+            tc.style.lineHeight='';
+            tc.style.maxWidth='';
+            tc.style.removeProperty('--para-gap');
+            tc.classList.remove('sf-centered');
+            guide.classList.remove('visible');
+            syncSmartFitControlsUI(neutralRes);
+            updateLivePreviewModal();
+            return;
+          }
+
+          let effAdj=sfState.adjustment;
+          if(sfState.autoFit&&curWords.length>0){
+            effAdj=solveOptimalAdjustment(curWords,curParagraphBreaks,vp.w,vp.h,sfState.safeW,sfState.safeH,sfState.safeVO);
+          }
+          const res=evaluateSmartFit(effAdj,curWords,curParagraphBreaks,vp.w,vp.h,sfState.safeW,sfState.safeH,sfState.safeVO);
+          lastFitResult=res;
+
+          const sidePad=Math.max(12,(vp.w-res.columnWidth)*0.5);
+          const safeMaxW=Math.max(40,Math.min(res.columnWidth,vp.w-sidePad*2));
+          const topPad=Math.max(SAFE_VERTICAL_INSET,res.safeRect.y+SAFE_VERTICAL_INSET);
+          const bottomPad=Math.max(SAFE_VERTICAL_INSET,vp.h-(res.safeRect.y+res.safeRect.height)+SAFE_VERTICAL_INSET);
+          prompter.style.padding=topPad.toFixed(1)+'px '+sidePad.toFixed(1)+'px '+bottomPad.toFixed(1)+'px';
+          tc.style.fontSize=res.fontSize.toFixed(1)+'px';
+          tc.style.lineHeight=res.lineHeight.toFixed(3);
+          tc.style.maxWidth=safeMaxW.toFixed(1)+'px';
+          tc.style.setProperty('--para-gap',res.paraPx.toFixed(1)+'px');
+          tc.classList.add('sf-centered');
+
+          if(sfState.showGuide){
+            guide.classList.add('visible');
+            box.style.left=res.safeRect.x.toFixed(1)+'px';
+            box.style.top=res.safeRect.y.toFixed(1)+'px';
+            box.style.width=res.safeRect.width.toFixed(1)+'px';
+            box.style.height=res.safeRect.height.toFixed(1)+'px';
+            box.classList.toggle('overflowing',!res.fitsInSafeZone);
+            box.classList.toggle('dslr',!!presetInfo.dslr);
+            document.getElementById('safe-zone-label').textContent=
+              presetInfo.label+' · '+Math.round(res.fontSize)+'px · '+Math.round(Math.min(res.fillRatio,9.99)*100)+'%';
+          } else {
+            guide.classList.remove('visible');
+          }
+
+          syncSmartFitControlsUI(res);
+          updateLivePreviewModal();
+        }
+
+        function syncSmartFitControlsUI(res){
+          const displayedFont=sfState.enabled?Math.round(res.fontSize):Math.round(res.baseFontSize);
+          document.getElementById('font-size-indicator').textContent=displayedFont+'px';
+          document.getElementById('panel-font-badge').textContent=displayedFont+'px';
+
+          const adjPct=Math.round((sfState.enabled?res.effectiveAdjustment:0)*100);
+          document.getElementById('smart-adj-readout').textContent=(adjPct>0?'+':'')+adjPct+'%';
+          document.getElementById('smart-slider').value=String(adjPct);
+
+          const statusEl=document.getElementById('smart-status-badge');
+          if(!sfState.enabled){
+            statusEl.textContent='Default';
+            statusEl.classList.remove('warn');
+          } else if(res.fitsInSafeZone){
+            statusEl.textContent='Fits Lens Zone';
+            statusEl.classList.remove('warn');
+          } else {
+            statusEl.textContent=res.atFloor?'Readable Floor':'Scrollable';
+            statusEl.classList.add('warn');
+          }
+
+          const active=sfState.enabled?res.activeStages:[];
+          document.getElementById('stage-line').classList.toggle('active',active.includes('lineSpacing'));
+          document.getElementById('stage-para').classList.toggle('active',active.includes('paragraphSpacing'));
+          document.getElementById('stage-width').classList.toggle('active',active.includes('marginsAndWidth'));
+          document.getElementById('stage-font').classList.toggle('active',active.includes('fontSize'));
+
+          document.getElementById('lens-preset-select').value=sfState.preset;
+          document.getElementById('safe-width-slider').value=String(Math.round(sfState.safeW*100));
+          document.getElementById('safe-width-val').textContent=Math.round(sfState.safeW*100)+'%';
+          document.getElementById('safe-height-slider').value=String(Math.round(sfState.safeH*100));
+          document.getElementById('safe-height-val').textContent=Math.round(sfState.safeH*100)+'%';
+          document.getElementById('safe-voffset-slider').value=String(Math.round(sfState.safeVO*100));
+          document.getElementById('safe-voffset-val').textContent=(sfState.safeVO>0?'+':'')+Math.round(sfState.safeVO*100)+'%';
+          document.getElementById('smart-autofit-toggle').checked=!!sfState.autoFit;
+          document.getElementById('smart-guide-toggle').checked=!!sfState.showGuide;
+          document.getElementById('smart-panel-btn').classList.toggle('active',sfState.enabled);
+        }
+
+        function triggerFitText(customViewport){
+          const vp=(customViewport&&customViewport.w>40&&customViewport.h>40)?customViewport:getPrompterViewport();
+          sfState.enabled=true;
+          sfState.autoFit=false;
+          sfState.adjustment=solveOptimalAdjustment(curWords,curParagraphBreaks,vp.w,vp.h,sfState.safeW,sfState.safeH,sfState.safeVO);
+          saveSmartFit();
+          applySmartFitLayout();
+        }
+
+        function triggerCompress(){
+          sfState.enabled=true;
+          sfState.autoFit=false;
+          sfState.adjustment=clamp(sfState.adjustment-0.20,-1,1);
+          saveSmartFit();
+          applySmartFitLayout();
+        }
+
+        function triggerExpand(){
+          sfState.enabled=true;
+          sfState.autoFit=false;
+          sfState.adjustment=clamp(sfState.adjustment+0.20,-1,1);
+          saveSmartFit();
+          applySmartFitLayout();
+        }
+
+        function triggerReset(){
+          const pz=getLensPreset(sfState.preset);
+          sfState.enabled=false;
+          sfState.autoFit=false;
+          sfState.adjustment=0;
+          sfState.safeW=pz.w;
+          sfState.safeH=pz.h;
+          sfState.safeVO=pz.vo;
+          sfState.showGuide=true;
+          saveSmartFit();
+          applySmartFitLayout();
+        }
+
+        function updateLivePreviewModal(){
+          const modal=document.getElementById('preview-modal');
+          if(!modal||!modal.classList.contains('open'))return;
+          const isPortrait=sfState.previewOrientation==='portrait';
+          const refW=isPortrait?390:1280,refH=isPortrait?844:720;
+          const devW=isPortrait?228:540,devH=isPortrait?390:304;
+          const scale=Math.min(devW/refW,devH/refH);
+          const sourceWords=curWords.length?curWords:['Welcome','to','Dante','for','Creators.','Keep','your','eyes','locked','on','the','camera','lens','while','reading','naturally.'];
+          const sourceBreaks=curWords.length?curParagraphBreaks:[5];
+          const adj=sfState.autoFit
+            ?solveOptimalAdjustment(sourceWords,sourceBreaks,refW,refH,sfState.safeW,sfState.safeH,sfState.safeVO)
+            :(sfState.enabled?sfState.adjustment:0);
+          const res=evaluateSmartFit(adj,sourceWords,sourceBreaks,refW,refH,sfState.safeW,sfState.safeH,sfState.safeVO);
+          const presetInfo=getLensPreset(sfState.preset);
+          const effectiveMirrored=(!!sfState.previewMirrored)!==(!!mirrored);
+
+          const dev=document.getElementById('preview-device');
+          dev.className=(isPortrait?'portrait':'landscape')+(presetInfo.dslr?' dslr':'')+(effectiveMirrored?' mirrored':'');
+          const sBox=document.getElementById('preview-safe-box');
+          sBox.style.display=(sfState.enabled&&sfState.showGuide)?'block':'none';
+          sBox.style.left=(res.safeRect.x*scale).toFixed(1)+'px';
+          sBox.style.top=(res.safeRect.y*scale).toFixed(1)+'px';
+          sBox.style.width=(res.safeRect.width*scale).toFixed(1)+'px';
+          sBox.style.height=(res.safeRect.height*scale).toFixed(1)+'px';
+
+          const ta=document.getElementById('preview-text-area');
+          ta.style.left=((res.safeRect.x+res.innerMargin)*scale).toFixed(1)+'px';
+          ta.style.top=(res.safeRect.y*scale+4).toFixed(1)+'px';
+          ta.style.width=(res.columnWidth*scale).toFixed(1)+'px';
+          ta.style.height=Math.max(20,res.safeRect.height*scale-8).toFixed(1)+'px';
+          ta.style.fontSize=Math.max(7,res.fontSize*scale).toFixed(1)+'px';
+          ta.style.lineHeight=res.lineHeight.toFixed(3);
+          ta.textContent='';
+
+          // Cap rendered preview DOM to first 250 words and join paragraph arrays in O(N)
+          const limit=Math.min(sourceWords.length,250);
+          const breakSet=sourceBreaks.length?new Set(sourceBreaks):null;
+          const frag=document.createDocumentFragment();
+          let buf=[];
+          const flushPara=()=>{
+            if(!buf.length)return;
+            const pDiv=document.createElement('div');
+            pDiv.style.marginBottom=(res.paraPx*scale).toFixed(1)+'px';
+            pDiv.textContent=buf.join(' ');
+            frag.appendChild(pDiv);
+            buf=[];
+          };
+          for(let i=0;i<limit;i++){
+            if(i>0&&breakSet&&breakSet.has(i))flushPara();
+            buf.push(String(sourceWords[i]));
+          }
+          flushPara();
+          ta.appendChild(frag);
+
+          document.getElementById('preview-landscape-btn').classList.toggle('active',!isPortrait);
+          document.getElementById('preview-portrait-btn').classList.toggle('active',isPortrait);
+          document.getElementById('preview-mirror-btn').classList.toggle('active',effectiveMirrored);
+          document.getElementById('pv-font-metric').textContent='Font: '+Math.round(res.fontSize)+'px';
+          document.getElementById('pv-line-metric').textContent='Line: '+res.lineHeight.toFixed(2)+'×';
+          document.getElementById('pv-zone-metric').textContent='Safe Zone: '+Math.round(sfState.safeW*100)+'×'+Math.round(sfState.safeH*100)+'%';
+          document.getElementById('pv-fit-metric').textContent=res.fitsInSafeZone?'Fits Lens Zone':'Scrollable (Readable Floor)';
+        }
+
+        function initSmartFitUI(){
+          loadSmartFit();
+          const panel=document.getElementById('smart-panel');
+          const panelBtn=document.getElementById('smart-panel-btn');
+          const togglePanel=(force)=>{
+            const next=typeof force==='boolean'?force:!panel.classList.contains('open');
+            panel.classList.toggle('open',next);
+            panelBtn.setAttribute('aria-expanded',next?'true':'false');
+          };
+
+          document.getElementById('smart-fit-btn').addEventListener('click',()=>triggerFitText());
+          document.getElementById('panel-fit-btn').addEventListener('click',()=>triggerFitText());
+          document.getElementById('pv-fit-btn').addEventListener('click',()=>{
+            const isPortrait=sfState.previewOrientation==='portrait';
+            triggerFitText({w:isPortrait?390:1280,h:isPortrait?844:720});
+          });
+
+          document.getElementById('smart-compress-btn').addEventListener('click',triggerCompress);
+          document.getElementById('panel-compress-btn').addEventListener('click',triggerCompress);
+          document.getElementById('pv-compress-btn').addEventListener('click',triggerCompress);
+
+          document.getElementById('smart-expand-btn').addEventListener('click',triggerExpand);
+          document.getElementById('panel-expand-btn').addEventListener('click',triggerExpand);
+          document.getElementById('pv-expand-btn').addEventListener('click',triggerExpand);
+
+          document.getElementById('smart-reset-btn').addEventListener('click',triggerReset);
+          document.getElementById('panel-reset-btn').addEventListener('click',triggerReset);
+          document.getElementById('pv-reset-btn').addEventListener('click',triggerReset);
+
+          panelBtn.addEventListener('click',()=>togglePanel());
+          document.getElementById('font-size-indicator').addEventListener('click',()=>togglePanel());
+          document.getElementById('smart-panel-close').addEventListener('click',()=>togglePanel(false));
+
+          document.getElementById('smart-slider').addEventListener('input',e=>{
+            sfState.enabled=true;
+            sfState.autoFit=false;
+            sfState.adjustment=clamp(Number(e.target.value)/100,-1,1);
+            saveSmartFit();
+            applySmartFitLayout();
+          });
+
+          document.getElementById('lens-preset-select').addEventListener('change',e=>{
+            const key=e.target.value;
+            if(!Object.prototype.hasOwnProperty.call(LENS_PRESETS,key))return;
+            sfState.enabled=true;
+            sfState.preset=key;
+            if(key!=='custom'){
+              const pz=getLensPreset(key);
+              sfState.safeW=pz.w;
+              sfState.safeH=pz.h;
+              sfState.safeVO=pz.vo;
+            }
+            saveSmartFit();
+            applySmartFitLayout();
+          });
+
+          document.getElementById('safe-width-slider').addEventListener('input',e=>{
+            sfState.enabled=true;sfState.preset='custom';
+            sfState.safeW=clamp(Number(e.target.value)/100,0.30,0.96);
+            saveSmartFit();applySmartFitLayout();
+          });
+          document.getElementById('safe-height-slider').addEventListener('input',e=>{
+            sfState.enabled=true;sfState.preset='custom';
+            sfState.safeH=clamp(Number(e.target.value)/100,0.25,0.94);
+            saveSmartFit();applySmartFitLayout();
+          });
+          document.getElementById('safe-voffset-slider').addEventListener('input',e=>{
+            sfState.enabled=true;sfState.preset='custom';
+            sfState.safeVO=clamp(Number(e.target.value)/100,-0.35,0.35);
+            saveSmartFit();applySmartFitLayout();
+          });
+
+          document.getElementById('smart-autofit-toggle').addEventListener('change',e=>{
+            sfState.autoFit=!!e.target.checked;
+            if(sfState.autoFit)sfState.enabled=true;
+            saveSmartFit();applySmartFitLayout();
+          });
+          document.getElementById('smart-guide-toggle').addEventListener('change',e=>{
+            sfState.showGuide=!!e.target.checked;
+            saveSmartFit();applySmartFitLayout();
+          });
+
+          // Live preview modal controls
+          const modal=document.getElementById('preview-modal');
+          document.getElementById('smart-preview-btn').addEventListener('click',()=>{
+            modal.classList.add('open');
+            updateLivePreviewModal();
+          });
+          document.getElementById('preview-close-btn').addEventListener('click',()=>{
+            modal.classList.remove('open');
+          });
+          modal.addEventListener('click',e=>{
+            if(e.target===modal)modal.classList.remove('open');
+          });
+          document.getElementById('preview-landscape-btn').addEventListener('click',()=>{
+            sfState.previewOrientation='landscape';updateLivePreviewModal();
+          });
+          document.getElementById('preview-portrait-btn').addEventListener('click',()=>{
+            sfState.previewOrientation='portrait';updateLivePreviewModal();
+          });
+          document.getElementById('preview-mirror-btn').addEventListener('click',()=>{
+            sfState.previewMirrored=!sfState.previewMirrored;updateLivePreviewModal();
+          });
+
+          // Fullscreen toggle
+          document.getElementById('fullscreen-btn').addEventListener('click',()=>{
+            if(!document.fullscreenElement){
+              if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>{});
+            } else {
+              if(document.exitFullscreen)document.exitFullscreen().catch(()=>{});
+            }
+          });
+
+          window.addEventListener('resize',()=>{
+            if(resizeRaf)cancelAnimationFrame(resizeRaf);
+            resizeRaf=requestAnimationFrame(()=>{resizeRaf=0;applySmartFitLayout();});
+          });
+          applySmartFitLayout();
+        }
+
+        // Read-only diagnostic bridge for automated verification
+        window.__danteSmartFit={
+          getState:()=>Object.assign({},sfState),
+          getResult:()=>lastFitResult?Object.assign({},lastFitResult):null,
+          getWords:()=>curWords.slice()
+        };
 
         /* ---- helpers ---- */
 
@@ -729,6 +1576,7 @@ class BrowserServer {
           const b=document.getElementById('mirror-btn');
           b.classList.toggle('on',mirrored);
           b.setAttribute('aria-pressed',mirrored?'true':'false');
+          updateLivePreviewModal();
         }
 
         function initMirror(){
@@ -863,6 +1711,7 @@ class BrowserServer {
         /* ---- render ---- */
 
         function render(s){
+          if(!s||typeof s!=='object')return;
           const wEl=document.getElementById('waiting'),
                 mEl=document.getElementById('main'),
                 dEl=document.getElementById('done'),
@@ -890,8 +1739,8 @@ class BrowserServer {
             mEl.classList.remove('preroll-active');
           }
 
-          const fc=s.fontColor||'#ffffff',
-                cc=s.cueColor||fc,
+          const fc=typeof s.fontColor==='string'?s.fontColor:'#ffffff',
+                cc=typeof s.cueColor==='string'?s.cueColor:fc,
                 hlWords=s.highlightWords!==false;
 
           if(s.displayMode==='talkingPoints'){
@@ -903,76 +1752,84 @@ class BrowserServer {
             wrapEl.style.display='block';
 
             const c=document.getElementById('text-container'),
-                  hasFreshWords=Array.isArray(s.words),
-                  words=(hasFreshWords?(curWords=s.words):curWords),
+                  hasFreshWords=Array.isArray(s.words);
+            if(hasFreshWords){
+              curWords=s.words.map(w=>String(w));
+            }
+            if(Array.isArray(s.paragraphBreaks)){
+              curParagraphBreaks=s.paragraphBreaks.filter(n=>Number.isInteger(n)&&n>0);
+              curBreaksKey=curParagraphBreaks.join(',');
+            }
+            const words=curWords,
+                  pBreaks=curParagraphBreaks,
                   rgb=parseColor(fc),
                   crgb=parseColor(cc),
-                  hcc=s.highlightedCharCount||0;
+                  hcc=Number.isFinite(s.highlightedCharCount)?s.highlightedCharCount:0;
 
-            // Rebuild spans when words arrive, wordsRevision changes, or wordKey changes
-            const wordKey=words.length+'|'+(words[0]||'')+'|'+(words[words.length-1]||'');
+            // Rebuild paragraph & word spans when words, wordsRevision, or paragraph breaks change
+            const wordKey=words.length+'|'+(words[0]||'')+'|'+(words[words.length-1]||'')+'|'+curBreaksKey;
             const revChanged=(typeof s.wordsRevision==='number'&&s.wordsRevision!==prevWordsRev);
             if(hasFreshWords||revChanged||wordKey!==prevWordKey){
-              c.replaceChildren();
+              c.textContent='';
+              curWordNodes=[];
+              const breakSet=pBreaks.length?new Set(pBreaks):null;
+              const frag=document.createDocumentFragment();
+              let para=document.createElement('div');
+              para.className='para';
               let cp=0;
               for(let i=0;i<words.length;i++){
-                const wd=words[i],ann=isAnnotation(wd);
+                if(i>0&&breakSet&&breakSet.has(i)){
+                  frag.appendChild(para);
+                  para=document.createElement('div');
+                  para.className='para';
+                }
+                const wd=words[i],ann=isAnnotation(wd),lc=letterCount(wd);
                 const sp=document.createElement('span');
                 sp.className=ann?'w ann':'w';
-                sp.dataset.s=cp;
-                sp.dataset.l=wd.length;
-                sp.dataset.lc=letterCount(wd);
-                sp.dataset.a=ann?'1':'0';
                 sp.textContent=wd+' ';
-                c.appendChild(sp);
+                para.appendChild(sp);
+                curWordNodes.push({el:sp,s:cp,l:wd.length,lc:lc,a:ann});
                 cp+=wd.length+1;
               }
+              frag.appendChild(para);
+              c.appendChild(frag);
               prevWordKey=wordKey;
               if(typeof s.wordsRevision==='number')prevWordsRev=s.wordsRevision;
+              applySmartFitLayout();
             }
 
             // Find the next-word index (first non-fully-lit non-annotation)
             let nextIdx=-1;
             if(hlWords){
-              const spans=c.children;
-              for(let i=0;i<spans.length;i++){
-                const d=spans[i].dataset;
-                if(d.a==='1')continue;
-                const charOff=parseInt(d.s),wLen=parseInt(d.l),lc=parseInt(d.lc);
-                const litCount=Math.max(0,Math.min(wLen,hcc-charOff));
-                if(litCount<lc){nextIdx=i;break}
+              for(let i=0;i<curWordNodes.length;i++){
+                const n=curWordNodes[i];
+                if(n.a)continue;
+                const litCount=Math.max(0,Math.min(n.l,hcc-n.s));
+                if(litCount<n.lc){nextIdx=i;break}
               }
             }
 
             // Color each word to match native WordFlowLayout
             scrollTgt=null;
-            const spans=c.children;
-            for(let i=0;i<spans.length;i++){
-              const sp=spans[i],d=sp.dataset;
-              const charOff=parseInt(d.s),wLen=parseInt(d.l),lc=parseInt(d.lc);
-              const ann=d.a==='1';
-              const litCount=Math.max(0,Math.min(wLen,hcc-charOff));
-              const isFullyLit=litCount>=lc;
-              const charsInto=hcc-charOff;
-              const isCurrent=(i===nextIdx)||(charsInto>=0&&!isFullyLit&&!ann);
+            for(let i=0;i<curWordNodes.length;i++){
+              const n=curWordNodes[i],sp=n.el;
+              const litCount=Math.max(0,Math.min(n.l,hcc-n.s));
+              const isFullyLit=litCount>=n.lc;
+              const charsInto=hcc-n.s;
+              const isCurrent=(i===nextIdx)||(charsInto>=0&&!isFullyLit&&!n.a);
 
               let color,underline=false;
 
               if(!hlWords){
-                // Classic / silence-paused: uniform color, no per-word highlight
-                color=ann?rgba(crgb,0.4):fc;
-              } else if(ann){
-                // Annotation: cue color with varying opacity
+                color=n.a?rgba(crgb,0.4):fc;
+              } else if(n.a){
                 color=isFullyLit?rgba(crgb,0.5):rgba(crgb,0.2);
               } else if(isFullyLit){
-                // Already read: dimmed
                 color=rgba(rgb,0.3);
               } else if(isCurrent){
-                // Current / next word: medium + underline
                 color=rgba(rgb,0.6);
                 underline=true;
               } else {
-                // Unread: full brightness
                 color=fc;
               }
 
@@ -981,23 +1838,26 @@ class BrowserServer {
               sp.style.textDecorationColor=underline?color:'';
               sp.style.textUnderlineOffset=underline?'4px':'';
 
-              // Track the active word for scrolling
               if(isCurrent||(!scrollTgt&&isFullyLit)){
                 scrollTgt=sp;
               }
             }
 
-            // Auto-scroll: keep active word centered
+            // Auto-scroll: keep active word visible inside camera reading zone using real DOM bounds
             if(scrollTgt){
               const p=document.getElementById('prompter'),
                     r=scrollTgt.getBoundingClientRect(),
                     pr=p.getBoundingClientRect(),
-                    mid=pr.top+pr.height*0.4;
-              if(r.top>mid+40||r.bottom<pr.top)
-                scrollTgt.scrollIntoView({behavior:'smooth',block:'center'});
+                    szBox=sfState.enabled&&sfState.showGuide?document.getElementById('safe-zone-box'):null,
+                    szR=szBox?szBox.getBoundingClientRect():pr,
+                    fitsVisibly=p.scrollHeight<=p.clientHeight+2&&r.bottom<=szR.bottom+2&&r.top>=szR.top-2;
+              if(!fitsVisibly){
+                const mid=pr.top+pr.height*0.4;
+                if(r.top>mid+40||r.bottom<pr.top||r.bottom>szR.bottom)
+                  scrollTgt.scrollIntoView({behavior:'smooth',block:'center'});
+              }
             }
           }
-
           // Waveform with progress coloring (matches native AudioWaveformProgressView)
           const wf=document.getElementById('waveform'),
                 lv=s.audioLevels||[],
@@ -1012,7 +1872,7 @@ class BrowserServer {
             const l=i<lv.length?lv[i]:0;
             const barProgress=barCount>1?i/(barCount-1):0;
             const isLit=barProgress<=pct;
-            wf.children[i].style.height=Math.max(3,l*32)+'px';
+            wf.children[i].style.height=Math.max(3,l*30)+'px';
             wf.children[i].style.background=isLit
               ?'rgba(250,204,21,0.9)':'rgba(255,255,255,0.15)';
           }
@@ -1036,6 +1896,7 @@ class BrowserServer {
           b.className='wf';b.style.height='2px';wfInit.appendChild(b)}
 
         initMirror();
+        initSmartFitUI();
         connect();
         </script>
         </body>

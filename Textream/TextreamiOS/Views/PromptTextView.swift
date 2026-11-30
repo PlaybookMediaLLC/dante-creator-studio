@@ -165,6 +165,9 @@ struct PromptTextView: UIViewRepresentable {
     let topOverlayClearance: CGFloat
     let bottomOverlayClearance: CGFloat
     let horizontalTextInsets: UIEdgeInsets
+    var lineSpacingOverride: CGFloat? = nil
+    var paragraphSpacingOverride: CGFloat? = nil
+    var centerText: Bool = false
     let onWordTap: (Int) -> Void
     let onManualScrollBegan: () -> Void
     let onManualScrollEnded: (Int) -> Void
@@ -243,7 +246,10 @@ struct PromptTextView: UIViewRepresentable {
                 parent.cueColor.description,
                 String(parent.cueUnreadOpacity),
                 String(parent.cueReadOpacity),
-                String(parent.wordTracking)
+                String(parent.wordTracking),
+                parent.lineSpacingOverride.map { String(format: "%.2f", $0) } ?? "d",
+                parent.paragraphSpacingOverride.map { String(format: "%.2f", $0) } ?? "d",
+                String(parent.centerText)
             ].joined(separator: "|")
             let progressChanged = lastProgress != parent.highlightedCharacterCount
                 || lastContinuousProgress != parent.continuousWordProgress
@@ -479,12 +485,14 @@ struct PromptTextView: UIViewRepresentable {
 
         private func makeAttributedString() -> NSAttributedString {
             let paragraph = NSMutableParagraphStyle()
-            paragraph.alignment = .natural
+            paragraph.alignment = parent.centerText ? .center : .natural
             paragraph.baseWritingDirection = parent.prompt.direction == .rightToLeft
                 ? .rightToLeft
                 : .leftToRight
-            paragraph.lineSpacing = max(8, parent.font.pointSize * 0.28)
-            paragraph.paragraphSpacing = parent.font.pointSize * 0.22
+            paragraph.lineSpacing = parent.lineSpacingOverride.map { max(0, $0) }
+                ?? max(8, parent.font.pointSize * 0.28)
+            paragraph.paragraphSpacing = parent.paragraphSpacingOverride.map { max(0, $0) }
+                ?? (parent.font.pointSize * 0.22)
             paragraph.hyphenationFactor = 0
 
             let result = NSMutableAttributedString(

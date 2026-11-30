@@ -68,6 +68,7 @@ class OverlayContent {
     var currentPageIndex: Int = 0
     var pagePreviews: [String] = []
     var showPagePicker: Bool = false
+    var showSmartFitPopover: Bool = false
     var jumpToPageIndex: Int? = nil
 
     // Live studio remote telemetry & triggers
@@ -1597,7 +1598,9 @@ class NotchOverlayController: NSObject {
         case .editCurrentLine:
             beginInlineEdit()
         case .stop:
-            if overlayContent.showPagePicker {
+            if overlayContent.showSmartFitPopover {
+                overlayContent.showSmartFitPopover = false
+            } else if overlayContent.showPagePicker {
                 overlayContent.showPagePicker = false
             } else {
                 dismiss()
@@ -2538,6 +2541,7 @@ struct NotchOverlayView: View {
     var onRewindAction: (() -> Void)? = nil
     var onTogglePause: (() -> Void)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let palette = DantePalette(colorScheme: .dark)
 
     private var words: [String] { content.words }
@@ -2564,6 +2568,7 @@ struct NotchOverlayView: View {
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
     @State private var suppressedTelemetryOffset: Int? = nil
     @State private var showRetakeBadge: Bool = false
+    @State private var prompterViewportSize: CGSize = CGSize(width: 316, height: 110)
 
     private let topInset: CGFloat = 16
     private let collapsedInset: CGFloat = 8
@@ -3091,9 +3096,23 @@ struct NotchOverlayView: View {
     }
 
     private var prompterView: some View {
-        VStack(spacing: 0) {
-            GeometryReader { textGeo in
-                let textHeight = textGeo.size.height
+        let settings = NotchSettings.shared
+        return VStack(spacing: 0) {
+            GeometryReader { geo in
+                let textHeight = geo.size.height
+                let fitResult: SmartTextFitResult? = settings.smartTextFitEnabled
+                    ? SmartTextFitCache.resolve(
+                        words: words,
+                        paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
+                        baseFontSize: settings.teleprompterFontSize,
+                        viewport: geo.size,
+                        configuration: settings.smartTextFitConfig,
+                        bounds: .macOverlay
+                    )
+                    : nil
+                let resolvedFont = fitResult.map {
+                    settings.fontFamilyPreset.font(size: $0.fontSize)
+                } ?? settings.font
 
                 ZStack(alignment: textHeight < 56 ? .bottomTrailing : .bottom) {
                     if isTalkingPoints, let deck = content.talkingPointsDeck {
@@ -3101,11 +3120,11 @@ struct NotchOverlayView: View {
                             deck: deck,
                             activeCardIndex: content.activeCardIndex,
                             cardElapsedSeconds: content.cardElapsedSeconds,
-                            fontSize: NotchSettings.shared.teleprompterFontSize,
-                            fontFamilyPreset: NotchSettings.shared.fontFamilyPreset,
-                            textColor: NotchSettings.shared.fontColorPreset.color,
-                            cueColor: NotchSettings.shared.cueColorPreset.color,
-                            showNextPreview: NotchSettings.shared.talkingPointsShowNextPreview,
+                            fontSize: settings.teleprompterFontSize,
+                            fontFamilyPreset: settings.fontFamilyPreset,
+                            textColor: settings.fontColorPreset.color,
+                            cueColor: settings.cueColorPreset.color,
+                            showNextPreview: settings.talkingPointsShowNextPreview,
                             isInteractive: !takeSession.isAwaitingOBSStart && !content.isPreRollActive,
                             onPreviousCard: onPreviousCard,
                             onNextCard: onNextCard
@@ -3113,44 +3132,74 @@ struct NotchOverlayView: View {
                         .opacity(content.isPreRollActive ? 0.28 : 1.0)
                         .allowsHitTesting(!content.isPreRollActive)
                     } else {
-                        SpeechScrollView(
-                            words: words,
-                            highlightedCharCount: effectiveCharCount,
-                            font: NotchSettings.shared.font,
-                            highlightColor: NotchSettings.shared.fontColorPreset.color,
-                            cueColor: NotchSettings.shared.cueColorPreset.color,
-                            cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
-                            cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
-                            onWordTap: { charOffset in
-                                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
-                                if listeningMode == .wordTracking {
-                                    speechRecognizer.jumpTo(charOffset: charOffset)
-                                } else {
-                                    timerWordProgress = wordProgressForCharOffset(charOffset)
-                                }
-                            },
-                            onManualScroll: { scrolling, newProgress in
-                                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
-                                isUserScrolling = scrolling
-                                if !scrolling {
-                                    timerWordProgress = max(0, min(Double(words.count), newProgress))
-                                }
-                            },
-                            smoothScroll: listeningMode != .wordTracking,
-                            smoothWordProgress: timerWordProgress,
-                            isListening: isEffectivelyListening,
-                            readingPosition: NotchSettings.shared.readingPosition,
-                            paragraphBreakBeforeWordIndices: NotchSettings.shared.showParagraphDividers
-                                ? content.paragraphBreakBeforeWordIndices
-                                : [],
-                            scrollPreservationRevision: content.inlineEditRevision,
-                            isScrollWheelEnabled: !content.isInlineEditing
-                        )
-                        .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
-                        .opacity(content.isPreRollActive ? 0.28 : 1.0)
-                        .allowsHitTesting(!content.isPreRollActive && !content.isInlineEditing)
+                        ZStack(alignment: .topLeading) {
+                            let scrollView = SpeechScrollView(
+                                words: words,
+                                highlightedCharCount: effectiveCharCount,
+                                font: resolvedFont,
+                                highlightColor: settings.fontColorPreset.color,
+                                cueColor: settings.cueColorPreset.color,
+                                cueUnreadOpacity: settings.cueBrightness.unreadOpacity,
+                                cueReadOpacity: settings.cueBrightness.readOpacity,
+                                onWordTap: { charOffset in
+                                    guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
+                                    if listeningMode == .wordTracking {
+                                        speechRecognizer.jumpTo(charOffset: charOffset)
+                                    } else {
+                                        timerWordProgress = wordProgressForCharOffset(charOffset)
+                                    }
+                                },
+                                onManualScroll: { scrolling, newProgress in
+                                    guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
+                                    isUserScrolling = scrolling
+                                    if !scrolling {
+                                        timerWordProgress = max(0, min(Double(words.count), newProgress))
+                                    }
+                                },
+                                smoothScroll: listeningMode != .wordTracking,
+                                smoothWordProgress: timerWordProgress,
+                                isListening: isEffectivelyListening,
+                                readingPosition: settings.readingPosition,
+                                paragraphBreakBeforeWordIndices: (settings.showParagraphDividers || fitResult != nil)
+                                    ? content.paragraphBreakBeforeWordIndices
+                                    : [],
+                                scrollPreservationRevision: content.inlineEditRevision,
+                                isScrollWheelEnabled: !content.isInlineEditing,
+                                showParagraphDividerDots: settings.showParagraphDividers,
+                                lineSpacingOverride: fitResult?.extraLineSpacing,
+                                paragraphSpacingOverride: fitResult?.paragraphSpacing,
+                                centeredLines: fitResult != nil && settings.smartTextFitCenterText
+                            )
+                            .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
+                            .opacity(content.isPreRollActive ? 0.28 : 1.0)
+                            .allowsHitTesting(!content.isPreRollActive && !content.isInlineEditing)
+
+                            if let fitResult {
+                                scrollView
+                                    .padding(.horizontal, max(6, fitResult.innerMargin))
+                                    .frame(
+                                        width: fitResult.safeZoneRect.width,
+                                        height: fitResult.safeZoneRect.height
+                                    )
+                                    .clipped()
+                                    .offset(x: fitResult.safeZoneRect.minX, y: fitResult.safeZoneRect.minY)
+                                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
+                            } else {
+                                scrollView
+                                    .padding(.horizontal, 12)
+                                    .padding(.top, 6)
+                            }
+
+                            if let fitResult, settings.smartTextFitShowGuide, !content.isPreRollActive {
+                                CameraSafeZoneGuideOverlay(
+                                    result: fitResult,
+                                    preset: settings.smartTextFitLensPreset,
+                                    accentColor: palette.accent,
+                                    compact: true
+                                )
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .mask {
                             VStack(spacing: 0) {
                                 Color.white
@@ -3182,6 +3231,16 @@ struct NotchOverlayView: View {
                             onGrantAccess: { onRequestAccessibilityAccess?() },
                             onDismiss: { onDismissAccessibilityBanner?() }
                         )
+                    }
+                }
+                .onAppear {
+                    if geo.size.width > 1 && geo.size.height > 1 {
+                        prompterViewportSize = geo.size
+                    }
+                }
+                .onChange(of: geo.size) { _, newSize in
+                    if newSize.width > 1 && newSize.height > 1 {
+                        prompterViewportSize = newSize
                     }
                 }
             }
@@ -3362,6 +3421,32 @@ struct NotchOverlayView: View {
     private var notchControlButtons: some View {
         let armingLocked = takeSession.isAwaitingOBSStart
         let controlsLocked = armingLocked || content.isPreRollActive
+
+        if !isTalkingPoints {
+            Button {
+                content.showSmartFitPopover.toggle()
+            } label: {
+                StudioOverlayIconButton(
+                    systemImage: "viewfinder",
+                    isActive: NotchSettings.shared.smartTextFitEnabled || content.showSmartFitPopover,
+                    palette: palette
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Smart Text Fit")
+            .accessibilityLabel("Smart Text Fit")
+            .popover(isPresented: $content.showSmartFitPopover, arrowEdge: .bottom) {
+                SmartTextFitPopoverView(
+                    settings: NotchSettings.shared,
+                    words: words,
+                    paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
+                    baseFontSize: NotchSettings.shared.teleprompterFontSize,
+                    viewportSize: prompterViewportSize,
+                    bounds: .macOverlay,
+                    palette: palette
+                )
+            }
+        }
 
         Button {
             if let onRewindAction {
@@ -3720,6 +3805,7 @@ struct FloatingOverlayView: View {
     var onTogglePause: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var palette: DantePalette { DantePalette(colorScheme: colorScheme) }
 
     private var words: [String] { content.words }
@@ -3743,6 +3829,7 @@ struct FloatingOverlayView: View {
     @State private var timerWordProgress: Double = 0
     @State private var isUserScrolling: Bool = false
     @State private var showRetakeBadge: Bool = false
+    @State private var prompterViewportSize: CGSize = CGSize(width: 340, height: 140)
 
     init(
         content: OverlayContent,
@@ -4248,9 +4335,23 @@ struct FloatingOverlayView: View {
     }
 
     private var floatingPrompterView: some View {
-        VStack(spacing: 0) {
-            GeometryReader { textGeo in
-                let textHeight = textGeo.size.height
+        let settings = NotchSettings.shared
+        return VStack(spacing: 0) {
+            GeometryReader { geo in
+                let textHeight = geo.size.height
+                let fitResult: SmartTextFitResult? = settings.smartTextFitEnabled
+                    ? SmartTextFitCache.resolve(
+                        words: words,
+                        paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
+                        baseFontSize: settings.teleprompterFontSize,
+                        viewport: geo.size,
+                        configuration: settings.smartTextFitConfig,
+                        bounds: .macOverlay
+                    )
+                    : nil
+                let resolvedFont = fitResult.map {
+                    settings.fontFamilyPreset.font(size: $0.fontSize)
+                } ?? settings.font
 
                 ZStack(alignment: textHeight < 56 ? .bottomTrailing : .bottom) {
                     if isTalkingPoints, let deck = content.talkingPointsDeck {
@@ -4258,11 +4359,11 @@ struct FloatingOverlayView: View {
                             deck: deck,
                             activeCardIndex: content.activeCardIndex,
                             cardElapsedSeconds: content.cardElapsedSeconds,
-                            fontSize: NotchSettings.shared.teleprompterFontSize,
-                            fontFamilyPreset: NotchSettings.shared.fontFamilyPreset,
+                            fontSize: settings.teleprompterFontSize,
+                            fontFamilyPreset: settings.fontFamilyPreset,
                             textColor: adaptiveHighlightColor,
                             cueColor: adaptiveCueColor,
-                            showNextPreview: NotchSettings.shared.talkingPointsShowNextPreview,
+                            showNextPreview: settings.talkingPointsShowNextPreview,
                             isInteractive: !followingCursor && !takeSession.isAwaitingOBSStart && !content.isPreRollActive,
                             onPreviousCard: onPreviousCard,
                             onNextCard: onNextCard
@@ -4270,44 +4371,74 @@ struct FloatingOverlayView: View {
                         .opacity(content.isPreRollActive ? 0.28 : 1.0)
                         .allowsHitTesting(!content.isPreRollActive && !followingCursor)
                     } else {
-                        SpeechScrollView(
-                            words: words,
-                            highlightedCharCount: effectiveCharCount,
-                            font: NotchSettings.shared.font,
-                            highlightColor: adaptiveHighlightColor,
-                            cueColor: adaptiveCueColor,
-                            cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
-                            cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
-                            onWordTap: { charOffset in
-                                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
-                                if listeningMode == .wordTracking {
-                                    speechRecognizer.jumpTo(charOffset: charOffset)
-                                } else {
-                                    timerWordProgress = wordProgressForCharOffset(charOffset)
-                                }
-                            },
-                            onManualScroll: { scrolling, newProgress in
-                                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
-                                isUserScrolling = scrolling
-                                if !scrolling {
-                                    timerWordProgress = max(0, min(Double(words.count), newProgress))
-                                }
-                            },
-                            smoothScroll: listeningMode != .wordTracking,
-                            smoothWordProgress: timerWordProgress,
-                            isListening: isEffectivelyListening,
-                            readingPosition: NotchSettings.shared.readingPosition,
-                            paragraphBreakBeforeWordIndices: NotchSettings.shared.showParagraphDividers
-                                ? content.paragraphBreakBeforeWordIndices
-                                : [],
-                            scrollPreservationRevision: content.inlineEditRevision,
-                            isScrollWheelEnabled: !content.isInlineEditing
-                        )
-                        .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        .opacity(content.isPreRollActive ? 0.28 : 1.0)
-                        .allowsHitTesting(!content.isPreRollActive && !content.isInlineEditing)
+                        ZStack(alignment: .topLeading) {
+                            let scrollView = SpeechScrollView(
+                                words: words,
+                                highlightedCharCount: effectiveCharCount,
+                                font: resolvedFont,
+                                highlightColor: adaptiveHighlightColor,
+                                cueColor: adaptiveCueColor,
+                                cueUnreadOpacity: settings.cueBrightness.unreadOpacity,
+                                cueReadOpacity: settings.cueBrightness.readOpacity,
+                                onWordTap: { charOffset in
+                                    guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
+                                    if listeningMode == .wordTracking {
+                                        speechRecognizer.jumpTo(charOffset: charOffset)
+                                    } else {
+                                        timerWordProgress = wordProgressForCharOffset(charOffset)
+                                    }
+                                },
+                                onManualScroll: { scrolling, newProgress in
+                                    guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
+                                    isUserScrolling = scrolling
+                                    if !scrolling {
+                                        timerWordProgress = max(0, min(Double(words.count), newProgress))
+                                    }
+                                },
+                                smoothScroll: listeningMode != .wordTracking,
+                                smoothWordProgress: timerWordProgress,
+                                isListening: isEffectivelyListening,
+                                readingPosition: settings.readingPosition,
+                                paragraphBreakBeforeWordIndices: (settings.showParagraphDividers || fitResult != nil)
+                                    ? content.paragraphBreakBeforeWordIndices
+                                    : [],
+                                scrollPreservationRevision: content.inlineEditRevision,
+                                isScrollWheelEnabled: !content.isInlineEditing,
+                                showParagraphDividerDots: settings.showParagraphDividers,
+                                lineSpacingOverride: fitResult?.extraLineSpacing,
+                                paragraphSpacingOverride: fitResult?.paragraphSpacing,
+                                centeredLines: fitResult != nil && settings.smartTextFitCenterText
+                            )
+                            .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
+                            .opacity(content.isPreRollActive ? 0.28 : 1.0)
+                            .allowsHitTesting(!content.isPreRollActive && !content.isInlineEditing)
+
+                            if let fitResult {
+                                scrollView
+                                    .padding(.horizontal, max(8, fitResult.innerMargin))
+                                    .frame(
+                                        width: fitResult.safeZoneRect.width,
+                                        height: fitResult.safeZoneRect.height
+                                    )
+                                    .clipped()
+                                    .offset(x: fitResult.safeZoneRect.minX, y: fitResult.safeZoneRect.minY)
+                                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
+                            } else {
+                                scrollView
+                                    .padding(.horizontal, 16)
+                                    .padding(.top, 10)
+                            }
+
+                            if let fitResult, settings.smartTextFitShowGuide, !content.isPreRollActive {
+                                CameraSafeZoneGuideOverlay(
+                                    result: fitResult,
+                                    preset: settings.smartTextFitLensPreset,
+                                    accentColor: palette.accent,
+                                    compact: true
+                                )
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
 
                     if content.isPreRollActive {
@@ -4328,6 +4459,16 @@ struct FloatingOverlayView: View {
                             onGrantAccess: { onRequestAccessibilityAccess?() },
                             onDismiss: { onDismissAccessibilityBanner?() }
                         )
+                    }
+                }
+                .onAppear {
+                    if geo.size.width > 1 && geo.size.height > 1 {
+                        prompterViewportSize = geo.size
+                    }
+                }
+                .onChange(of: geo.size) { _, newSize in
+                    if newSize.width > 1 && newSize.height > 1 {
+                        prompterViewportSize = newSize
                     }
                 }
             }
@@ -4462,6 +4603,33 @@ struct FloatingOverlayView: View {
         let controlsLocked = armingLocked || content.isPreRollActive || content.isInlineEditing
 
         if !followingCursor {
+            if !isTalkingPoints {
+                Button {
+                    content.showSmartFitPopover.toggle()
+                } label: {
+                    StudioOverlayIconButton(
+                        systemImage: "viewfinder",
+                        isActive: NotchSettings.shared.smartTextFitEnabled || content.showSmartFitPopover,
+                        palette: palette,
+                        surfaceOverride: palette.elevatedSurface
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Smart Text Fit")
+                .accessibilityLabel("Smart Text Fit")
+                .popover(isPresented: $content.showSmartFitPopover, arrowEdge: .bottom) {
+                    SmartTextFitPopoverView(
+                        settings: NotchSettings.shared,
+                        words: words,
+                        paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
+                        baseFontSize: NotchSettings.shared.teleprompterFontSize,
+                        viewportSize: prompterViewportSize,
+                        bounds: .macOverlay,
+                        palette: palette
+                    )
+                }
+            }
+
             Button {
                 if let onRewindAction {
                     onRewindAction()

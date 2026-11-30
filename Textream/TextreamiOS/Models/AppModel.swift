@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import Speech
+import UIKit
 
 struct SyncSummary: Equatable, Sendable {
     let icon: String
@@ -45,6 +46,7 @@ final class AppModel {
         static let displayMode = "ios.displayMode"
         static let talkingPointsDefaultCardSeconds = "ios.talkingPointsDefaultCardSeconds"
         static let multiTakeEnabled = "ios.multiTakeEnabled"
+        static let smartTextFit = "ios.smartTextFit"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -130,6 +132,13 @@ final class AppModel {
     }
     var multiTakeEnabled: Bool {
         didSet { defaults.set(multiTakeEnabled, forKey: Key.multiTakeEnabled) }
+    }
+    var smartTextFit: SmartTextFitConfiguration {
+        didSet {
+            if let encoded = try? JSONEncoder().encode(smartTextFit) {
+                defaults.set(encoded, forKey: Key.smartTextFit)
+            }
+        }
     }
     var iCloudSyncEnabled: Bool {
         didSet {
@@ -251,6 +260,12 @@ final class AppModel {
             ? max(5, min(300, savedCardSeconds))
             : 20
         multiTakeEnabled = defaults.object(forKey: Key.multiTakeEnabled) as? Bool ?? false
+        if let savedFitData = defaults.data(forKey: Key.smartTextFit),
+           let decodedFit = try? JSONDecoder().decode(SmartTextFitConfiguration.self, from: savedFitData) {
+            smartTextFit = decodedFit
+        } else {
+            smartTextFit = .defaultForIOS(isTablet: UIDevice.current.userInterfaceIdiom == .pad)
+        }
         iCloudSyncEnabled = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
         lanSyncEnabled = defaults.object(forKey: Key.lanSyncEnabled) as? Bool ?? true
         preRollCountdown = PreRollCountdownDuration(
@@ -842,7 +857,8 @@ final class AppModel {
             scriptID: activeScript?.id,
             displayMode: displayMode,
             talkingPointsDefaultCardSeconds: talkingPointsDefaultCardSeconds,
-            multiTakeEnabled: sessionMode == .record && multiTakeEnabled
+            multiTakeEnabled: sessionMode == .record && multiTakeEnabled,
+            smartTextFit: smartTextFit
         )
     }
 

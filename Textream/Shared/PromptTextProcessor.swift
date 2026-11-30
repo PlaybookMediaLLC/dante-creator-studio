@@ -12,7 +12,7 @@ extension Unicode.Scalar {
     }
 }
 
-func splitPromptTextIntoWords(_ text: String) -> [String] {
+nonisolated func splitPromptTextIntoWords(_ text: String) -> [String] {
     PromptScript.splitWords(text)
 }
 

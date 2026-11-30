@@ -130,6 +130,7 @@ struct RootView: View {
                     model.mirrorAxis = settings.mirrorAxis
                     model.readingPosition = settings.readingPosition
                     model.fontSize = settings.fontSize
+                    model.smartTextFit = settings.smartTextFit
                 },
                 onCaptureSettingsChanged: { rigSettings in
                     model.applyCaptureRigSettings(rigSettings)
