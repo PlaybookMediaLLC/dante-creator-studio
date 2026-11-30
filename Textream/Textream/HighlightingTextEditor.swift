@@ -34,7 +34,7 @@ final class SpeakabilityTextView: NSTextView {
         }
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseMoved, .mouseExited, .activeInKeyWindow, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -77,7 +77,7 @@ final class SpeakabilityTextView: NSTextView {
         let glyphIndex = layoutManager.glyphIndex(
             for: containerPoint,
             in: textContainer,
-            fractionOfDistanceBetweenInsertionPoints: &fraction
+            fractionOfDistanceThroughGlyph: &fraction
         )
         let glyphCount = layoutManager.numberOfGlyphs
         guard glyphIndex < glyphCount else { return nil }
@@ -199,7 +199,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
-        textView.setAccessibilityHint("Use square brackets for stage directions. Press Shift Command F to format for teleprompter.")
+        textView.setAccessibilityHelp("Use square brackets for stage directions. Press Shift Command F to format for teleprompter.")
 
         scrollView.documentView = textView
         context.coordinator.textView = textView

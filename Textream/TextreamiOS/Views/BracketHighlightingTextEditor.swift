@@ -347,7 +347,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             let glyphIndex = layoutManager.glyphIndex(
                 for: containerPoint,
                 in: textContainer,
-                fractionOfDistanceBetweenInsertionPoints: &fraction
+                fractionOfDistanceThroughGlyph: &fraction
             )
             guard glyphIndex < glyphCount else { return nil }
 
