@@ -82,6 +82,9 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     var presetID: CreatorPresetID?
     var targetWPM: Int
     var isPinned: Bool
+    var folderID: UUID?
+    var localeIdentifier: String?
+    var speakerVoiceAssignments: [String: SpeakerVoiceAssignment]?
     var createdAt: Date
     var updatedAt: Date
     var deletedAt: Date?
@@ -93,6 +96,9 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         presetID: CreatorPresetID? = nil,
         targetWPM: Int = ScriptMetrics.defaultWPM,
         isPinned: Bool = false,
+        folderID: UUID? = nil,
+        localeIdentifier: String? = nil,
+        speakerVoiceAssignments: [String: SpeakerVoiceAssignment]? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
         deletedAt: Date? = nil
@@ -103,6 +109,9 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         self.presetID = presetID
         self.targetWPM = ScriptMetrics.clampedWPM(targetWPM)
         self.isPinned = isPinned
+        self.folderID = folderID
+        self.localeIdentifier = localeIdentifier
+        self.speakerVoiceAssignments = speakerVoiceAssignments
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt

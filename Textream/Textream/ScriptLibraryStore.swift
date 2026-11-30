@@ -149,7 +149,12 @@ final class ScriptLibraryStore {
         return true
     }
 
-    func updateActiveMetadata(title: String? = nil, targetWPM: Int? = nil, presetID: CreatorPresetID?? = nil) {
+    func updateActiveMetadata(
+        title: String? = nil,
+        targetWPM: Int? = nil,
+        presetID: CreatorPresetID?? = nil,
+        localeIdentifier: String?? = nil
+    ) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
         if let title {
             allScripts[idx].title = title
@@ -162,6 +167,9 @@ final class ScriptLibraryStore {
         }
         if let presetID {
             allScripts[idx].presetID = presetID
+        }
+        if let localeIdentifier {
+            allScripts[idx].localeIdentifier = localeIdentifier
         }
         allScripts[idx].updatedAt = Date()
         allScripts = ScriptLibraryPersistence.sorted(allScripts)

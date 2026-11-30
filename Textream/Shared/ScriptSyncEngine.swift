@@ -215,6 +215,15 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         record["presetID"] = script.presetID?.rawValue as CKRecordValue?
         record["targetWPM"] = NSNumber(value: script.targetWPM)
         record["isPinned"] = NSNumber(value: script.isPinned ? 1 : 0)
+        record["folderID"] = script.folderID?.uuidString as CKRecordValue?
+        record["localeIdentifier"] = script.localeIdentifier as CKRecordValue?
+        if let assignments = script.speakerVoiceAssignments,
+           let data = try? JSONEncoder().encode(assignments),
+           let json = String(data: data, encoding: .utf8) {
+            record["speakerVoiceAssignmentsJSON"] = json as CKRecordValue
+        } else {
+            record["speakerVoiceAssignmentsJSON"] = nil
+        }
         record["createdAt"] = script.createdAt as CKRecordValue
         record["updatedAt"] = script.updatedAt as CKRecordValue
         record["deletedAt"] = script.deletedAt as CKRecordValue?
@@ -236,6 +245,16 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         let presetID = (record["presetID"] as? String).flatMap(CreatorPresetID.init(rawValue:))
         let targetWPM = (record["targetWPM"] as? NSNumber)?.intValue ?? ScriptMetrics.defaultWPM
         let isPinned = ((record["isPinned"] as? NSNumber)?.intValue ?? 0) != 0
+        let folderID = (record["folderID"] as? String).flatMap(UUID.init(uuidString:))
+        let localeIdentifier = record["localeIdentifier"] as? String
+        let speakerAssignments: [String: SpeakerVoiceAssignment]?
+        if let json = record["speakerVoiceAssignmentsJSON"] as? String,
+           let data = json.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String: SpeakerVoiceAssignment].self, from: data) {
+            speakerAssignments = decoded
+        } else {
+            speakerAssignments = nil
+        }
         let createdAt = record["createdAt"] as? Date ?? Date()
         let updatedAt = record["updatedAt"] as? Date ?? createdAt
         let deletedAt = record["deletedAt"] as? Date
@@ -246,6 +265,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             presetID: presetID,
             targetWPM: targetWPM,
             isPinned: isPinned,
+            folderID: folderID,
+            localeIdentifier: localeIdentifier,
+            speakerVoiceAssignments: speakerAssignments,
             createdAt: createdAt,
             updatedAt: updatedAt,
             deletedAt: deletedAt

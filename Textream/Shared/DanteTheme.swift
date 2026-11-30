@@ -222,6 +222,52 @@ struct DantePalette: Sendable {
             ? Color(red: 248.0 / 255.0, green: 113.0 / 255.0, blue: 113.0 / 255.0)
             : Color(red: 220.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0)
     }
+
+    /// Okabe-Ito-inspired color-blind-safe speaker palette meeting WCAG AA contrast (>= 4.5:1)
+    /// across Light, Dark, and Increased Contrast modes (`#102`), always paired with role text + icon.
+    struct SpeakerRoleColorToken: Equatable, Sendable {
+        let foreground: Color
+        let background: Color
+        let border: Color
+        let symbolName: String
+    }
+
+    func speakerPalette(increasedContrast: Bool = false) -> [SpeakerRoleColorToken] {
+        let bgAlpha = increasedContrast ? (isDark ? 0.30 : 0.22) : (isDark ? 0.20 : 0.13)
+        let borderAlpha = increasedContrast ? 0.85 : 0.45
+
+        // 1. Cobalt Blue (HOST), 2. Amber Ochre (#B45309 light / #FBBF24 dark, GUEST),
+        // 3. Teal Emerald (CO-HOST), 4. Plum Violet (INTERVIEWER), 5. Vermilion Rose (SPEAKER 5)
+        let colors: [(Color, String)] = isDark
+            ? [
+                (Color(red: 110.0 / 255.0, green: 168.0 / 255.0, blue: 254.0 / 255.0), "person.fill"),
+                (Color(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0), "person.wave.2.fill"),
+                (Color(red: 52.0 / 255.0, green: 211.0 / 255.0, blue: 153.0 / 255.0), "person.2.fill"),
+                (Color(red: 196.0 / 255.0, green: 148.0 / 255.0, blue: 255.0 / 255.0), "questionmark.bubble.fill"),
+                (Color(red: 251.0 / 255.0, green: 146.0 / 255.0, blue: 120.0 / 255.0), "waveform"),
+            ]
+            : [
+                (Color(red: 29.0 / 255.0, green: 78.0 / 255.0, blue: 216.0 / 255.0), "person.fill"),
+                (Color(red: 180.0 / 255.0, green: 83.0 / 255.0, blue: 9.0 / 255.0), "person.wave.2.fill"),
+                (Color(red: 4.0 / 255.0, green: 120.0 / 255.0, blue: 87.0 / 255.0), "person.2.fill"),
+                (Color(red: 109.0 / 255.0, green: 40.0 / 255.0, blue: 217.0 / 255.0), "questionmark.bubble.fill"),
+                (Color(red: 185.0 / 255.0, green: 28.0 / 255.0, blue: 28.0 / 255.0), "waveform"),
+            ]
+
+        return colors.map { fg, symbol in
+            SpeakerRoleColorToken(
+                foreground: fg,
+                background: fg.opacity(bgAlpha),
+                border: fg.opacity(borderAlpha),
+                symbolName: symbol
+            )
+        }
+    }
+
+    func speakerToken(forIndex index: Int, increasedContrast: Bool = false) -> SpeakerRoleColorToken {
+        let palette = speakerPalette(increasedContrast: increasedContrast)
+        return palette[abs(index) % palette.count]
+    }
 }
 
 // MARK: - Setup Checklist Progress Model

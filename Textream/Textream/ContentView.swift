@@ -66,6 +66,7 @@ struct ContentView: View {
     @State private var showQuickComposer: Bool
     @State private var showRehearsalStudio = false
     @State private var showPronunciationEditor = false
+    @State private var showVoiceoverStudio = false
     @State private var tableRead = TableReadController()
     @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
 
@@ -238,11 +239,25 @@ struct ContentView: View {
             PronunciationEditorSheet(
                 scriptID: library.selectedScriptID,
                 rawScriptText: service.pages.joined(separator: "\n\n"),
-                localeIdentifier: settings.speechLocale,
+                localeIdentifier: LocalizedNarrationCoordinator.effectiveLocale(
+                    scriptLocaleIdentifier: library.activeScript?.localeIdentifier,
+                    globalSpeechLocale: settings.speechLocale
+                ),
                 dictionary: $pronunciationDictionary,
                 onSave: { updated in
                     PronunciationDictionaryPersistence().save(updated)
                 }
+            )
+        }
+        .sheet(isPresented: $showVoiceoverStudio) {
+            VoiceoverStudioView(
+                scriptID: library.selectedScriptID,
+                scriptTitle: library.activeScript?.displayTitle ?? "Current Script",
+                pages: service.pages,
+                dictionary: pronunciationDictionary,
+                speakerAssignments: library.activeScript?.speakerVoiceAssignments,
+                installedModelRevision: "kokoro-v3",
+                onExportCompleted: nil
             )
         }
         .onChange(of: service.pages) { _, pages in
@@ -1981,6 +1996,32 @@ struct ContentView: View {
             .disabled(isRunning)
             .help("Open Rehearsal Studio (⇧⌘R)")
 
+            // Voiceover Studio (⇧⌘V)
+            Button {
+                tableRead.stop()
+                showVoiceoverStudio = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "waveform.badge.plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    Text("Voiceover")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("v", modifiers: [.command, .shift])
+            .disabled(isRunning || !hasAnyContent)
+            .help("Open Voiceover Studio & Production Export (⇧⌘V)")
+
             // Dictate button
             Button {
                 if isRecording {
@@ -2130,11 +2171,11 @@ struct ContentView: View {
 
             Spacer(minLength: 8)
 
-            Button("Use \(suggestion.languageName)") {
+            Button("Use \(suggestion.languageName) for Script") {
                 if isRecording { stopRecording() }
                 ignoredLanguageIdentifier = nil
                 languageSuggestion = nil
-                settings.speechLocale = suggestion.localeIdentifier
+                library.updateActiveMetadata(localeIdentifier: .some(suggestion.localeIdentifier))
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)

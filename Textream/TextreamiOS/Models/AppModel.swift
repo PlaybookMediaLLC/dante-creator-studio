@@ -91,6 +91,7 @@ final class AppModel {
     var isShowingStudioRemote = false
     var isShowingRehearsalStudio = false
     var isShowingPronunciationEditor = false
+    var isShowingVoiceoverStudio = false
 
     init(
         defaults: UserDefaults = .standard,
@@ -396,6 +397,23 @@ final class AppModel {
     func setActiveTargetWPM(_ wpm: Int) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
         allScripts[idx].targetWPM = ScriptMetrics.clampedWPM(wpm)
+        allScripts[idx].updatedAt = Date()
+        refreshVisibleScripts()
+        persistLibrary()
+    }
+
+    /// Strict `#103` locale precedence: `script.localeIdentifier ?? globalSpeechLocale`.
+    var effectiveSpeechLocaleIdentifier: String {
+        LocalizedNarrationCoordinator.effectiveLocale(
+            scriptLocaleIdentifier: activeScript?.localeIdentifier,
+            globalSpeechLocale: speechLocaleIdentifier
+        )
+    }
+
+    /// Sets the active script's locale without mutating the creator's global default (`#103`).
+    func setActiveLocaleIdentifier(_ localeIdentifier: String?) {
+        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
+        allScripts[idx].localeIdentifier = localeIdentifier
         allScripts[idx].updatedAt = Date()
         refreshVisibleScripts()
         persistLibrary()
