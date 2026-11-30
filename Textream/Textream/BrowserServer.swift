@@ -560,7 +560,7 @@ class BrowserServer {
         @media(prefers-reduced-motion:reduce){
           #prompter-wrap,#talking-points,#main.preroll-active #prompter-wrap,#main.preroll-active #talking-points{transition:none}
         }
-        #talking-points{display:none;flex:1;flex-direction:column;padding:28px max(40px,8%) 16px;overflow-y:auto;gap:16px;transition:opacity .2s ease}
+        #talking-points{display:none;flex:1;flex-direction:column;padding:72px max(40px,8%) 16px;overflow-y:auto;gap:16px;transition:opacity .2s ease}
         #talking-points::-webkit-scrollbar{display:none}
         #tp-header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
         #tp-section{font-size:16px;font-weight:700;padding:4px 12px;border-radius:999px;background:rgba(255,255,255,.12);color:rgba(255,255,255,.85)}
