@@ -2694,7 +2694,16 @@ struct NotchOverlayView: View {
         8 + (18 - 8) * expansion
     }
 
-    var body: some View {
+    private var classicScrollLoopActive: Bool {
+        listeningMode != .wordTracking
+            && !isTalkingPoints
+            && !takeSession.isAwaitingOBSStart
+            && !content.isClassicPaused
+            && !content.isPreRollActive
+            && !content.isInlineEditing
+    }
+
+    private var notchStageView: some View {
         GeometryReader { geo in
             let targetHeight = menuBarHeight + effectiveTextAreaHeight
             let currentHeight = notchHeight + (targetHeight - notchHeight) * expansion
@@ -2814,127 +2823,135 @@ struct NotchOverlayView: View {
                 cancelAutoDismiss()
             }
         }
-        // Classic and voice-activated scrolling tick every 50 ms, only while they
-        // can move: word tracking, Talking Points, pre-roll, inline edit, and pause do not spin a 20 Hz timer.
-        .task(id: listeningMode != .wordTracking && !isTalkingPoints && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive && !content.isInlineEditing) {
-            guard listeningMode != .wordTracking && !isTalkingPoints && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive && !content.isInlineEditing else { return }
-            var last = ContinuousClock.now
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(50))
-                let now = ContinuousClock.now
-                let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
-                last = now
-                guard !isDone, !isUserScrolling, !isTalkingPoints, !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isClassicPaused, !content.isInlineEditing else { continue }
-                let speed = NotchSettings.shared.scrollSpeed // words per second
-                switch listeningMode {
-                case .classic:
-                    timerWordProgress += speed * dt
-                case .silencePaused:
-                    if speechRecognizer.isListening && speechRecognizer.isSpeaking {
+    }
+
+    private var notchPlaybackLifecycleView: some View {
+        notchStageView
+            // Classic and voice-activated scrolling tick every 50 ms, only while they
+            // can move: word tracking, Talking Points, pre-roll, inline edit, and pause do not spin a 20 Hz timer.
+            .task(id: classicScrollLoopActive) {
+                guard classicScrollLoopActive else { return }
+                var last = ContinuousClock.now
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    let now = ContinuousClock.now
+                    let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
+                    last = now
+                    guard !isDone, !isUserScrolling, classicScrollLoopActive else { continue }
+                    let speed = NotchSettings.shared.scrollSpeed // words per second
+                    switch listeningMode {
+                    case .classic:
                         timerWordProgress += speed * dt
+                    case .silencePaused:
+                        if speechRecognizer.isListening && speechRecognizer.isSpeaking {
+                            timerWordProgress += speed * dt
+                        }
+                    case .wordTracking:
+                        break
                     }
-                case .wordTracking:
-                    break
                 }
             }
-        }
-        .onChange(of: content.contentResetRevision) { _, _ in
-            timerWordProgress = 0
-            isUserScrolling = false
-            cancelCountdown()
-            cancelAutoDismiss()
-        }
-        .onChange(of: content.currentPageIndex) { _, _ in
-            timerWordProgress = 0
-            isUserScrolling = false
-            cancelCountdown()
-            cancelAutoDismiss()
-        }
-        .onChange(of: content.takeRestartRevision) { _, newRevision in
-            cancelAutoDismiss()
-            cancelCountdown()
-            lastHandledRestartRevision = newRevision
-            suppressNextZeroOffsetTelemetry = true
-            timerWordProgress = 0
-            content.isClassicPaused = false
-            isUserScrolling = false
-            showRetakeBadge = false
-            content.livePaceWPM = 0
-            content.livePaceDeltaSeconds = 0
-            content.liveElapsedSeconds = 0
-            content.liveEffectiveCharCount = 0
-            content.isEffectivelyListening = isEffectivelyListening
-        }
-        .onChange(of: isEffectivelyListening) { _, listening in
-            content.isEffectivelyListening = listening
-        }
-        // Register inlineEditRevision BEFORE effectiveCharCount so post-edit offset adjustments never log false retakes.
-        .onChange(of: content.inlineEditRevision) { _, newRevision in
-            lastHandledInlineEditRevision = newRevision
-            let targetPromptOffset = content.inlineEditTargetCharOffset
-            if listeningMode != .wordTracking {
-                timerWordProgress = PromptInlineEditor.displayWordProgress(
-                    forPromptOffset: targetPromptOffset,
-                    inDisplayWords: words,
-                    prompt: content.promptScript
+            .onChange(of: content.contentResetRevision) { _, _ in
+                timerWordProgress = 0
+                isUserScrolling = false
+                cancelCountdown()
+                cancelAutoDismiss()
+            }
+            .onChange(of: content.currentPageIndex) { _, _ in
+                timerWordProgress = 0
+                isUserScrolling = false
+                cancelCountdown()
+                cancelAutoDismiss()
+            }
+            .onChange(of: content.takeRestartRevision) { _, newRevision in
+                cancelAutoDismiss()
+                cancelCountdown()
+                lastHandledRestartRevision = newRevision
+                suppressNextZeroOffsetTelemetry = true
+                timerWordProgress = 0
+                content.isClassicPaused = false
+                isUserScrolling = false
+                showRetakeBadge = false
+                content.livePaceWPM = 0
+                content.livePaceDeltaSeconds = 0
+                content.liveElapsedSeconds = 0
+                content.liveEffectiveCharCount = 0
+                content.isEffectivelyListening = isEffectivelyListening
+            }
+            .onChange(of: isEffectivelyListening) { _, listening in
+                content.isEffectivelyListening = listening
+            }
+    }
+
+    var body: some View {
+        notchPlaybackLifecycleView
+            // Register inlineEditRevision BEFORE effectiveCharCount so post-edit offset adjustments never log false retakes.
+            .onChange(of: content.inlineEditRevision) { _, newRevision in
+                lastHandledInlineEditRevision = newRevision
+                let targetPromptOffset = content.inlineEditTargetCharOffset
+                if listeningMode != .wordTracking {
+                    timerWordProgress = PromptInlineEditor.displayWordProgress(
+                        forPromptOffset: targetPromptOffset,
+                        inDisplayWords: words,
+                        prompt: content.promptScript
+                    )
+                }
+                let postEditOffset = effectiveCharCount
+                suppressedTelemetryOffset = postEditOffset
+                content.liveEffectiveCharCount = postEditOffset
+                content.isEffectivelyListening = isEffectivelyListening
+            }
+            .onChange(of: effectiveCharCount) { _, newOffset in
+                content.liveEffectiveCharCount = newOffset
+                if content.inlineEditRevision != lastHandledInlineEditRevision {
+                    return
+                }
+                if let suppressed = suppressedTelemetryOffset {
+                    suppressedTelemetryOffset = nil
+                    if newOffset == suppressed { return }
+                }
+                if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
+                    suppressNextZeroOffsetTelemetry = false
+                    return
+                }
+                if newOffset > 0 {
+                    suppressNextZeroOffsetTelemetry = false
+                }
+                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
+                takeSession.recordProgress(
+                    characterOffset: effectivePromptCharOffset,
+                    at: ProcessInfo.processInfo.systemUptime,
+                    isRetake: false,
+                    overlayContent: content
                 )
             }
-            let postEditOffset = effectiveCharCount
-            suppressedTelemetryOffset = postEditOffset
-            content.liveEffectiveCharCount = postEditOffset
-            content.isEffectivelyListening = isEffectivelyListening
-        }
-        .onChange(of: effectiveCharCount) { _, newOffset in
-            content.liveEffectiveCharCount = newOffset
-            if content.inlineEditRevision != lastHandledInlineEditRevision {
-                return
+            .onChange(of: content.manualMarkerRevision) { _, _ in
+                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
+                takeSession.addManualMarker(
+                    label: content.lastMarkerLabel,
+                    at: ProcessInfo.processInfo.systemUptime
+                )
             }
-            if let suppressed = suppressedTelemetryOffset {
-                suppressedTelemetryOffset = nil
-                if newOffset == suppressed { return }
+            .onDisappear {
+                cancelCountdown()
+                cancelAutoDismiss()
             }
-            if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
-                suppressNextZeroOffsetTelemetry = false
-                return
+            .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
+                performSentenceRewind()
             }
-            if newOffset > 0 {
-                suppressNextZeroOffsetTelemetry = false
-            }
-            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
-            takeSession.recordProgress(
-                characterOffset: effectivePromptCharOffset,
-                at: ProcessInfo.processInfo.systemUptime,
-                isRetake: false,
-                overlayContent: content
-            )
-        }
-        .onChange(of: content.manualMarkerRevision) { _, _ in
-            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
-            takeSession.addManualMarker(
-                label: content.lastMarkerLabel,
-                at: ProcessInfo.processInfo.systemUptime
-            )
-        }
-        .onDisappear {
-            cancelCountdown()
-            cancelAutoDismiss()
-        }
-        .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
-            performSentenceRewind()
-        }
-        .onChange(of: speechRecognizer.retakeBannerRevision) { _, revision in
-            guard revision > 0 else { return }
-            withAnimation(.easeOut(duration: 0.16)) {
-                showRetakeBadge = true
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                if speechRecognizer.retakeBannerRevision == revision {
-                    withAnimation(.easeIn(duration: 0.2)) {
-                        showRetakeBadge = false
+            .onChange(of: speechRecognizer.retakeBannerRevision) { _, revision in
+                guard revision > 0 else { return }
+                withAnimation(.easeOut(duration: 0.16)) {
+                    showRetakeBadge = true
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                    if speechRecognizer.retakeBannerRevision == revision {
+                        withAnimation(.easeIn(duration: 0.2)) {
+                            showRetakeBadge = false
+                        }
                     }
                 }
             }
-        }
     }
 
     private func requestDismiss() {
@@ -3976,7 +3993,16 @@ struct FloatingOverlayView: View {
             && !isEffectivelyListening
     }
 
-    var body: some View {
+    private var classicScrollLoopActive: Bool {
+        listeningMode != .wordTracking
+            && !isTalkingPoints
+            && !takeSession.isAwaitingOBSStart
+            && !content.isClassicPaused
+            && !content.isPreRollActive
+            && !content.isInlineEditing
+    }
+
+    private var floatingStageView: some View {
         VStack(spacing: 0) {
             floatingHeaderBar
 
@@ -4061,127 +4087,135 @@ struct FloatingOverlayView: View {
                 cancelAutoDismiss()
             }
         }
-        // Classic and voice-activated scrolling tick every 50 ms, only while they
-        // can move: word tracking, Talking Points, pre-roll, inline edit, and pause do not spin a 20 Hz timer.
-        .task(id: listeningMode != .wordTracking && !isTalkingPoints && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive && !content.isInlineEditing) {
-            guard listeningMode != .wordTracking && !isTalkingPoints && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive && !content.isInlineEditing else { return }
-            var last = ContinuousClock.now
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(50))
-                let now = ContinuousClock.now
-                let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
-                last = now
-                guard !isDone, !isUserScrolling, !isTalkingPoints, !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isClassicPaused, !content.isInlineEditing else { continue }
-                let speed = NotchSettings.shared.scrollSpeed // words per second
-                switch listeningMode {
-                case .classic:
-                    timerWordProgress += speed * dt
-                case .silencePaused:
-                    if speechRecognizer.isListening && speechRecognizer.isSpeaking {
+    }
+
+    private var floatingPlaybackLifecycleView: some View {
+        floatingStageView
+            // Classic and voice-activated scrolling tick every 50 ms, only while they
+            // can move: word tracking, Talking Points, pre-roll, inline edit, and pause do not spin a 20 Hz timer.
+            .task(id: classicScrollLoopActive) {
+                guard classicScrollLoopActive else { return }
+                var last = ContinuousClock.now
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    let now = ContinuousClock.now
+                    let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
+                    last = now
+                    guard !isDone, !isUserScrolling, classicScrollLoopActive else { continue }
+                    let speed = NotchSettings.shared.scrollSpeed // words per second
+                    switch listeningMode {
+                    case .classic:
                         timerWordProgress += speed * dt
+                    case .silencePaused:
+                        if speechRecognizer.isListening && speechRecognizer.isSpeaking {
+                            timerWordProgress += speed * dt
+                        }
+                    case .wordTracking:
+                        break
                     }
-                case .wordTracking:
-                    break
                 }
             }
-        }
-        .onChange(of: content.contentResetRevision) { _, _ in
-            timerWordProgress = 0
-            isUserScrolling = false
-            cancelCountdown()
-            cancelAutoDismiss()
-        }
-        .onChange(of: content.currentPageIndex) { _, _ in
-            timerWordProgress = 0
-            isUserScrolling = false
-            cancelCountdown()
-            cancelAutoDismiss()
-        }
-        .onChange(of: content.takeRestartRevision) { _, newRevision in
-            cancelAutoDismiss()
-            cancelCountdown()
-            lastHandledRestartRevision = newRevision
-            suppressNextZeroOffsetTelemetry = true
-            timerWordProgress = 0
-            content.isClassicPaused = false
-            isUserScrolling = false
-            showRetakeBadge = false
-            content.livePaceWPM = 0
-            content.livePaceDeltaSeconds = 0
-            content.liveElapsedSeconds = 0
-            content.liveEffectiveCharCount = 0
-            content.isEffectivelyListening = isEffectivelyListening
-        }
-        .onChange(of: isEffectivelyListening) { _, listening in
-            content.isEffectivelyListening = listening
-        }
-        // Register inlineEditRevision BEFORE effectiveCharCount so post-edit offset adjustments never log false retakes.
-        .onChange(of: content.inlineEditRevision) { _, newRevision in
-            lastHandledInlineEditRevision = newRevision
-            let targetPromptOffset = content.inlineEditTargetCharOffset
-            if listeningMode != .wordTracking {
-                timerWordProgress = PromptInlineEditor.displayWordProgress(
-                    forPromptOffset: targetPromptOffset,
-                    inDisplayWords: words,
-                    prompt: content.promptScript
+            .onChange(of: content.contentResetRevision) { _, _ in
+                timerWordProgress = 0
+                isUserScrolling = false
+                cancelCountdown()
+                cancelAutoDismiss()
+            }
+            .onChange(of: content.currentPageIndex) { _, _ in
+                timerWordProgress = 0
+                isUserScrolling = false
+                cancelCountdown()
+                cancelAutoDismiss()
+            }
+            .onChange(of: content.takeRestartRevision) { _, newRevision in
+                cancelAutoDismiss()
+                cancelCountdown()
+                lastHandledRestartRevision = newRevision
+                suppressNextZeroOffsetTelemetry = true
+                timerWordProgress = 0
+                content.isClassicPaused = false
+                isUserScrolling = false
+                showRetakeBadge = false
+                content.livePaceWPM = 0
+                content.livePaceDeltaSeconds = 0
+                content.liveElapsedSeconds = 0
+                content.liveEffectiveCharCount = 0
+                content.isEffectivelyListening = isEffectivelyListening
+            }
+            .onChange(of: isEffectivelyListening) { _, listening in
+                content.isEffectivelyListening = listening
+            }
+    }
+
+    var body: some View {
+        floatingPlaybackLifecycleView
+            // Register inlineEditRevision BEFORE effectiveCharCount so post-edit offset adjustments never log false retakes.
+            .onChange(of: content.inlineEditRevision) { _, newRevision in
+                lastHandledInlineEditRevision = newRevision
+                let targetPromptOffset = content.inlineEditTargetCharOffset
+                if listeningMode != .wordTracking {
+                    timerWordProgress = PromptInlineEditor.displayWordProgress(
+                        forPromptOffset: targetPromptOffset,
+                        inDisplayWords: words,
+                        prompt: content.promptScript
+                    )
+                }
+                let postEditOffset = effectiveCharCount
+                suppressedTelemetryOffset = postEditOffset
+                content.liveEffectiveCharCount = postEditOffset
+                content.isEffectivelyListening = isEffectivelyListening
+            }
+            .onChange(of: effectiveCharCount) { _, newOffset in
+                content.liveEffectiveCharCount = newOffset
+                if content.inlineEditRevision != lastHandledInlineEditRevision {
+                    return
+                }
+                if let suppressed = suppressedTelemetryOffset {
+                    suppressedTelemetryOffset = nil
+                    if newOffset == suppressed { return }
+                }
+                if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
+                    suppressNextZeroOffsetTelemetry = false
+                    return
+                }
+                if newOffset > 0 {
+                    suppressNextZeroOffsetTelemetry = false
+                }
+                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
+                takeSession.recordProgress(
+                    characterOffset: effectivePromptCharOffset,
+                    at: ProcessInfo.processInfo.systemUptime,
+                    isRetake: false,
+                    overlayContent: content
                 )
             }
-            let postEditOffset = effectiveCharCount
-            suppressedTelemetryOffset = postEditOffset
-            content.liveEffectiveCharCount = postEditOffset
-            content.isEffectivelyListening = isEffectivelyListening
-        }
-        .onChange(of: effectiveCharCount) { _, newOffset in
-            content.liveEffectiveCharCount = newOffset
-            if content.inlineEditRevision != lastHandledInlineEditRevision {
-                return
+            .onChange(of: content.manualMarkerRevision) { _, _ in
+                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
+                takeSession.addManualMarker(
+                    label: content.lastMarkerLabel,
+                    at: ProcessInfo.processInfo.systemUptime
+                )
             }
-            if let suppressed = suppressedTelemetryOffset {
-                suppressedTelemetryOffset = nil
-                if newOffset == suppressed { return }
+            .onDisappear {
+                cancelCountdown()
+                cancelAutoDismiss()
             }
-            if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
-                suppressNextZeroOffsetTelemetry = false
-                return
+            .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
+                performSentenceRewind()
             }
-            if newOffset > 0 {
-                suppressNextZeroOffsetTelemetry = false
-            }
-            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
-            takeSession.recordProgress(
-                characterOffset: effectivePromptCharOffset,
-                at: ProcessInfo.processInfo.systemUptime,
-                isRetake: false,
-                overlayContent: content
-            )
-        }
-        .onChange(of: content.manualMarkerRevision) { _, _ in
-            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
-            takeSession.addManualMarker(
-                label: content.lastMarkerLabel,
-                at: ProcessInfo.processInfo.systemUptime
-            )
-        }
-        .onDisappear {
-            cancelCountdown()
-            cancelAutoDismiss()
-        }
-        .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
-            performSentenceRewind()
-        }
-        .onChange(of: speechRecognizer.retakeBannerRevision) { _, revision in
-            guard revision > 0 else { return }
-            withAnimation(.easeOut(duration: 0.16)) {
-                showRetakeBadge = true
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                if speechRecognizer.retakeBannerRevision == revision {
-                    withAnimation(.easeIn(duration: 0.2)) {
-                        showRetakeBadge = false
+            .onChange(of: speechRecognizer.retakeBannerRevision) { _, revision in
+                guard revision > 0 else { return }
+                withAnimation(.easeOut(duration: 0.16)) {
+                    showRetakeBadge = true
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                    if speechRecognizer.retakeBannerRevision == revision {
+                        withAnimation(.easeIn(duration: 0.2)) {
+                            showRetakeBadge = false
+                        }
                     }
                 }
             }
-        }
     }
 
     private func requestDismiss() {
