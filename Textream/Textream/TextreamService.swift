@@ -198,7 +198,8 @@ class TextreamService: NSObject, ObservableObject {
     private func launchCurrentPage(
         anchorTimestamp: TimeInterval?,
         obsAnchored: Bool,
-        awaitingOBSStart: Bool
+        awaitingOBSStart: Bool,
+        bypassPreRoll: Bool = false
     ) -> Bool {
         let trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
@@ -212,7 +213,8 @@ class TextreamService: NSObject, ObservableObject {
             isExternalLaunch: false,
             anchorTimestamp: anchorTimestamp,
             obsAnchored: obsAnchored,
-            awaitingOBSStart: awaitingOBSStart
+            awaitingOBSStart: awaitingOBSStart,
+            bypassPreRoll: bypassPreRoll || obsAnchored || awaitingOBSStart
         )
     }
 
@@ -225,7 +227,8 @@ class TextreamService: NSObject, ObservableObject {
         isExternalLaunch: Bool = true,
         anchorTimestamp: TimeInterval? = nil,
         obsAnchored: Bool = false,
-        awaitingOBSStart: Bool = false
+        awaitingOBSStart: Bool = false,
+        bypassPreRoll: Bool = false
     ) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
@@ -248,7 +251,8 @@ class TextreamService: NSObject, ObservableObject {
             anchorTimestamp: anchorTimestamp,
             obsAnchored: obsAnchored,
             awaitingOBSStart: awaitingOBSStart,
-            invokeLocalDismissHandler: true
+            invokeLocalDismissHandler: true,
+            bypassPreRoll: bypassPreRoll
         )
         return true
     }
@@ -263,7 +267,8 @@ class TextreamService: NSObject, ObservableObject {
         anchorTimestamp: TimeInterval? = nil,
         obsAnchored: Bool = false,
         awaitingOBSStart: Bool = false,
-        invokeLocalDismissHandler: Bool
+        invokeLocalDismissHandler: Bool,
+        bypassPreRoll: Bool = false
     ) {
         isPrompterActive = true
         overlayController.show(
@@ -276,6 +281,7 @@ class TextreamService: NSObject, ObservableObject {
             anchorTimestamp: anchorTimestamp,
             obsAnchored: obsAnchored,
             awaitingOBSStart: awaitingOBSStart,
+            bypassPreRoll: bypassPreRoll,
             onSessionEnding: { [weak self] persistedTakeID in
                 self?.obsSyncCoordinator.handlePrompterDismissed(persistedTakeID: persistedTakeID)
             },
@@ -305,7 +311,8 @@ class TextreamService: NSObject, ObservableObject {
             totalCharCount: totalCharCount,
             paragraphBreakBeforeWordIndices: paragraphBreaks,
             hasNextPage: hasNextPage,
-            takeSession: overlayController.takeSession
+            takeSession: overlayController.takeSession,
+            preRollSource: overlayController.overlayContent
         )
 
         if browserServer.isRunning {
@@ -314,6 +321,7 @@ class TextreamService: NSObject, ObservableObject {
                 words: words,
                 totalCharCount: totalCharCount,
                 hasNextPage: hasNextPage,
+                overlayContent: overlayController.overlayContent,
                 isHolding: { [weak self] in
                     self?.overlayController.takeSession.isAwaitingOBSStart ?? false
                 }
@@ -329,16 +337,20 @@ class TextreamService: NSObject, ObservableObject {
         }
     }
 
-    func readCurrentPage() {
+    func readCurrentPage(bypassPreRoll: Bool = false) {
         _ = launchCurrentPage(
             anchorTimestamp: nil,
             obsAnchored: false,
-            awaitingOBSStart: false
+            awaitingOBSStart: false,
+            bypassPreRoll: bypassPreRoll
         )
     }
 
     func advanceToNextPage() {
-        guard !launchedExternally, !directorIsReading, !overlayController.takeSession.isAwaitingOBSStart else { return }
+        guard !launchedExternally,
+              !directorIsReading,
+              !overlayController.takeSession.isAwaitingOBSStart,
+              !overlayController.overlayContent.isPreRollActive else { return }
         // Skip empty pages
         var nextIndex = currentPageIndex + 1
         while nextIndex < pages.count {
@@ -351,7 +363,10 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func goToPreviousPage() {
-        guard !launchedExternally, !directorIsReading, !overlayController.takeSession.isAwaitingOBSStart else { return }
+        guard !launchedExternally,
+              !directorIsReading,
+              !overlayController.takeSession.isAwaitingOBSStart,
+              !overlayController.overlayContent.isPreRollActive else { return }
         var prevIndex = currentPageIndex - 1
         while prevIndex >= 0 {
             let text = pages[prevIndex].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -363,7 +378,12 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func jumpToPage(index: Int) {
-        guard !launchedExternally, !directorIsReading, !overlayController.takeSession.isAwaitingOBSStart else { return }
+        guard !launchedExternally,
+              !directorIsReading,
+              !overlayController.takeSession.isAwaitingOBSStart,
+              overlayController.isShowing,
+              !overlayController.isDismissingSession,
+              !overlayController.overlayContent.isPreRollActive else { return }
         guard index >= 0 && index < pages.count else { return }
         let text = pages[index].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -866,7 +886,8 @@ class TextreamService: NSObject, ObservableObject {
                     speechRecognizer: overlayController.speechRecognizer,
                     words: words,
                     totalCharCount: totalCharCount,
-                    hasNextPage: hasNext
+                    hasNextPage: hasNext,
+                    overlayContent: overlayController.overlayContent
                 )
             }
             if directorServer.isRunning {
@@ -1092,6 +1113,7 @@ class TextreamService: NSObject, ObservableObject {
             targetWPM: activeTargetWPM,
             scriptID: nil,
             scriptTitle: "Director Session",
+            bypassPreRoll: true,
             onSessionEnding: { [weak self] persistedTakeID in
                 self?.obsSyncCoordinator.handlePrompterDismissed(persistedTakeID: persistedTakeID)
             },
@@ -1129,7 +1151,8 @@ class TextreamService: NSObject, ObservableObject {
             totalCharCount: totalCharCount,
             paragraphBreakBeforeWordIndices: paragraphBreaks,
             hasNextPage: false,
-            takeSession: overlayController.takeSession
+            takeSession: overlayController.takeSession,
+            preRollSource: overlayController.overlayContent
         )
         if browserServer.isRunning {
             browserServer.showContent(
@@ -1137,6 +1160,7 @@ class TextreamService: NSObject, ObservableObject {
                 words: words,
                 totalCharCount: totalCharCount,
                 hasNextPage: false,
+                overlayContent: overlayController.overlayContent,
                 isHolding: { [weak self] in
                     self?.overlayController.takeSession.isAwaitingOBSStart ?? false
                 }
@@ -1171,9 +1195,12 @@ class TextreamService: NSObject, ObservableObject {
         overlayController.overlayContent.totalCharCount = totalCharCount
         overlayController.overlayContent.hasNextPage = false
         overlayController.takeSession.updateLiveScript(promptScript)
+        overlayController.updatePendingTakeText(trimmed)
 
-        // Update the speech recognizer with new full text but keep char count
-        overlayController.speechRecognizer.updateText(trimmed, preservingCharCount: preservedCharCount)
+        // Update the speech recognizer with new full text once active take has begun
+        if !overlayController.overlayContent.isPreRollActive {
+            overlayController.speechRecognizer.updateText(trimmed, preservingCharCount: preservedCharCount)
+        }
 
         // Update director server
         directorServer.updateContent(words: words, totalCharCount: totalCharCount)

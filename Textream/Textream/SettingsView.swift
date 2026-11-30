@@ -465,6 +465,7 @@ struct SettingsView: View {
     @State var obsPortDraft: String = ""
     @State var modelStore = LocalSpeechModelStore.shared
     @State var modelDownloads = ModelDownloadManager.shared
+    @State var accessibilityMonitor = AccessibilityPermissionMonitor.shared
     #if !APP_STORE
     @State var updateController = AppUpdateController.shared
     #endif
@@ -1808,6 +1809,35 @@ struct SettingsView: View {
                     isOn: $settings.showElapsedTime,
                     palette: palette
                 )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Pre-roll countdown",
+                    subtitle: "Display a 3-2-1 or 5-second countdown before scrolling or voice tracking starts.",
+                    icon: "clock.arrow.2.circlepath",
+                    palette: palette
+                ) {
+                    SettingsSegmentedPill(
+                        options: PreRollCountdownDuration.allCases,
+                        selection: $settings.preRollCountdown,
+                        palette: palette,
+                        labelForOption: \.label,
+                        accessibilityLabelForOption: \.accessibilityLabel
+                    )
+                }
+
+                if settings.preRollCountdown.isEnabled {
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsToggleRow(
+                        title: "Pre-roll audio cue",
+                        subtitle: "Play a subtle studio pip on each countdown beat and stop cleanly before tracking starts. Use headphones or keep off when capturing desktop audio in OBS/Loom.",
+                        icon: "speaker.wave.2",
+                        isOn: $settings.preRollAudioCueEnabled,
+                        palette: palette
+                    )
+                }
 
                 SettingsRowDivider(palette: palette)
 

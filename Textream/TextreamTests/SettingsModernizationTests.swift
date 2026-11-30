@@ -86,6 +86,12 @@ final class SettingsModernizationTests: XCTestCase {
         let iCloudResults = SettingsSearchIndex.search("iCloud")
         XCTAssertTrue(iCloudResults.contains(where: { $0.id == "general.icloud" }))
 
+        let preRollResults = SettingsSearchIndex.search("pre-roll")
+        XCTAssertTrue(preRollResults.contains(where: { $0.id == "teleprompter.preroll" }))
+
+        let globalHotkeyResults = SettingsSearchIndex.search("accessibility")
+        XCTAssertTrue(globalHotkeyResults.contains(where: { $0.id == "shortcuts.globalHotkeys" }))
+
         let lanSyncResults = SettingsSearchIndex.search("local wifi bonjour")
         XCTAssertTrue(lanSyncResults.contains(where: { $0.id == "general.lanSync" }))
 
@@ -226,12 +232,18 @@ final class SettingsModernizationTests: XCTestCase {
         settings.obsPassword = "studio-test-secret"
         settings.obsAutoStartTeleprompter = false
         settings.obsAutoStopTeleprompter = false
+        settings.globalHotkeysEnabled = !NotchSettings.defaultGlobalHotkeysEnabled
+        settings.preRollCountdown = .fiveSeconds
+        settings.preRollAudioCueEnabled = true
 
         // Verify custom sizes & max OBS port 65535 round-trip across reload before reset
         let reloadedBeforeReset = NotchSettings(defaults: defaults, notifyServices: false)
         XCTAssertEqual(reloadedBeforeReset.obsPort, 65535)
         XCTAssertEqual(reloadedBeforeReset.teleprompterFontSize, 36)
         XCTAssertEqual(reloadedBeforeReset.editorFontSize, 22)
+        XCTAssertEqual(reloadedBeforeReset.preRollCountdown, .fiveSeconds)
+        XCTAssertTrue(reloadedBeforeReset.preRollAudioCueEnabled)
+        XCTAssertEqual(reloadedBeforeReset.globalHotkeysEnabled, !NotchSettings.defaultGlobalHotkeysEnabled)
         XCTAssertTrue(reloadedBeforeReset.lanScriptSyncEnabled)
 
         settings.resetToDefaults()
@@ -288,6 +300,9 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(settings.obsPassword, "")
         XCTAssertTrue(settings.obsAutoStartTeleprompter)
         XCTAssertTrue(settings.obsAutoStopTeleprompter)
+        XCTAssertEqual(settings.globalHotkeysEnabled, NotchSettings.defaultGlobalHotkeysEnabled)
+        XCTAssertEqual(settings.preRollCountdown, .off)
+        XCTAssertFalse(settings.preRollAudioCueEnabled)
     }
 
     // MARK: - Opt-In Live Preview Policy

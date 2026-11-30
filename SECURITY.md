@@ -52,11 +52,12 @@ Textream includes two optional network servers that bind to your **local network
 
 ### Permissions
 
-Textream requests the following macOS permissions:
+Dante for Creators requests the following macOS permissions:
 
 - **Microphone** — Required for speech recognition and voice-activated features.
-- **Speech Recognition** — Required for on-device word tracking.
+- **Speech Recognition** — Required for Apple Speech word tracking.
 - **Local Network** — Required when Remote Connection or Director Mode is enabled.
+- **Accessibility / Input Monitoring (Optional)** — Requested only when you explicitly enable background clicker, foot pedal (`F13`–`F19`), and hotkey control while OBS, Keynote, Zoom, or another app is focused. Monitoring runs strictly during active teleprompter sessions, checks only hardware key codes and modifier flags against configured bindings, never reads typed characters, never logs or transmits keystrokes, and honors macOS Secure Event Input.
 
 No other permissions are requested or required.
 

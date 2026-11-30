@@ -202,6 +202,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         TextreamService.shared.overlayController.finalizeBeforeTermination()
         TakeHistoryStore.shared.flushBackgroundIO()
         TextreamService.shared.obsClient.disconnect()
+        TextreamService.shared.overlayController.teardownMonitorsForTermination()
         // Release the local model while the process is still fully alive: the
         // native Metal backend asserts if its device tears down during static
         // destruction while a model is still loaded (upstream ggml constraint).

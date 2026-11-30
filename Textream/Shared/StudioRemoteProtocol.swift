@@ -130,6 +130,7 @@ nonisolated struct StudioRemoteState: Codable, Equatable, Sendable {
     let retakeCount: Int?
     let scriptTitle: String?
     let scrollSpeed: Double?
+    let preRollRemaining: Int?
     let activeScriptID: UUID?
 
     init(
@@ -150,6 +151,7 @@ nonisolated struct StudioRemoteState: Codable, Equatable, Sendable {
         retakeCount: Int? = nil,
         scriptTitle: String? = nil,
         scrollSpeed: Double? = nil,
+        preRollRemaining: Int? = nil,
         activeScriptID: UUID? = nil
     ) {
         self.highlightedCharCount = highlightedCharCount
@@ -169,6 +171,7 @@ nonisolated struct StudioRemoteState: Codable, Equatable, Sendable {
         self.retakeCount = retakeCount
         self.scriptTitle = scriptTitle
         self.scrollSpeed = scrollSpeed
+        self.preRollRemaining = preRollRemaining
         self.activeScriptID = activeScriptID
     }
 
@@ -515,6 +518,10 @@ nonisolated enum StudioRemotePayloadValidator {
 
 // MARK: - Hands-Free Hardware Control Bindings
 
+extension Notification.Name {
+    nonisolated static let studioControlBindingsDidChange = Notification.Name("dante.studio.controlBindingsDidChange")
+}
+
 enum StudioKeyAction: String, Codable, CaseIterable, Identifiable, Sendable {
     case togglePause
     case rewindSentence
@@ -558,16 +565,16 @@ enum StudioKeyAction: String, Codable, CaseIterable, Identifiable, Sendable {
 /// (PageUp/PageDown/Left/Right/Period), USB & Bluetooth foot pedals (F13–F19, Space),
 /// and keyboard shortcuts.
 struct StudioControlBindings: Codable, Equatable, Sendable {
-    static let defaultsKey = "dante.studio.controlBindings"
+    nonisolated static let defaultsKey = "dante.studio.controlBindings"
 
     /// Maps macOS virtual keyCode -> StudioKeyAction.
     var keyCodeMap: [UInt16: StudioKeyAction]
 
-    init(keyCodeMap: [UInt16: StudioKeyAction] = StudioControlBindings.defaultKeyCodeMap) {
+    nonisolated init(keyCodeMap: [UInt16: StudioKeyAction] = StudioControlBindings.defaultKeyCodeMap) {
         self.keyCodeMap = keyCodeMap
     }
 
-    static let defaultKeyCodeMap: [UInt16: StudioKeyAction] = [
+    nonisolated static let defaultKeyCodeMap: [UInt16: StudioKeyAction] = [
         49:  .togglePause,    // Space / Foot pedal center
         47:  .togglePause,    // Period (Logitech presenter blank/pause button)
         53:  .stop,           // Escape
@@ -610,5 +617,6 @@ struct StudioControlBindings: Codable, Equatable, Sendable {
     func save(to defaults: UserDefaults = .standard) {
         guard let data = try? JSONEncoder().encode(self) else { return }
         defaults.set(data, forKey: Self.defaultsKey)
+        NotificationCenter.default.post(name: .studioControlBindingsDidChange, object: defaults)
     }
 }

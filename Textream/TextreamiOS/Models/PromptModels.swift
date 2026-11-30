@@ -292,6 +292,8 @@ struct PromptSessionConfiguration: Equatable {
     let speechLocaleIdentifier: String
     var targetWPM: Int = ScriptMetrics.defaultWPM
     var scriptTitle: String = "Untitled Take"
+    var preRollDuration: PreRollCountdownDuration = .off
+    var preRollAudioCueEnabled: Bool = true
 
     var usesCamera: Bool { cameraEnabled || sessionMode == .record }
     var requiresAudioCapture: Bool { followMode.requiresMicrophone || sessionMode == .record }

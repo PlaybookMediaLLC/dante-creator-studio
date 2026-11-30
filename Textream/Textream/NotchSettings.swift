@@ -681,6 +681,32 @@ class NotchSettings {
         }
     }
 
+    static var defaultGlobalHotkeysEnabled: Bool {
+        #if APP_STORE
+        return false
+        #else
+        return true
+        #endif
+    }
+
+    var globalHotkeysEnabled: Bool {
+        didSet {
+            defaults.set(globalHotkeysEnabled, forKey: "dante.mac.globalHotkeysEnabled")
+            if notifyServices {
+                Task { @MainActor in
+                    TextreamService.shared.overlayController.refreshKeyMonitor()
+                }
+            }
+        }
+    }
+
+    var preRollCountdown: PreRollCountdownDuration {
+        didSet { defaults.set(preRollCountdown.rawValue, forKey: "dante.mac.preRollCountdown") }
+    }
+
+    var preRollAudioCueEnabled: Bool {
+        didSet { defaults.set(preRollAudioCueEnabled, forKey: "dante.mac.preRollAudioCueEnabled") }
+    }
     var font: NSFont {
         fontFamilyPreset.font(size: teleprompterFontSize)
     }
@@ -818,6 +844,13 @@ class NotchSettings {
         } else {
             self.takeExportFrameRate = 30
         }
+        self.globalHotkeysEnabled = defaults.object(forKey: "dante.mac.globalHotkeysEnabled") as? Bool ?? Self.defaultGlobalHotkeysEnabled
+        if defaults.object(forKey: "dante.mac.preRollCountdown") != nil {
+            self.preRollCountdown = PreRollCountdownDuration(seconds: defaults.integer(forKey: "dante.mac.preRollCountdown"))
+        } else {
+            self.preRollCountdown = .off
+        }
+        self.preRollAudioCueEnabled = defaults.object(forKey: "dante.mac.preRollAudioCueEnabled") as? Bool ?? false
     }
 
     /// Restores every user-configurable preference to its factory default.
@@ -877,5 +910,8 @@ class NotchSettings {
         obsTriggerRecordingOnStart = false
         obsStopRecordingOnStop = true
         takeExportFrameRate = 30
+        globalHotkeysEnabled = Self.defaultGlobalHotkeysEnabled
+        preRollCountdown = .off
+        preRollAudioCueEnabled = false
     }
 }
