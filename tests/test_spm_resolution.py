@@ -313,6 +313,7 @@ class SwiftPMResolutionTests(unittest.TestCase):
             (ROOT / ".github/workflows/release.yml", 2, 4),
             (ROOT / ".github/workflows/capture-screenshots.yml", 2, 2),
             (ROOT / ".github/workflows/desktop-bench.yml", 2, 1),
+            (ROOT / ".github/workflows/ci-apple.yml", 2, 5),
         ]
         for wf_path, expected_resolve_calls, expected_cloned_flags in workflows:
             with self.subTest(workflow=wf_path.name):
@@ -321,20 +322,42 @@ class SwiftPMResolutionTests(unittest.TestCase):
                 self.assertIn("path: ${{ runner.temp }}/spm-source-packages", content)
                 self.assertIn("key: spm-v1-", content)
                 self.assertIn("Textream/Vendor/**/Package.swift", content)
+                self.assertIn("Textream/Vendor/**/Package@swift-6.2.swift", content)
                 self.assertEqual(content.count("scripts/resolve-spm.sh"), expected_resolve_calls)
                 self.assertEqual(
                     content.count('-clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages"'),
                     expected_cloned_flags,
                 )
 
+        # Ensure all Apple CI workflows target macos-26 consistently (no stale macos-15 runners)
+        for wf_name in (
+            "ci-apple.yml",
+            "desktop-bench.yml",
+            "speech-tracking.yml",
+            "release.yml",
+            "capture-screenshots.yml",
+        ):
+            with self.subTest(macos_runner=wf_name):
+                wf_text = (ROOT / ".github/workflows" / wf_name).read_text()
+                self.assertIn("runs-on: macos-26", wf_text)
+                self.assertNotIn("runs-on: macos-15", wf_text)
+
         release_text = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertIn("SPM_SOURCE_PACKAGES_DIR: ${{ runner.temp }}/spm-source-packages", release_text)
         self.assertIn("tests/test_spm_resolution.py", release_text)
+        self.assertIn("tests/test_bundle_compliance.py", release_text)
+        self.assertIn("scripts/verify_bundle_compliance.py", release_text)
+
+        ci_apple_text = (ROOT / ".github/workflows/ci-apple.yml").read_text()
+        self.assertIn("scripts/verify_bundle_compliance.py", ci_apple_text)
+        self.assertIn("ARCHS=x86_64", ci_apple_text)
 
         bench_text = (ROOT / ".github/workflows/desktop-bench.yml").read_text()
         self.assertIn("SPM_SOURCE_PACKAGES_DIR: ${{ runner.temp }}/spm-source-packages", bench_text)
         self.assertIn('SPM_SOURCE_PACKAGES_DIR="$BASE_SPM_DIR" go run run.go micro', bench_text)
         self.assertIn("spm-source-packages-base", bench_text)
+        self.assertIn("gha-macos-26", bench_text)
+        self.assertIn("Textream/SharedSynthesis/**", bench_text)
 
         bench_go = (ROOT / "benchmarks/desktop/run.go").read_text()
         self.assertIn('os.Getenv("SPM_SOURCE_PACKAGES_DIR")', bench_go)

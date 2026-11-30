@@ -13,7 +13,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import textwrap
@@ -23,17 +25,45 @@ from typing import Any
 DEFAULT_WIDTH = 1920
 DEFAULT_HEIGHT = 1080
 DEFAULT_FPS = 30
+VALID_AUDIO_MODES: tuple[str, ...] = ("narrator_only", "app_audio_solo", "ducked_mix")
+DEFAULT_APP_AUDIO_DUCK_DB = -24.0
+DEFAULT_APP_AUDIO_RAMP_SECONDS = 0.020
 
 
 @dataclass(frozen=True)
 class CaptionCue:
-    """Timed narration segment for audio track assembly and SRT/VTT captions."""
+    """Timed narration or live app-audio segment for track assembly and SRT/VTT captions."""
 
     index: int
     start_seconds: float
     end_seconds: float
     text: str
-    wav_path: Path
+    wav_path: Path | None = None
+    audio_mode: str = "narrator_only"
+    app_audio_duck_db: float = DEFAULT_APP_AUDIO_DUCK_DB
+
+    def __post_init__(self) -> None:
+        if self.audio_mode not in VALID_AUDIO_MODES:
+            raise ValueError(
+                f"Invalid audio_mode '{self.audio_mode}'; expected one of {', '.join(VALID_AUDIO_MODES)}"
+            )
+        if not math.isfinite(self.start_seconds) or self.start_seconds < 0.0:
+            raise ValueError(
+                f"CaptionCue start_seconds ({self.start_seconds}) must be finite and >= 0"
+            )
+        if not math.isfinite(self.end_seconds) or self.end_seconds < self.start_seconds:
+            raise ValueError(
+                f"CaptionCue end_seconds ({self.end_seconds}) must be finite and >= start_seconds ({self.start_seconds})"
+            )
+        duck_db = float(self.app_audio_duck_db)
+        if not math.isfinite(duck_db) or not (-60.0 <= duck_db <= 0.0):
+            raise ValueError(
+                f"app_audio_duck_db ({self.app_audio_duck_db}) must be finite and between -60.0 and 0.0 dB"
+            )
+        if self.audio_mode == "app_audio_solo" and self.wav_path is not None:
+            raise ValueError("audio_mode 'app_audio_solo' must not provide wav_path")
+        if self.audio_mode != "app_audio_solo" and self.wav_path is None:
+            raise ValueError(f"audio_mode '{self.audio_mode}' requires wav_path")
 
 
 @dataclass(frozen=True)
@@ -247,27 +277,198 @@ def _write_ass_subtitles(cues: list[CaptionCue], ass_path: Path, width: int, hei
     ass_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _probe_has_audio_stream(media_path: Path) -> bool:
+    """Return True if ``media_path`` contains at least one audio stream."""
+    if not shutil.which("ffprobe"):
+        raise RuntimeError("ffprobe is required to inspect audio streams")
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=codec_type",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(media_path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        raise RuntimeError(f"ffprobe failed inspecting audio stream of {media_path}: {detail}") from exc
+    return bool(res.stdout.strip())
+
+
+def build_app_audio_gain_expression(
+    cues: list[CaptionCue],
+    *,
+    scale: float = 1.0,
+    ramp_seconds: float = DEFAULT_APP_AUDIO_RAMP_SECONDS,
+    unity_mask: bool = False,
+) -> str:
+    """Build a flat O(1)-depth FFmpeg per-frame volume expression gating live app audio per beat.
+
+    - ``app_audio_solo`` beats pass app audio at unity gain (1.0 * scale).
+    - ``ducked_mix`` beats duck app audio by ``cue.app_audio_duck_db`` (default -24 dB) * scale.
+    - ``narrator_only`` beats (and gaps between beats) mute app audio (0.0).
+    - Uses half-open ``[start, end)`` windows summed flatly (O(1) parse depth even for 40+ beats)
+      with a short linear edge ramp to prevent audible clicks at beat boundaries.
+    """
+    if not math.isfinite(scale) or scale < 0.0:
+        raise ValueError(f"App audio gain scale must be finite and >= 0 (got {scale})")
+
+    terms: list[str] = []
+    for cue in cues:
+        if cue.audio_mode not in ("app_audio_solo", "ducked_mix"):
+            continue
+        span = cue.end_seconds - cue.start_seconds
+        if span <= 0.0:
+            continue
+
+        if unity_mask or cue.audio_mode == "app_audio_solo":
+            base_gain = 1.0
+        else:
+            base_gain = 10.0 ** (float(cue.app_audio_duck_db) / 20.0)
+        gain = round(base_gain * scale, 6)
+        if gain <= 0.0:
+            continue
+
+        s = f"{cue.start_seconds:.3f}"
+        e = f"{cue.end_seconds:.3f}"
+        eff_ramp = min(max(0.0, float(ramp_seconds)), span / 4.0)
+        if eff_ramp >= 0.001:
+            r = f"{eff_ramp:.4f}"
+            terms.append(
+                f"gte(t,{s})*lt(t,{e})*{gain:.6f}*min(1,(t-{s})/{r})*min(1,({e}-t)/{r})"
+            )
+        else:
+            terms.append(f"gte(t,{s})*lt(t,{e})*{gain:.6f}")
+
+    if not terms:
+        return "0"
+    return "+".join(terms)
+
+
+def _measure_active_app_audio_gain_scale(
+    app_audio_source: Path,
+    cues: list[CaptionCue],
+    total_duration: float,
+    target_lufs: float = -16.0,
+) -> float:
+    """Measure integrated loudness on active (solo/ducked) windows only and return a static linear scale.
+
+    Trimming and gating before measurement guarantees that muted narrator-only audio and
+    unused tail footage cannot bias loudness or trigger single-pass dynamic gain pumping.
+    """
+    mask_expr = build_app_audio_gain_expression(cues, scale=1.0, ramp_seconds=0.0, unity_mask=True)
+    if mask_expr == "0":
+        return 1.0
+
+    filter_complex = (
+        f"[0:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,"
+        f"apad=whole_dur={total_duration:.3f},atrim=0:{total_duration:.3f},"
+        f"asetnsamples=n=1024:p=0,"
+        f"volume='{mask_expr}':eval=frame,"
+        f"loudnorm=I={target_lufs:.1f}:TP=-1.5:LRA=11:print_format=json"
+    )
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "info",
+                "-vn",
+                "-i",
+                str(app_audio_source),
+                "-filter_complex",
+                filter_complex,
+                "-f",
+                "null",
+                "-",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        raise RuntimeError(f"ffmpeg failed measuring app audio loudness for {app_audio_source}: {detail}") from exc
+
+    # Extract the final JSON block emitted by loudnorm=print_format=json
+    json_matches = re.findall(r"\{[^{}]*\"input_i\"[^{}]*\}", proc.stderr, flags=re.DOTALL)
+    if not json_matches:
+        return 1.0
+    try:
+        stats = json.loads(json_matches[-1])
+        input_i = float(stats.get("input_i", "-inf"))
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return 1.0
+
+    if not math.isfinite(input_i) or input_i <= -60.0:
+        return 1.0
+
+    gain_db = max(-18.0, min(18.0, target_lufs - input_i))
+    return round(10.0 ** (gain_db / 20.0), 6)
+
+
 def assemble_narration_track(cues: list[CaptionCue], output_wav: Path, total_duration: float) -> Path:
     """Place each synthesized narration WAV at its exact cue start timestamp."""
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg is required to assemble narration audio")
     if not cues:
-        raise ValueError("At least one narration cue is required")
+        raise ValueError("At least one cue is required")
+
+    spoken_cues = [cue for cue in cues if cue.wav_path is not None]
+    if not spoken_cues:
+        # Pure app_audio_solo recording: emit silent narrator bed matching total_duration.
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=r=48000:cl=stereo",
+                    "-t",
+                    f"{max(0.1, total_duration):.3f}",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    "-c:a",
+                    "pcm_s16le",
+                    str(output_wav),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or exc.stdout or "").strip()
+            raise RuntimeError(f"ffmpeg failed generating silent narrator track: {detail}") from exc
+        return output_wav
 
     cmd: list[str] = ["ffmpeg", "-y"]
-    for cue in cues:
+    for cue in spoken_cues:
         cmd.extend(["-i", str(cue.wav_path)])
 
     filter_parts: list[str] = []
     mix_labels: list[str] = []
-    for idx, cue in enumerate(cues):
+    for idx, cue in enumerate(spoken_cues):
         delay_ms = max(0, int(round(cue.start_seconds * 1000)))
         label = f"a{idx}"
         filter_parts.append(f"[{idx}:a]adelay={delay_ms}|{delay_ms},aresample=48000[{label}]")
         mix_labels.append(f"[{label}]")
 
     mix_expr = (
-        f"{''.join(mix_labels)}amix=inputs={len(cues)}:duration=longest:normalize=0,"
+        f"{''.join(mix_labels)}amix=inputs={len(spoken_cues)}:duration=longest:normalize=0,"
         f"apad=whole_dur={total_duration:.3f},atrim=0:{total_duration:.3f}[aout]"
     )
     filter_parts.append(mix_expr)
@@ -287,7 +488,72 @@ def assemble_narration_track(cues: list[CaptionCue], output_wav: Path, total_dur
             str(output_wav),
         ]
     )
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        raise RuntimeError(f"ffmpeg failed assembling narration track: {detail}") from exc
+    return output_wav
+
+
+def mix_narrator_and_app_audio(
+    narration_wav: Path,
+    app_audio_source: Path,
+    cues: list[CaptionCue],
+    output_wav: Path,
+    total_duration: float,
+) -> Path:
+    """Mix assembled narrator audio with PTS-aligned, loudness-normalized, per-beat gated app audio."""
+    if not shutil.which("ffmpeg"):
+        raise RuntimeError("ffmpeg is required to mix narrator and app audio")
+
+    norm_scale = _measure_active_app_audio_gain_scale(
+        app_audio_source=app_audio_source,
+        cues=cues,
+        total_duration=total_duration,
+    )
+    gain_expr = build_app_audio_gain_expression(cues, scale=norm_scale)
+    filter_complex = ";".join(
+        [
+            f"[0:a]aresample=48000,aformat=channel_layouts=stereo,apad=whole_dur={total_duration:.3f},atrim=0:{total_duration:.3f}[narr]",
+            (
+                f"[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,"
+                f"apad=whole_dur={total_duration:.3f},atrim=0:{total_duration:.3f},"
+                f"asetnsamples=n=1024:p=0,"
+                f"volume='{gain_expr}':eval=frame[app]"
+            ),
+            "[narr][app]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]",
+        ]
+    )
+    try:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(narration_wav),
+                "-vn",
+                "-i",
+                str(app_audio_source),
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                "[aout]",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+                str(output_wav),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        raise RuntimeError(f"ffmpeg failed mixing narrator and app audio: {detail}") from exc
     return output_wav
 
 
@@ -358,8 +624,9 @@ def render_final_mp4(
     height: int = DEFAULT_HEIGHT,
     fps: int = DEFAULT_FPS,
     burn_captions: bool = True,
+    app_audio_path: Path | None = None,
 ) -> VideoProbe:
-    """Compose raw capture video + synchronized narration + captions into final H.264/AAC MP4."""
+    """Compose raw capture video + synchronized narration/app audio + captions into final H.264/AAC MP4."""
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg is required to render final MP4")
     if not shutil.which("ffprobe"):
@@ -377,6 +644,34 @@ def render_final_mp4(
 
     narration_wav = work_dir / "narration_track.wav"
     assemble_narration_track(cues, narration_wav, total_duration=target_duration)
+
+    uses_app_audio = any(c.audio_mode in ("app_audio_solo", "ducked_mix") for c in cues)
+    audio_track_wav = narration_wav
+    if uses_app_audio:
+        resolved_app_audio: Path | None = None
+        if app_audio_path is not None:
+            candidate = app_audio_path.resolve()
+            if not candidate.exists():
+                raise FileNotFoundError(f"App audio sidecar not found: {candidate}")
+            if not _probe_has_audio_stream(candidate):
+                raise ValueError(f"App audio sidecar contains no audio stream: {candidate}")
+            resolved_app_audio = candidate
+        elif _probe_has_audio_stream(raw_video_abs):
+            resolved_app_audio = raw_video_abs
+        else:
+            raise ValueError(
+                "Scenario contains 'app_audio_solo' or 'ducked_mix' beats, but neither "
+                "the input video nor --app-audio-wav contains an audio stream."
+            )
+
+        mixed_wav = work_dir / "mixed_audio_track.wav"
+        audio_track_wav = mix_narrator_and_app_audio(
+            narration_wav=narration_wav,
+            app_audio_source=resolved_app_audio,
+            cues=cues,
+            output_wav=mixed_wav,
+            total_duration=target_duration,
+        )
 
     ass_filename = "captions.ass"
     ass_path = work_dir / ass_filename
@@ -404,7 +699,7 @@ def render_final_mp4(
         "-i",
         str(raw_video_abs),
         "-i",
-        str(narration_wav),
+        str(audio_track_wav),
         "-map",
         "0:v:0",
         "-map",

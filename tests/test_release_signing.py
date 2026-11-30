@@ -38,13 +38,28 @@ if name == "xcodebuild":
         target = app / "Contents" / binary
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("arm64" if "ARCHS=arm64" in args else "x86_64")
+    if os.environ.get("MOCK_INJECT_GPL"):
+        gpl_file = app / "Contents/Resources/FluidAudio_LuxTtsG2pResources.bundle/luxtts_en_us_lexicon.tsv.zz"
+        gpl_file.parent.mkdir(parents=True, exist_ok=True)
+        gpl_file.write_text("gpl")
+    if os.environ.get("MOCK_ARM64_ONLY_BIN") and "ARCHS=arm64" in args:
+        straggler = app / "Contents/Frameworks/ArmOnly.framework/Versions/A/ArmOnly"
+        straggler.parent.mkdir(parents=True, exist_ok=True)
+        straggler.write_text("arm64")
+    if not os.environ.get("MOCK_OMIT_PRIVACY") and os.environ.get("MOCK_PRIVACY_SRC"):
+        priv = app / "Contents/Resources/PrivacyInfo.xcprivacy"
+        priv.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(os.environ["MOCK_PRIVACY_SRC"], priv)
     info_plist = app / "Contents/Info.plist"
     info_plist.write_bytes(plistlib.dumps({
         "CFBundleShortVersionString": os.environ.get("MOCK_SHORT_VERSION", "1.9.0"),
         "CFBundleVersion": os.environ.get("MOCK_BUILD_NUMBER", "120"),
     }))
 elif name == "file":
-    print("XML 1.0 document" if args[-1].endswith(".plist") else "Mach-O")
+    brief = "-b" in args
+    target = args[-1]
+    desc = "XML 1.0 document" if target.endswith((".plist", ".xcprivacy", ".zz")) else "Mach-O universal binary"
+    print(desc if brief else f"{target}: {desc}")
 elif name == "uuidgen":
     print("00000000-0000-0000-0000-000000000000")
 elif name == "lipo":
@@ -86,10 +101,24 @@ class ReleaseSigningTests(unittest.TestCase):
         shim.chmod(0o755)
         for name in ("xcodebuild", "file", "lipo", "codesign", "xattr", "ditto", "hdiutil", "xcrun", "spctl", "security", "uuidgen"):
             (self.bin / name).symlink_to(shim)
-        self.script = self.root / "build.sh"
+        self.project_dir = self.root / "Textream"
+        self.project_dir.mkdir(parents=True)
+        self.script = self.project_dir / "build.sh"
         shutil.copyfile(ROOT / "Textream/build.sh", self.script)
+        ent_dst = self.project_dir / "Textream/Textream-DeveloperID.entitlements"
+        ent_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / "Textream/Textream/Textream-DeveloperID.entitlements", ent_dst)
+        self.compliance_script = self.root / "scripts/verify_bundle_compliance.py"
+        self.compliance_script.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / "scripts/verify_bundle_compliance.py", self.compliance_script)
         self.log = self.root / "events.jsonl"
-        self.env = {"PATH": f"{self.bin}:{os.environ['PATH']}", "EVENT_LOG": str(self.log), "RUNNER_TEMP": str(self.root), "GITHUB_ENV": str(self.root / "github-env")}
+        self.env = {
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "EVENT_LOG": str(self.log),
+            "RUNNER_TEMP": str(self.root),
+            "GITHUB_ENV": str(self.root / "github-env"),
+            "MOCK_PRIVACY_SRC": str(ROOT / "Textream/Textream/PrivacyInfo.xcprivacy"),
+        }
 
     def run_build(self, **env):
         result = subprocess.run(["/bin/bash", str(self.script)], env=self.env | env, text=True, capture_output=True)
@@ -97,7 +126,7 @@ class ReleaseSigningTests(unittest.TestCase):
         return result, events
 
     def test_required_credentials_fail_before_clean_or_build(self):
-        sentinel = self.root / "build/release/keep"
+        sentinel = self.project_dir / "build/release/keep"
         sentinel.parent.mkdir(parents=True)
         sentinel.touch()
         for env in ({}, {"SIGNING_IDENTITY": IDENTITY}, APPLE_ID_AUTH, {"SIGNING_IDENTITY": "-", **APPLE_ID_AUTH}, {"SIGNING_IDENTITY": IDENTITY, "APPLE_NOTARY_KEY_PATH": "only-one-field"}):
@@ -223,6 +252,50 @@ class ReleaseSigningTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CFBundleShortVersionString mismatch", result.stderr)
+        self.assertFalse(any(e[0] == "codesign" for e in events))
+
+    def test_gpl_resource_rejected_before_signing(self):
+        result, events = self.run_build(
+            REQUIRE_NOTARIZATION="1",
+            SIGNING_IDENTITY=IDENTITY,
+            MOCK_INJECT_GPL="1",
+            **APPLE_ID_AUTH,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Forbidden copyleft/GPL resource", result.stderr)
+        self.assertFalse(any(e[0] == "codesign" for e in events))
+
+    def test_single_arch_macho_rejected_before_signing(self):
+        result, events = self.run_build(
+            REQUIRE_NOTARIZATION="1",
+            SIGNING_IDENTITY=IDENTITY,
+            MOCK_ARM64_ONLY_BIN="1",
+            **APPLE_ID_AUTH,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Non-universal Mach-O binary", result.stderr)
+        self.assertFalse(any(e[0] == "codesign" for e in events))
+
+    def test_missing_privacy_manifest_rejected_before_signing(self):
+        result, events = self.run_build(
+            REQUIRE_NOTARIZATION="1",
+            SIGNING_IDENTITY=IDENTITY,
+            MOCK_OMIT_PRIVACY="1",
+            **APPLE_ID_AUTH,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("PrivacyInfo.xcprivacy", result.stderr)
+        self.assertFalse(any(e[0] == "codesign" for e in events))
+
+    def test_missing_compliance_script_fails_closed_for_notarized_release(self):
+        self.compliance_script.unlink()
+        result, events = self.run_build(
+            REQUIRE_NOTARIZATION="1",
+            SIGNING_IDENTITY=IDENTITY,
+            **APPLE_ID_AUTH,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Required bundle compliance script not found", result.stderr)
         self.assertFalse(any(e[0] == "codesign" for e in events))
 
 
