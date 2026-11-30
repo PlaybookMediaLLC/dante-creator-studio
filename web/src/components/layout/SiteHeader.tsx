@@ -4,6 +4,7 @@ import { HEADER_LINKS } from '../../data/navigation'
 import { SITE } from '../../data/site'
 import { DanteMark } from '../icons/Icons'
 import { useDownloadModal } from './DownloadContext'
+import { ThemeToggle } from './ThemeToggle'
 
 export function SiteHeader() {
   const [scrolled, setScrolled] = useState(false)
@@ -34,7 +35,7 @@ export function SiteHeader() {
       <div className="wrap top-in">
         <Link className="brand" to="/" onClick={() => setMenuOpen(false)}>
           <span className="brand-mark" aria-hidden="true">
-            <DanteMark style={{ color: '#ffffff' }} />
+            <DanteMark />
           </span>
           <span>{SITE.shortName}</span>
         </Link>
@@ -50,9 +51,11 @@ export function SiteHeader() {
               {item.label}
             </Link>
           ))}
+          <ThemeToggle className="mobile-only" />
         </nav>
 
         <div className="top-cta">
+          <ThemeToggle className="desktop-only" />
           <Link className="btn light sm" to="/docs" onClick={() => setMenuOpen(false)}>
             Docs
           </Link>

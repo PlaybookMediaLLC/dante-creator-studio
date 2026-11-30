@@ -13,18 +13,32 @@ import GameController
 
 @MainActor
 final class HardwareControlBridge {
+    #if os(macOS)
+    private static var activeMacBridgeCount = 0
+    #endif
+
     var onAction: ((StudioKeyAction) -> Void)?
     private(set) var connectedControllerNames: [String] = []
     private var isStarted = false
-    private var observers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
     nonisolated init() {}
+
+    deinit {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
 
     func start() {
         guard !isStarted else { return }
         isStarted = true
 
         #if canImport(GameController)
+        #if os(macOS)
+        Self.activeMacBridgeCount += 1
+        GCController.shouldMonitorBackgroundEvents = true
+        #endif
         let center = NotificationCenter.default
         let connectObs = center.addObserver(
             forName: .GCControllerDidConnect,
@@ -60,6 +74,12 @@ final class HardwareControlBridge {
         observers.removeAll()
 
         #if canImport(GameController)
+        #if os(macOS)
+        Self.activeMacBridgeCount = max(0, Self.activeMacBridgeCount - 1)
+        if Self.activeMacBridgeCount == 0 {
+            GCController.shouldMonitorBackgroundEvents = false
+        }
+        #endif
         for controller in GCController.controllers() {
             clearHandlers(on: controller)
         }

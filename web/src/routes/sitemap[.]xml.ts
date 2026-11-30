@@ -1,5 +1,4 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { COMPARISONS } from '../data/features'
 import { SITE } from '../data/site'
 
 const STATIC_PATHS = [
@@ -9,7 +8,6 @@ const STATIC_PATHS = [
   '/privacy',
   '/support',
   '/changelog',
-  ...COMPARISONS.map((c) => `/compare/${c.slug}`),
 ]
 
 export const Route = createFileRoute('/sitemap.xml')({

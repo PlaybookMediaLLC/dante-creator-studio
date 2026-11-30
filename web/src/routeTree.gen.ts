@@ -20,7 +20,7 @@ import { Route as RobotsDottxtRouteImport } from './routes/robots[.]txt'
 import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as SupportRouteImport } from './routes/support'
 import { Route as SupportDothtmlRouteImport } from './routes/support[.]html'
-import { Route as CompareCompetitorRouteImport } from './routes/compare/$competitor'
+import { Route as CompareSplatRouteImport } from './routes/compare/$'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
 
 const IndexRoute = IndexRouteImport.update({
@@ -78,9 +78,9 @@ const SupportDothtmlRoute = SupportDothtmlRouteImport.update({
   path: '/support.html',
   getParentRoute: () => rootRouteImport,
 } as any)
-const CompareCompetitorRoute = CompareCompetitorRouteImport.update({
-  id: '/compare/$competitor',
-  path: '/compare/$competitor',
+const CompareSplatRoute = CompareSplatRouteImport.update({
+  id: '/compare/$',
+  path: '/compare/$',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DocsIndexRoute = DocsIndexRouteImport.update({
@@ -101,7 +101,7 @@ export interface FileRoutesByFullPath {
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/support': typeof SupportRoute
   '/support.html': typeof SupportDothtmlRoute
-  '/compare/$competitor': typeof CompareCompetitorRoute
+  '/compare/$': typeof CompareSplatRoute
   '/docs/': typeof DocsIndexRoute
 }
 export interface FileRoutesByTo {
@@ -116,7 +116,7 @@ export interface FileRoutesByTo {
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/support': typeof SupportRoute
   '/support.html': typeof SupportDothtmlRoute
-  '/compare/$competitor': typeof CompareCompetitorRoute
+  '/compare/$': typeof CompareSplatRoute
   '/docs': typeof DocsIndexRoute
 }
 export interface FileRoutesById {
@@ -132,7 +132,7 @@ export interface FileRoutesById {
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/support': typeof SupportRoute
   '/support.html': typeof SupportDothtmlRoute
-  '/compare/$competitor': typeof CompareCompetitorRoute
+  '/compare/$': typeof CompareSplatRoute
   '/docs/': typeof DocsIndexRoute
 }
 export interface FileRouteTypes {
@@ -149,7 +149,7 @@ export interface FileRouteTypes {
     | '/sitemap.xml'
     | '/support'
     | '/support.html'
-    | '/compare/$competitor'
+    | '/compare/$'
     | '/docs/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -164,7 +164,7 @@ export interface FileRouteTypes {
     | '/sitemap.xml'
     | '/support'
     | '/support.html'
-    | '/compare/$competitor'
+    | '/compare/$'
     | '/docs'
   id:
     | '__root__'
@@ -179,7 +179,7 @@ export interface FileRouteTypes {
     | '/sitemap.xml'
     | '/support'
     | '/support.html'
-    | '/compare/$competitor'
+    | '/compare/$'
     | '/docs/'
   fileRoutesById: FileRoutesById
 }
@@ -195,7 +195,7 @@ export interface RootRouteChildren {
   SitemapDotxmlRoute: typeof SitemapDotxmlRoute
   SupportRoute: typeof SupportRoute
   SupportDothtmlRoute: typeof SupportDothtmlRoute
-  CompareCompetitorRoute: typeof CompareCompetitorRoute
+  CompareSplatRoute: typeof CompareSplatRoute
   DocsIndexRoute: typeof DocsIndexRoute
 }
 
@@ -278,11 +278,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SupportDothtmlRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/compare/$competitor': {
-      id: '/compare/$competitor'
-      path: '/compare/$competitor'
-      fullPath: '/compare/$competitor'
-      preLoaderRoute: typeof CompareCompetitorRouteImport
+    '/compare/$': {
+      id: '/compare/$'
+      path: '/compare/$'
+      fullPath: '/compare/$'
+      preLoaderRoute: typeof CompareSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/docs/': {
@@ -307,7 +307,7 @@ const rootRouteChildren: RootRouteChildren = {
   SitemapDotxmlRoute: SitemapDotxmlRoute,
   SupportRoute: SupportRoute,
   SupportDothtmlRoute: SupportDothtmlRoute,
-  CompareCompetitorRoute: CompareCompetitorRoute,
+  CompareSplatRoute: CompareSplatRoute,
   DocsIndexRoute: DocsIndexRoute,
 }
 export const routeTree = rootRouteImport

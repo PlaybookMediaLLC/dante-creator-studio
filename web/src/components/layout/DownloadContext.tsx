@@ -6,6 +6,8 @@ interface DownloadContextValue {
   isOpen: boolean
   openDownload: () => void
   closeDownload: () => void
+  /** Trigger element captured synchronously before the background shell becomes inert. */
+  returnFocusRef?: React.RefObject<HTMLElement | null>
 }
 
 export const DownloadContext = createContext<DownloadContextValue>({

@@ -63,7 +63,7 @@ struct ScriptMetrics: Equatable, Sendable {
         measure(text: pages.joined(separator: "\n\n"), wordsPerMinute: wordsPerMinute)
     }
 
-    static func formattedDuration(seconds: Int) -> String {
+    nonisolated static func formattedDuration(seconds: Int) -> String {
         let clamped = max(0, seconds)
         let hours = clamped / 3600
         let minutes = (clamped % 3600) / 60
@@ -75,7 +75,12 @@ struct ScriptMetrics: Equatable, Sendable {
     }
 }
 
-struct DanteScript: Identifiable, Codable, Equatable, Sendable {
+nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
+    /// Deterministic seed ID for the built-in Welcome script so fresh installs on
+    /// Mac, iPhone, and iPad never synthesize duplicate pinned welcome scripts on first sync.
+    static let welcomeScriptID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
+    static let welcomeSeedEpoch = Date(timeIntervalSince1970: 0)
+
     var id: UUID
     var title: String
     var pages: [String]
@@ -107,7 +112,7 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         self.title = title
         self.pages = pages.isEmpty ? [""] : pages
         self.presetID = presetID
-        self.targetWPM = ScriptMetrics.clampedWPM(targetWPM)
+        self.targetWPM = min(max(targetWPM, 90), 240)
         self.isPinned = isPinned
         self.folderID = folderID
         self.localeIdentifier = localeIdentifier
@@ -129,6 +134,21 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         return updatedAt
     }
 
+    /// Returns a monotonic local mutation timestamp that is guaranteed strictly newer than
+    /// `existing` even when another device's wall clock is slightly ahead.
+    static func nextMonotonicTimestamp(after existing: Date?, now: Date = Date()) -> Date {
+        guard let existing else { return now }
+        let minimumNext = existing.addingTimeInterval(0.001)
+        return max(now, minimumNext)
+    }
+
+    /// Canonical tie-breaker key ensuring `DanteScript.merge(local: a, remote: b)` is
+    /// strictly commutative when both sides share an identical `syncTimestamp` and deletion state.
+    private var canonicalTieBreakerKey: String {
+        let joinedPages = pages.joined(separator: "\u{1F}")
+        return "\(title)\u{1E}\(joinedPages)\u{1E}\(targetWPM)\u{1E}\(isPinned ? "1" : "0")\u{1E}\(presetID?.rawValue ?? "")"
+    }
+
     /// Deterministically merges local and remote script snapshots using last-write-wins
     /// per script ID while preserving soft-delete tombstones within `tombstoneRetentionDays`.
     static func merge(
@@ -145,9 +165,14 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             if let existing = byID[incoming.id] {
                 if incoming.syncTimestamp > existing.syncTimestamp {
                     byID[incoming.id] = incoming
-                } else if incoming.syncTimestamp == existing.syncTimestamp,
-                          incoming.isDeleted && !existing.isDeleted {
-                    byID[incoming.id] = incoming
+                } else if incoming.syncTimestamp == existing.syncTimestamp {
+                    if incoming.isDeleted != existing.isDeleted {
+                        if incoming.isDeleted {
+                            byID[incoming.id] = incoming
+                        }
+                    } else if incoming.canonicalTieBreakerKey > existing.canonicalTieBreakerKey {
+                        byID[incoming.id] = incoming
+                    }
                 }
             } else {
                 byID[incoming.id] = incoming
@@ -165,6 +190,7 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         pages.joined(separator: "\n\n")
     }
 
+    @MainActor
     var metrics: ScriptMetrics {
         ScriptMetrics.measure(pages: pages, wordsPerMinute: targetWPM)
     }
@@ -196,6 +222,7 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     static func welcomeScript(forMac: Bool) -> DanteScript {
         if forMac {
             return DanteScript(
+                id: welcomeScriptID,
                 title: "Welcome to Dante",
                 pages: [
                     """
@@ -210,10 +237,13 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
                 ],
                 presetID: .youtubeStudio,
                 targetWPM: 150,
-                isPinned: true
+                isPinned: true,
+                createdAt: welcomeSeedEpoch,
+                updatedAt: welcomeSeedEpoch
             )
         } else {
             return DanteScript(
+                id: welcomeScriptID,
                 title: "Welcome to Dante",
                 pages: [
                     """
@@ -226,13 +256,15 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
                 ],
                 presetID: .shortsReels,
                 targetWPM: 165,
-                isPinned: true
+                isPinned: true,
+                createdAt: welcomeSeedEpoch,
+                updatedAt: welcomeSeedEpoch
             )
         }
     }
 }
 
-struct ScriptLibraryPersistence: Sendable {
+nonisolated struct ScriptLibraryPersistence: Sendable {
     let fileURL: URL
 
     init(fileURL: URL? = nil) {
@@ -248,10 +280,38 @@ struct ScriptLibraryPersistence: Sendable {
         }
     }
 
+    static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            try container.encode(date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+        }
+        return encoder
+    }
+
+    static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let string = try container.decode(String.self)
+            if let fractional = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(string) {
+                return fractional
+            }
+            if let standard = try? Date.ISO8601FormatStyle(includingFractionalSeconds: false).parse(string) {
+                return standard
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid ISO-8601 date string: \(string)"
+            )
+        }
+        return decoder
+    }
+
     func load() -> [DanteScript] {
         guard let data = try? Data(contentsOf: fileURL) else { return [] }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = Self.makeDecoder()
         guard let scripts = try? decoder.decode([DanteScript].self, from: data) else {
             return []
         }
@@ -263,9 +323,7 @@ struct ScriptLibraryPersistence: Sendable {
         let directory = fileURL.deletingLastPathComponent()
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
+            let encoder = Self.makeEncoder()
             let data = try encoder.encode(scripts)
             try data.write(to: fileURL, options: .atomic)
             return true

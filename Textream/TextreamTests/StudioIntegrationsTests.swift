@@ -41,12 +41,14 @@ final class StudioIntegrationsTests: XCTestCase {
             elapsedSeconds: 45,
             retakeCount: 1,
             scriptTitle: "Product Launch",
-            scrollSpeed: 3.5
+            scrollSpeed: 3.5,
+            preRollRemaining: 3
         )
         let stateData = try JSONEncoder().encode(state)
         let decodedState = try JSONDecoder().decode(StudioRemoteState.self, from: stateData)
         XCTAssertEqual(decodedState, state)
         XCTAssertEqual(decodedState.progress, 0.5, accuracy: 0.001)
+        XCTAssertEqual(decodedState.preRollRemaining, 3)
 
         // Legacy DirectorState JSON (without extended Pro Studio fields) decodes cleanly
         let legacyJSON = """
@@ -67,6 +69,7 @@ final class StudioIntegrationsTests: XCTestCase {
         XCTAssertEqual(decodedLegacy.progress, 0.5, accuracy: 0.001)
         XCTAssertNil(decodedLegacy.currentWPM)
         XCTAssertNil(decodedLegacy.scriptTitle)
+        XCTAssertNil(decodedLegacy.preRollRemaining)
     }
 
     func testStudioControlBindingsDefaultClickerAndFootPedalMappingsAndPersistence() {
@@ -488,8 +491,8 @@ final class StudioIntegrationsTests: XCTestCase {
         let client = OBSWebSocketClient()
         var startedCount = 0
         var stoppedCount = 0
-        client.onRecordingStarted = { startedCount += 1 }
-        client.onRecordingStopped = { stoppedCount += 1 }
+        client.onRecordingStarted = { _ in startedCount += 1 }
+        client.onRecordingStopped = { _ in stoppedCount += 1 }
 
         // OBS v5 emits STARTING immediately before STARTED
         client.applyRecordStateEvent(.starting)
@@ -513,5 +516,721 @@ final class StudioIntegrationsTests: XCTestCase {
         client.applyRecordStateEvent(.started)
         XCTAssertEqual(startedCount, 2)
         client.disconnect()
+    }
+
+    func testOBSWebSocketProtocolRequestsResponsesSanitizationAndFrameCap() throws {
+        // op: 6 request builder
+        let reqData = try XCTUnwrap(
+            OBSWebSocketProtocol.makeRequestPayload(requestType: .startRecord, requestId: "req-1")
+        )
+        let reqObj = try XCTUnwrap(JSONSerialization.jsonObject(with: reqData) as? [String: Any])
+        XCTAssertEqual(reqObj["op"] as? Int, 6)
+        let reqD = try XCTUnwrap(reqObj["d"] as? [String: Any])
+        XCTAssertEqual(reqD["requestType"] as? String, "StartRecord")
+        XCTAssertEqual(reqD["requestId"] as? String, "req-1")
+
+        // op: 7 RequestResponse parsing (StopRecord with POSIX path)
+        let stopRespJSON = """
+        {
+          "op": 7,
+          "d": {
+            "requestType": "StopRecord",
+            "requestId": "req-2",
+            "requestStatus": { "result": true, "code": 100 },
+            "responseData": {
+              "outputPath": "/Users/creator/Movies/2026-11-30 12-00-00.mkv"
+            }
+          }
+        }
+        """
+        let stopResp = try XCTUnwrap(OBSWebSocketProtocol.parseRequestResponse(from: Data(stopRespJSON.utf8)))
+        XCTAssertTrue(stopResp.result)
+        XCTAssertEqual(stopResp.statusCode, OBSRequestResponse.statusOK)
+        XCTAssertEqual(stopResp.outputFilename, "2026-11-30 12-00-00.mkv")
+
+        // GetRecordStatus op: 7 (including extreme outputDuration overflow DoS guard)
+        let statusRespJSON = """
+        {
+          "op": 7,
+          "d": {
+            "requestType": "GetRecordStatus",
+            "requestId": "req-3",
+            "requestStatus": { "result": true, "code": 100 },
+            "responseData": {
+              "outputActive": true,
+              "outputPaused": false,
+              "outputDuration": 4521.4
+            }
+          }
+        }
+        """
+        let statusResp = try XCTUnwrap(OBSWebSocketProtocol.parseRequestResponse(from: Data(statusRespJSON.utf8)))
+        XCTAssertEqual(statusResp.outputActive, true)
+        XCTAssertEqual(statusResp.outputPaused, false)
+        XCTAssertEqual(statusResp.outputDurationMs, 4521)
+
+        let hugeDurationJSON = """
+        {
+          "op": 7,
+          "d": {
+            "requestType": "GetRecordStatus",
+            "requestId": "req-huge",
+            "requestStatus": { "result": true, "code": 100 },
+            "responseData": {
+              "outputActive": true,
+              "outputPaused": false,
+              "outputDuration": 1e30
+            }
+          }
+        }
+        """
+        let hugeDurationResp = try XCTUnwrap(OBSWebSocketProtocol.parseRequestResponse(from: Data(hugeDurationJSON.utf8)))
+        XCTAssertNil(hugeDurationResp.outputDurationMs, "Extreme outputDuration must not trap Double->Int")
+
+        // Windows backslash path & bidi/control sanitization
+        XCTAssertEqual(
+            OBSWebSocketProtocol.sanitizeOutputFilename("C:\\Users\\studio\\Videos\\take\u{202E}_01.mp4\u{0007}"),
+            "take_01.mp4"
+        )
+        XCTAssertNil(OBSWebSocketProtocol.sanitizeOutputFilename(".."))
+        XCTAssertNil(OBSWebSocketProtocol.sanitizeOutputFilename("C:\\Users\\studio\\"))
+        XCTAssertNil(OBSWebSocketProtocol.sanitizeOutputFilename("   "))
+
+        // Reject CFBoolean false masquerading as op: 0
+        XCTAssertNil(OBSWebSocketProtocol.parseOpcode(from: Data("{\"op\": false, \"d\": {}}".utf8)))
+
+        // Reject oversized frames (> 64 KiB)
+        let huge = Data(repeating: 0x20, count: OBSWebSocketProtocol.maxIncomingFrameBytes + 1)
+        XCTAssertNil(OBSWebSocketProtocol.parseOpcode(from: huge))
+
+        // Close codes
+        XCTAssertEqual(OBSWebSocketCloseCode(rawValue: 4009), .authenticationFailed)
+        XCTAssertEqual(OBSWebSocketCloseCode(rawValue: 4010), .unsupportedRpcVersion)
+        XCTAssertEqual(OBSWebSocketCloseCode(rawValue: 4011), .sessionInvalidated)
+    }
+
+    @MainActor
+    func testOBSWebSocketClientLifecycleConcurrencyAndErrorHandling() async throws {
+        // IPv6 & injection URL checks
+        XCTAssertEqual(
+            OBSWebSocketClient.makeWebSocketURL(host: "[::1]", port: 4455)?.absoluteString,
+            "ws://[::1]:4455"
+        )
+        XCTAssertEqual(
+            OBSWebSocketClient.makeWebSocketURL(host: "::1", port: 4455)?.absoluteString,
+            "ws://[::1]:4455"
+        )
+        XCTAssertNil(OBSWebSocketClient.makeWebSocketURL(host: "user@127.0.0.1", port: 4455))
+        XCTAssertNil(OBSWebSocketClient.makeWebSocketURL(host: "127.0.0.1:4455", port: 4455))
+        XCTAssertNil(OBSWebSocketClient.makeWebSocketURL(host: "::1::2", port: 4455))
+        XCTAssertNil(OBSWebSocketClient.makeWebSocketURL(host: "127.0.0.1%2F", port: 4455))
+
+        let transport = MockOBSTransport()
+        var now: TimeInterval = 100.0
+        let client = OBSWebSocketClient(
+            transportFactory: { _ in transport },
+            clock: { now },
+            sleep: { duration in try await Task.sleep(for: duration) },
+            defaultStartTimeout: .milliseconds(500),
+            defaultStopTimeout: .milliseconds(500)
+        )
+
+        var startedTimestamps: [TimeInterval] = []
+        var stoppedFilenames: [String?] = []
+        client.onRecordingStarted = { startedTimestamps.append($0) }
+        client.onRecordingStopped = { stoppedFilenames.append($0) }
+
+        client.connect(host: "127.0.0.1", port: 4455, password: "secret-password")
+        XCTAssertEqual(client.state, .connecting)
+
+        // Pre-Hello op: 2 (Identified) and op: 5 (Event) must be ignored!
+        transport.enqueueString("""
+        {"op":2,"d":{"negotiatedRpcVersion":1}}
+        """)
+        transport.enqueueString("""
+        {"op":5,"d":{"eventType":"RecordStateChanged","eventData":{"outputActive":true,"outputState":"OBS_WEBSOCKET_OUTPUT_STARTED"}}}
+        """)
+        await yieldMainActor(cycles: 5)
+        XCTAssertEqual(client.state, .connecting, "op:2 before op:0 Hello must not authenticate")
+        XCTAssertTrue(startedTimestamps.isEmpty)
+
+        // Send Hello (op: 0) -> client sends Identify (op: 1)
+        transport.enqueueString("""
+        {"op":0,"d":{"obsWebSocketVersion":"5.3.0","rpcVersion":1}}
+        """)
+        await yieldMainActor(cycles: 6)
+        XCTAssertEqual(transport.sentMessages.count, 1)
+        XCTAssertTrue(transport.sentMessages[0].contains("\"op\":1"))
+
+        // Send Identified (op: 2) -> client becomes connected and spawns non-blocking GetRecordStatus
+        transport.enqueueString("""
+        {"op":2,"d":{"negotiatedRpcVersion":1}}
+        """)
+        await yieldMainActor(cycles: 8)
+        XCTAssertEqual(client.state, .connected("127.0.0.1"))
+        XCTAssertEqual(transport.sentMessages.count, 2)
+        let getStatusReqId = extractRequestID(from: transport.sentMessages[1])
+        XCTAssertNotNil(getStatusReqId)
+
+        // Race guard: op: 5 STARTED arrives BEFORE GetRecordStatus response returns outputActive=false
+        now = 125.0
+        transport.enqueueString("""
+        {"op":5,"d":{"eventType":"RecordStateChanged","eventData":{"outputActive":true,"outputState":"OBS_WEBSOCKET_OUTPUT_STARTED"}}}
+        """)
+        await yieldMainActor(cycles: 5)
+        XCTAssertTrue(client.isOBSRecording)
+        XCTAssertEqual(startedTimestamps, [125.0])
+
+        transport.enqueueString("""
+        {"op":7,"d":{"requestType":"GetRecordStatus","requestId":"\(getStatusReqId!)","requestStatus":{"result":true,"code":100},"responseData":{"outputActive":false,"outputPaused":false}}}
+        """)
+        await yieldMainActor(cycles: 5)
+        XCTAssertTrue(client.isOBSRecording, "Stale GetRecordStatus must not clobber newer op: 5 state")
+
+        // StopRecord request returns op: 7 with sanitized basename
+        let stopTask = Task { @MainActor in
+            try await client.stopRecord()
+        }
+        await yieldMainActor(cycles: 4)
+        let stopReqId = try XCTUnwrap(extractRequestID(from: transport.sentMessages.last ?? ""))
+        transport.enqueueString("""
+        {"op":7,"d":{"requestType":"StopRecord","requestId":"\(stopReqId)","requestStatus":{"result":true,"code":100},"responseData":{"outputPath":"/Users/test/Movies/final_take.mkv"}}}
+        """)
+        let stopResp = try await stopTask.value
+        XCTAssertEqual(stopResp.outputFilename, "final_take.mkv")
+
+        // Auth failure close code 4009 maps cleanly
+        let authTransport = MockOBSTransport()
+        authTransport.closeCodeRawValue = OBSWebSocketCloseCode.authenticationFailed.rawValue
+        let authClient = OBSWebSocketClient(transportFactory: { _ in authTransport })
+        authClient.connect(host: "127.0.0.1", port: 4455, password: "wrong")
+        authTransport.failNextReceive(URLError(.networkConnectionLost))
+        await yieldMainActor(cycles: 8)
+        XCTAssertEqual(authClient.state, .error("Authentication failed"))
+
+        client.disconnect()
+        authClient.disconnect()
+    }
+
+    @MainActor
+    func testOBSSyncCoordinatorCompleteStateMatrix() async throws {
+        let transport = MockOBSTransport()
+        var now: TimeInterval = 500.0
+        let client = OBSWebSocketClient(
+            transportFactory: { _ in transport },
+            clock: { now },
+            sleep: { duration in try await Task.sleep(for: duration) },
+            defaultStartTimeout: .milliseconds(400),
+            defaultStopTimeout: .milliseconds(400)
+        )
+
+        var settingsSnapshot = OBSSyncCoordinator.SettingsSnapshot(
+            obsWebSocketEnabled: true,
+            obsTriggerRecordingOnStart: true,
+            obsStopRecordingOnStop: true,
+            obsAutoStartTeleprompter: true,
+            obsAutoStopTeleprompter: true
+        )
+        var canAutoStart = true
+        var prompterActive = false
+        var launchedCount = 0
+        var lastLaunchedAwaiting: Bool?
+        var releasedEvents: [(TimeInterval?, Bool, String?)] = []
+        var anchoredTimestamps: [TimeInterval] = []
+        var dismissedFilenames: [String?] = []
+        var attachedFiles: [(String, UUID)] = []
+
+        let coordinator = OBSSyncCoordinator(
+            obsClient: client,
+            settings: { settingsSnapshot },
+            canAutoStartPrompter: { canAutoStart },
+            isPrompterActive: { prompterActive },
+            launchPrompter: { _, _, awaiting in
+                launchedCount += 1
+                lastLaunchedAwaiting = awaiting
+                prompterActive = true
+                return true
+            },
+            anchorAndResumeActivePrompter: { ts in
+                anchoredTimestamps.append(ts)
+            },
+            releasePrompter: { ts, anchored, warning in
+                releasedEvents.append((ts, anchored, warning))
+            },
+            dismissPrompter: { filename in
+                prompterActive = false
+                dismissedFilenames.append(filename)
+            },
+            attachOBSOutputFilename: { filename, id in
+                attachedFiles.append((filename, id))
+            },
+            recordPendingOBSOutputFilename: { _ in },
+            clock: { now },
+            sleep: { duration in try await Task.sleep(for: duration) },
+            startTimeout: .milliseconds(120),
+            startingExtendedTimeout: .milliseconds(240),
+            cancelGraceDuration: .milliseconds(120),
+            stopTimeout: .milliseconds(240)
+        )
+
+        client.onRecordingStarting = { coordinator.handleOBSRecordingStarting() }
+        client.onRecordingStarted = { coordinator.handleOBSRecordingStarted(at: $0) }
+        client.onRecordingStopped = { coordinator.handleOBSRecordingStopped(outputFilename: $0) }
+        client.onConnectionStateChanged = { coordinator.handleOBSConnectionStateChanged($0) }
+
+        // Complete handshake to reach .connected
+        client.connect(host: "127.0.0.1", port: 4455, password: "")
+        transport.enqueueString("{\"op\":0,\"d\":{\"rpcVersion\":1}}")
+        await yieldMainActor(cycles: 5)
+        transport.enqueueString("{\"op\":2,\"d\":{\"negotiatedRpcVersion\":1}}")
+        await yieldMainActor(cycles: 6)
+        if let statusReqId = extractRequestID(from: transport.sentMessages.last ?? "") {
+            transport.enqueueString("{\"op\":7,\"d\":{\"requestType\":\"GetRecordStatus\",\"requestId\":\"\(statusReqId)\",\"requestStatus\":{\"result\":true,\"code\":100},\"responseData\":{\"outputActive\":false,\"outputPaused\":false}}}")
+        }
+        await yieldMainActor(cycles: 5)
+        XCTAssertTrue(client.state.isConnected)
+
+        // 1. Happy path: Dante Start -> StartRecord -> OUTPUT_STARTING extends window -> OUTPUT_STARTED -> anchor
+        coordinator.beginPrompterLaunch()
+        XCTAssertEqual(launchedCount, 1)
+        XCTAssertEqual(lastLaunchedAwaiting, true)
+        await yieldMainActor(cycles: 4)
+        let startReqId = try XCTUnwrap(extractRequestID(from: transport.sentMessages.last ?? ""))
+        XCTAssertTrue(transport.sentMessages.last?.contains("\"StartRecord\"") == true)
+
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":false,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STARTING\"}}}")
+        await yieldMainActor(cycles: 4)
+        if case .awaitingOBSStart = coordinator.state {} else {
+            XCTFail("Expected .awaitingOBSStart after OUTPUT_STARTING, got \(coordinator.state)")
+        }
+
+        now = 501.25
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":true,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STARTED\"}}}")
+        transport.enqueueString("{\"op\":7,\"d\":{\"requestType\":\"StartRecord\",\"requestId\":\"\(startReqId)\",\"requestStatus\":{\"result\":true,\"code\":100}}}")
+        await yieldMainActor(cycles: 8)
+        XCTAssertEqual(launchedCount, 1, "Confirmed StartRecord must suppress obsAutoStartTeleprompter echo")
+        XCTAssertEqual(releasedEvents.last?.0, 501.25)
+        XCTAssertEqual(releasedEvents.last?.1, true)
+        XCTAssertEqual(coordinator.state, .syncedRecording(initiatedByDante: true, obsStartedAt: 501.25))
+
+        // 2. Dismiss prompter -> StopRecord -> attaches outputFilename to persisted takeID
+        let take1ID = UUID()
+        prompterActive = false
+        coordinator.handlePrompterDismissed(persistedTakeID: take1ID)
+        await yieldMainActor(cycles: 4)
+        let stopReqId = try XCTUnwrap(extractRequestID(from: transport.sentMessages.last ?? ""))
+        XCTAssertTrue(transport.sentMessages.last?.contains("\"StopRecord\"") == true)
+
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":false,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STOPPED\",\"outputPath\":\"/Movies/take1.mkv\"}}}")
+        transport.enqueueString("{\"op\":7,\"d\":{\"requestType\":\"StopRecord\",\"requestId\":\"\(stopReqId)\",\"requestStatus\":{\"result\":true,\"code\":100},\"responseData\":{\"outputPath\":\"/Movies/take1.mkv\"}}}")
+        await yieldMainActor(cycles: 8)
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertTrue(attachedFiles.contains(where: { $0.0 == "take1.mkv" && $0.1 == take1ID }))
+
+        // 3. Esc during arming -> .cancellingOBSStart -> late OUTPUT_STARTED triggers StopRecord (tracked via .awaitingOBSStop) and never re-opens prompter
+        let launchesBeforeCancel = launchedCount
+        coordinator.beginPrompterLaunch()
+        XCTAssertEqual(launchedCount, launchesBeforeCancel + 1)
+        prompterActive = false
+        coordinator.handlePrompterDismissed(persistedTakeID: nil)
+        if case .cancellingOBSStart = coordinator.state {
+            // expected
+        } else {
+            XCTFail("Expected .cancellingOBSStart, got \(coordinator.state)")
+        }
+        let sentCountBeforeLateStart = transport.sentMessages.count
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":true,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STARTED\"}}}")
+        await yieldMainActor(cycles: 8)
+        XCTAssertEqual(launchedCount, launchesBeforeCancel + 1, "Late OUTPUT_STARTED after Esc must never re-open prompter")
+        if case .awaitingOBSStop = coordinator.state {
+            // expected until OUTPUT_STOPPED arrives
+        } else {
+            XCTFail("Expected .awaitingOBSStop while cancelling late start, got \(coordinator.state)")
+        }
+        XCTAssertTrue(transport.sentMessages.dropFirst(sentCountBeforeLateStart).contains(where: { $0.contains("\"StopRecord\"") }))
+
+        // Clear OBS recording state -> returns cleanly to .idle
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":false,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STOPPED\"}}}")
+        await yieldMainActor(cycles: 6)
+        XCTAssertEqual(coordinator.state, .idle)
+
+        // 4. Rapid retake (.awaitingOBSStopThenStart): dismiss Take 2, immediately Start Take 3 before Take 2 stops -> Take 2 file attaches & Take 3 starts cleanly
+        coordinator.beginPrompterLaunch()
+        await yieldMainActor(cycles: 4)
+        now = 600.0
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":true,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STARTED\"}}}")
+        await yieldMainActor(cycles: 6)
+        let take2ID = UUID()
+        prompterActive = false
+        coordinator.handlePrompterDismissed(persistedTakeID: take2ID)
+        await yieldMainActor(cycles: 4)
+        // Immediately press Start while OBS is still flushing Take 2
+        coordinator.beginPrompterLaunch()
+        if case .awaitingOBSStopThenStart(let prevID, _, _) = coordinator.state {
+            XCTAssertEqual(prevID, take2ID)
+        } else {
+            XCTFail("Expected .awaitingOBSStopThenStart, got \(coordinator.state)")
+        }
+        // Take 2 finishes flushing -> attaches take2.mkv and automatically sends StartRecord for Take 3
+        let sentBeforeHandoff = transport.sentMessages.count
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":false,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STOPPED\",\"outputPath\":\"/Movies/take2.mkv\"}}}")
+        await yieldMainActor(cycles: 6)
+        XCTAssertTrue(attachedFiles.contains(where: { $0.0 == "take2.mkv" && $0.1 == take2ID }))
+        XCTAssertTrue(transport.sentMessages.dropFirst(sentBeforeHandoff).contains(where: { $0.contains("\"StartRecord\"") }))
+        now = 605.0
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":true,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STARTED\"}}}")
+        await yieldMainActor(cycles: 6)
+        XCTAssertEqual(coordinator.state, .syncedRecording(initiatedByDante: true, obsStartedAt: 605.0))
+
+        // 5. Slow-flush timeout on .awaitingOBSStopThenStart: Take 3 times out into local mode, then late OUTPUT_STOPPED for Take 3 attaches to Take 3 WITHOUT dismissing active Take 4
+        let take3ID = UUID()
+        prompterActive = false
+        coordinator.handlePrompterDismissed(persistedTakeID: take3ID)
+        await yieldMainActor(cycles: 4)
+        coordinator.beginPrompterLaunch()
+        try await Task.sleep(for: .milliseconds(320))
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertTrue(prompterActive, "Take 4 must remain active in local fallback")
+        let dismissCountBeforeLateStop = dismissedFilenames.count
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":false,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STOPPED\",\"outputPath\":\"/Movies/take3.mkv\"}}}")
+        await yieldMainActor(cycles: 6)
+        XCTAssertTrue(prompterActive, "Late OUTPUT_STOPPED from timed-out Take 3 must NOT dismiss active Take 4")
+        XCTAssertEqual(dismissedFilenames.count, dismissCountBeforeLateStop)
+        XCTAssertTrue(attachedFiles.contains(where: { $0.0 == "take3.mkv" && $0.1 == take3ID }))
+        prompterActive = false
+
+        // 6. StartRecord returns 500 OutputRunning -> falls back unanchored immediately
+        coordinator.beginPrompterLaunch()
+        await yieldMainActor(cycles: 4)
+        let runningReqId = try XCTUnwrap(extractRequestID(from: transport.sentMessages.last ?? ""))
+        transport.enqueueString("{\"op\":7,\"d\":{\"requestType\":\"StartRecord\",\"requestId\":\"\(runningReqId)\",\"requestStatus\":{\"result\":false,\"code\":500}}}")
+        await yieldMainActor(cycles: 6)
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertEqual(releasedEvents.last?.1, false)
+        prompterActive = false
+        // Reset OBS recording state back to false
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":false,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STOPPED\"}}}")
+        await yieldMainActor(cycles: 5)
+
+        // 7. External OBS start blocked when canAutoStart == false (e.g., modal/settings/dictation active)
+        canAutoStart = false
+        let launchesBeforeBlocked = launchedCount
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":true,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STARTED\"}}}")
+        await yieldMainActor(cycles: 5)
+        XCTAssertEqual(launchedCount, launchesBeforeBlocked)
+
+        // 8. One-way obsAutoStopTeleprompter works from .idle
+        prompterActive = true
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":false,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STOPPED\",\"outputPath\":\"/Movies/manual.mkv\"}}}")
+        await yieldMainActor(cycles: 5)
+        XCTAssertFalse(prompterActive)
+        XCTAssertEqual(dismissedFilenames.last ?? nil, "manual.mkv")
+
+        // 9. obsStopRecordingOnStop == false returns to .idle on dismiss without sending StopRecord
+        settingsSnapshot = OBSSyncCoordinator.SettingsSnapshot(
+            obsWebSocketEnabled: true,
+            obsTriggerRecordingOnStart: true,
+            obsStopRecordingOnStop: false,
+            obsAutoStartTeleprompter: true,
+            obsAutoStopTeleprompter: true
+        )
+        coordinator.beginPrompterLaunch()
+        await yieldMainActor(cycles: 4)
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":true,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STARTED\"}}}")
+        await yieldMainActor(cycles: 5)
+        let sentBeforeNoStop = transport.sentMessages.count
+        prompterActive = false
+        coordinator.handlePrompterDismissed(persistedTakeID: nil)
+        await yieldMainActor(cycles: 4)
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertEqual(transport.sentMessages.count, sentBeforeNoStop)
+
+        // 10. Disconnect mid-arming releases prompter locally
+        transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":false,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STOPPED\"}}}")
+        await yieldMainActor(cycles: 4)
+        coordinator.beginPrompterLaunch()
+        await yieldMainActor(cycles: 3)
+        let releaseCountBeforeDisconnect = releasedEvents.count
+        client.disconnect()
+        await yieldMainActor(cycles: 4)
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertEqual(releasedEvents.count, releaseCountBeforeDisconnect + 1)
+        XCTAssertEqual(releasedEvents.last?.1, false)
+    }
+
+    @MainActor
+    func testTakeSessionPreRollTimerAnchoringAndMidPreRollOBSPrecedence() {
+        var now: TimeInterval = 500.0
+        let controller = TakeSessionController(clock: { now })
+        let script = PromptScript("Hello studio pre-roll world")
+
+        // 1. Pre-roll defers timerAnchorDate until markLiveStart() runs.
+        controller.beginSession(
+            script: script,
+            scriptID: UUID(),
+            scriptTitle: "Pre-Roll Test",
+            targetWPM: 145,
+            awaitingPreRoll: true
+        )
+        XCTAssertNil(controller.timerAnchorDate)
+        XCTAssertFalse(controller.isOBSAnchored)
+
+        controller.markLiveStart()
+        XCTAssertNotNil(controller.timerAnchorDate)
+        XCTAssertFalse(controller.isOBSAnchored)
+
+        // 2. If OBS starts recording mid-pre-roll, markLiveStart() preserves the OBS anchor.
+        controller.beginSession(
+            script: script,
+            scriptID: UUID(),
+            scriptTitle: "Mid-PreRoll OBS Test",
+            targetWPM: 145,
+            awaitingPreRoll: true
+        )
+        XCTAssertNil(controller.timerAnchorDate)
+
+        now = 502.0
+        controller.anchorToOBSStart(at: 500.0)
+        XCTAssertTrue(controller.isOBSAnchored)
+        let obsAnchorDate = controller.timerAnchorDate
+        XCTAssertNotNil(obsAnchorDate)
+
+        now = 505.0
+        controller.markLiveStart()
+        XCTAssertTrue(controller.isOBSAnchored)
+        XCTAssertEqual(controller.timerAnchorDate, obsAnchorDate)
+    }
+
+    @MainActor
+    func testStartLibraryScriptRejectedWhileAwaitingOBSStart() {
+        let service = TextreamService.shared
+        let script = PromptScript("Holding for OBS confirmation")
+        service.overlayController.takeSession.beginSession(
+            script: script,
+            scriptID: nil,
+            scriptTitle: "OBS Arming Guard Test",
+            targetWPM: 145,
+            awaitingOBSStart: true
+        )
+        defer {
+            service.overlayController.takeSession.beginSession(
+                script: script,
+                scriptID: nil,
+                scriptTitle: "Cleanup",
+                targetWPM: 145,
+                awaitingOBSStart: false
+            )
+        }
+
+        let result = service.startLibraryScript(id: UUID())
+        XCTAssertEqual(result.action, StudioRemoteAction.startScript.rawValue)
+        XCTAssertFalse(result.ok)
+        XCTAssertEqual(result.error, "OBS recording is starting. Please wait a moment.")
+    }
+
+    @MainActor
+    private func yieldMainActor(cycles: Int) async {
+        for _ in 0..<cycles {
+            await Task.yield()
+        }
+    }
+
+    private func extractRequestID(from jsonString: String) -> String? {
+        guard let data = jsonString.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let d = obj["d"] as? [String: Any] else {
+            return nil
+        }
+        return d["requestId"] as? String
+    }
+}
+
+@MainActor
+private final class MockOBSTransport: OBSWebSocketTransport {
+    var closeCodeRawValue: Int = 0
+    var sentMessages: [String] = []
+    private var incomingQueue: [Result<OBSWebSocketMessage, Error>] = []
+    private var receiveContinuation: CheckedContinuation<OBSWebSocketMessage, Error>?
+    private var cancelled = false
+
+    func resume() {}
+
+    func enqueueString(_ text: String) {
+        if let continuation = receiveContinuation {
+            receiveContinuation = nil
+            continuation.resume(returning: .string(text))
+        } else {
+            incomingQueue.append(.success(.string(text)))
+        }
+    }
+
+    func failNextReceive(_ error: Error) {
+        if let continuation = receiveContinuation {
+            receiveContinuation = nil
+            continuation.resume(throwing: error)
+        } else {
+            incomingQueue.append(.failure(error))
+        }
+    }
+
+    func receive() async throws -> OBSWebSocketMessage {
+        if cancelled {
+            throw CancellationError()
+        }
+        if !incomingQueue.isEmpty {
+            let next = incomingQueue.removeFirst()
+            return try next.get()
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            receiveContinuation = continuation
+        }
+    }
+
+    func send(_ text: String) async throws {
+        sentMessages.append(text)
+    }
+
+    func cancel(closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+        cancelled = true
+        if let continuation = receiveContinuation {
+            receiveContinuation = nil
+            continuation.resume(throwing: CancellationError())
+        }
+    }
+}
+
+final class StudioRemoteV2ProtocolTests: XCTestCase {
+    func testStudioRemoteV2EnvelopesAndFractionalSecondCodecRoundTrip() throws {
+        let scriptID = UUID()
+        let requestID = UUID().uuidString
+        let preciseDate = Date(timeIntervalSince1970: 1_750_000_000.456)
+        let encoder = StudioRemoteCodec.makeEncoder()
+        let decoder = StudioRemoteCodec.makeDecoder()
+
+        let startCmd = StudioRemoteCommand(
+            action: .startScript,
+            scriptID: scriptID,
+            pageIndex: 2,
+            requestID: requestID
+        )
+        let startData = try encoder.encode(startCmd)
+        let decodedStart = try decoder.decode(StudioRemoteCommand.self, from: startData)
+        XCTAssertEqual(decodedStart, startCmd)
+
+        let summary = StudioRemoteScriptSummary(
+            id: scriptID,
+            title: "Launch Keynote",
+            previewSnippet: "Welcome everyone to the studio.",
+            pageCount: 3,
+            spokenWordCount: 420,
+            estimatedSeconds: 174,
+            targetWPM: 145,
+            presetID: .keynoteLive,
+            isPinned: true,
+            updatedAt: preciseDate
+        )
+        let listPayload = StudioRemoteScriptListPayload(
+            activeScriptID: scriptID,
+            isSessionActive: true,
+            scripts: [summary],
+            lanSyncEnabled: true,
+            requestID: requestID
+        )
+        let listData = try encoder.encode(listPayload)
+        if case let .scriptList(decodedList) = try StudioRemoteServerMessage.decode(from: listData) {
+            XCTAssertEqual(decodedList.scripts.count, 1)
+            XCTAssertEqual(decodedList.activeScriptID, scriptID)
+            XCTAssertTrue(decodedList.isSessionActive)
+            XCTAssertTrue(decodedList.lanSyncEnabled)
+            XCTAssertEqual(decodedList.requestID, requestID)
+            XCTAssertEqual(decodedList.scripts[0].updatedAt.timeIntervalSince1970, preciseDate.timeIntervalSince1970, accuracy: 0.002)
+        } else {
+            XCTFail("Expected scriptList server message")
+        }
+
+        let syncScript = DanteScript(
+            id: scriptID,
+            title: "Synced Over LAN",
+            pages: ["Page 1", "Page 2"],
+            updatedAt: preciseDate
+        )
+        let syncPayload = StudioRemoteSyncPayload(scripts: [syncScript], lanSyncEnabled: true, requestID: requestID)
+        let syncData = try encoder.encode(syncPayload)
+        if case let .syncScriptsResult(decodedSync) = try StudioRemoteServerMessage.decode(from: syncData) {
+            XCTAssertEqual(decodedSync.requestID, requestID)
+            XCTAssertTrue(decodedSync.lanSyncEnabled)
+            XCTAssertEqual(decodedSync.scripts.count, 1)
+            XCTAssertEqual(decodedSync.scripts[0].pages, ["Page 1", "Page 2"])
+            XCTAssertEqual(decodedSync.scripts[0].updatedAt.timeIntervalSince1970, preciseDate.timeIntervalSince1970, accuracy: 0.002)
+        } else {
+            XCTFail("Expected syncScriptsResult server message")
+        }
+
+        let cmdResult = StudioRemoteCommandResult(
+            action: .restartTake,
+            ok: false,
+            error: "No active script",
+            activeScriptID: nil,
+            requestID: requestID
+        )
+        let resultData = try encoder.encode(cmdResult)
+        if case let .commandResult(decodedResult) = try StudioRemoteServerMessage.decode(from: resultData) {
+            XCTAssertEqual(decodedResult.action, StudioRemoteAction.restartTake.rawValue)
+            XCTAssertFalse(decodedResult.ok)
+            XCTAssertEqual(decodedResult.error, "No active script")
+            XCTAssertEqual(decodedResult.requestID, requestID)
+        } else {
+            XCTFail("Expected commandResult server message")
+        }
+
+        let libChanged = StudioRemoteLibraryChangedPayload(lanSyncEnabled: true)
+        let changedData = try encoder.encode(libChanged)
+        if case let .scriptLibraryChanged(decodedChanged) = try StudioRemoteServerMessage.decode(from: changedData) {
+            XCTAssertTrue(decodedChanged.lanSyncEnabled)
+        } else {
+            XCTFail("Expected scriptLibraryChanged server message")
+        }
+    }
+
+    func testStudioRemoteSecurityConstantTimeComparisonAndPayloadValidation() {
+        XCTAssertTrue(StudioRemoteSecurity.constantTimeEquals("123456", "123456"))
+        XCTAssertFalse(StudioRemoteSecurity.constantTimeEquals("123456", "123457"))
+        XCTAssertFalse(StudioRemoteSecurity.constantTimeEquals("123456", "12345"))
+        XCTAssertFalse(StudioRemoteSecurity.constantTimeEquals("", ""))
+
+        let validScript = DanteScript(title: "Valid", pages: ["Hello world"])
+        if case .failure(let error) = StudioRemotePayloadValidator.validateSyncScripts([validScript]) {
+            XCTFail("Expected valid script payload, got error: \(error)")
+        }
+
+        let tooManyPages = DanteScript(
+            title: "Oversized Pages",
+            pages: Array(repeating: "x", count: StudioBonjour.maxPagesPerScript + 1)
+        )
+        if case .success = StudioRemotePayloadValidator.validateSyncScripts([tooManyPages]) {
+            XCTFail("Expected tooManyPages validation failure")
+        }
+
+        let hugeText = String(repeating: "a", count: StudioBonjour.maxSingleScriptBytes + 10)
+        let tooLargeScript = DanteScript(title: "Huge", pages: [hugeText])
+        if case .success = StudioRemotePayloadValidator.validateSyncScripts([tooLargeScript]) {
+            XCTFail("Expected scriptTooLarge validation failure")
+        }
+    }
+
+    func testDirectorServerOriginValidationRejectsCrossOriginBrowsers() {
+        XCTAssertTrue(DirectorServer.isAllowedBrowserOrigin("http://localhost:7575", expectedHTTPPort: 7575))
+        XCTAssertTrue(DirectorServer.isAllowedBrowserOrigin("http://192.168.1.42:7575", expectedHTTPPort: 7575))
+        XCTAssertTrue(DirectorServer.isAllowedBrowserOrigin("http://10.0.0.5:7575", expectedHTTPPort: 7575))
+        XCTAssertTrue(DirectorServer.isAllowedBrowserOrigin("http://172.20.1.5:7575", expectedHTTPPort: 7575))
+        XCTAssertTrue(DirectorServer.isAllowedBrowserOrigin("http://studio-mac.local:7575", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("https://evil.example.com", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://192.168.1.42:9999", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://10.evil.com:7575", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://192.168.evil.com:7575", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://172.20.evil.com:7575", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://169.254.evil.com:7575", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://evil.local.attacker.com:7575", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("null", expectedHTTPPort: 7575))
     }
 }

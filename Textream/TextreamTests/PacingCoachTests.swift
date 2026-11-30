@@ -84,4 +84,43 @@ final class PacingCoachTests: XCTestCase {
         XCTAssertTrue(summary.formattedSummaryText.contains("1 retake"))
         XCTAssertTrue(summary.formattedSummaryText.contains("WPM"))
     }
+
+    func testMultiPageForwardAndRevisitCumulativeSnapshotAndSummary() {
+        let p1 = PromptScript((1...10).map { "alpha\($0)" }.joined(separator: " "))
+        let p2 = PromptScript((1...10).map { "beta\($0)" }.joined(separator: " "))
+        var engine = PacingCoachEngine(script: p1, targetWPM: 150, initialPageIndex: 0)
+
+        _ = engine.recordProgress(characterOffset: p1.words[9].characterRange.upperBound, at: 4.0)
+        engine.switchToPage(index: 1, script: p2, at: 5.0)
+        let snapP2 = engine.recordProgress(characterOffset: p2.words[4].characterRange.upperBound, at: 7.0)
+
+        XCTAssertEqual(snapP2.spokenWordsCompleted, 15)
+        XCTAssertEqual(snapP2.totalSpokenWords, 20)
+
+        // Revisit Page 1 — total spoken words stays 20 (deduped by visitedPages)
+        engine.switchToPage(index: 0, script: p1, at: 8.0)
+        let summary = engine.makeSummary(at: 9.0)
+        XCTAssertEqual(summary.totalSpokenWords, 20)
+        XCTAssertEqual(summary.spokenWordsCompleted, 15)
+    }
+
+    func testOBSAnchorStartDoesNotInflatePreSpeechPauseAndLiveScriptShorteningClamps() {
+        let script = PromptScript("One two three four five six seven eight nine ten")
+        var engine = PacingCoachEngine(script: script, targetWPM: 150, initialPageIndex: 1)
+
+        // OBS starts recording 10 seconds before the speaker begins talking
+        engine.anchorStart(at: 100.0)
+        _ = engine.recordProgress(characterOffset: script.words[4].characterRange.upperBound, at: 110.0)
+        _ = engine.recordProgress(characterOffset: script.words[9].characterRange.upperBound, at: 112.0)
+
+        let summary = engine.makeSummary(at: 112.0)
+        XCTAssertLessThan(summary.longestPauseSeconds, 3.0, "Pre-speech OBS lead-in must not poison longestPauseSeconds")
+        XCTAssertEqual(summary.durationSeconds, 12.0, accuracy: 0.01)
+
+        // Director live script shortening clamps safely
+        engine.updateLiveScript(PromptScript("One two"))
+        let shortened = engine.makeSummary(at: 113.0)
+        XCTAssertEqual(shortened.totalSpokenWords, 2)
+        XCTAssertEqual(shortened.spokenWordsCompleted, 2)
+    }
 }

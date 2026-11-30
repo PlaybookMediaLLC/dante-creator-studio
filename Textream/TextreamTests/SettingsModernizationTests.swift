@@ -86,6 +86,15 @@ final class SettingsModernizationTests: XCTestCase {
         let iCloudResults = SettingsSearchIndex.search("iCloud")
         XCTAssertTrue(iCloudResults.contains(where: { $0.id == "general.icloud" }))
 
+        let preRollResults = SettingsSearchIndex.search("pre-roll")
+        XCTAssertTrue(preRollResults.contains(where: { $0.id == "teleprompter.preroll" }))
+
+        let globalHotkeyResults = SettingsSearchIndex.search("accessibility")
+        XCTAssertTrue(globalHotkeyResults.contains(where: { $0.id == "shortcuts.globalHotkeys" }))
+
+        let lanSyncResults = SettingsSearchIndex.search("local wifi bonjour")
+        XCTAssertTrue(lanSyncResults.contains(where: { $0.id == "general.lanSync" }))
+
         let noResults = SettingsSearchIndex.search("nonexistent-xyz-token-12345")
         XCTAssertTrue(noResults.isEmpty)
         XCTAssertTrue(SettingsSearchIndex.matchingTabs(for: "nonexistent-xyz-token-12345").isEmpty)
@@ -124,13 +133,20 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(SettingsNetworkValidator.sanitizeOBSHost("  127.0.0.1 "), "127.0.0.1")
         XCTAssertEqual(SettingsNetworkValidator.sanitizeOBSHost("   "), "127.0.0.1")
         XCTAssertEqual(SettingsNetworkValidator.sanitizeOBSHost("studio-mac.local"), "studio-mac.local")
+        XCTAssertEqual(SettingsNetworkValidator.sanitizeOBSHost("[::1]"), "[::1]")
+        XCTAssertEqual(SettingsNetworkValidator.sanitizeOBSHost("::1"), "::1")
         XCTAssertNil(SettingsNetworkValidator.sanitizeOBSHost("ws://127.0.0.1"))
         XCTAssertNil(SettingsNetworkValidator.sanitizeOBSHost("127.0.0.1/path"))
+        XCTAssertNil(SettingsNetworkValidator.sanitizeOBSHost("user@127.0.0.1"))
+        XCTAssertNil(SettingsNetworkValidator.sanitizeOBSHost("127.0.0.1?x=1"))
+        XCTAssertNil(SettingsNetworkValidator.sanitizeOBSHost("127.0.0.1#frag"))
+        XCTAssertNil(SettingsNetworkValidator.sanitizeOBSHost("127.0.0.1:4455"))
         XCTAssertNil(SettingsNetworkValidator.sanitizeOBSHost("bad host"))
 
         XCTAssertTrue(SettingsNetworkValidator.isLoopbackHost("127.0.0.1"))
         XCTAssertTrue(SettingsNetworkValidator.isLoopbackHost("localhost"))
         XCTAssertTrue(SettingsNetworkValidator.isLoopbackHost("::1"))
+        XCTAssertTrue(SettingsNetworkValidator.isLoopbackHost("[::1]"))
         XCTAssertFalse(SettingsNetworkValidator.isLoopbackHost("192.168.1.40"))
     }
 
@@ -209,18 +225,26 @@ final class SettingsModernizationTests: XCTestCase {
         settings.smartRetakeEnabled = false
         settings.showPacingCoach = false
         settings.iCloudSyncEnabled = false
+        settings.lanScriptSyncEnabled = true
         settings.obsWebSocketEnabled = true
         settings.obsHost = "192.168.1.44"
         settings.obsPort = 65535
         settings.obsPassword = "studio-test-secret"
         settings.obsAutoStartTeleprompter = false
         settings.obsAutoStopTeleprompter = false
+        settings.globalHotkeysEnabled = !NotchSettings.defaultGlobalHotkeysEnabled
+        settings.preRollCountdown = .fiveSeconds
+        settings.preRollAudioCueEnabled = true
 
         // Verify custom sizes & max OBS port 65535 round-trip across reload before reset
         let reloadedBeforeReset = NotchSettings(defaults: defaults, notifyServices: false)
         XCTAssertEqual(reloadedBeforeReset.obsPort, 65535)
         XCTAssertEqual(reloadedBeforeReset.teleprompterFontSize, 36)
         XCTAssertEqual(reloadedBeforeReset.editorFontSize, 22)
+        XCTAssertEqual(reloadedBeforeReset.preRollCountdown, .fiveSeconds)
+        XCTAssertTrue(reloadedBeforeReset.preRollAudioCueEnabled)
+        XCTAssertEqual(reloadedBeforeReset.globalHotkeysEnabled, !NotchSettings.defaultGlobalHotkeysEnabled)
+        XCTAssertTrue(reloadedBeforeReset.lanScriptSyncEnabled)
 
         settings.resetToDefaults()
 
@@ -269,6 +293,7 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(settings.smartRetakeEnabled)
         XCTAssertTrue(settings.showPacingCoach)
         XCTAssertTrue(settings.iCloudSyncEnabled)
+        XCTAssertFalse(settings.lanScriptSyncEnabled)
         XCTAssertFalse(settings.obsWebSocketEnabled)
         XCTAssertEqual(settings.obsHost, "127.0.0.1")
         XCTAssertEqual(settings.obsPort, 4455)
@@ -281,6 +306,9 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertFalse(settings.screenCaptureCueDisclosureAccepted)
         XCTAssertEqual(settings.selectedSecondaryCueDeviceUID, "")
         XCTAssertFalse(settings.usbLoopbackVerified)
+        XCTAssertEqual(settings.globalHotkeysEnabled, NotchSettings.defaultGlobalHotkeysEnabled)
+        XCTAssertEqual(settings.preRollCountdown, .off)
+        XCTAssertFalse(settings.preRollAudioCueEnabled)
     }
 
     // MARK: - Opt-In Live Preview Policy
@@ -515,5 +543,43 @@ final class SettingsModernizationTests: XCTestCase {
 
         let editorResults = SettingsSearchIndex.search("editor text size")
         XCTAssertTrue(editorResults.contains(where: { $0.id == "appearance.editorSize" }))
+    }
+
+    func testTwoWayOBSAndExportFrameRatePersistenceNormalizationAndReset() throws {
+        let suiteName = "com.dante.tests.issue22settings.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertFalse(settings.obsTriggerRecordingOnStart)
+        XCTAssertTrue(settings.obsStopRecordingOnStop)
+        XCTAssertEqual(settings.takeExportFrameRate, 30)
+
+        settings.obsTriggerRecordingOnStart = true
+        settings.obsStopRecordingOnStop = false
+        settings.takeExportFrameRate = 24
+
+        let reloaded = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertTrue(reloaded.obsTriggerRecordingOnStart)
+        XCTAssertFalse(reloaded.obsStopRecordingOnStop)
+        XCTAssertEqual(reloaded.takeExportFrameRate, 24)
+
+        // Unsupported FPS values normalize back to 30
+        reloaded.takeExportFrameRate = 29
+        XCTAssertEqual(reloaded.takeExportFrameRate, 30)
+        reloaded.takeExportFrameRate = 0
+        XCTAssertEqual(reloaded.takeExportFrameRate, 30)
+        reloaded.takeExportFrameRate = 120
+        XCTAssertEqual(reloaded.takeExportFrameRate, 30)
+        reloaded.takeExportFrameRate = 60
+        XCTAssertEqual(reloaded.takeExportFrameRate, 60)
+
+        reloaded.resetToDefaults()
+        XCTAssertFalse(reloaded.obsTriggerRecordingOnStart)
+        XCTAssertTrue(reloaded.obsStopRecordingOnStop)
+        XCTAssertEqual(reloaded.takeExportFrameRate, 30)
+
+        XCTAssertTrue(SettingsSearchIndex.search("two-way").contains(where: { $0.id == "obs.twoWaySync" }))
+        XCTAssertTrue(SettingsSearchIndex.search("takes history").contains(where: { $0.tab == .shortcuts }))
     }
 }
