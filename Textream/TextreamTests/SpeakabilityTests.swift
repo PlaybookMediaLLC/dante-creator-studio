@@ -210,6 +210,7 @@ final class SpeakabilityTests: XCTestCase {
 
         let negatives = [
             "Say something simple to your viewers.",
+            "Hello world, let's build something great today.",
             "Same studio, same setup, same sound.",
             "That was very, very good work today.",
             "こんにちは世界、今日はとても良い天気ですね。",
@@ -237,6 +238,19 @@ final class SpeakabilityTests: XCTestCase {
         let singleReport = SpeakabilityAnalyzer.analyze(singleRunOn)
         XCTAssertEqual(singleReport.diagnostics.filter { $0.kind == .breathTrap }.count, 1)
         XCTAssertEqual(singleReport.diagnostics.filter { $0.kind == .wallOfText }.count, 0)
+
+        // Tighter maxLinesPerParagraph (2) with 3x16-word sentences formats cleanly with 0 remaining walls.
+        let threeMediumSentences = (1...3).map { i in
+            "Sentence \(i) has sixteen steady spoken words so it wraps cleanly across multiple teleprompter display lines."
+        }.joined(separator: " ")
+        let tightConfig = SpeakabilityConfiguration(maxWordsPerSentence: 22, maxLinesPerParagraph: 2)
+        let tightBefore = SpeakabilityAnalyzer.analyze(threeMediumSentences, configuration: tightConfig)
+        XCTAssertFalse(tightBefore.diagnostics.filter { $0.kind == .wallOfText }.isEmpty)
+        let tightFormatted = SpokenLineFormatter.format(threeMediumSentences, configuration: tightConfig)
+        XCTAssertTrue(tightFormatted.didChange)
+        let tightAfter = SpeakabilityAnalyzer.analyze(tightFormatted.replacementText, configuration: tightConfig)
+        XCTAssertTrue(tightAfter.diagnostics.filter { $0.kind == .wallOfText }.isEmpty)
+        XCTAssertFalse(SpokenLineFormatter.format(tightFormatted.replacementText, configuration: tightConfig).didChange)
     }
 
     func testLaplaceScoreFairnessAndMonotonicity() {
@@ -336,10 +350,20 @@ final class SpeakabilityTests: XCTestCase {
         _ = matcher.matchWithEvent(transcript: "our kit costs one thousand two hundred dollars and fifty cents")
         XCTAssertGreaterThan(matcher.recognizedCharacterCount, 0)
 
-        // Unclosed `[` must block hints after it so Smart Follow never silences prose.
+        // Unclosed `[` anywhere before a token (including inside selection or prior text) MUST block hints
+        // so Smart Follow never silences spoken prose between `[` and the newly inserted `]`.
         let unclosed = "Open [stage note without closing bracket costs $1,200 today."
         let unclosedFormatted = SpokenLineFormatter.format(unclosed, configuration: config)
         XCTAssertFalse(unclosedFormatted.replacementText.contains("[one thousand"))
+
+        let unclosedInPrefix = "Lead [unclosed note\nBudget is $1,200 today."
+        let secondLineRange = (unclosedInPrefix as NSString).range(of: "Budget is $1,200 today.")
+        let selectedUnclosed = SpokenLineFormatter.format(
+            unclosedInPrefix,
+            selectedUTF16Range: secondLineRange,
+            configuration: config
+        )
+        XCTAssertFalse(selectedUnclosed.replacementText.contains("[one thousand"))
     }
 
     func testMarqueeParagraphBreakWordIndicesDistinguishesSoftLineBreaks() {
@@ -368,10 +392,11 @@ final class SpeakabilityTests: XCTestCase {
         }
         XCTAssertLessThan(bracketMs, 25.0)
 
-        // 2. 250k-character paste hits resource ceiling safely.
+        // 2. 250k-character paste hits resource ceiling safely while preserving full sourceUTF16Length.
         let hugePaste = String(repeating: "This is a long sentence that exceeds the threshold over and over again without any pauses at all. ", count: 2_600)
         let hugeReport = SpeakabilityAnalyzer.analyze(hugePaste)
         XCTAssertTrue(hugeReport.isTruncated)
+        XCTAssertEqual(hugeReport.sourceUTF16Length, (hugePaste as NSString).length)
         XCTAssertLessThanOrEqual(hugeReport.diagnostics.count, SpeakabilityAnalyzer.maxDiagnostics)
         let hugeFormat = SpokenLineFormatter.format(hugePaste)
         XCTAssertFalse(hugeFormat.didChange)
@@ -413,24 +438,38 @@ final class SpeakabilityTests: XCTestCase {
 
     // MARK: - 5. Hosted NSWindow HighlightingTextEditor & NSUndoManager Tests
 
-    func testMacHighlightingTextEditorLayer2UnderlinesFormatAndNativeUndo() throws {
-        var boundText = "[intro] Welcome back creators, today we are walking through a very long unbroken sentence that runs far past twenty-two words because nobody added a breath break before stepping on camera."
+    @MainActor
+    private final class MacEditorHarness {
+        var text: String
         var caretPosition: Int? = nil
-        var editorCaretPosition = 0
+        var editorCaretPosition: Int = 0
         var completedResults: [(SpokenLineFormatResult, Bool)] = []
 
-        let editor = HighlightingTextEditor(
-            text: Binding(get: { boundText }, set: { boundText = $0 }),
-            caretPosition: Binding(get: { caretPosition }, set: { caretPosition = $0 }),
-            editorCaretPosition: Binding(get: { editorCaretPosition }, set: { editorCaretPosition = $0 }),
-            documentIdentity: "doc-1:0",
-            speakabilityHighlightsEnabled: true,
-            onFormatCompleted: { result, isSelection in
-                completedResults.append((result, isSelection))
-            }
-        )
+        init(text: String) {
+            self.text = text
+        }
 
-        // Construct explicit TextKit 1 SpeakabilityTextView hosted in an offscreen NSWindow.
+        func makeEditor(documentIdentity: String = "doc-1:0") -> HighlightingTextEditor {
+            HighlightingTextEditor(
+                text: Binding(get: { [unowned self] in self.text }, set: { [unowned self] in self.text = $0 }),
+                caretPosition: Binding(get: { [unowned self] in self.caretPosition }, set: { [unowned self] in self.caretPosition = $0 }),
+                editorCaretPosition: Binding(get: { [unowned self] in self.editorCaretPosition }, set: { [unowned self] in self.editorCaretPosition = $0 }),
+                documentIdentity: documentIdentity,
+                speakabilityHighlightsEnabled: true,
+                onFormatCompleted: { [unowned self] result, isSelection in
+                    self.completedResults.append((result, isSelection))
+                }
+            )
+        }
+    }
+
+    private func makeHostedMacEditor(
+        initialText: String,
+        documentIdentity: String = "doc-1:0"
+    ) -> (MacEditorHarness, HighlightingTextEditor.Coordinator, SpeakabilityTextView, NSLayoutManager, NSWindow) {
+        let harness = MacEditorHarness(text: initialText)
+        let editor = harness.makeEditor(documentIdentity: documentIdentity)
+
         let textStorage = NSTextStorage()
         let layoutManager = NSLayoutManager()
         layoutManager.allowsNonContiguousLayout = true
@@ -454,57 +493,153 @@ final class SpeakabilityTests: XCTestCase {
         let coordinator = editor.makeCoordinator()
         coordinator.textView = textView
         coordinator.scrollView = scrollView
-        coordinator.lastDocumentIdentity = "doc-1:0"
+        coordinator.lastDocumentIdentity = documentIdentity
         textView.delegate = coordinator
         textView.speakabilityCoordinator = coordinator
         textView.allowsUndo = true
         textView.isEditable = true
-        textView.string = boundText
+        textView.string = initialText
 
-        let initialReport = SpeakabilityAnalyzer.analyze(boundText)
-        XCTAssertFalse(initialReport.diagnostics.isEmpty)
+        return (harness, coordinator, textView, layoutManager, window)
+    }
 
-        coordinator.parent.speakabilityDiagnostics = initialReport.diagnostics
-        coordinator.parent.speakabilityAnalyzedUTF16Length = initialReport.analyzedUTF16Length
-        coordinator.applyHighlighting(textView)
-        coordinator.applyDiagnosticUnderlines(on: textView, colorScheme: .dark)
-
-        // Verify Layer-2 temporary underline attribute is stored as raw Int (not OptionSet) on spoken words,
-        // and stripped from the [intro] stage cue.
-        let cueUnderline = layoutManager.temporaryAttribute(.underlineStyle, atCharacterIndex: 1, effectiveRange: nil)
-        XCTAssertNil(cueUnderline, "Stage cues must never carry Speakability underlines")
-
-        let firstDiagLoc = try XCTUnwrap(initialReport.diagnostics.first?.utf16Range.location)
-        let probeIndex = max(firstDiagLoc, 10)
-        let diagUnderline = layoutManager.temporaryAttribute(.underlineStyle, atCharacterIndex: probeIndex, effectiveRange: nil)
-        XCTAssertTrue(diagUnderline is Int, "NSUnderlineStyle must be stored as raw Int")
-
-        // Verify tooltip text resolves on the diagnostic span.
-        XCTAssertFalse(coordinator.tooltipText(atCharacterIndex: probeIndex, in: textView).isEmpty)
-
-        // Execute one-click Format for Teleprompter through the coordinator.
-        let originalBeforeFormat = textView.string
-        let command = SpeakabilityFormatCommand(
-            configuration: .default,
-            documentIdentity: "doc-1:0"
+    func testMacUnderlineStyleBitmasksNeverProduceInvalidWeightBits() {
+        XCTAssertEqual(
+            HighlightingTextEditor.Coordinator.underlineStyleRawValue(for: .breathTrap, increaseContrast: false),
+            NSUnderlineStyle.single.rawValue
         )
-        coordinator.performFormat(command, on: textView)
+        XCTAssertEqual(
+            HighlightingTextEditor.Coordinator.underlineStyleRawValue(for: .tongueTwister, increaseContrast: false),
+            NSUnderlineStyle([.single, .patternDot]).rawValue
+        )
+        XCTAssertEqual(
+            HighlightingTextEditor.Coordinator.underlineStyleRawValue(for: .wallOfText, increaseContrast: false),
+            NSUnderlineStyle([.single, .patternDash]).rawValue
+        )
+        XCTAssertEqual(
+            HighlightingTextEditor.Coordinator.underlineStyleRawValue(for: .breathTrap, increaseContrast: true),
+            NSUnderlineStyle.thick.rawValue
+        )
+        XCTAssertEqual(
+            HighlightingTextEditor.Coordinator.underlineStyleRawValue(for: .tongueTwister, increaseContrast: true),
+            NSUnderlineStyle([.thick, .patternDot]).rawValue
+        )
+        XCTAssertEqual(
+            HighlightingTextEditor.Coordinator.underlineStyleRawValue(for: .wallOfText, increaseContrast: true),
+            NSUnderlineStyle([.thick, .patternDash]).rawValue
+        )
+    }
 
-        XCTAssertEqual(completedResults.count, 1)
-        XCTAssertTrue(completedResults[0].0.didChange)
-        XCTAssertNotEqual(textView.string, originalBeforeFormat)
-        XCTAssertTrue(textView.string.contains("[intro]"))
-        XCTAssertEqual(boundText, textView.string)
-        XCTAssertTrue(coordinator.editorUndoManager.canUndo)
+    func testMacHighlightingTextEditorLayer2UnderlinesFormatAndNativeUndo() throws {
+        let initialText = "[intro] Welcome back creators, today we are walking through a very long unbroken sentence that runs far past twenty-two words because nobody added a breath break before stepping on camera."
+        let (harness, coordinator, textView, layoutManager, window) = makeHostedMacEditor(initialText: initialText)
+        withExtendedLifetime(window) {
+            let initialReport = SpeakabilityAnalyzer.analyze(harness.text)
+            XCTAssertFalse(initialReport.diagnostics.isEmpty)
 
-        // Native Undo restores exact original text.
-        coordinator.editorUndoManager.undo()
-        XCTAssertEqual(textView.string, originalBeforeFormat)
-        XCTAssertEqual(boundText, originalBeforeFormat)
+            coordinator.parent.speakabilityDiagnostics = initialReport.diagnostics
+            coordinator.parent.speakabilitySourceUTF16Length = initialReport.sourceUTF16Length
+            coordinator.applyHighlighting(textView)
+            coordinator.applyDiagnosticUnderlines(on: textView, colorScheme: .dark, increaseContrast: false)
 
-        // Native Redo re-applies formatted text.
-        XCTAssertTrue(coordinator.editorUndoManager.canRedo)
-        coordinator.editorUndoManager.redo()
-        XCTAssertNotEqual(textView.string, originalBeforeFormat)
+            // Verify Layer-2 temporary underline attribute is stored as raw Int on spoken words
+            // and stripped from the [intro] stage cue.
+            let cueUnderline = layoutManager.temporaryAttribute(.underlineStyle, atCharacterIndex: 1, effectiveRange: nil)
+            XCTAssertNil(cueUnderline, "Stage cues must never carry Speakability underlines")
+
+            let firstDiag = initialReport.diagnostics[0]
+            let probeIndex = max(firstDiag.utf16Range.location, 10)
+            let diagUnderline = layoutManager.temporaryAttribute(.underlineStyle, atCharacterIndex: probeIndex, effectiveRange: nil)
+            XCTAssertEqual(diagUnderline as? Int, NSUnderlineStyle.single.rawValue)
+
+            // Verify tooltip surfaces diagnostic explanation (not duplicated headline).
+            let tooltip = coordinator.tooltipText(atCharacterIndex: probeIndex, in: textView)
+            XCTAssertTrue(tooltip.contains(firstDiag.explanation))
+
+            // Stale documentIdentity must be rejected cleanly without mutating text.
+            let staleCmd = SpeakabilityFormatCommand(configuration: .default, documentIdentity: "wrong-doc:9")
+            coordinator.performFormat(staleCmd, on: textView)
+            XCTAssertTrue(harness.completedResults.isEmpty)
+            XCTAssertEqual(textView.string, initialText)
+
+            // Execute one-click Format for Teleprompter through the coordinator.
+            let command = SpeakabilityFormatCommand(
+                configuration: .default,
+                documentIdentity: "doc-1:0"
+            )
+            coordinator.performFormat(command, on: textView)
+
+            XCTAssertEqual(harness.completedResults.count, 1)
+            XCTAssertTrue(harness.completedResults[0].0.didChange)
+            XCTAssertNotEqual(textView.string, initialText)
+            XCTAssertTrue(textView.string.contains("[intro]"))
+            XCTAssertEqual(harness.text, textView.string)
+            XCTAssertTrue(coordinator.editorUndoManager.canUndo)
+
+            // Native Undo restores exact original text.
+            coordinator.editorUndoManager.undo()
+            XCTAssertEqual(textView.string, initialText)
+            XCTAssertEqual(harness.text, initialText)
+
+            // Native Redo re-applies formatted text.
+            XCTAssertTrue(coordinator.editorUndoManager.canRedo)
+            coordinator.editorUndoManager.redo()
+            XCTAssertNotEqual(textView.string, initialText)
+        }
+    }
+
+    func testMacSelectionOnlyFormatUndoIMERefusalAndTruncatedUnderlines() throws {
+        let intro = "Short intro stays untouched.\n"
+        let longMiddle = "Here is a selected middle paragraph that runs far past twenty-two words because we kept adding clauses, and ideas, without putting any natural breath break on the line.\n"
+        let outro = "Short outro stays untouched."
+        let fullText = intro + longMiddle + outro
+
+        let (harness, coordinator, textView, layoutManager, window) = makeHostedMacEditor(initialText: fullText)
+        withExtendedLifetime(window) {
+            let middleRange = (fullText as NSString).range(of: longMiddle)
+            textView.setSelectedRange(middleRange)
+
+            // Selection-only format must mutate ONLY the middle paragraph and preserve intro/outro.
+            let selCommand = SpeakabilityFormatCommand(configuration: .default, documentIdentity: "doc-1:0")
+            coordinator.performFormat(selCommand, on: textView)
+            XCTAssertEqual(harness.completedResults.count, 1)
+            XCTAssertTrue(harness.completedResults[0].1, "Expected selection format flag")
+            XCTAssertTrue(textView.string.hasPrefix(intro))
+            XCTAssertTrue(textView.string.hasSuffix(outro))
+            XCTAssertNotEqual(textView.string, fullText)
+
+            // Undo restores exact full text.
+            XCTAssertTrue(coordinator.editorUndoManager.canUndo)
+            coordinator.editorUndoManager.undo()
+            XCTAssertEqual(textView.string, fullText)
+
+            // IME marked-text composition must refuse performFormat without clobbering text.
+            textView.setMarkedText("かんじ", selectedRange: NSRange(location: 0, length: 3), replacementRange: NSRange(location: 0, length: 0))
+            XCTAssertTrue(textView.hasMarkedText())
+            let beforeIME = textView.string
+            coordinator.performFormat(SpeakabilityFormatCommand(configuration: .default, documentIdentity: "doc-1:0"), on: textView)
+            XCTAssertEqual(textView.string, beforeIME)
+            textView.unmarkText()
+
+            // Truncated (>200k) script must still render Layer-2 underlines + tooltip using sourceUTF16Length.
+            let huge = String(
+                repeating: "This single sentence intentionally runs well past twenty-two words without any pause so truncated documents still highlight cleanly. ",
+                count: 1_700
+            )
+            let hugeReport = SpeakabilityAnalyzer.analyze(huge)
+            XCTAssertTrue(hugeReport.isTruncated)
+            XCTAssertEqual(hugeReport.sourceUTF16Length, (huge as NSString).length)
+            textView.string = huge
+            coordinator.parent.speakabilityDiagnostics = hugeReport.diagnostics
+            coordinator.parent.speakabilitySourceUTF16Length = hugeReport.sourceUTF16Length
+            coordinator.applyDiagnosticUnderlines(on: textView, colorScheme: .dark, increaseContrast: false)
+
+            let firstDiagLoc = hugeReport.diagnostics[0].utf16Range.location
+            XCTAssertEqual(
+                layoutManager.temporaryAttribute(.underlineStyle, atCharacterIndex: firstDiagLoc, effectiveRange: nil) as? Int,
+                NSUnderlineStyle.single.rawValue
+            )
+            XCTAssertFalse(coordinator.tooltipText(atCharacterIndex: firstDiagLoc, in: textView).isEmpty)
+        }
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SpeakabilitySheetView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dismiss) private var dismiss
 
     let report: SpeakabilityReport
@@ -53,8 +54,8 @@ struct SpeakabilitySheetView: View {
                 if let onOpenSettings {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
-                            dismiss()
                             onOpenSettings()
+                            dismiss()
                         } label: {
                             Image(systemName: "slider.horizontal.3")
                         }
@@ -69,29 +70,41 @@ struct SpeakabilitySheetView: View {
         }
     }
 
+    @ViewBuilder
     private var metricsStrip: some View {
-        HStack(spacing: 10) {
-            metricTile(
-                title: "Score",
-                value: "\(report.metrics.speakabilityScore)",
-                suffix: "/100",
-                valueColor: scoreColor
-            )
-            metricTile(
-                title: "Avg Sentence",
-                value: report.metrics.sentenceCount > 0
-                    ? String(format: "%.1f", report.metrics.averageSentenceLength)
-                    : "–",
-                suffix: report.metrics.sentenceCount > 0 ? "w" : "",
-                valueColor: palette.textPrimary
-            )
-            metricTile(
-                title: "Est. Breaths",
-                value: "\(report.metrics.estimatedBreaths)",
-                suffix: "",
-                valueColor: palette.textPrimary
-            )
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                metricTiles
+            }
+        } else {
+            HStack(spacing: 10) {
+                metricTiles
+            }
         }
+    }
+
+    @ViewBuilder
+    private var metricTiles: some View {
+        metricTile(
+            title: "Score",
+            value: "\(report.metrics.speakabilityScore)",
+            suffix: "/100",
+            valueColor: scoreColor
+        )
+        metricTile(
+            title: "Avg Sentence",
+            value: report.metrics.sentenceCount > 0
+                ? String(format: "%.1f", report.metrics.averageSentenceLength)
+                : "–",
+            suffix: report.metrics.sentenceCount > 0 ? "w" : "",
+            valueColor: palette.textPrimary
+        )
+        metricTile(
+            title: "Est. Breaths",
+            value: "\(report.metrics.estimatedBreaths)",
+            suffix: "",
+            valueColor: palette.textPrimary
+        )
     }
 
     private func metricTile(title: String, value: String, suffix: String, valueColor: Color) -> some View {
@@ -175,7 +188,13 @@ struct SpeakabilitySheetView: View {
     }
 
     private func diagnosticRow(_ diagnostic: SpeakabilityDiagnostic) -> some View {
-        Button {
+        let a11yDescription: String
+        if !diagnostic.explanation.isEmpty && diagnostic.explanation != diagnostic.headline {
+            a11yDescription = "\(diagnostic.kind.label). \(diagnostic.headline). \(diagnostic.explanation)"
+        } else {
+            a11yDescription = "\(diagnostic.kind.label). \(diagnostic.headline)"
+        }
+        return Button {
             dismiss()
             onSelectDiagnostic(diagnostic)
         } label: {
@@ -221,7 +240,7 @@ struct SpeakabilitySheetView: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(diagnostic.kind.label). \(diagnostic.headline)")
+        .accessibilityLabel(a11yDescription)
         .accessibilityHint("Jump to issue in script editor")
     }
 
@@ -292,9 +311,10 @@ struct SpeakabilityEditorOverlayPill: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             switch content {
             case .diagnostic(let diagnostic):
+                let detail = diagnostic.explanation.isEmpty ? diagnostic.headline : diagnostic.explanation
                 Image(systemName: diagnostic.kind.systemImage)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.statusWarningText)
@@ -304,7 +324,7 @@ struct SpeakabilityEditorOverlayPill: View {
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(palette.statusWarningText)
                         .lineLimit(1)
-                    Text(diagnostic.headline)
+                    Text(detail)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(2)
@@ -314,12 +334,18 @@ struct SpeakabilityEditorOverlayPill: View {
                 Spacer(minLength: 4)
 
                 if let onInspectAll {
-                    Button("Tips") {
+                    Button {
                         onInspectAll()
+                    } label: {
+                        Text("Tips")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accentText)
+                            .padding(.horizontal, 8)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accentText)
-                    .frame(minHeight: 44)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Inspect all Speakability tips")
                 }
 
             case .formatUndo(let summary, let canUndo):
@@ -336,14 +362,19 @@ struct SpeakabilityEditorOverlayPill: View {
                 Spacer(minLength: 4)
 
                 if canUndo, let onUndo {
-                    Button("Undo") {
+                    Button {
                         onUndo()
+                    } label: {
+                        Text("Undo")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(palette.accentText)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(palette.accentSubtle, in: Capsule())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(palette.accentText)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 36)
-                    .background(palette.accentSubtle, in: Capsule())
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("speakabilityUndoButton")
                 }
             }

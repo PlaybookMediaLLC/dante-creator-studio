@@ -65,7 +65,14 @@ final class SpeakabilityTextView: NSTextView {
         let containerPoint = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
         guard containerPoint.x >= 0, containerPoint.y >= 0 else { return nil }
 
-        layoutManager.ensureLayout(for: textContainer)
+        let visibleRect = enclosingScrollView?.documentVisibleRect ?? bounds
+        let visibleContainerRect = NSRect(
+            x: max(0, visibleRect.origin.x - origin.x),
+            y: max(0, visibleRect.origin.y - origin.y),
+            width: max(1, visibleRect.size.width),
+            height: max(1, visibleRect.size.height)
+        )
+        layoutManager.ensureLayout(forBoundingRect: visibleContainerRect, in: textContainer)
         var fraction: CGFloat = 0
         let glyphIndex = layoutManager.glyphIndex(
             for: containerPoint,
@@ -118,6 +125,7 @@ final class SpeakabilityScrollViewToolTipOwner: NSObject, NSViewToolTipOwner {
 
 struct HighlightingTextEditor: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var text: String
     var font: NSFont = .systemFont(ofSize: 15, weight: .regular)
@@ -133,7 +141,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
     // Speakability Linter & Formatter integration (defaulted for full backward compatibility)
     var documentIdentity: String = ""
     var speakabilityDiagnostics: [SpeakabilityDiagnostic] = []
-    var speakabilityAnalyzedUTF16Length: Int? = nil
+    var speakabilitySourceUTF16Length: Int? = nil
     var speakabilityHighlightsEnabled: Bool = true
     var isDictating: Bool = false
     var formatRequest: SpeakabilityFormatCommand? = nil
@@ -142,6 +150,10 @@ struct HighlightingTextEditor: NSViewRepresentable {
     var onConsumeFormatRequest: ((UUID) -> Void)? = nil
     var onFormatCompleted: ((SpokenLineFormatResult, Bool) -> Void)? = nil
     var onConsumeFocusRequest: ((UUID) -> Void)? = nil
+
+    var prefersIncreasedContrast: Bool {
+        colorSchemeContrast == .increased || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -193,6 +205,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         context.coordinator.textView = textView
         context.coordinator.scrollView = scrollView
         context.coordinator.lastColorScheme = colorScheme
+        context.coordinator.lastIncreaseContrast = prefersIncreasedContrast
         context.coordinator.lastFont = font
         context.coordinator.lastDocumentIdentity = documentIdentity
         context.coordinator.installToolTipOwner(on: scrollView, textView: textView)
@@ -200,7 +213,11 @@ struct HighlightingTextEditor: NSViewRepresentable {
         // Set initial text and apply Layer 1 + Layer 2 highlighting
         textView.string = text
         context.coordinator.applyHighlighting(textView)
-        context.coordinator.applyDiagnosticUnderlines(on: textView, colorScheme: colorScheme)
+        context.coordinator.applyDiagnosticUnderlines(
+            on: textView,
+            colorScheme: colorScheme,
+            increaseContrast: prefersIncreasedContrast
+        )
 
         updateWritingDirection(textView, text: text)
 
@@ -232,6 +249,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         if !textView.hasMarkedText() && textView.string != text {
             // External text replacement (script switch, remote sync, Quick Composer, page switch).
             coordinator.editorUndoManager.removeAllActions()
+            coordinator.clearHoverAndBump(on: textView)
             let previousSelection = textView.selectedRange()
             textView.string = text
             let newLength = (text as NSString).length
@@ -254,12 +272,18 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
         }
 
+        let increaseContrast = prefersIncreasedContrast
         coordinator.lastColorScheme = colorScheme
+        coordinator.lastIncreaseContrast = increaseContrast
         coordinator.lastFont = font
         updateWritingDirection(textView, text: text)
 
         // Apply Layer 2 diagnostic underlines (diffed by signature; zero layout invalidation)
-        coordinator.applyDiagnosticUnderlines(on: textView, colorScheme: colorScheme)
+        coordinator.applyDiagnosticUnderlines(
+            on: textView,
+            colorScheme: colorScheme,
+            increaseContrast: increaseContrast
+        )
         coordinator.refreshScrollViewToolTip(for: textView)
 
         // Apply Layer 2 dictation bump highlight only when the range changes
@@ -329,7 +353,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
             let colorScheme: ColorScheme
             let increaseContrast: Bool
             let isDictating: Bool
-            let analyzedUTF16Length: Int?
+            let hasMarkedText: Bool
+            let storageLength: Int
+            let sourceUTF16Length: Int?
             let diagnostics: [SpeakabilityDiagnostic]
         }
 
@@ -337,6 +363,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         weak var textView: SpeakabilityTextView?
         weak var scrollView: NSScrollView?
         var lastColorScheme: ColorScheme?
+        var lastIncreaseContrast: Bool = false
         var lastFont: NSFont?
         var lastDocumentIdentity: String = ""
         var isUpdating = false
@@ -350,10 +377,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
         var lastRequestedBumpRange: NSRange?
 
         private var lastDiagnosticsSignature: DiagnosticsSignature?
-        private var appliedDiagnosticRanges: [NSRange] = []
         private var hoveredDiagnosticRange: NSRange?
         private var lastAppliedBumpRange: NSRange?
-        private var bumpTimer: Timer?
+        nonisolated(unsafe) private var bumpTimer: Timer?
         private var lastReportedSelectionHasText: Bool?
         private var toolTipOwner: SpeakabilityScrollViewToolTipOwner?
         private var lastToolTipBounds: NSRect = .zero
@@ -437,7 +463,12 @@ struct HighlightingTextEditor: NSViewRepresentable {
             applyHighlighting(textView)
             if let colorScheme = lastColorScheme {
                 lastDiagnosticsSignature = nil
-                applyDiagnosticUnderlines(on: textView, colorScheme: colorScheme)
+                let increaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+                applyDiagnosticUnderlines(
+                    on: textView,
+                    colorScheme: colorScheme,
+                    increaseContrast: increaseContrast
+                )
             }
         }
 
@@ -492,44 +523,48 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         // MARK: - Layer 2: Temporary Speakability Underlines, Hover Tint & Dictation Bump
 
-        func applyDiagnosticUnderlines(on textView: SpeakabilityTextView, colorScheme: ColorScheme) {
+        func applyDiagnosticUnderlines(
+            on textView: SpeakabilityTextView,
+            colorScheme: ColorScheme,
+            increaseContrast: Bool = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        ) {
             guard let layoutManager = textView.layoutManager,
                   let textStorage = textView.textStorage else { return }
 
-            let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let storageLength = textStorage.length
+            let hasMarkedText = textView.hasMarkedText()
             let signature = DiagnosticsSignature(
                 enabled: parent.speakabilityHighlightsEnabled,
                 colorScheme: colorScheme,
                 increaseContrast: increaseContrast,
                 isDictating: parent.isDictating,
-                analyzedUTF16Length: parent.speakabilityAnalyzedUTF16Length,
+                hasMarkedText: hasMarkedText,
+                storageLength: storageLength,
+                sourceUTF16Length: parent.speakabilitySourceUTF16Length,
                 diagnostics: parent.speakabilityDiagnostics
             )
             guard signature != lastDiagnosticsSignature else { return }
             lastDiagnosticsSignature = signature
 
-            let storageLength = textStorage.length
-
-            // Clear previously applied diagnostic underlines safely.
-            for prior in appliedDiagnosticRanges {
-                if let clamped = Self.clampedRange(prior, length: storageLength) {
-                    layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: clamped)
-                    layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: clamped)
-                }
+            // Clear Layer-2 diagnostic underlines across the full storage range so earlier
+            // insertions/deletions that shift temporary attributes can never leave ghost spans.
+            if storageLength > 0 {
+                let fullRange = NSRange(location: 0, length: storageLength)
+                layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: fullRange)
+                layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: fullRange)
             }
-            appliedDiagnosticRanges.removeAll(keepingCapacity: true)
 
             guard parent.speakabilityHighlightsEnabled,
                   !parent.isDictating,
-                  !textView.hasMarkedText(),
+                  !hasMarkedText,
                   storageLength > 0,
                   !parent.speakabilityDiagnostics.isEmpty else {
                 clearHoveredRange(on: textView)
                 return
             }
 
-            // Skip stale diagnostic ranges when the buffer has diverged from the analyzed length.
-            if let expectedLength = parent.speakabilityAnalyzedUTF16Length, expectedLength != storageLength {
+            // Skip stale diagnostic ranges when the buffer has diverged from the analyzed source length.
+            if let expectedLength = parent.speakabilitySourceUTF16Length, expectedLength != storageLength {
                 clearHoveredRange(on: textView)
                 return
             }
@@ -557,7 +592,6 @@ struct HighlightingTextEditor: NSViewRepresentable {
                     ],
                     forCharacterRange: diag.utf16Range
                 )
-                appliedDiagnosticRanges.append(diag.utf16Range)
             }
 
             // Strip underlines from [stage cues] so cues never look like speech warnings.
@@ -584,8 +618,10 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
             bumpTimer?.invalidate()
             bumpTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self, weak textView] _ in
-                guard let self, let textView else { return }
-                self.clearBumpRange(on: textView)
+                Task { @MainActor [weak self, weak textView] in
+                    guard let self, let textView else { return }
+                    self.clearBumpRange(on: textView)
+                }
             }
         }
 
@@ -630,7 +666,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
             guard parent.speakabilityHighlightsEnabled,
                   !parent.isDictating,
                   let textStorage = textView.textStorage else { return [] }
-            if let expectedLength = parent.speakabilityAnalyzedUTF16Length, expectedLength != textStorage.length {
+            if let expectedLength = parent.speakabilitySourceUTF16Length, expectedLength != textStorage.length {
                 return []
             }
             let matches = parent.speakabilityDiagnostics.filter { diag in
@@ -666,7 +702,10 @@ struct HighlightingTextEditor: NSViewRepresentable {
             let matches = matchingDiagnostics(atCharacterIndex: charIndex, in: textView)
             guard !matches.isEmpty else { return "" }
             return matches
-                .map { "\($0.kind.label): \($0.headline)" }
+                .map { diag in
+                    let detail = diag.explanation.isEmpty ? diag.headline : diag.explanation
+                    return "\(diag.kind.label): \(detail)"
+                }
                 .joined(separator: "\n")
         }
 
@@ -765,18 +804,17 @@ struct HighlightingTextEditor: NSViewRepresentable {
         }
 
         /// Distinct WCAG 1.4.1 underline patterns passed as raw `Int` (never raw OptionSet).
+        /// Uses mutually exclusive `.single` (0x01) or `.thick` (0x02) weight — never ORs them to 0x03.
         static func underlineStyleRawValue(for kind: SpeakabilityDiagnosticKind, increaseContrast: Bool) -> Int {
-            var style: NSUnderlineStyle
+            let weight: NSUnderlineStyle = increaseContrast ? .thick : .single
+            let style: NSUnderlineStyle
             switch kind {
             case .breathTrap:
-                style = [.single]
+                style = weight
             case .tongueTwister:
-                style = [.single, .patternDot]
+                style = [weight, .patternDot]
             case .wallOfText:
-                style = [.single, .patternDash]
-            }
-            if increaseContrast {
-                style.insert(.thick)
+                style = [weight, .patternDash]
             }
             return style.rawValue
         }

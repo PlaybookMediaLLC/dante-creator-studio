@@ -371,7 +371,7 @@ struct TextreamApp: App {
                 .disabled(
                     service.isPrompterActive
                         || settings.directorModeEnabled
-                        || service.currentPageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || !service.currentPageText.contains(where: { !$0.isWhitespace && !$0.isNewline })
                 )
             }
             CommandGroup(replacing: .windowArrangement) { }

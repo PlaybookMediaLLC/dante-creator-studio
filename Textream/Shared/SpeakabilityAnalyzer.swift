@@ -134,6 +134,7 @@ nonisolated struct SpeakabilityReport: Equatable, Sendable {
     let diagnostics: [SpeakabilityDiagnostic]
     let configuration: SpeakabilityConfiguration
     let analyzedUTF16Length: Int
+    let sourceUTF16Length: Int
     let isTruncated: Bool
 
     static func empty(configuration: SpeakabilityConfiguration = .default) -> SpeakabilityReport {
@@ -153,6 +154,7 @@ nonisolated struct SpeakabilityReport: Equatable, Sendable {
             diagnostics: [],
             configuration: configuration.sanitized,
             analyzedUTF16Length: 0,
+            sourceUTF16Length: 0,
             isTruncated: false
         )
     }
@@ -406,10 +408,10 @@ nonisolated enum SpeakabilityAnalyzer {
         var contiguous = text
         contiguous.makeContiguousUTF8()
         return contiguous.utf8.withContiguousStorageIfAvailable { buf in
-            analyzeUTF8(buf, configuration: config)
+            analyzeUTF8(buf, fullText: contiguous, configuration: config)
         } ?? {
             let bytes = Array(text.utf8)
-            return bytes.withUnsafeBufferPointer { analyzeUTF8($0, configuration: config) }
+            return bytes.withUnsafeBufferPointer { analyzeUTF8($0, fullText: text, configuration: config) }
         }()
     }
 
@@ -456,9 +458,6 @@ nonisolated enum SpeakabilityAnalyzer {
         static let heavyCluster: UInt8          = 1 << 2
         static let isHeavyOnsetCluster: UInt8   = 1 << 3
         static let isStopWord: UInt8            = 1 << 4
-        static let isSibilantS: UInt8           = 1 << 5
-        static let isSibilantSH: UInt8          = 1 << 6
-        static let isDentalTH: UInt8            = 1 << 7
     }
 
     fileprivate enum OnsetFamily: UInt8 {
@@ -490,14 +489,16 @@ nonisolated enum SpeakabilityAnalyzer {
 
     private static func analyzeUTF8(
         _ buf: UnsafeBufferPointer<UInt8>,
+        fullText: String,
         configuration config: SpeakabilityConfiguration
     ) -> SpeakabilityReport {
         let byteCount = buf.count
         if byteCount == 0 { return .empty(configuration: config) }
 
-        // Pre-find last ']' for O(N) worst-case bracket matching.
+        // Pre-find last ']' within the bounded prefix for O(N) worst-case bracket matching.
+        let maxCloseScanIndex = min(byteCount - 1, maxAnalyzedUTF16Length * 3)
         var lastCloseIdx = -1
-        var back = byteCount - 1
+        var back = maxCloseScanIndex
         while back >= 0 {
             if buf[back] == 0x5D {
                 lastCloseIdx = back
@@ -573,14 +574,24 @@ nonisolated enum SpeakabilityAnalyzer {
                 }
             }
 
-            // 3. Stage cue `[...]` (strictly O(N) via lastCloseIdx)
+            // 3. Stage cue `[...]` (strictly O(N) via bounded lastCloseIdx & maxAnalyzedUTF16Length)
             if b == 0x5B && i < lastCloseIdx { // '['
                 var closeIdx = i + 1
                 var closeUTF16 = utf16 + 1
+                var cueExceededCap = false
                 while closeIdx <= lastCloseIdx && buf[closeIdx] != 0x5D {
+                    if closeUTF16 >= maxAnalyzedUTF16Length {
+                        cueExceededCap = true
+                        break
+                    }
                     let (step, u16) = utf8LeadStep(buf[closeIdx])
                     closeIdx += min(step, byteCount - closeIdx)
                     closeUTF16 += u16
+                }
+                if cueExceededCap {
+                    isTruncated = true
+                    utf16 = closeUTF16
+                    break
                 }
                 if closeIdx <= lastCloseIdx && buf[closeIdx] == 0x5D {
                     let endUTF8 = closeIdx + 1
@@ -619,7 +630,7 @@ nonisolated enum SpeakabilityAnalyzer {
                     utf16 += u16
                     var tokenFlags = TokenFlag.isSpoken | TokenFlag.isCJK
                     // Attach trailing CJK/ASCII punctuation & closers to this CJK scalar token
-                    while i < byteCount {
+                    while i < byteCount && utf16 < maxAnalyzedUTF16Length {
                         let nb = buf[i]
                         if nb < 0x80 {
                             if nb == 0x2E || nb == 0x21 || nb == 0x3F {
@@ -677,7 +688,7 @@ nonisolated enum SpeakabilityAnalyzer {
                 }
             }
 
-            // 5. General whitespace-delimited token (stops at whitespace, balanced '[', CJK, or em-dash boundary)
+            // 5. General whitespace-delimited token (stops at whitespace, balanced '[', CJK, em-dash, or cap)
             let tokStartUTF8 = i
             let tokStartUTF16 = utf16
             var hasAlnum = false
@@ -696,6 +707,10 @@ nonisolated enum SpeakabilityAnalyzer {
             var hasEmDash = false
 
             while i < byteCount {
+                if utf16 >= maxAnalyzedUTF16Length {
+                    isTruncated = true
+                    break
+                }
                 let cb = buf[i]
                 if cb == 0x20 || cb == 0x09 || cb == 0x0A || cb == 0x0D || cb < 0x20 || cb == 0x7F {
                     break
@@ -740,9 +755,9 @@ nonisolated enum SpeakabilityAnalyzer {
                         break
                     }
                     if scalar == 0x2014 || scalar == 0x2013 { // em-dash / en-dash
-                        hasEmDash = true
-                        // If em-dash splits two words (`line—Dante`), include dash on the left word and break!
+                        // Only treat as trailing split candidate when preceded by token characters (`line—Dante`).
                         if i > tokStartUTF8 {
+                            hasEmDash = true
                             i += step
                             utf16 += u16
                             visualCols += 1
@@ -751,11 +766,11 @@ nonisolated enum SpeakabilityAnalyzer {
                     }
                     if !isCombiningOrZeroWidthAttach(scalar) {
                         if let uScalar = Unicode.Scalar(scalar) {
-                            if CharacterSet.letters.contains(uScalar) {
+                            if uScalar.properties.isAlphabetic {
                                 hasAlnum = true
                                 hasNonASCIILetter = true
                                 isOnlyDigitsAndTrailingDot = false
-                            } else if CharacterSet.decimalDigits.contains(uScalar) {
+                            } else if uScalar.properties.numericType != nil {
                                 hasAlnum = true
                                 hasDigit = true
                                 isOnlyDigitsAndTrailingDot = false
@@ -773,6 +788,7 @@ nonisolated enum SpeakabilityAnalyzer {
             let tokEndUTF8 = i
             let tokEndUTF16 = utf16
             guard tokEndUTF8 > tokStartUTF8 else {
+                if isTruncated { break }
                 // Safety progress guard
                 let (step, u16) = utf8LeadStep(buf[i])
                 i += min(step, byteCount - i)
@@ -852,11 +868,14 @@ nonisolated enum SpeakabilityAnalyzer {
             newlinesSinceLastToken = 0
         }
 
-        let analyzedUTF16Length = isTruncated ? utf16 : utf16
+        let analyzedUTF16Length = utf16
+        // Compute full source UTF-16 length only when truncated so normal scripts stay strictly single-pass.
+        let sourceUTF16Length = isTruncated ? fullText.utf16.count : utf16
         return evaluateTokens(
             tokens,
             buf: buf,
             analyzedUTF16Length: analyzedUTF16Length,
+            sourceUTF16Length: sourceUTF16Length,
             isTruncated: isTruncated,
             configuration: config
         )
@@ -868,6 +887,7 @@ nonisolated enum SpeakabilityAnalyzer {
         _ tokens: ContiguousArray<RawToken>,
         buf: UnsafeBufferPointer<UInt8>,
         analyzedUTF16Length: Int,
+        sourceUTF16Length: Int,
         isTruncated initialTruncated: Bool,
         configuration config: SpeakabilityConfiguration
     ) -> SpeakabilityReport {
@@ -888,6 +908,7 @@ nonisolated enum SpeakabilityAnalyzer {
                 diagnostics: [],
                 configuration: config,
                 analyzedUTF16Length: analyzedUTF16Length,
+                sourceUTF16Length: sourceUTF16Length,
                 isTruncated: initialTruncated
             )
         }
@@ -1196,11 +1217,12 @@ nonisolated enum SpeakabilityAnalyzer {
             diagnostics: diagnostics,
             configuration: config,
             analyzedUTF16Length: analyzedUTF16Length,
+            sourceUTF16Length: sourceUTF16Length,
             isTruncated: isTruncated
         )
     }
 
-    private static func estimateVisualLines(
+    static func estimateVisualLines(
         effectiveWords: Double,
         visualColumns: Int,
         wordsPerVisualLine: Int
@@ -1505,7 +1527,11 @@ nonisolated enum SpeakabilityAnalyzer {
                 if p + 5 < latinIndices.count {
                     let t4 = tokens[latinIndices[p + 4]]
                     let t5 = tokens[latinIndices[p + 5]]
-                    if t0.letterCount <= 7 && t1.letterCount <= 7 && t2.letterCount <= 7
+                    let nonStopInTrigram = ((t0.phoneticFlags & PhoneticFlag.isStopWord) == 0 ? 1 : 0)
+                        + ((t1.phoneticFlags & PhoneticFlag.isStopWord) == 0 ? 1 : 0)
+                        + ((t2.phoneticFlags & PhoneticFlag.isStopWord) == 0 ? 1 : 0)
+                    if nonStopInTrigram >= 2
+                        && t0.letterCount <= 7 && t1.letterCount <= 7 && t2.letterCount <= 7
                         && !(t0.packedASCII8 == t1.packedASCII8 && t1.packedASCII8 == t2.packedASCII8)
                         && t0.letterCount == t3.letterCount && t0.packedASCII8 == t3.packedASCII8
                         && t1.letterCount == t4.letterCount && t1.packedASCII8 == t4.packedASCII8
@@ -1522,14 +1548,16 @@ nonisolated enum SpeakabilityAnalyzer {
         // Signal 2c: adjacent heavy cluster or internal liquid trap within 2 spoken words
         for p in 0..<latinIndices.count {
             let t = tokens[latinIndices[p]]
+            guard (t.phoneticFlags & PhoneticFlag.isStopWord) == 0 else { continue }
             let hasHeavy = (t.phoneticFlags & (PhoneticFlag.heavyCluster | PhoneticFlag.internalLiquidTrap)) != 0
             guard hasHeavy else { continue }
             let upper = min(latinIndices.count - 1, p + 2)
             if p + 1 <= upper {
                 for q in (p + 1)...upper {
                     let u = tokens[latinIndices[q]]
+                    guard (u.phoneticFlags & PhoneticFlag.isStopWord) == 0 else { continue }
                     let uRisky = (u.phoneticFlags & (PhoneticFlag.heavyCluster | PhoneticFlag.internalLiquidTrap | PhoneticFlag.internalSibilantShift)) != 0
-                        || ((t.phoneticFlags & PhoneticFlag.internalLiquidTrap) != 0 && (u.onsetFamily == OnsetFamily.r.rawValue || u.onsetFamily == OnsetFamily.l.rawValue))
+                        || ((t.phoneticFlags & PhoneticFlag.internalLiquidTrap) != 0 && (u.phoneticFlags & PhoneticFlag.isHeavyOnsetCluster) != 0)
                         || ((t.phoneticFlags & PhoneticFlag.heavyCluster) != 0 && (u.onsetFamily == OnsetFamily.s.rawValue || u.onsetFamily == OnsetFamily.sh.rawValue))
                     if uRisky && t.packedASCII8 != u.packedASCII8 {
                         let label = (t.phoneticFlags & PhoneticFlag.internalLiquidTrap) != 0 ? "r/l cluster" : "dense consonant cluster"
@@ -1609,17 +1637,23 @@ nonisolated enum SpeakabilityAnalyzer {
             (OnsetFamily.r.rawValue, OnsetFamily.l.rawValue, "r/l")
         ]
 
-        // Immediate adjacent internal sibilant shift check (e.g., "she sells seashells" / "sixth sick sheik")
+        // Immediate adjacent internal s↔sh/ch sibilant shift check (e.g., "sells seashells")
         for p in start..<end {
             let a = tokens[latinIndices[p]]
             let b = tokens[latinIndices[p + 1]]
+            guard (a.phoneticFlags & PhoneticFlag.isStopWord) == 0,
+                  (b.phoneticFlags & PhoneticFlag.isStopWord) == 0 else { continue }
             let aShift = (a.phoneticFlags & PhoneticFlag.internalSibilantShift) != 0
             let bShift = (b.phoneticFlags & PhoneticFlag.internalSibilantShift) != 0
             if aShift || bShift {
-                let aSib = aShift || a.onsetFamily == OnsetFamily.s.rawValue || a.onsetFamily == OnsetFamily.sh.rawValue || a.onsetFamily == OnsetFamily.th.rawValue
-                let bSib = bShift || b.onsetFamily == OnsetFamily.s.rawValue || b.onsetFamily == OnsetFamily.sh.rawValue || b.onsetFamily == OnsetFamily.th.rawValue
+                let aSib = aShift || a.onsetFamily == OnsetFamily.s.rawValue || a.onsetFamily == OnsetFamily.sh.rawValue
+                let bSib = bShift || b.onsetFamily == OnsetFamily.s.rawValue || b.onsetFamily == OnsetFamily.sh.rawValue
                 if aSib && bSib && a.packedASCII8 != b.packedASCII8 {
-                    let spanEnd = (p + 2 <= end && (tokens[latinIndices[p + 2]].onsetFamily == OnsetFamily.s.rawValue || tokens[latinIndices[p + 2]].onsetFamily == OnsetFamily.sh.rawValue || (tokens[latinIndices[p + 2]].phoneticFlags & PhoneticFlag.internalSibilantShift) != 0)) ? p + 2 : p + 1
+                    let spanEnd = (p + 2 <= end
+                        && (tokens[latinIndices[p + 2]].phoneticFlags & PhoneticFlag.isStopWord) == 0
+                        && (tokens[latinIndices[p + 2]].onsetFamily == OnsetFamily.s.rawValue
+                            || tokens[latinIndices[p + 2]].onsetFamily == OnsetFamily.sh.rawValue
+                            || (tokens[latinIndices[p + 2]].phoneticFlags & PhoneticFlag.internalSibilantShift) != 0)) ? p + 2 : p + 1
                     return (p, spanEnd, "s/sh")
                 }
             }
@@ -1713,7 +1747,7 @@ nonisolated enum SpeakabilityAnalyzer {
         packedASCII8: UInt64,
         letterCount: UInt8
     ) -> LatinPhonetics {
-        // Extract up to 24 pure lowercased ASCII letters into stack-friendly buffer (stripping possessive `'s`)
+        // Extract up to 16 pure lowercased ASCII letters into stack-friendly buffer (stripping possessive `'s`)
         var letters = (
             UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0),
             UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0)
@@ -1799,9 +1833,14 @@ nonisolated enum SpeakabilityAnalyzer {
             else if c0 == 0x67 && c1 == 0x6C { onset = 59; family = OnsetFamily.g.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // gl
             else if c0 == 0x62 && c1 == 0x6C { onset = 60; family = OnsetFamily.b.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // bl
             else if c0 == 0x66 && c1 == 0x6C { onset = 61; family = OnsetFamily.f.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // fl
-            else if c0 == 0x73 && (c1 == 0x74 || c1 == 0x70 || c1 == 0x6B || c1 == 0x6C || c1 == 0x6D || c1 == 0x6E || c1 == 0x77) {
-                onset = 1; family = OnsetFamily.s.rawValue
-            }
+            // Distinct s-cluster onset IDs prevent collapsing "studio" (st-) with plain "same/setup/sound" (s-)
+            else if c0 == 0x73 && c1 == 0x74 { onset = 30; family = OnsetFamily.s.rawValue } // st
+            else if c0 == 0x73 && c1 == 0x70 { onset = 31; family = OnsetFamily.s.rawValue } // sp
+            else if c0 == 0x73 && c1 == 0x6B { onset = 32; family = OnsetFamily.s.rawValue } // sk
+            else if c0 == 0x73 && c1 == 0x6C { onset = 33; family = OnsetFamily.s.rawValue } // sl
+            else if c0 == 0x73 && c1 == 0x6D { onset = 34; family = OnsetFamily.s.rawValue } // sm
+            else if c0 == 0x73 && c1 == 0x6E { onset = 35; family = OnsetFamily.s.rawValue } // sn
+            else if c0 == 0x73 && c1 == 0x77 { onset = 36; family = OnsetFamily.s.rawValue } // sw
         }
 
         // Single-letter onset
@@ -1834,11 +1873,10 @@ nonisolated enum SpeakabilityAnalyzer {
 
         // Scan internal phonetic traps in O(len <= 16)
         var hasS = false
-        var hasShChTh = false
+        var hasShCh = false
         var liquidCount = 0
         var lastLiquid: UInt8 = 0
         var liquidAlternations = 0
-        var hasDirectRL = false
 
         withUnsafeBytes(of: &letters) { raw in
             for idx in 0..<len {
@@ -1846,16 +1884,16 @@ nonisolated enum SpeakabilityAnalyzer {
                 let next: UInt8 = idx + 1 < len ? raw[idx + 1] : 0
                 let next2: UInt8 = idx + 2 < len ? raw[idx + 2] : 0
 
-                if ch == 0x73 && next == 0x68 { hasShChTh = true } // sh
-                else if ch == 0x63 && next == 0x68 { hasShChTh = true } // ch
-                else if ch == 0x74 && next == 0x68 { hasShChTh = true } // th
-                else if ch == 0x74 && next == 0x69 && next2 == 0x6F { hasShChTh = true } // tio(n)
-                else if ch == 0x63 && next == 0x69 && next2 == 0x61 { hasShChTh = true } // cia(l)
+                // True sibilant shifts (s ↔ sh / ch / tio / cia) — excludes ordinary `th` words like "something" / "this".
+                if ch == 0x73 && next == 0x68 { hasShCh = true } // sh
+                else if ch == 0x63 && next == 0x68 { hasShCh = true } // ch
+                else if ch == 0x74 && next == 0x69 && next2 == 0x6F { hasShCh = true } // tio(n)
+                else if ch == 0x63 && next == 0x69 && next2 == 0x61 { hasShCh = true } // cia(l)
                 else if ch == 0x73 || ch == 0x78 || ch == 0x7A || (ch == 0x63 && (next == 0x65 || next == 0x69 || next == 0x79)) {
                     hasS = true
                 }
 
-                // Heavy clusters: xth, sts, sks, sps, ths, stst, rly after r, ficall (specifically)
+                // Heavy clusters: xth, sts, sks, sps, ths, stst, tist (statistics), cifi (specifically)
                 if (ch == 0x78 && next == 0x74 && next2 == 0x68) // xth (sixth)
                     || (ch == 0x73 && (next == 0x74 || next == 0x6B || next == 0x70) && next2 == 0x73) // sts/sks/sps
                     || (ch == 0x74 && next == 0x68 && next2 == 0x73) // ths
@@ -1870,18 +1908,16 @@ nonisolated enum SpeakabilityAnalyzer {
                     if lastLiquid != 0 && lastLiquid != ch {
                         liquidAlternations += 1
                     }
-                    if next == (ch == 0x72 ? 0x6C : 0x72) {
-                        hasDirectRL = true
-                    }
                     lastLiquid = ch
                 }
             }
         }
 
-        if hasS && hasShChTh {
+        if hasS && hasShCh {
             flags |= PhoneticFlag.internalSibilantShift
         }
-        if hasDirectRL || (liquidCount >= 3 && liquidAlternations >= 2) {
+        // Require >= 3 liquids with both r and l (catches rural/rurally/regularly/literally, avoids world/early/already).
+        if liquidCount >= 3 && liquidAlternations >= 1 {
             flags |= PhoneticFlag.internalLiquidTrap
         }
 
@@ -2265,9 +2301,6 @@ nonisolated enum SpokenLineFormatter {
             )
         }
 
-        // Check global unclosed `[` before targetRange so hints never close an earlier `[` and silence prose in Smart Follow.
-        let unclosedBracketOffset = SpeakabilityAnalyzer.firstUnclosedOpeningBracketUTF16Offset(in: text)
-
         // Stage 2: Normalize line endings (\r\n / \r -> \n) & collapse \n{3,} -> \n\n outside `[stage cues]`
         let normalized = normalizeOutsideCues(innerBody)
 
@@ -2281,7 +2314,9 @@ nonisolated enum SpokenLineFormatter {
         let finalBody: String
         let hintsAdded: Int
         if config.includePronunciationHints {
-            let blockedByPriorUnclosedBracket = unclosedBracketOffset.map { $0 <= targetRange.location } ?? false
+            // Check global unclosed `[` before targetRange so hints never close an earlier `[` and silence prose in Smart Follow.
+            let unclosedBracketOffset = SpeakabilityAnalyzer.firstUnclosedOpeningBracketUTF16Offset(in: text)
+            let blockedByPriorUnclosedBracket = unclosedBracketOffset.map { $0 < targetRange.location } ?? false
             if blockedByPriorUnclosedBracket {
                 finalBody = paragraphedText
                 hintsAdded = 0
@@ -2316,14 +2351,18 @@ nonisolated enum SpokenLineFormatter {
         var loc = snapped.location
         var end = snapped.location + snapped.length
 
-        // Expand if start or end lands strictly inside a balanced `[stage cue]`
         let cueRanges = SpeakabilityAnalyzer.balancedBracketCueRanges(in: text)
-        for cue in cueRanges {
-            let cueStart = cue.location
-            let cueEnd = cue.location + cue.length
-            if loc > cueStart && loc < cueEnd { loc = cueStart }
-            if end > cueStart && end < cueEnd { end = cueEnd }
+        func expandPastCues() {
+            for cue in cueRanges {
+                let cueStart = cue.location
+                let cueEnd = cue.location + cue.length
+                if loc > cueStart && loc < cueEnd { loc = cueStart }
+                if end > cueStart && end < cueEnd { end = cueEnd }
+            }
         }
+
+        // First expand if selection lands inside a balanced `[stage cue]`
+        expandPastCues()
 
         // Expand outward past mid-token splits (so `$|1,200` or `"$1,200"` before `.` stays intact)
         func isBoundaryUnit(_ u: unichar) -> Bool {
@@ -2342,6 +2381,9 @@ nonisolated enum SpokenLineFormatter {
                 end += 1
             }
         }
+
+        // Re-expand past balanced cues in case token expansion walked into `word[pause with spaces]` or `[my cue]world`
+        expandPastCues()
 
         // Re-align composed sequences after token expansion
         snapped = nsText.rangeOfComposedCharacterSequences(for: NSRange(location: loc, length: max(0, end - loc)))
@@ -2683,53 +2725,95 @@ nonisolated enum SpokenLineFormatter {
         }
         guard sentences.count > 1 else { return (line, 0) }
 
-        // Check if uninterrupted runs between pause cues exceed maxLinesPerParagraph.
-        let maxWordsBeforeBreak = Double(config.maxLinesPerParagraph * config.wordsPerVisualLine)
-        let targetChunkWords = Double(max(2, config.maxLinesPerParagraph - 1) * config.wordsPerVisualLine)
+        // Check if uninterrupted runs between pause cues exceed maxLinesPerParagraph using exact Analyzer visual-line formula.
+        func pieceVisualColumns(_ piece: Piece) -> Int {
+            guard !piece.isCue else { return 0 }
+            var cols = 0
+            for scalar in piece.text.unicodeScalars {
+                let v = scalar.value
+                if (v >= 0x4E00 && v <= 0x9FFF) || (v >= 0x3400 && v <= 0x4DBF)
+                    || (v >= 0x3040 && v <= 0x30FF) || (v >= 0xAC00 && v <= 0xD7AF)
+                    || (v >= 0x20000 && v <= 0x2FA1F) {
+                    cols += 2
+                } else {
+                    cols += 1
+                }
+            }
+            return cols
+        }
 
-        // First verify the line actually has a dense run > maxWordsBeforeBreak without a pause cue
-        var maxRunWords = 0.0
-        var probeRun = 0.0
+        // First verify the line actually has a dense run > maxLinesPerParagraph without a pause cue
+        var maxRunLines = 0
+        var probeWords = 0.0
+        var probeCols = 0
         for p in pieces {
             if p.isPauseCue {
-                maxRunWords = max(maxRunWords, probeRun)
-                probeRun = 0
-            } else {
-                probeRun += p.effectiveWeight
+                let lines = SpeakabilityAnalyzer.estimateVisualLines(
+                    effectiveWords: probeWords,
+                    visualColumns: probeCols,
+                    wordsPerVisualLine: config.wordsPerVisualLine
+                )
+                maxRunLines = max(maxRunLines, lines)
+                probeWords = 0
+                probeCols = 0
+            } else if !p.isCue {
+                probeWords += p.effectiveWeight
+                probeCols += pieceVisualColumns(p)
             }
         }
-        maxRunWords = max(maxRunWords, probeRun)
-        guard maxRunWords > maxWordsBeforeBreak else { return (line, 0) }
+        maxRunLines = max(
+            maxRunLines,
+            SpeakabilityAnalyzer.estimateVisualLines(
+                effectiveWords: probeWords,
+                visualColumns: probeCols,
+                wordsPerVisualLine: config.wordsPerVisualLine
+            )
+        )
+        guard maxRunLines > config.maxLinesPerParagraph else { return (line, 0) }
 
         var result = ""
         result.reserveCapacity(line.count + 16)
         var runWords = 0.0
+        var runCols = 0
         var breaksAdded = 0
 
         for (sIdx, sentence) in sentences.enumerated() {
-            let sWords = sentence.reduce(0.0) { $0 + $1.effectiveWeight }
+            let sWords = sentence.reduce(0.0) { $0 + ($1.isCue ? 0.0 : $1.effectiveWeight) }
+            let sCols = sentence.reduce(0) { $0 + pieceVisualColumns($1) }
             let sContainsPause = sentence.contains(where: \.isPauseCue)
 
             if sIdx > 0 {
-                if runWords >= targetChunkWords && (runWords + sWords) > maxWordsBeforeBreak {
+                let combinedLines = SpeakabilityAnalyzer.estimateVisualLines(
+                    effectiveWords: runWords + sWords,
+                    visualColumns: runCols + sCols,
+                    wordsPerVisualLine: config.wordsPerVisualLine
+                )
+                if runWords > 0 && combinedLines > config.maxLinesPerParagraph {
                     result.append("\n\n")
                     breaksAdded += 1
                     runWords = 0
+                    runCols = 0
                 } else if sentence.first?.hasLeadingSpace == true {
                     result.append(" ")
                 }
             }
             result.append(renderPieces(sentence))
             if sContainsPause {
-                // Only count words after the last pause cue in this sentence
+                // Only count words/columns after the last pause cue in this sentence
                 var tailWords = 0.0
+                var tailCols = 0
                 for p in sentence.reversed() {
                     if p.isPauseCue { break }
-                    tailWords += p.effectiveWeight
+                    if !p.isCue {
+                        tailWords += p.effectiveWeight
+                        tailCols += pieceVisualColumns(p)
+                    }
                 }
                 runWords = tailWords
+                runCols = tailCols
             } else {
                 runWords += sWords
+                runCols += sCols
             }
         }
         return (result, breaksAdded)
@@ -2748,6 +2832,7 @@ nonisolated enum SpokenLineFormatter {
         var cursor = 0
         var cueIdx = 0
         var hintsAdded = 0
+        var encounteredUnclosedBracket = false
 
         while cursor < fullLen {
             // Preserve balanced `[stage cues]` verbatim
@@ -2760,14 +2845,21 @@ nonisolated enum SpokenLineFormatter {
 
             let nextCueStart = cueIdx < cues.count ? cues[cueIdx].location : fullLen
             let seg = nsText.substring(with: NSRange(location: cursor, length: nextCueStart - cursor))
-            let followedDirectlyByCue = nextCueStart < fullLen
-            let (processed, added) = annotateNumbersInPlainSegment(
-                seg,
-                followedDirectlyByCue: followedDirectlyByCue,
-                remainingBudget: max(0, maxPronunciationHints - hintsAdded)
-            )
-            result.append(processed)
-            hintsAdded += added
+            if encounteredUnclosedBracket {
+                result.append(seg)
+            } else {
+                let followedDirectlyByCue = nextCueStart < fullLen
+                let (processed, added, sawUnclosed) = annotateNumbersInPlainSegment(
+                    seg,
+                    followedDirectlyByCue: followedDirectlyByCue,
+                    remainingBudget: max(0, maxPronunciationHints - hintsAdded)
+                )
+                result.append(processed)
+                hintsAdded += added
+                if sawUnclosed {
+                    encounteredUnclosedBracket = true
+                }
+            }
             cursor = nextCueStart
         }
 
@@ -2778,12 +2870,15 @@ nonisolated enum SpokenLineFormatter {
         _ segment: String,
         followedDirectlyByCue: Bool,
         remainingBudget: Int
-    ) -> (String, Int) {
-        guard remainingBudget > 0, !segment.isEmpty else { return (segment, 0) }
+    ) -> (String, Int, Bool) {
+        guard remainingBudget > 0, !segment.isEmpty else {
+            return (segment, 0, segment.contains("["))
+        }
 
         var out = ""
         out.reserveCapacity(segment.count + 32)
         var added = 0
+        var sawUnclosedBracket = false
         let chars = Array(segment)
         let n = chars.count
         var i = 0
@@ -2797,12 +2892,17 @@ nonisolated enum SpokenLineFormatter {
 
             let tokStart = i
             while i < n && !chars[i].isWhitespace {
+                if chars[i] == "[" {
+                    // Balanced `[...]` cues were already sliced out, so any `[` in a plain segment is unclosed.
+                    sawUnclosedBracket = true
+                }
                 i += 1
             }
             let rawToken = String(chars[tokStart..<i])
             out.append(rawToken)
 
-            guard added < remainingBudget else { continue }
+            // Never emit hints once an unclosed `[` appears, or Smart Follow would treat prose up to `]` as a cue.
+            if sawUnclosedBracket || added >= remainingBudget { continue }
 
             // Check if token is already followed on the same line by `[` (idempotency guard!)
             var look = i
@@ -2820,7 +2920,7 @@ nonisolated enum SpokenLineFormatter {
                 added += 1
             }
         }
-        return (out, added)
+        return (out, added, sawUnclosedBracket)
     }
 
     /// Strict ASCII-only parser generating Smart-Follow-aligned lowercase ASCII spoken phrasing
@@ -3207,6 +3307,11 @@ nonisolated enum SpokenLineFormatter {
         let stripped = strippingTrailingClosers(p.text)
         guard let last = stripped.last else { return false }
         if last == "!" || last == "?" || last == "。" || last == "！" || last == "？" || last == "؟" || last == "۔" {
+            // Mid-sentence parenthetical like "(really!) she said" does not end the sentence.
+            if p.text.hasSuffix(")"), let next = nextSpokenPiece(in: pieces, after: index),
+               let firstLetter = next.text.first(where: \.isLetter), firstLetter.isLowercase {
+                return false
+            }
             return true
         }
         guard last == "." else { return false }
@@ -3216,15 +3321,39 @@ nonisolated enum SpokenLineFormatter {
         if !bare.isEmpty && bare.allSatisfy({ $0.isASCII && $0.isNumber }) && bare.count <= 3 && index == 0 {
             return false
         }
-        // Reject pre-nominal abbreviations
-        let preNominal: Set<String> = [
+        // Tier A: pre-nominal abbreviations, months, and street suffixes
+        let tierA: Set<String> = [
             "dr", "mr", "mrs", "ms", "prof", "rev", "sen", "rep", "gov", "gen",
             "col", "capt", "lt", "sgt", "st", "mt", "ft", "no", "fig", "vol",
-            "ch", "vs", "v", "e.g", "i.e", "approx", "est", "dept"
+            "ch", "vs", "v", "e.g", "i.e", "approx", "est", "dept",
+            "ave", "blvd", "rd",
+            "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"
         ]
-        if preNominal.contains(bare) { return false }
+        if tierA.contains(bare) { return false }
         if bare.count == 1 && p.text.first?.isUppercase == true { return false }
+
+        // Tier B: sentence-final-capable abbreviations (only end sentence at line end or before capitalized starter)
+        let tierB: Set<String> = [
+            "etc", "inc", "co", "corp", "ltd", "llc", "jr", "sr",
+            "ph.d", "a.m", "p.m", "u.s", "u.k", "u.s.a", "a.i"
+        ]
+        if tierB.contains(bare) {
+            guard let next = nextSpokenPiece(in: pieces, after: index) else { return true }
+            if let firstLetter = next.text.first(where: \.isLetter) {
+                return firstLetter.isUppercase
+            }
+            return false
+        }
         return true
+    }
+
+    private static func nextSpokenPiece(in pieces: [Piece], after index: Int) -> Piece? {
+        var j = index + 1
+        while j < pieces.count {
+            if !pieces[j].isCue { return pieces[j] }
+            j += 1
+        }
+        return nil
     }
 
     private static func strippingTrailingClosers(_ s: String) -> String {

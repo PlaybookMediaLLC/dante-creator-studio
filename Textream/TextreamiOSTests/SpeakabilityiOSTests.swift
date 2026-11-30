@@ -7,9 +7,39 @@ import UIKit
 @Suite("Speakability Linter & Formatter (iOS)")
 struct SpeakabilityiOSTests {
 
+    @MainActor
+    private final class EditorBindingHarness {
+        var text: String
+        var isFocused: Bool = false
+        var completed: [(SpokenLineFormatResult, Bool, Bool)] = []
+
+        init(text: String) {
+            self.text = text
+        }
+
+        func makeEditor(
+            documentIdentity: String,
+            report: SpeakabilityReport
+        ) -> BracketHighlightingTextEditor {
+            BracketHighlightingTextEditor(
+                text: Binding(get: { [unowned self] in self.text }, set: { [unowned self] in self.text = $0 }),
+                isFocused: Binding(get: { [unowned self] in self.isFocused }, set: { [unowned self] in self.isFocused = $0 }),
+                accessibilityLabel: "Script",
+                accessibilityIdentifier: "scriptEditor",
+                documentIdentity: documentIdentity,
+                speakabilityDiagnostics: report.diagnostics,
+                speakabilitySourceUTF16Length: report.sourceUTF16Length,
+                speakabilityHighlightsEnabled: true,
+                onFormatCompleted: { [unowned self] result, isSelection, canUndo in
+                    self.completed.append((result, isSelection, canUndo))
+                }
+            )
+        }
+    }
+
     // MARK: - Swift 6 Off-Main-Actor Sendable Concurrency Proof
 
-    nonisolated @Test
+    @Test nonisolated
     func analyzerAndFormatterExecuteCleanlyOffMainActor() async {
         let script = "[smile] Welcome back creators, today we are walking through a very long unbroken sentence that keeps going well past twenty-two words because nobody paused for a breath."
         let report = SpeakabilityAnalyzer.analyze(script)
@@ -60,7 +90,7 @@ struct SpeakabilityiOSTests {
 
     @MainActor
     @Test
-    func underlinesUseRawIntPatternsAndNeverBleedIntoStageCues() {
+    func underlinesUseValidRawIntPatternsAndNeverBleedIntoStageCues() {
         let text = "[intro] Welcome back creators, today we are walking through a very long unbroken sentence that runs far past twenty-two words without any pause."
         let report = SpeakabilityAnalyzer.analyze(text)
         #expect(!report.diagnostics.isEmpty)
@@ -71,7 +101,7 @@ struct SpeakabilityiOSTests {
             to: attributed,
             font: font,
             diagnostics: report.diagnostics,
-            analyzedUTF16Length: report.analyzedUTF16Length,
+            sourceUTF16Length: report.sourceUTF16Length,
             highlightsEnabled: true,
             increaseContrast: false
         )
@@ -84,39 +114,56 @@ struct SpeakabilityiOSTests {
         let spokenUnderline = attributed.attribute(.underlineStyle, at: 12, effectiveRange: nil)
         #expect(spokenUnderline as? Int == NSUnderlineStyle.single.rawValue)
 
-        // Distinct WCAG 1.4.1 patterns for all 3 diagnostic kinds + thick on Increase Contrast.
+        // Distinct WCAG 1.4.1 patterns for all 3 diagnostic kinds + exact .thick bitmask on Increase Contrast.
         let breathStyle = BracketCueTextStyling.underlineStyleRawValue(for: .breathTrap, increaseContrast: false)
         let twisterStyle = BracketCueTextStyling.underlineStyleRawValue(for: .tongueTwister, increaseContrast: false)
         let wallStyle = BracketCueTextStyling.underlineStyleRawValue(for: .wallOfText, increaseContrast: false)
-        #expect(Set([breathStyle, twisterStyle, wallStyle]).count == 3)
+        #expect(breathStyle == NSUnderlineStyle.single.rawValue)
+        #expect(twisterStyle == NSUnderlineStyle([.single, .patternDot]).rawValue)
+        #expect(wallStyle == NSUnderlineStyle([.single, .patternDash]).rawValue)
 
-        let highContrastBreath = BracketCueTextStyling.underlineStyleRawValue(for: .breathTrap, increaseContrast: true)
-        #expect((highContrastBreath & NSUnderlineStyle.thick.rawValue) != 0)
+        #expect(
+            BracketCueTextStyling.underlineStyleRawValue(for: .breathTrap, increaseContrast: true)
+                == NSUnderlineStyle.thick.rawValue
+        )
+        #expect(
+            BracketCueTextStyling.underlineStyleRawValue(for: .tongueTwister, increaseContrast: true)
+                == NSUnderlineStyle([.thick, .patternDot]).rawValue
+        )
+        #expect(
+            BracketCueTextStyling.underlineStyleRawValue(for: .wallOfText, increaseContrast: true)
+                == NSUnderlineStyle([.thick, .patternDash]).rawValue
+        )
+
+        // Truncated (>200k) script keeps underlines via sourceUTF16Length.
+        let huge = String(
+            repeating: "This single sentence intentionally runs well past twenty-two words without any pause so truncated documents still highlight cleanly. ",
+            count: 1_700
+        )
+        let hugeReport = SpeakabilityAnalyzer.analyze(huge)
+        #expect(hugeReport.isTruncated)
+        let hugeAttributed = NSMutableAttributedString(string: huge)
+        BracketCueTextStyling.apply(
+            to: hugeAttributed,
+            font: font,
+            diagnostics: hugeReport.diagnostics,
+            sourceUTF16Length: hugeReport.sourceUTF16Length,
+            highlightsEnabled: true,
+            increaseContrast: false
+        )
+        let firstLoc = hugeReport.diagnostics[0].utf16Range.location
+        #expect(hugeAttributed.attribute(.underlineStyle, at: firstLoc, effectiveRange: nil) as? Int == NSUnderlineStyle.single.rawValue)
     }
 
-    // MARK: - Hosted UIWindow Format, Native Undo & Strict Tap Hit-Testing
+    // MARK: - Hosted UIWindow Format, Unconditional Undo, Selection & Strict Tap Hit-Testing
 
     @MainActor
     @Test
     func bracketHighlightingEditorFormatsAndUndoesCleanlyInHostedWindow() {
-        var boundText = "[smile] Welcome back creators, today we are walking through a very long unbroken sentence that runs far past twenty-two words because nobody added a breath break on camera."
-        var isFocused = false
-        var completed: [(SpokenLineFormatResult, Bool)] = []
-
-        let report = SpeakabilityAnalyzer.analyze(boundText)
-        let editor = BracketHighlightingTextEditor(
-            text: Binding(get: { boundText }, set: { boundText = $0 }),
-            isFocused: Binding(get: { isFocused }, set: { isFocused = $0 }),
-            accessibilityLabel: "Script",
-            accessibilityIdentifier: "scriptEditor",
-            documentIdentity: "script-ios-1",
-            speakabilityDiagnostics: report.diagnostics,
-            speakabilityAnalyzedUTF16Length: report.analyzedUTF16Length,
-            speakabilityHighlightsEnabled: true,
-            onFormatCompleted: { result, isSelection in
-                completed.append((result, isSelection))
-            }
-        )
+        let original = "[smile] Welcome back creators, today we are walking through a very long unbroken sentence that runs far past twenty-two words because nobody added a breath break on camera."
+        let report = SpeakabilityAnalyzer.analyze(original)
+        let harness = EditorBindingHarness(text: original)
+        let editor = harness.makeEditor(documentIdentity: "script-ios-1", report: report)
 
         let textView = UITextView(usingTextLayoutManager: false)
         textView.frame = CGRect(x: 0, y: 0, width: 340, height: 260)
@@ -141,25 +188,84 @@ struct SpeakabilityiOSTests {
             #expect(!textView.isFirstResponder)
         }
 
-        // Format for Teleprompter mutates text, preserves [smile], and records native Undo.
-        let original = boundText
+        // Stale documentIdentity must be rejected cleanly.
+        let staleCmd = SpeakabilityFormatCommand(configuration: .default, documentIdentity: "wrong-script")
+        coordinator.performFormat(staleCmd, on: textView)
+        #expect(harness.completed.isEmpty)
+        #expect(harness.text == original)
+
+        // Format for Teleprompter mutates text, preserves [smile], and guarantees Undo even when unfocused.
         let formatCmd = SpeakabilityFormatCommand(
             configuration: .default,
             documentIdentity: "script-ios-1"
         )
         coordinator.performFormat(formatCmd, on: textView)
 
-        #expect(completed.count == 1)
-        #expect(completed[0].0.didChange)
-        #expect(boundText != original)
-        #expect(boundText.contains("[smile]"))
-        #expect(textView.text == boundText)
+        #expect(harness.completed.count == 1)
+        #expect(harness.completed[0].0.didChange)
+        #expect(harness.completed[0].2 == true)
+        #expect(harness.text != original)
+        #expect(harness.text.contains("[smile]"))
+        #expect(textView.text == harness.text)
 
-        // Undo request restores exact original text even when unfocused.
-        if textView.undoManager?.canUndo == true {
-            coordinator.performUndo(UUID(), on: textView)
-            #expect(boundText == original)
-            #expect(textView.text == original)
+        // Unconditional Undo restores exact original text even when unfocused.
+        coordinator.performUndo(UUID(), on: textView)
+        #expect(harness.text == original)
+        #expect(textView.text == original)
+    }
+
+    @MainActor
+    @Test
+    func bracketHighlightingEditorSupportsSelectionFormatAndRefusesDuringIMEMarkedText() {
+        let intro = "Short intro.\n"
+        let middle = "Here is a selected middle sentence that runs far past twenty-two words because nobody placed any natural pause or breath break inside it.\n"
+        let outro = "Short outro."
+        let fullText = intro + middle + outro
+
+        let report = SpeakabilityAnalyzer.analyze(fullText)
+        let harness = EditorBindingHarness(text: fullText)
+        let editor = harness.makeEditor(documentIdentity: "script-ios-2", report: report)
+
+        let textView = UITextView(usingTextLayoutManager: false)
+        textView.frame = CGRect(x: 0, y: 0, width: 340, height: 260)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
+        window.addSubview(textView)
+        window.makeKeyAndVisible()
+
+        let coordinator = BracketHighlightingTextEditor.Coordinator(parent: editor)
+        coordinator.textView = textView
+        coordinator.lastDocumentIdentity = "script-ios-2"
+        textView.delegate = coordinator
+        coordinator.update(textView, force: true)
+
+        let middleRange = (fullText as NSString).range(of: middle)
+        let selCmd = SpeakabilityFormatCommand(
+            configuration: .default,
+            explicitSelectionUTF16Range: middleRange,
+            documentIdentity: "script-ios-2"
+        )
+        coordinator.performFormat(selCmd, on: textView)
+
+        #expect(harness.completed.count == 1)
+        #expect(harness.completed[0].1 == true)
+        #expect(harness.completed[0].2 == true)
+        #expect(harness.text.hasPrefix(intro))
+        #expect(harness.text.hasSuffix(outro))
+        #expect(harness.text != fullText)
+
+        coordinator.performUndo(UUID(), on: textView)
+        #expect(harness.text == fullText)
+
+        // IME marked text must refuse performFormat cleanly.
+        textView.setMarkedText("かんじ", selectedRange: NSRange(location: 0, length: 3))
+        if textView.markedTextRange != nil {
+            let beforeIME = textView.text ?? ""
+            coordinator.performFormat(
+                SpeakabilityFormatCommand(configuration: .default, documentIdentity: "script-ios-2"),
+                on: textView
+            )
+            #expect((textView.text ?? "") == beforeIME)
+            textView.unmarkText()
         }
     }
 

@@ -24,9 +24,11 @@ struct RootView: View {
     @State private var editorHasSelection = false
     @State private var capturedSelectionRange: NSRange?
     @State private var isShowingSpeakabilitySheet: Bool
+    @State private var openSettingsAfterSpeakabilityDismiss = false
     @State private var formatUndoSummary: String?
     @State private var formatUndoCanUndo = false
     @State private var formatUndoTask: Task<Void, Never>?
+    @State private var lastFormattedScript: String?
 
     init(model: AppModel, initialShowSpeakabilitySheet: Bool = false) {
         self.model = model
@@ -42,7 +44,7 @@ struct RootView: View {
     }
 
     private var canFormatScript: Bool {
-        !model.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        model.script.contains(where: { !$0.isWhitespace && !$0.isNewline })
     }
 
     var body: some View {
@@ -142,7 +144,12 @@ struct RootView: View {
             StudioRemoteView(model: model)
                 .preferredColorScheme(model.appAppearance.colorScheme)
         }
-        .sheet(isPresented: $isShowingSpeakabilitySheet) {
+        .sheet(isPresented: $isShowingSpeakabilitySheet, onDismiss: {
+            if openSettingsAfterSpeakabilityDismiss {
+                openSettingsAfterSpeakabilityDismiss = false
+                model.isShowingSettings = true
+            }
+        }) {
             SpeakabilitySheetView(
                 report: speakabilityReport,
                 configuration: model.speakabilityConfiguration,
@@ -160,7 +167,7 @@ struct RootView: View {
                     triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
                 },
                 onOpenSettings: {
-                    model.isShowingSettings = true
+                    openSettingsAfterSpeakabilityDismiss = true
                 }
             )
             .presentationDetents([.medium, .large])
@@ -196,6 +203,10 @@ struct RootView: View {
             if mode == .record { model.cameraEnabled = true }
         }
         .onChange(of: model.script, initial: true) { _, script in
+            inspectedDiagnostic = nil
+            if formatUndoSummary != nil && script != lastFormattedScript {
+                dismissFormatUndoBanner()
+            }
             languageSuggestions.schedule(
                 text: script,
                 currentLocaleIdentifier: model.speechLocaleIdentifier
@@ -224,6 +235,9 @@ struct RootView: View {
         }
         .onChange(of: model.speakabilityLinterEnabled) { _, enabled in
             if !enabled {
+                speakabilityAnalysisTask?.cancel()
+                speakabilityAnalysisTask = nil
+                speakabilityReport = .empty()
                 inspectedDiagnostic = nil
                 isShowingSpeakabilitySheet = false
             } else {
@@ -531,7 +545,7 @@ struct RootView: View {
                     accessibilityIdentifier: "scriptEditor",
                     documentIdentity: editorDocumentIdentity,
                     speakabilityDiagnostics: model.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
-                    speakabilityAnalyzedUTF16Length: speakabilityReport.analyzedUTF16Length,
+                    speakabilitySourceUTF16Length: speakabilityReport.sourceUTF16Length,
                     speakabilityHighlightsEnabled: model.speakabilityLinterEnabled,
                     formatRequest: speakabilityFormatRequest,
                     undoRequestID: speakabilityUndoRequestID,
@@ -551,8 +565,8 @@ struct RootView: View {
                             speakabilityFormatRequest = nil
                         }
                     },
-                    onFormatCompleted: { result, isSelection in
-                        handleFormatCompleted(result, isSelection: isSelection)
+                    onFormatCompleted: { result, isSelection, canUndo in
+                        handleFormatCompleted(result, isSelection: isSelection, canUndo: canUndo)
                     },
                     onConsumeUndoRequest: { id in
                         if speakabilityUndoRequestID == id {
@@ -568,6 +582,8 @@ struct RootView: View {
                         triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
                     },
                     onAccessibilityInspect: {
+                        inspectedDiagnostic = nil
+                        isInlineScriptEditorFocused = false
                         isShowingSpeakabilitySheet = true
                     }
                 )
@@ -581,6 +597,7 @@ struct RootView: View {
                         onUndo: {
                             speakabilityUndoRequestID = UUID()
                             dismissFormatUndoBanner()
+                            UIAccessibility.post(notification: .announcement, argument: "Undid teleprompter formatting")
                         },
                         onDismiss: dismissFormatUndoBanner
                     )
@@ -725,6 +742,11 @@ struct RootView: View {
         speakabilityAnalysisTask?.cancel()
         speakabilityAnalysisTask = nil
 
+        guard model.speakabilityLinterEnabled else {
+            speakabilityReport = .empty()
+            return
+        }
+
         let configuration = model.speakabilityConfiguration
         if immediate || text.utf16.count < 1_500 {
             speakabilityReport = SpeakabilityAnalyzer.analyze(text, configuration: configuration)
@@ -733,7 +755,7 @@ struct RootView: View {
 
         speakabilityAnalysisTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, !isShowingExpandedScriptEditor, model.script == text else { return }
+            guard !Task.isCancelled, !isShowingExpandedScriptEditor, model.speakabilityLinterEnabled, model.script == text else { return }
             speakabilityReport = SpeakabilityAnalyzer.analyze(text, configuration: model.speakabilityConfiguration)
         }
     }
@@ -748,7 +770,7 @@ struct RootView: View {
         )
     }
 
-    private func handleFormatCompleted(_ result: SpokenLineFormatResult, isSelection: Bool) {
+    private func handleFormatCompleted(_ result: SpokenLineFormatResult, isSelection: Bool, canUndo: Bool) {
         let announcement = result.accessibilityAnnouncement(isSelection: isSelection, isMac: false)
         UIAccessibility.post(notification: .announcement, argument: announcement)
 
@@ -772,13 +794,15 @@ struct RootView: View {
         }
 
         formatUndoTask?.cancel()
-        formatUndoCanUndo = result.didChange
+        lastFormattedScript = model.script
+        formatUndoCanUndo = result.didChange && canUndo
         formatUndoSummary = summary
         formatUndoTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(5_000))
             guard !Task.isCancelled else { return }
             formatUndoSummary = nil
             formatUndoCanUndo = false
+            lastFormattedScript = nil
             formatUndoTask = nil
         }
         scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
@@ -789,6 +813,7 @@ struct RootView: View {
         formatUndoTask = nil
         formatUndoSummary = nil
         formatUndoCanUndo = false
+        lastFormattedScript = nil
     }
 
     private func useSuggestedLanguage() {
@@ -1094,6 +1119,7 @@ enum ExpandedScriptEditorDraftPolicy {
 
 private struct ExpandedScriptEditor: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: AppModel
@@ -1116,6 +1142,7 @@ private struct ExpandedScriptEditor: View {
     @State private var formatUndoSummary: String?
     @State private var formatUndoCanUndo = false
     @State private var formatUndoTask: Task<Void, Never>?
+    @State private var lastFormattedDraft: String?
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -1126,7 +1153,7 @@ private struct ExpandedScriptEditor: View {
     }
 
     private var canFormatDraft: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        draft.contains(where: { !$0.isWhitespace && !$0.isNewline })
     }
 
     private var scoreTint: Color {
@@ -1147,73 +1174,97 @@ private struct ExpandedScriptEditor: View {
         _initialScriptSnapshot = State(initialValue: model.script)
     }
 
+    @ViewBuilder
+    private var expandedUtilityButtons: some View {
+        if model.speakabilityLinterEnabled && canFormatDraft {
+            let score = speakabilityReport.metrics.speakabilityScore
+            let issueCount = speakabilityReport.diagnostics.count
+            Button {
+                inspectedDiagnostic = nil
+                isEditorFocused = false
+                isShowingSpeakabilitySheet = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(scoreTint)
+                    Text(issueCount == 0 ? "Score \(score)" : "Score \(score) · \(issueCount)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(issueCount == 0 ? palette.textPrimary : scoreTint)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+                .background(
+                    issueCount > 0 ? palette.statusWarning.opacity(0.12) : palette.surface,
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Speakability score")
+            .accessibilityValue(
+                issueCount == 0
+                    ? "\(score) out of 100, ready to read aloud"
+                    : "\(score) out of 100, \(issueCount) \(issueCount == 1 ? "issue" : "issues")"
+            )
+        }
+
+        Button {
+            triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "wand.and.stars")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                Text(editorHasSelection ? "Format Selection" : "Format")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 44)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!canFormatDraft)
+        .opacity(canFormatDraft ? 1 : 0.45)
+        .keyboardShortcut("f", modifiers: [.command, .shift])
+        .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
+    }
+
     var body: some View {
         let metrics = ScriptMetrics.measure(text: draft, wordsPerMinute: model.activeTargetWPM)
         NavigationStack {
             VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Text(metrics.summaryLabel)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 4)
-
-                    if model.speakabilityLinterEnabled && canFormatDraft {
-                        let score = speakabilityReport.metrics.speakabilityScore
-                        let issueCount = speakabilityReport.diagnostics.count
-                        Button {
-                            inspectedDiagnostic = nil
-                            isEditorFocused = false
-                            isShowingSpeakabilitySheet = true
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(scoreTint)
-                                Text(issueCount == 0 ? "Score \(score)" : "Score \(score) · \(issueCount)")
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(issueCount == 0 ? palette.textPrimary : scoreTint)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                issueCount > 0 ? palette.statusWarning.opacity(0.12) : palette.surface,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                            )
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(metrics.summaryLabel)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(palette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            expandedUtilityButtons
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Speakability score \(score)")
-                    }
+                    } else {
+                        HStack(spacing: 8) {
+                            Text(metrics.summaryLabel)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
 
-                    Button {
-                        triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "wand.and.stars")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(palette.accent)
-                            Text(editorHasSelection ? "Format Selection" : "Format")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(palette.textPrimary)
+                            Spacer(minLength: 4)
+
+                            expandedUtilityButtons
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!canFormatDraft)
-                    .opacity(canFormatDraft ? 1 : 0.45)
-                    .keyboardShortcut("f", modifiers: [.command, .shift])
-                    .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
@@ -1241,7 +1292,7 @@ private struct ExpandedScriptEditor: View {
                         accessibilityIdentifier: "expandedScriptEditor",
                         documentIdentity: editorDocumentIdentity,
                         speakabilityDiagnostics: model.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
-                        speakabilityAnalyzedUTF16Length: speakabilityReport.analyzedUTF16Length,
+                        speakabilitySourceUTF16Length: speakabilityReport.sourceUTF16Length,
                         speakabilityHighlightsEnabled: model.speakabilityLinterEnabled,
                         formatRequest: speakabilityFormatRequest,
                         undoRequestID: speakabilityUndoRequestID,
@@ -1261,8 +1312,8 @@ private struct ExpandedScriptEditor: View {
                                 speakabilityFormatRequest = nil
                             }
                         },
-                        onFormatCompleted: { result, isSelection in
-                            handleFormatCompleted(result, isSelection: isSelection)
+                        onFormatCompleted: { result, isSelection, canUndo in
+                            handleFormatCompleted(result, isSelection: isSelection, canUndo: canUndo)
                         },
                         onConsumeUndoRequest: { id in
                             if speakabilityUndoRequestID == id {
@@ -1278,6 +1329,8 @@ private struct ExpandedScriptEditor: View {
                             triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
                         },
                         onAccessibilityInspect: {
+                            inspectedDiagnostic = nil
+                            isEditorFocused = false
                             isShowingSpeakabilitySheet = true
                         }
                     )
@@ -1293,6 +1346,7 @@ private struct ExpandedScriptEditor: View {
                             onUndo: {
                                 speakabilityUndoRequestID = UUID()
                                 dismissFormatUndoBanner()
+                                UIAccessibility.post(notification: .announcement, argument: "Undid teleprompter formatting")
                             },
                             onDismiss: dismissFormatUndoBanner
                         )
@@ -1378,6 +1432,10 @@ private struct ExpandedScriptEditor: View {
             if text != initialScriptSnapshot && oldValue != text {
                 hasLocalEdits = true
             }
+            inspectedDiagnostic = nil
+            if formatUndoSummary != nil && text != lastFormattedDraft {
+                dismissFormatUndoBanner()
+            }
             languageSuggestions.schedule(
                 text: text,
                 currentLocaleIdentifier: model.speechLocaleIdentifier
@@ -1420,6 +1478,11 @@ private struct ExpandedScriptEditor: View {
         speakabilityAnalysisTask?.cancel()
         speakabilityAnalysisTask = nil
 
+        guard model.speakabilityLinterEnabled else {
+            speakabilityReport = .empty()
+            return
+        }
+
         let configuration = model.speakabilityConfiguration
         if immediate || text.utf16.count < 1_500 {
             speakabilityReport = SpeakabilityAnalyzer.analyze(text, configuration: configuration)
@@ -1428,7 +1491,7 @@ private struct ExpandedScriptEditor: View {
 
         speakabilityAnalysisTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, draft == text else { return }
+            guard !Task.isCancelled, model.speakabilityLinterEnabled, draft == text else { return }
             speakabilityReport = SpeakabilityAnalyzer.analyze(text, configuration: model.speakabilityConfiguration)
         }
     }
@@ -1443,7 +1506,7 @@ private struct ExpandedScriptEditor: View {
         )
     }
 
-    private func handleFormatCompleted(_ result: SpokenLineFormatResult, isSelection: Bool) {
+    private func handleFormatCompleted(_ result: SpokenLineFormatResult, isSelection: Bool, canUndo: Bool) {
         let announcement = result.accessibilityAnnouncement(isSelection: isSelection, isMac: false)
         UIAccessibility.post(notification: .announcement, argument: announcement)
 
@@ -1467,13 +1530,15 @@ private struct ExpandedScriptEditor: View {
         }
 
         formatUndoTask?.cancel()
-        formatUndoCanUndo = result.didChange
+        lastFormattedDraft = draft
+        formatUndoCanUndo = result.didChange && canUndo
         formatUndoSummary = summary
         formatUndoTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(5_000))
             guard !Task.isCancelled else { return }
             formatUndoSummary = nil
             formatUndoCanUndo = false
+            lastFormattedDraft = nil
             formatUndoTask = nil
         }
         scheduleSpeakabilityAnalysis(for: draft, immediate: true)
@@ -1484,6 +1549,7 @@ private struct ExpandedScriptEditor: View {
         formatUndoTask = nil
         formatUndoSummary = nil
         formatUndoCanUndo = false
+        lastFormattedDraft = nil
     }
 
     private func useSuggestedLanguage() {

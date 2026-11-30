@@ -8,6 +8,7 @@ import UIKit
 /// Styling lives only in the text view; the bound value remains an ordinary `String`.
 struct BracketHighlightingTextEditor: UIViewRepresentable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     @Binding var text: String
     @Binding var isFocused: Bool
@@ -18,7 +19,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
     // 100% source compatibility with existing call sites and PromptCoreTests.
     var documentIdentity: String = ""
     var speakabilityDiagnostics: [SpeakabilityDiagnostic] = []
-    var speakabilityAnalyzedUTF16Length: Int? = nil
+    var speakabilitySourceUTF16Length: Int? = nil
     var speakabilityHighlightsEnabled: Bool = true
     var formatRequest: SpeakabilityFormatCommand? = nil
     var undoRequestID: UUID? = nil
@@ -26,7 +27,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
     var onSelectionHasTextChanged: ((Bool, NSRange?) -> Void)? = nil
     var onTapDiagnostic: ((SpeakabilityDiagnostic?) -> Void)? = nil
     var onConsumeFormatRequest: ((UUID) -> Void)? = nil
-    var onFormatCompleted: ((SpokenLineFormatResult, Bool) -> Void)? = nil
+    var onFormatCompleted: ((SpokenLineFormatResult, Bool, Bool) -> Void)? = nil
     var onConsumeUndoRequest: ((UUID) -> Void)? = nil
     var onConsumeFocusRequest: ((UUID) -> Void)? = nil
     var onAccessibilityFormat: (() -> Void)? = nil
@@ -85,6 +86,12 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+        private struct FallbackUndoSnapshot {
+            let previousText: String
+            let previousSelection: NSRange
+            let previousOffset: CGPoint
+        }
+
         var parent: BracketHighlightingTextEditor
         weak var textView: UITextView?
 
@@ -93,22 +100,24 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         private var isUpdatingFromSwiftUI = false
         private var lastStyleSignature = ""
         private var lastAppliedDiagnostics: [SpeakabilityDiagnostic] = []
-        private var lastAppliedAnalyzedLength: Int?
+        private var lastAppliedSourceLength: Int?
         private var lastHighlightsEnabled: Bool = true
-        private var lastAccessibilityContrast: UIAccessibilityContrast = .unspecified
+        private var lastIncreaseContrast: Bool = false
         private var lastHandledFormatRequestID: UUID?
         private var lastHandledUndoRequestID: UUID?
         private var lastHandledFocusRequestID: UUID?
         private var lastReportedHasSelection: Bool?
         private var lastReportedSelectionRange: NSRange?
+        private var fallbackUndoSnapshot: FallbackUndoSnapshot?
 
         init(parent: BracketHighlightingTextEditor) {
             self.parent = parent
         }
 
         func updateAccessibilityCustomActions(on textView: UITextView) {
+            let hasContent = parent.text.contains(where: { !$0.isWhitespace && !$0.isNewline })
             var actions: [UIAccessibilityCustomAction] = []
-            if parent.onAccessibilityFormat != nil {
+            if hasContent, parent.onAccessibilityFormat != nil {
                 actions.append(
                     UIAccessibilityCustomAction(name: "Format for Teleprompter") { [weak self] _ in
                         self?.parent.onAccessibilityFormat?()
@@ -116,7 +125,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                     }
                 )
             }
-            if parent.onAccessibilityInspect != nil && parent.speakabilityHighlightsEnabled {
+            if hasContent, parent.onAccessibilityInspect != nil, parent.speakabilityHighlightsEnabled {
                 actions.append(
                     UIAccessibilityCustomAction(name: "Inspect Speakability Issues") { [weak self] _ in
                         self?.parent.onAccessibilityInspect?()
@@ -147,14 +156,17 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             if documentChanged {
                 lastDocumentIdentity = parent.documentIdentity
                 textView.undoManager?.removeAllActions()
+                fallbackUndoSnapshot = nil
             }
 
-            let contrast = textView.traitCollection.accessibilityContrast
+            let increaseContrast =
+                textView.traitCollection.accessibilityContrast == .high
+                || parent.colorSchemeContrast == .increased
             let diagnosticsChanged =
                 lastAppliedDiagnostics != parent.speakabilityDiagnostics
-                || lastAppliedAnalyzedLength != parent.speakabilityAnalyzedUTF16Length
+                || lastAppliedSourceLength != parent.speakabilitySourceUTF16Length
                 || lastHighlightsEnabled != parent.speakabilityHighlightsEnabled
-                || lastAccessibilityContrast != contrast
+                || lastIncreaseContrast != increaseContrast
 
             // Never replace or restyle the storage while an input method owns
             // marked text. Doing so can discard an unfinished composition.
@@ -204,6 +216,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             guard !isApplyingHighlighting else { return }
+            fallbackUndoSnapshot = nil
             let newText = textView.text ?? ""
             if parent.text != newText {
                 parent.text = newText
@@ -243,13 +256,17 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                     self?.parent.onTapDiagnostic?(nil)
                 }
             }
-            guard lastReportedHasSelection != hasSelection || lastReportedSelectionRange != selectionToReport else {
+            reportSelectionState(hasSelection: hasSelection, selectionRange: selectionToReport)
+        }
+
+        private func reportSelectionState(hasSelection: Bool, selectionRange: NSRange?) {
+            guard lastReportedHasSelection != hasSelection || lastReportedSelectionRange != selectionRange else {
                 return
             }
             lastReportedHasSelection = hasSelection
-            lastReportedSelectionRange = selectionToReport
+            lastReportedSelectionRange = selectionRange
             DispatchQueue.main.async { [weak self] in
-                self?.parent.onSelectionHasTextChanged?(hasSelection, selectionToReport)
+                self?.parent.onSelectionHasTextChanged?(hasSelection, selectionRange)
             }
         }
 
@@ -303,7 +320,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                   textView.textStorage.length > 0 else {
                 return nil
             }
-            if let expectedLength = parent.speakabilityAnalyzedUTF16Length,
+            if let expectedLength = parent.speakabilitySourceUTF16Length,
                expectedLength != textView.textStorage.length {
                 return nil
             }
@@ -316,7 +333,13 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
             let layoutManager = textView.layoutManager
             let textContainer = textView.textContainer
-            layoutManager.ensureLayout(for: textContainer)
+            let visibleContainerRect = CGRect(
+                x: max(0, textView.bounds.origin.x - textView.textContainerInset.left),
+                y: max(0, textView.bounds.origin.y - textView.textContainerInset.top),
+                width: max(1, textView.bounds.width),
+                height: max(1, textView.bounds.height)
+            )
+            layoutManager.ensureLayout(forBoundingRect: visibleContainerRect, in: textContainer)
             let glyphCount = layoutManager.numberOfGlyphs
             guard glyphCount > 0 else { return nil }
 
@@ -390,17 +413,34 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                   let startPos = textView.position(from: textView.beginningOfDocument, offset: result.targetUTF16Range.location),
                   let endPos = textView.position(from: startPos, offset: result.targetUTF16Range.length),
                   let uiTextRange = textView.textRange(from: startPos, to: endPos) else {
-                parent.onFormatCompleted?(result, wasSelection)
+                parent.onFormatCompleted?(result, wasSelection, false)
                 return
             }
 
             let previousSelection = selected
             let previousOffset = textView.contentOffset
 
+            let formatActionName = "Format for Teleprompter"
             textView.undoManager?.beginUndoGrouping()
             textView.replace(uiTextRange, withText: result.replacementText)
-            textView.undoManager?.setActionName("Format for Teleprompter")
+            textView.undoManager?.setActionName(formatActionName)
             textView.undoManager?.endUndoGrouping()
+
+            // When UITextView is unfocused (e.g. triggered from SpeakabilitySheetView), UIKit may
+            // skip registering an UndoManager entry during `replace(_:withText:)`. Preserve a
+            // single-step fallback snapshot so the Undo pill always restores the exact pre-format text.
+            let nativeRecordedUndo =
+                (textView.undoManager?.canUndo == true)
+                && (textView.undoManager?.undoActionName == formatActionName)
+            if nativeRecordedUndo {
+                fallbackUndoSnapshot = nil
+            } else {
+                fallbackUndoSnapshot = FallbackUndoSnapshot(
+                    previousText: currentText,
+                    previousSelection: previousSelection,
+                    previousOffset: previousOffset
+                )
+            }
 
             // Explicitly sync SwiftUI binding in case UITextView was unfocused during replace().
             let updatedText = textView.text ?? ""
@@ -422,20 +462,46 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 let newRange = NSRange(location: loc, length: len)
                 textView.selectedRange = newRange
                 textView.scrollRangeToVisible(newRange)
+                reportSelectionState(hasSelection: newRange.length > 0, selectionRange: newRange.length > 0 ? newRange : nil)
             } else {
                 let clampedLoc = min(previousSelection.location, newLength)
                 textView.selectedRange = NSRange(location: clampedLoc, length: 0)
                 textView.setContentOffset(previousOffset, animated: false)
+                reportSelectionState(hasSelection: false, selectionRange: nil)
             }
 
-            parent.onFormatCompleted?(result, wasSelection)
+            let canUndo = nativeRecordedUndo || fallbackUndoSnapshot != nil
+            parent.onFormatCompleted?(result, wasSelection, canUndo)
         }
 
         func performUndo(_ undoID: UUID, on textView: UITextView) {
             defer { parent.onConsumeUndoRequest?(undoID) }
-            guard textView.markedTextRange == nil,
-                  let undoManager = textView.undoManager,
-                  undoManager.canUndo else {
+            guard textView.markedTextRange == nil else { return }
+
+            if let snapshot = fallbackUndoSnapshot {
+                fallbackUndoSnapshot = nil
+                isApplyingHighlighting = true
+                textView.attributedText = NSAttributedString(string: snapshot.previousText)
+                isApplyingHighlighting = false
+                if parent.text != snapshot.previousText {
+                    parent.text = snapshot.previousText
+                }
+                let font = UIFont.preferredFont(
+                    forTextStyle: .body,
+                    compatibleWith: textView.traitCollection
+                )
+                applyHighlighting(to: textView, font: font)
+                let restoredLength = textView.textStorage.length
+                let loc = min(snapshot.previousSelection.location, restoredLength)
+                let len = min(snapshot.previousSelection.length, max(0, restoredLength - loc))
+                let restoredRange = NSRange(location: loc, length: len)
+                textView.selectedRange = restoredRange
+                textView.setContentOffset(snapshot.previousOffset, animated: false)
+                reportSelectionState(hasSelection: restoredRange.length > 0, selectionRange: restoredRange.length > 0 ? restoredRange : nil)
+                return
+            }
+
+            guard let undoManager = textView.undoManager, undoManager.canUndo else {
                 return
             }
 
@@ -449,6 +515,8 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 compatibleWith: textView.traitCollection
             )
             applyHighlighting(to: textView, font: font)
+            let selected = textView.selectedRange
+            reportSelectionState(hasSelection: selected.length > 0, selectionRange: selected.length > 0 ? selected : nil)
         }
 
         func performFocus(_ request: SpeakabilityFocusRequest, on textView: UITextView) {
@@ -464,6 +532,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             textView.selectedRange = clamped
             textView.scrollRangeToVisible(clamped)
             isUpdatingFromSwiftUI = false
+            reportSelectionState(hasSelection: true, selectionRange: clamped)
         }
 
         // MARK: - Focus & Highlighting Internals
@@ -493,6 +562,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             let previousOffset = textView.contentOffset
 
             textView.undoManager?.removeAllActions()
+            fallbackUndoSnapshot = nil
             isApplyingHighlighting = true
             textView.attributedText = NSAttributedString(string: text)
             isApplyingHighlighting = false
@@ -502,15 +572,14 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             if resetSelection {
                 textView.selectedRange = NSRange(location: 0, length: 0)
                 textView.setContentOffset(.zero, animated: false)
+                reportSelectionState(hasSelection: false, selectionRange: nil)
             } else {
-                textView.selectedRange = NSRange(
-                    location: min(previousSelection.location, utf16Length),
-                    length: min(
-                        previousSelection.length,
-                        max(0, utf16Length - min(previousSelection.location, utf16Length))
-                    )
-                )
+                let loc = min(previousSelection.location, utf16Length)
+                let len = min(previousSelection.length, max(0, utf16Length - loc))
+                let clamped = NSRange(location: loc, length: len)
+                textView.selectedRange = clamped
                 textView.setContentOffset(previousOffset, animated: false)
+                reportSelectionState(hasSelection: clamped.length > 0, selectionRange: clamped.length > 0 ? clamped : nil)
             }
         }
 
@@ -519,8 +588,9 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             let textStorage = textView.textStorage
             let selectedRange = textView.selectedRange
             let contentOffset = textView.contentOffset
-            let contrast = textView.traitCollection.accessibilityContrast
-            let increaseContrast = contrast == .high
+            let increaseContrast =
+                textView.traitCollection.accessibilityContrast == .high
+                || parent.colorSchemeContrast == .increased
 
             let defaultAttributes: [NSAttributedString.Key: Any] = [
                 .font: font,
@@ -532,7 +602,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 to: textStorage,
                 font: font,
                 diagnostics: parent.speakabilityDiagnostics,
-                analyzedUTF16Length: parent.speakabilityAnalyzedUTF16Length,
+                sourceUTF16Length: parent.speakabilitySourceUTF16Length,
                 highlightsEnabled: parent.speakabilityHighlightsEnabled,
                 increaseContrast: increaseContrast
             )
@@ -542,9 +612,9 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             isApplyingHighlighting = false
 
             lastAppliedDiagnostics = parent.speakabilityDiagnostics
-            lastAppliedAnalyzedLength = parent.speakabilityAnalyzedUTF16Length
+            lastAppliedSourceLength = parent.speakabilitySourceUTF16Length
             lastHighlightsEnabled = parent.speakabilityHighlightsEnabled
-            lastAccessibilityContrast = contrast
+            lastIncreaseContrast = increaseContrast
         }
     }
 }
@@ -560,7 +630,7 @@ enum BracketCueTextStyling {
             to: text,
             font: font,
             diagnostics: [],
-            analyzedUTF16Length: nil,
+            sourceUTF16Length: nil,
             highlightsEnabled: false,
             increaseContrast: false
         )
@@ -570,7 +640,7 @@ enum BracketCueTextStyling {
         to text: NSMutableAttributedString,
         font: UIFont,
         diagnostics: [SpeakabilityDiagnostic],
-        analyzedUTF16Length: Int?,
+        sourceUTF16Length: Int?,
         highlightsEnabled: Bool,
         increaseContrast: Bool
     ) {
@@ -594,7 +664,7 @@ enum BracketCueTextStyling {
         )
 
         if highlightsEnabled && !diagnostics.isEmpty && text.length > 0 {
-            let lengthMatches = analyzedUTF16Length == nil || analyzedUTF16Length == text.length
+            let lengthMatches = sourceUTF16Length == nil || sourceUTF16Length == text.length
             if lengthMatches {
                 let ordered = diagnostics.sorted { lhs, rhs in
                     let lp = paintOrder(for: lhs.kind)
@@ -602,11 +672,11 @@ enum BracketCueTextStyling {
                     if lp != rp { return lp < rp }
                     return lhs.utf16Range.location < rhs.utf16Range.location
                 }
-                let rawString = text.string
+                let nsText = text.mutableString
                 for diag in ordered {
                     guard diag.utf16Range.length > 0,
                           SpeakabilityUTF16Range.isValid(diag.utf16Range, withinUTF16Length: text.length),
-                          Range(diag.utf16Range, in: rawString) != nil else {
+                          !splitsUTF16SurrogatePair(diag.utf16Range, in: nsText) else {
                         continue
                     }
                     let styleRaw = underlineStyleRawValue(for: diag.kind, increaseContrast: increaseContrast)
@@ -631,6 +701,28 @@ enum BracketCueTextStyling {
         text.endEditing()
     }
 
+    /// O(1) UTF-16 surrogate boundary check using direct `NSString.character(at:)`.
+    private static func splitsUTF16SurrogatePair(_ range: NSRange, in text: NSString) -> Bool {
+        let len = text.length
+        let start = range.location
+        let end = range.location + range.length
+        if start > 0 && start < len {
+            let cur = text.character(at: start)
+            let prev = text.character(at: start - 1)
+            if (0xDC00...0xDFFF).contains(cur) && (0xD800...0xDBFF).contains(prev) {
+                return true
+            }
+        }
+        if end > 0 && end < len {
+            let cur = text.character(at: end)
+            let prev = text.character(at: end - 1)
+            if (0xDC00...0xDFFF).contains(cur) && (0xD800...0xDBFF).contains(prev) {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func paintOrder(for kind: SpeakabilityDiagnosticKind) -> Int {
         switch kind {
         case .wallOfText:    return 0
@@ -640,40 +732,40 @@ enum BracketCueTextStyling {
     }
 
     /// Distinct WCAG 1.4.1 underline patterns passed as raw `Int` (never raw OptionSet).
+    /// Uses mutually exclusive `.single` (0x01) or `.thick` (0x02) weight — never ORs them to 0x03.
     static func underlineStyleRawValue(for kind: SpeakabilityDiagnosticKind, increaseContrast: Bool) -> Int {
-        var style: NSUnderlineStyle
+        let weight: NSUnderlineStyle = increaseContrast ? .thick : .single
+        let style: NSUnderlineStyle
         switch kind {
         case .breathTrap:
-            style = [.single]
+            style = weight
         case .tongueTwister:
-            style = [.single, .patternDot]
+            style = [weight, .patternDot]
         case .wallOfText:
-            style = [.single, .patternDash]
-        }
-        if increaseContrast {
-            style.insert(.thick)
+            style = [weight, .patternDash]
         }
         return style.rawValue
     }
 
     static func underlineColor(for severity: SpeakabilitySeverity, increaseContrast: Bool) -> UIColor {
         UIColor { traits in
+            let highContrast = increaseContrast || traits.accessibilityContrast == .high
             switch traits.userInterfaceStyle {
             case .light:
                 switch severity {
                 case .warning:
                     return UIColor(red: 146.0 / 255.0, green: 64.0 / 255.0, blue: 14.0 / 255.0, alpha: 1.0)
                 case .advisory:
-                    let alpha: CGFloat = increaseContrast ? 1.0 : 0.85
+                    let alpha: CGFloat = highContrast ? 1.0 : 0.85
                     return UIColor(red: 180.0 / 255.0, green: 83.0 / 255.0, blue: 9.0 / 255.0, alpha: alpha)
                 }
             default:
                 switch severity {
                 case .warning:
-                    let alpha: CGFloat = increaseContrast ? 1.0 : 0.80
+                    let alpha: CGFloat = highContrast ? 1.0 : 0.80
                     return UIColor(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: alpha)
                 case .advisory:
-                    let alpha: CGFloat = increaseContrast ? 0.88 : 0.60
+                    let alpha: CGFloat = highContrast ? 0.88 : 0.60
                     return UIColor(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: alpha)
                 }
             }

@@ -118,7 +118,7 @@ struct ContentView: View {
             && !isRecording
             && !service.directorIsReading
             && !settings.directorModeEnabled
-            && !service.currentPageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && service.currentPageText.contains(where: { !$0.isWhitespace && !$0.isNewline })
     }
 
     private var canHandleFormatShortcut: Bool {
@@ -528,6 +528,9 @@ struct ContentView: View {
             }
             .onChange(of: settings.speakabilityLinterEnabled) { _, enabled in
                 if !enabled {
+                    speakabilityAnalysisTask?.cancel()
+                    speakabilityAnalysisTask = nil
+                    speakabilityReport = .empty()
                     showSpeakabilityPopover = false
                 } else {
                     scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
@@ -1242,6 +1245,7 @@ struct ContentView: View {
                 }
 
                 Button {
+                    showSpeakabilityPopover = false
                     withAnimation(.easeOut(duration: 0.16)) {
                         showQuickComposer = true
                     }
@@ -1417,6 +1421,7 @@ struct ContentView: View {
                     )
 
                     Button {
+                        showSpeakabilityPopover = false
                         withAnimation(.easeOut(duration: 0.16)) {
                             showQuickComposer = true
                         }
@@ -1806,7 +1811,7 @@ struct ContentView: View {
                         },
                         documentIdentity: editorDocumentIdentity,
                         speakabilityDiagnostics: settings.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
-                        speakabilityAnalyzedUTF16Length: speakabilityReport.analyzedUTF16Length,
+                        speakabilitySourceUTF16Length: speakabilityReport.sourceUTF16Length,
                         speakabilityHighlightsEnabled: settings.speakabilityLinterEnabled,
                         isDictating: isRecording,
                         formatRequest: speakabilityFormatRequest,
@@ -2960,18 +2965,31 @@ struct ContentView: View {
         speakabilityAnalysisTask?.cancel()
         speakabilityAnalysisTask = nil
 
+        guard settings.speakabilityLinterEnabled else {
+            speakabilityReport = .empty()
+            showSpeakabilityPopover = false
+            return
+        }
         guard !isRecording else { return }
         let configuration = settings.speakabilityConfiguration
 
         if immediate || text.utf16.count < 1_500 {
-            speakabilityReport = SpeakabilityAnalyzer.analyze(text, configuration: configuration)
+            let report = SpeakabilityAnalyzer.analyze(text, configuration: configuration)
+            speakabilityReport = report
+            if report.metrics.spokenWordCount == 0 {
+                showSpeakabilityPopover = false
+            }
             return
         }
 
         speakabilityAnalysisTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, !isRecording, service.currentPageText == text else { return }
-            speakabilityReport = SpeakabilityAnalyzer.analyze(text, configuration: settings.speakabilityConfiguration)
+            guard !Task.isCancelled, !isRecording, settings.speakabilityLinterEnabled, service.currentPageText == text else { return }
+            let report = SpeakabilityAnalyzer.analyze(text, configuration: settings.speakabilityConfiguration)
+            speakabilityReport = report
+            if report.metrics.spokenWordCount == 0 {
+                showSpeakabilityPopover = false
+            }
         }
     }
 
@@ -2986,14 +3004,16 @@ struct ContentView: View {
 
     private func handleFormatCompleted(_ result: SpokenLineFormatResult, isSelection: Bool) {
         let announcement = result.accessibilityAnnouncement(isSelection: isSelection, isMac: true)
-        NSAccessibility.post(
-            element: (NSApp.mainWindow ?? NSApp) as Any,
-            notification: .announcementRequested,
-            userInfo: [
-                .announcement: announcement,
-                .priority: NSAccessibilityPriorityLevel.high.rawValue
-            ]
-        )
+        if let element: Any = NSApp?.mainWindow ?? NSApp {
+            NSAccessibility.post(
+                element: element,
+                notification: .announcementRequested,
+                userInfo: [
+                    .announcement: announcement,
+                    .priority: NSAccessibilityPriorityLevel.high.rawValue
+                ]
+            )
+        }
 
         let bannerText: String
         if result.wasSkippedDueToSizeLimit {

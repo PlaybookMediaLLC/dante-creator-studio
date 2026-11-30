@@ -337,8 +337,12 @@ enum Bench {
             let report = SpeakabilityAnalyzer.analyze(speakabilityFixture)
             speakabilityScoreSink &+= report.metrics.speakabilityScore
         }
-        _ = speakabilityScoreSink
-        results.append(["name": "speakability.analyze", "words": 5_000, "ns": speakabilityNs])
+        results.append([
+            "name": "speakability.analyze",
+            "words": 5_000,
+            "ns": speakabilityNs,
+            "score": speakabilityScoreSink
+        ])
         let data = (try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys])) ?? Data()
         FileManager.default.createFile(atPath: path, contents: data)
         log("micro.done", ["results": results.count])

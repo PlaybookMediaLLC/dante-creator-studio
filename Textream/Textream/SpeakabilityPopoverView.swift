@@ -36,7 +36,7 @@ struct SpeakabilityPopoverView: View {
         return palette.statusDanger
     }
 
-    private var otherPagesWithIssues: [(pageIndex: Int, issueCount: Int)] {
+    private func computeOtherPagesWithIssues() -> [(pageIndex: Int, issueCount: Int)] {
         guard pages.count > 1 else { return [] }
         return pages.enumerated().compactMap { index, text in
             guard index != currentPageIndex else { return nil }
@@ -46,6 +46,7 @@ struct SpeakabilityPopoverView: View {
     }
 
     var body: some View {
+        let otherPages = computeOtherPagesWithIssues()
         VStack(alignment: .leading, spacing: 12) {
             headerSection
             metricsStrip
@@ -54,8 +55,8 @@ struct SpeakabilityPopoverView: View {
                 truncatedNotice
             }
 
-            if !otherPagesWithIssues.isEmpty {
-                otherPagesBar
+            if !otherPages.isEmpty {
+                otherPagesBar(otherPages)
             }
 
             Rectangle()
@@ -87,7 +88,7 @@ struct SpeakabilityPopoverView: View {
                     if pages.count > 1 {
                         Text("Page \(currentPageIndex + 1) of \(pages.count)")
                             .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textTertiary)
+                            .foregroundStyle(palette.textSecondary)
                     }
                 }
                 Text(summarySubtitle)
@@ -160,7 +161,7 @@ struct SpeakabilityPopoverView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(palette.textTertiary)
+                .foregroundStyle(palette.textSecondary)
             HStack(alignment: .firstTextBaseline, spacing: 1.5) {
                 Text(value)
                     .font(.system(size: 15, weight: .semibold, design: .monospaced))
@@ -168,7 +169,7 @@ struct SpeakabilityPopoverView: View {
                 if !suffix.isEmpty {
                     Text(suffix)
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(palette.textTertiary)
+                        .foregroundStyle(palette.textSecondary)
                 }
             }
         }
@@ -201,14 +202,14 @@ struct SpeakabilityPopoverView: View {
         .background(palette.statusWarning.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
-    private var otherPagesBar: some View {
+    private func otherPagesBar(_ otherPages: [(pageIndex: Int, issueCount: Int)]) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("Other pages with issues")
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(palette.textTertiary)
+                .foregroundStyle(palette.textSecondary)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(otherPagesWithIssues, id: \.pageIndex) { item in
+                    ForEach(otherPages, id: \.pageIndex) { item in
                         Button {
                             onSwitchPage(item.pageIndex)
                         } label: {
@@ -224,6 +225,8 @@ struct SpeakabilityPopoverView: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Page \(item.pageIndex + 1), \(item.issueCount) \(item.issueCount == 1 ? "issue" : "issues")")
+                        .accessibilityHint("Switch to page \(item.pageIndex + 1)")
                     }
                 }
             }
@@ -280,11 +283,11 @@ struct SpeakabilityPopoverView: View {
                             .foregroundStyle(palette.statusWarningText)
                         Text(underlinePatternHint(for: diagnostic.kind))
                             .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textTertiary)
+                            .foregroundStyle(palette.textSecondary)
                         Spacer(minLength: 4)
                         Image(systemName: "arrow.up.forward")
                             .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(palette.textTertiary)
+                            .foregroundStyle(palette.textSecondary)
                     }
 
                     Text(diagnostic.headline)
@@ -313,7 +316,7 @@ struct SpeakabilityPopoverView: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(diagnostic.kind.label). \(diagnostic.headline)")
+        .accessibilityLabel("\(diagnostic.kind.label). \(diagnostic.explanation)")
         .accessibilityHint("Jump to issue in script editor")
     }
 
@@ -363,7 +366,7 @@ struct SpeakabilityPopoverView: View {
 
             Text("Preserves [stage cues] · Undo anytime with ⌘Z")
                 .font(.system(size: 10.5))
-                .foregroundStyle(palette.textTertiary)
+                .foregroundStyle(palette.textSecondary)
         }
     }
 }
