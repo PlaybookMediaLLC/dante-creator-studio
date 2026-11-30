@@ -378,7 +378,7 @@ final class OBSSyncCoordinator {
                 case .awaitingOBSStop(let activeToken, _) where activeToken == stopToken:
                     self.cancelTimer()
                     self.state = .idle
-                case .awaitingOBSStopThenStart(_, let activeStopToken, let startToken)
+                case .awaitingOBSStopThenStart(let prevTakeID, let activeStopToken, let startToken)
                     where activeStopToken == stopToken:
                     self.cancelTimer()
                     if !self.obsClient.isOBSRecording && self.obsClient.state.isConnected {
@@ -386,6 +386,8 @@ final class OBSSyncCoordinator {
                         self.scheduleStartTimeout(token: startToken, duration: self.startTimeout)
                         self.dispatchStartRecord(token: startToken)
                     } else {
+                        self.hasPendingStaleStop = true
+                        self.pendingStaleStopTakeID = prevTakeID
                         self.state = .idle
                         self.releasePrompter(nil, false, "OBS busy — running locally")
                     }

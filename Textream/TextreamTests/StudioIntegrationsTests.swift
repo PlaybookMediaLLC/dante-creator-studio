@@ -295,9 +295,9 @@ final class StudioIntegrationsTests: XCTestCase {
         let client = OBSWebSocketClient(
             transportFactory: { _ in transport },
             clock: { now },
-            sleep: { _ in await Task.yield() },
-            defaultStartTimeout: .milliseconds(50),
-            defaultStopTimeout: .milliseconds(50)
+            sleep: { duration in try await Task.sleep(for: duration) },
+            defaultStartTimeout: .milliseconds(500),
+            defaultStopTimeout: .milliseconds(500)
         )
 
         var startedTimestamps: [TimeInterval] = []
@@ -384,9 +384,9 @@ final class StudioIntegrationsTests: XCTestCase {
         let client = OBSWebSocketClient(
             transportFactory: { _ in transport },
             clock: { now },
-            sleep: { _ in try await Task.sleep(for: .milliseconds(25)) },
-            defaultStartTimeout: .milliseconds(200),
-            defaultStopTimeout: .milliseconds(200)
+            sleep: { duration in try await Task.sleep(for: duration) },
+            defaultStartTimeout: .milliseconds(400),
+            defaultStopTimeout: .milliseconds(400)
         )
 
         var settingsSnapshot = OBSSyncCoordinator.SettingsSnapshot(

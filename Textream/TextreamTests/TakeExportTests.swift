@@ -538,9 +538,10 @@ final class TakeExportTests: XCTestCase {
         XCTAssertFalse(prunedPersistence.hasSidecar(for: oldestID))
         XCTAssertTrue(prunedPersistence.hasSidecar(for: newestID))
 
-        // Orphan pruning removes stale UUID sidecars while preserving iOS PHAsset hashed sidecars
+        // Orphan pruning removes stale mac-take UUID sidecars while preserving iOS PHAsset hashed sidecars
         let orphanUUID = UUID()
-        let orphanFile = prunedPersistence.sidecarPersistence.directoryURL.appendingPathComponent("\(orphanUUID.uuidString).json")
+        let orphanFile = prunedPersistence.sidecarPersistence.directoryURL
+            .appendingPathComponent("\(PersistedTakeEntry.canonicalSidecarKey(for: orphanUUID)).json")
         let iosAssetFile = prunedPersistence.sidecarPersistence.directoryURL.appendingPathComponent("a1b2c3d4e5f6a1b2c3d4e5f6.json")
         try Data("{}".utf8).write(to: orphanFile)
         try Data("{}".utf8).write(to: iosAssetFile)

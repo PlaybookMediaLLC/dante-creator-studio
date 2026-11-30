@@ -233,7 +233,8 @@ final class TakeHistoryStore {
 
         var missing: Set<UUID> = []
         for entry in entries {
-            if !existingFilenames.contains("\(entry.id.uuidString).json") {
+            let expectedFilename = "\(PersistedTakeEntry.canonicalSidecarKey(for: entry.id)).json"
+            if !existingFilenames.contains(expectedFilename) {
                 missing.insert(entry.id)
             }
         }
