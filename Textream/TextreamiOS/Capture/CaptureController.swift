@@ -226,6 +226,7 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
     @ObservationIgnored nonisolated(unsafe) private var preferredFrameRateOnSessionQueue: CaptureFrameRate = .fps30
     @ObservationIgnored nonisolated(unsafe) private var preferredAudioInputUIDOnSessionQueue: String?
     @ObservationIgnored nonisolated(unsafe) private var activeResolutionOnSessionQueue: CaptureResolution = .hd1080
+    @ObservationIgnored nonisolated(unsafe) private var activeFrameRateOnSessionQueue: CaptureFrameRate = .fps30
     @ObservationIgnored nonisolated(unsafe) private var activeZoomPresetOnSessionQueue: CameraZoomPreset = .wide
     @ObservationIgnored nonisolated(unsafe) private var currentZoomMapperOnSessionQueue = CameraZoomMapper(
         hasUltraWideConstituent: false,
@@ -1398,6 +1399,7 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
                 let fallbackMapper = Self.buildZoomMapper(for: device, format: device.activeFormat)
                 currentZoomMapperOnSessionQueue = fallbackMapper
                 activeResolution = activeResolutionOnSessionQueue
+                activeFrameRate = activeFrameRateOnSessionQueue
             }
         } else {
             if session.canSetSessionPreset(.high) {
@@ -1428,6 +1430,7 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         }
 
         activeResolutionOnSessionQueue = activeResolution
+        activeFrameRateOnSessionQueue = activeFrameRate
         let supportedRates = CaptureFormatSelector.supportedFrameRates(for: activeResolution, in: descriptors)
         let mapper = currentZoomMapperOnSessionQueue
         let exposureRange = FocusExposureStateMachine.safeExposureBiasRange(
@@ -1495,7 +1498,7 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         let constituents = device.constituentDevices
         let hasUltraWide = constituents.contains { $0.deviceType == .builtInUltraWideCamera }
         let wideSwitchOver: CGFloat = if hasUltraWide,
-            let firstSwitch = device.virtualDeviceSwitchOverVideoFactors.first {
+            let firstSwitch = device.virtualDeviceSwitchOverVideoZoomFactors.first {
             CGFloat(truncating: firstSwitch)
         } else {
             1.0
