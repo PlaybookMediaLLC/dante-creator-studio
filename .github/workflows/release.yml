@@ -85,8 +85,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Test release signing, SPM resolution & appcast gates
-        run: python3 -B -m unittest tests/test_release_signing.py tests/test_spm_resolution.py tests/test_appcast_generator.py -v
+      - name: Test release signing, SPM resolution, appcast & bundle compliance gates
+        run: python3 -B -m unittest tests/test_release_signing.py tests/test_spm_resolution.py tests/test_appcast_generator.py tests/test_bundle_compliance.py -v
 
       - name: Configure required Developer ID signing & Apple notarization
         env:
@@ -191,7 +191,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/spm-source-packages
-          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', '**/Package.resolved') }}
+          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', 'Textream/Vendor/**/Package@swift-6.2.swift', '**/Package.resolved') }}
 
       - name: Resolve SwiftPM dependencies
         working-directory: Textream
@@ -229,25 +229,17 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM=""
 
-      - name: Verify Mac App Store archive excludes Sparkle
+      - name: Verify Mac App Store archive compliance (Sparkle-free, GPL-free, PrivacyInfo & entitlements)
         run: |
-          APP_BUNDLE="Textream/build/ci/Dante-macOS-AppStore.xcarchive/Products/Applications/Dante.app"
-          if [ -d "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework" ]; then
-            echo "::error::Mac App Store archive must not embed Sparkle.framework"
-            exit 1
-          fi
-          if otool -L "$APP_BUNDLE/Contents/MacOS/Dante" | grep -qi "Sparkle"; then
-            echo "::error::Mac App Store binary must not link Sparkle"
-            exit 1
-          fi
-          python3 - "$APP_BUNDLE/Contents/Info.plist" <<'PY'
-          import pathlib, plistlib, sys
-          info = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
-          leaked = [k for k in info if k.startswith("SU")]
-          if leaked:
-              sys.exit(f"Mac App Store Info.plist must not contain Sparkle keys: {leaked}")
-          print("Verified Mac App Store archive is 100% Sparkle-free.")
-          PY
+          python3 scripts/verify_bundle_compliance.py \
+            --app-bundle Textream/build/ci/Dante-macOS-AppStore.xcarchive/Products/Applications/Dante.app \
+            --platform macos \
+            --app-store \
+            --entitlements Textream/Textream/Textream-AppStore.entitlements \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategorySystemBootTime:35F9.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryDiskSpace:E174.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryFileTimestamp:C617.1
 
       - name: Build universal macOS app & DMG
         working-directory: Textream
@@ -378,7 +370,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/spm-source-packages
-          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', '**/Package.resolved') }}
+          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', 'Textream/Vendor/**/Package@swift-6.2.swift', '**/Package.resolved') }}
 
       - name: Resolve SwiftPM dependencies
         working-directory: Textream
@@ -433,6 +425,17 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM=""
+
+      - name: Verify iOS App Store archive compliance (GPL-free, PrivacyInfo & entitlements)
+        run: |
+          python3 scripts/verify_bundle_compliance.py \
+            --app-bundle Textream/build/ci/Dante-iOS-AppStore.xcarchive/Products/Applications/Dante.app \
+            --platform ios \
+            --app-store \
+            --entitlements Textream/TextreamiOS/TextreamiOS.entitlements \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategorySystemBootTime:35F9.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryFileTimestamp:C617.1
 
       - name: Stage iOS release artifacts
         run: |

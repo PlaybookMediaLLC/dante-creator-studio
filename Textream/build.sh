@@ -96,26 +96,29 @@ has_both_architectures() {
 }
 
 # Find all Mach-O binaries and lipo them together
-find "$ARM_APP" -type f | while read -r arm_file; do
+while IFS= read -r -d '' arm_file; do
   rel="${arm_file#"$ARM_APP"}"
   x86_file="$X86_APP$rel"
   out_file="$OUTPUT_APP$rel"
 
-  if [ -f "$x86_file" ] && file "$arm_file" | grep -q "Mach-O"; then
-    # Swift packages can embed prebuilt frameworks that are already universal.
-    if has_both_architectures "$arm_file"; then
-      continue
+  if [ -f "$x86_file" ]; then
+    file_desc="$(file -b -- "$arm_file")"
+    if [[ "$file_desc" == *"Mach-O"* ]]; then
+      # Swift packages can embed prebuilt frameworks that are already universal.
+      if has_both_architectures "$arm_file"; then
+        continue
+      fi
+      lipo -create "$arm_file" "$x86_file" -output "$out_file"
+      has_both_architectures "$out_file"
     fi
-    lipo -create "$arm_file" "$x86_file" -output "$out_file"
-    has_both_architectures "$out_file"
   fi
-done
+done < <(find "$ARM_APP" -type f -print0)
 
 # Strip extended attributes / Finder metadata before signing so codesign & Gatekeeper stay clean
 xattr -cr "$OUTPUT_APP"
 
 if [ -n "${EXPECTED_MARKETING_VERSION:-}" ] || [ -n "${EXPECTED_BUILD_NUMBER:-}" ]; then
-  python3 - "$OUTPUT_APP/Contents/Info.plist" "${EXPECTED_MARKETING_VERSION:-}" "${EXPECTED_BUILD_NUMBER:-}" <<'PY'
+  python3 -B - "$OUTPUT_APP/Contents/Info.plist" "${EXPECTED_MARKETING_VERSION:-}" "${EXPECTED_BUILD_NUMBER:-}" <<'PY'
 import pathlib, plistlib, sys
 plist_path = pathlib.Path(sys.argv[1])
 expected_short, expected_build = sys.argv[2], sys.argv[3]
@@ -131,6 +134,46 @@ if expected_build and str(info.get("CFBundleVersion", "")) != expected_build:
         f"CFBundleVersion mismatch: expected {expected_build!r}, got {info.get('CFBundleVersion')!r}"
     )
 PY
+fi
+
+# Run full bundle compliance audit (GPL exclusion, universal Mach-O, PrivacyInfo, entitlements) before signing.
+# Fail closed when REQUIRE_NOTARIZATION=1 and the compliance script is missing.
+COMPLIANCE_SCRIPT="$PROJECT_DIR/../scripts/verify_bundle_compliance.py"
+if [ -f "$COMPLIANCE_SCRIPT" ]; then
+  echo "🛡️  Verifying bundle compliance…"
+  python3 -B "$COMPLIANCE_SCRIPT" \
+    --app-bundle "$OUTPUT_APP" \
+    --platform macos \
+    --require-universal \
+    --entitlements "$DEVELOPER_ID_ENTITLEMENTS" \
+    --require-privacy-reason NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
+    --require-privacy-reason NSPrivacyAccessedAPICategorySystemBootTime:35F9.1 \
+    --require-privacy-reason NSPrivacyAccessedAPICategoryDiskSpace:E174.1 \
+    --require-privacy-reason NSPrivacyAccessedAPICategoryFileTimestamp:C617.1
+elif [ "${REQUIRE_NOTARIZATION:-0}" = 1 ]; then
+  echo "ERROR: Required bundle compliance script not found at $COMPLIANCE_SCRIPT" >&2
+  exit 1
+else
+  # Standalone local ad-hoc fallback when build.sh is executed outside the full repo checkout.
+  BAD_RESOURCES=()
+  while IFS= read -r -d '' bad_entry; do
+    BAD_RESOURCES+=("$bad_entry")
+  done < <(find "$OUTPUT_APP" \( -iname '*luxtts*' -o -iname '*espeak*' \) -print0)
+  if [ "${#BAD_RESOURCES[@]}" -gt 0 ]; then
+    echo "ERROR: Forbidden copyleft/GPL resource(s) found inside $OUTPUT_APP:" >&2
+    printf '  - %s\n' "${BAD_RESOURCES[@]}" >&2
+    exit 1
+  fi
+
+  while IFS= read -r -d '' out_file; do
+    file_desc="$(file -b -- "$out_file")"
+    if [[ "$file_desc" == *"Mach-O"* ]]; then
+      if ! has_both_architectures "$out_file"; then
+        echo "ERROR: Non-universal Mach-O binary inside $OUTPUT_APP: $out_file ($(lipo -archs "$out_file" 2>/dev/null || echo unknown))" >&2
+        exit 1
+      fi
+    fi
+  done < <(find "$OUTPUT_APP" -type f -print0)
 fi
 
 sign_code_item() {

@@ -18,6 +18,7 @@ import argparse
 from functools import partial
 import http.server
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -38,9 +39,11 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from composer import (  # noqa: E402
     CaptionCue,
+    DEFAULT_APP_AUDIO_DUCK_DB,
     DEFAULT_FPS,
     DEFAULT_HEIGHT,
     DEFAULT_WIDTH,
+    VALID_AUDIO_MODES,
     extract_review_frames,
     render_final_mp4,
     write_captions_and_transcript,
@@ -590,6 +593,12 @@ def cmd_narrate(args: argparse.Namespace) -> int:
     if not beats:
         raise ValueError(f"Scenario {scenario_path} must contain at least one beat")
 
+    app_audio_path: Path | None = None
+    if getattr(args, "app_audio_wav", None):
+        app_audio_path = Path(args.app_audio_wav).resolve()
+        if not app_audio_path.exists():
+            raise FileNotFoundError(f"App audio sidecar not found: {app_audio_path}")
+
     tts_engine = TTSEngine(
         provider=args.tts_provider,
         voice=args.voice,
@@ -605,23 +614,88 @@ def cmd_narrate(args: argparse.Namespace) -> int:
     assertion_results: list[dict[str, Any]] = []
 
     for idx, beat in enumerate(beats):
-        wav_path = work_dir / f"beat_{idx + 1:02d}.wav"
-        seg = tts_engine.synthesize(str(beat["narration"]), wav_path, index=idx)
-        start_s = float(beat["start_seconds"]) if "start_seconds" in beat else cursor_s
+        audio_mode = str(beat.get("audio_mode") or "narrator_only").strip()
+        if audio_mode not in VALID_AUDIO_MODES:
+            raise ValueError(
+                f"Beat {idx + 1} has invalid audio_mode '{audio_mode}'; "
+                f"expected one of {', '.join(VALID_AUDIO_MODES)}"
+            )
+        raw_duck = beat.get("app_audio_duck_db")
+        duck_db = DEFAULT_APP_AUDIO_DUCK_DB if raw_duck is None else float(raw_duck)
+        if not math.isfinite(duck_db) or not (-60.0 <= duck_db <= 0.0):
+            raise ValueError(
+                f"Beat {idx + 1} app_audio_duck_db ({duck_db}) must be finite and between -60.0 and 0.0 dB"
+            )
+
+        raw_start = beat.get("start_seconds")
+        start_s = cursor_s if raw_start is None else float(raw_start)
+        if not math.isfinite(start_s) or start_s < 0.0:
+            raise ValueError(
+                f"Narration beat {idx + 1} start_seconds ({start_s}) must be finite and >= 0"
+            )
         if start_s < prev_end:
             raise ValueError(
                 f"Narration beat {idx + 1} start_seconds ({start_s}s) overlaps previous cue end ({prev_end}s)"
             )
-        end_s = round(start_s + seg.duration_seconds, 3)
-        cues.append(
-            CaptionCue(
-                index=idx,
-                start_seconds=start_s,
-                end_seconds=end_s,
-                text=seg.text,
-                wav_path=seg.wav_path,
+
+        if audio_mode == "app_audio_solo":
+            if str(beat.get("narration") or "").strip():
+                raise ValueError(
+                    f"Beat {idx + 1} with audio_mode 'app_audio_solo' must not provide 'narration'; "
+                    "use 'caption' or 'app_audio_label' for visual labels, or switch to 'ducked_mix'."
+                )
+            if beat.get("duration_seconds") is not None:
+                beat_dur = float(beat["duration_seconds"])
+                if not math.isfinite(beat_dur) or beat_dur <= 0.0:
+                    raise ValueError(
+                        f"Beat {idx + 1} ('app_audio_solo') duration_seconds must be finite and > 0 (got {beat_dur})"
+                    )
+                end_s = round(start_s + beat_dur, 3)
+            elif beat.get("end_seconds") is not None:
+                end_s = round(float(beat["end_seconds"]), 3)
+                if not math.isfinite(end_s) or end_s <= start_s:
+                    raise ValueError(
+                        f"Beat {idx + 1} ('app_audio_solo') end_seconds ({end_s}s) must be finite and > start_seconds ({start_s}s)"
+                    )
+            else:
+                raise ValueError(
+                    f"Beat {idx + 1} with audio_mode 'app_audio_solo' must specify 'duration_seconds' or 'end_seconds'"
+                )
+            caption_text = str(
+                beat.get("caption") or beat.get("app_audio_label") or "[Live app audio]"
+            ).strip() or "[Live app audio]"
+            cues.append(
+                CaptionCue(
+                    index=idx,
+                    start_seconds=start_s,
+                    end_seconds=end_s,
+                    text=caption_text,
+                    wav_path=None,
+                    audio_mode=audio_mode,
+                    app_audio_duck_db=duck_db,
+                )
             )
-        )
+        else:
+            narration_text = str(beat.get("narration") or "").strip()
+            if not narration_text:
+                raise ValueError(
+                    f"Beat {idx + 1} with audio_mode '{audio_mode}' must provide non-empty 'narration'"
+                )
+            wav_path = work_dir / f"beat_{idx + 1:02d}.wav"
+            seg = tts_engine.synthesize(narration_text, wav_path, index=idx)
+            end_s = round(start_s + seg.duration_seconds, 3)
+            cues.append(
+                CaptionCue(
+                    index=idx,
+                    start_seconds=start_s,
+                    end_seconds=end_s,
+                    text=seg.text,
+                    wav_path=seg.wav_path,
+                    audio_mode=audio_mode,
+                    app_audio_duck_db=duck_db,
+                )
+            )
+
         prev_end = end_s
         cursor_s = round(end_s + 0.45, 3)
 
@@ -652,6 +726,12 @@ def cmd_narrate(args: argparse.Namespace) -> int:
             }
         )
 
+    uses_app_audio = any(cue.audio_mode in ("app_audio_solo", "ducked_mix") for cue in cues)
+    if app_audio_path is not None and not uses_app_audio:
+        raise ValueError(
+            "--app-audio-wav was provided, but no scenario beat uses 'app_audio_solo' or 'ducked_mix'."
+        )
+
     srt_path = output_dir / "captions.srt"
     vtt_path = output_dir / "captions.vtt"
     transcript_path = output_dir / "transcript.txt"
@@ -667,6 +747,7 @@ def cmd_narrate(args: argparse.Namespace) -> int:
         height=args.height,
         fps=args.fps,
         burn_captions=not args.no_burn_captions,
+        app_audio_path=app_audio_path,
     )
     review_frames = extract_review_frames(
         final_mp4,
@@ -678,6 +759,17 @@ def cmd_narrate(args: argparse.Namespace) -> int:
     known_limitations = list(scenario.get("known_limitations") or [])
     if args.limitation:
         known_limitations.extend(args.limitation)
+
+    audio_modes_used = sorted({cue.audio_mode for cue in cues})
+    artifacts: dict[str, Any] = {
+        "raw_video": str(input_video),
+        "transcript": str(transcript_path),
+        "captions_srt": str(srt_path),
+        "captions_vtt": str(vtt_path),
+        "review_frames": [str(p) for p in review_frames],
+    }
+    if app_audio_path is not None and uses_app_audio:
+        artifacts["app_audio_sidecar"] = str(app_audio_path)
 
     manifest = build_manifest(
         repository=repository,
@@ -704,15 +796,10 @@ def cmd_narrate(args: argparse.Namespace) -> int:
             "audio_duration_seconds": probe.audio_duration_seconds,
             "size_bytes": probe.size_bytes,
             "sha256": probe.sha256,
+            "audio_modes": audio_modes_used,
         },
         tts=_tts_metadata(tts_engine, args.tts_fallback_reason),
-        artifacts={
-            "raw_video": str(input_video),
-            "transcript": str(transcript_path),
-            "captions_srt": str(srt_path),
-            "captions_vtt": str(vtt_path),
-            "review_frames": [str(p) for p in review_frames],
-        },
+        artifacts=artifacts,
         review_report=review_report,
         known_limitations=known_limitations,
     )
@@ -821,6 +908,11 @@ def build_parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=help_text)
         if name == "narrate":
             p.add_argument("--input-video", required=True, help="Raw .mov/.mp4 recording")
+            p.add_argument(
+                "--app-audio-wav",
+                default=None,
+                help="Optional synchronized WAV/audio sidecar from the running app for 'app_audio_solo' or 'ducked_mix' beats",
+            )
         else:
             p.add_argument("--base-url", help="Existing isolated server URL (overrides scenario server)")
         p.add_argument("--allow-failed-tests", action="store_true")

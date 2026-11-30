@@ -11,7 +11,9 @@ on:
     paths:
       - 'Textream/Textream/**'
       - 'Textream/Shared/**'
+      - 'Textream/SharedSynthesis/**'
       - 'Textream/Vendor/**'
+      - 'Textream/Textream.xcodeproj/**'
       - 'Textream/scripts/**'
       - 'benchmarks/desktop/**'
       - '.github/workflows/desktop-bench.yml'
@@ -20,10 +22,13 @@ on:
     - cron: '0 9 * * 6'   # weekly (Saturday): full engine sweep + thermals
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   micro:
     if: github.event_name == 'pull_request'
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,7 +49,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/spm-source-packages
-          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', '**/Package.resolved') }}
+          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', 'Textream/Vendor/**/Package@swift-6.2.swift', '**/Package.resolved') }}
 
       - name: Resolve SwiftPM dependencies
         working-directory: Textream
@@ -66,7 +71,7 @@ jobs:
         working-directory: benchmarks/desktop
         env:
           SPM_SOURCE_PACKAGES_DIR: ${{ runner.temp }}/spm-source-packages
-        run: go run run.go micro -host gha-macos-15 -runs 5
+        run: go run run.go micro -host gha-macos-26 -runs 5
 
       - name: Micro benchmarks (merge base) and compare
         run: |
@@ -87,9 +92,9 @@ jobs:
               --scheme Textream \
               --source-packages-dir "$BASE_SPM_DIR"
           fi
-          (cd ../base/benchmarks/desktop && SPM_SOURCE_PACKAGES_DIR="$BASE_SPM_DIR" go run run.go micro -host gha-macos-15 -runs 5)
+          (cd ../base/benchmarks/desktop && SPM_SOURCE_PACKAGES_DIR="$BASE_SPM_DIR" go run run.go micro -host gha-macos-26 -runs 5)
           cd benchmarks/desktop
-          go run run.go compare ../../../base/benchmarks/desktop/results/gha-macos-15/micro.json results/gha-macos-15/micro.json -check | tee -a "$GITHUB_STEP_SUMMARY"
+          go run run.go compare ../../../base/benchmarks/desktop/results/gha-macos-26/micro.json results/gha-macos-26/micro.json -check | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         if: always()

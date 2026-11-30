@@ -677,5 +677,370 @@ class PRVideoEvidenceValidatorTests(unittest.TestCase):
         self.assertTrue(any("Robotic fallback TTS" in w for w in ok_warn.warnings))
 
 
+class AudioBeatCompositionTests(unittest.TestCase):
+    """Tests for narrator_only, app_audio_solo, and ducked_mix audio-beat composition."""
+
+    def test_caption_cue_validation_and_gain_expression(self) -> None:
+        from composer import build_app_audio_gain_expression
+
+        # Valid narrator_only, app_audio_solo (wav_path=None), and ducked_mix cues
+        cues = [
+            CaptionCue(index=0, start_seconds=0.0, end_seconds=1.5, text="Intro", wav_path=Path("a.wav"), audio_mode="narrator_only"),
+            CaptionCue(index=1, start_seconds=2.0, end_seconds=4.0, text="[Kokoro voice preview]", wav_path=None, audio_mode="app_audio_solo"),
+            CaptionCue(index=2, start_seconds=4.5, end_seconds=6.5, text="Explain", wav_path=Path("b.wav"), audio_mode="ducked_mix", app_audio_duck_db=-24.0),
+        ]
+        expr = build_app_audio_gain_expression(cues)
+        self.assertIn("gte(t,2.000)*lt(t,4.000)*1.000000", expr)
+        self.assertIn("gte(t,4.500)*lt(t,6.500)*0.063096", expr)
+        self.assertNotIn("if(", expr)
+
+        # narrator_only-only cues produce constant 0 gain
+        self.assertEqual(build_app_audio_gain_expression([cues[0]]), "0")
+
+        # Multi-beat (30-beat) flat expression has O(1) nesting depth (zero nested if calls)
+        many_cues = [
+            CaptionCue(index=i, start_seconds=i * 3.0, end_seconds=i * 3.0 + 2.0, text=f"beat {i}", wav_path=None, audio_mode="app_audio_solo")
+            for i in range(30)
+        ]
+        many_expr = build_app_audio_gain_expression(many_cues)
+        self.assertEqual(many_expr.count("+"), 29)
+        self.assertNotIn("if(", many_expr)
+
+        # Invalid audio_mode, out-of-range duck_db, NaN/negative timestamps, wav_path mismatch fail fast
+        with self.assertRaises(ValueError):
+            CaptionCue(index=0, start_seconds=0.0, end_seconds=1.0, text="x", wav_path=Path("a.wav"), audio_mode="invalid")
+        with self.assertRaises(ValueError):
+            CaptionCue(index=0, start_seconds=0.0, end_seconds=1.0, text="x", wav_path=Path("a.wav"), audio_mode="ducked_mix", app_audio_duck_db=3.0)
+        with self.assertRaises(ValueError):
+            CaptionCue(index=0, start_seconds=0.0, end_seconds=1.0, text="x", wav_path=None, audio_mode="narrator_only")
+        with self.assertRaises(ValueError):
+            CaptionCue(index=0, start_seconds=0.0, end_seconds=1.0, text="x", wav_path=Path("a.wav"), audio_mode="app_audio_solo")
+        with self.assertRaises(ValueError):
+            CaptionCue(index=0, start_seconds=-0.5, end_seconds=1.0, text="x", wav_path=None, audio_mode="app_audio_solo")
+        with self.assertRaises(ValueError):
+            CaptionCue(index=0, start_seconds=float("nan"), end_seconds=1.0, text="x", wav_path=None, audio_mode="app_audio_solo")
+
+    @unittest.skipUnless(
+        __import__("shutil").which("ffmpeg") and __import__("shutil").which("ffprobe"),
+        "ffmpeg/ffprobe required for audio-beat rendering tests",
+    )
+    def test_render_final_mp4_and_cmd_narrate_audio_beats_end_to_end(self) -> None:
+        import re
+        from composer import render_final_mp4
+
+        def _measure_mean_volume_db(media_path: Path, start_s: float, dur_s: float) -> float:
+            proc = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "info",
+                    "-ss",
+                    f"{start_s:.3f}",
+                    "-t",
+                    f"{dur_s:.3f}",
+                    "-i",
+                    str(media_path),
+                    "-af",
+                    "volumedetect",
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            match = re.search(r"mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB", proc.stderr)
+            self.assertIsNotNone(match, proc.stderr)
+            assert match is not None
+            return float(match.group(1))
+
+        with tempfile.TemporaryDirectory(prefix="dante-audio-beats-") as tmp:
+            tmp_dir = Path(tmp)
+            # Generate 7s synthetic test video with NO audio stream, plus a 7s 880Hz app audio WAV sidecar,
+            # plus a 7s video WITH embedded 880Hz audio stream.
+            silent_video = tmp_dir / "silent.mp4"
+            av_video = tmp_dir / "with_audio.mp4"
+            app_wav = tmp_dir / "app_audio.wav"
+            quiet_narr = tmp_dir / "quiet_narr.wav"
+
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-f", "lavfi", "-i", "color=c=#111827:s=640x360:r=30:d=7.0",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(silent_video),
+                ],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=7.0",
+                    "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(app_wav),
+                ],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-i", str(silent_video), "-i", str(app_wav),
+                    "-c:v", "copy", "-c:a", "aac", "-shortest", str(av_video),
+                ],
+                check=True, capture_output=True, text=True,
+            )
+            # Silent narrator WAV so acoustic checks isolate the gated app audio cleanly!
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                    "-t", "1.5", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(quiet_narr),
+                ],
+                check=True, capture_output=True, text=True,
+            )
+
+            cues = [
+                CaptionCue(index=0, start_seconds=0.0, end_seconds=1.5, text="Narrator intro", wav_path=quiet_narr, audio_mode="narrator_only"),
+                CaptionCue(index=1, start_seconds=2.0, end_seconds=4.0, text="[Live Kokoro synthesis]", wav_path=None, audio_mode="app_audio_solo"),
+                CaptionCue(index=2, start_seconds=4.5, end_seconds=6.0, text="Narrator ducked", wav_path=quiet_narr, audio_mode="ducked_mix", app_audio_duck_db=-24.0),
+            ]
+
+            # 1. Silent video + --app-audio-wav sidecar mixes and gates app audio accurately
+            out_sidecar = tmp_dir / "out_sidecar.mp4"
+            probe = render_final_mp4(
+                raw_video_path=silent_video,
+                cues=cues,
+                output_mp4=out_sidecar,
+                work_dir=tmp_dir / "work_sidecar",
+                width=1280,
+                height=720,
+                fps=30,
+                burn_captions=False,
+                app_audio_path=app_wav,
+            )
+            self.assertEqual(probe.codec, "h264")
+            self.assertEqual(probe.audio_codec, "aac")
+
+            vol_narr_only = _measure_mean_volume_db(out_sidecar, 0.2, 1.0)
+            vol_solo = _measure_mean_volume_db(out_sidecar, 2.3, 1.2)
+            vol_ducked = _measure_mean_volume_db(out_sidecar, 4.7, 1.0)
+            # During narrator_only (with silent narrator), app audio must be muted (< -70 dB)
+            self.assertLess(vol_narr_only, -70.0)
+            # During app_audio_solo, app audio passes at normalized loudness (> -25 dB)
+            self.assertGreater(vol_solo, -25.0)
+            # During ducked_mix (-24 dB), app audio is ~24 dB quieter than solo
+            duck_delta = vol_solo - vol_ducked
+            self.assertGreater(duck_delta, 18.0)
+            self.assertLess(duck_delta, 30.0)
+
+            # 2. Embedded audio stream in input video works without --app-audio-wav
+            out_embedded = tmp_dir / "out_embedded.mp4"
+            probe_emb = render_final_mp4(
+                raw_video_path=av_video,
+                cues=cues,
+                output_mp4=out_embedded,
+                work_dir=tmp_dir / "work_emb",
+                width=1280,
+                height=720,
+                fps=30,
+                burn_captions=False,
+            )
+            self.assertEqual(probe_emb.audio_codec, "aac")
+            self.assertGreater(_measure_mean_volume_db(out_embedded, 2.3, 1.2), -25.0)
+
+            # 3. Silent video WITHOUT --app-audio-wav raises ValueError for app_audio_solo beats
+            with self.assertRaises(ValueError) as ctx:
+                render_final_mp4(
+                    raw_video_path=silent_video,
+                    cues=cues,
+                    output_mp4=tmp_dir / "should_fail.mp4",
+                    work_dir=tmp_dir / "work_fail",
+                    width=1280,
+                    height=720,
+                    fps=30,
+                    burn_captions=False,
+                )
+            self.assertIn("--app-audio-wav", str(ctx.exception))
+
+            # 4. cmd_narrate CLI parses per-beat audio_mode + --app-audio-wav and emits valid manifest
+            scenario_path = tmp_dir / "scenario.json"
+            scenario_path.write_text(
+                json.dumps(
+                    {
+                        "application_route": "macos://rehearsal-studio",
+                        "test_commands": [
+                            {"command": "python3 -c 'print(1)'", "status": "passed"}
+                        ],
+                        "beats": [
+                            {
+                                "audio_mode": "narrator_only",
+                                "start_seconds": 0.0,
+                                "narration": "Opening verification beat.",
+                                "acceptance_criterion": "Narrator explains test setup",
+                                "expected_result": "Narrator audible",
+                                "verified": True,
+                            },
+                            {
+                                "audio_mode": "app_audio_solo",
+                                "start_seconds": 2.0,
+                                "duration_seconds": 2.0,
+                                "caption": "[Live app audio: Kokoro voice preview]",
+                                "acceptance_criterion": "Live Kokoro audio audible unmasked",
+                                "expected_result": "Solo app audio captured cleanly",
+                                "verified": True,
+                            },
+                            {
+                                "audio_mode": "ducked_mix",
+                                "start_seconds": 4.5,
+                                "app_audio_duck_db": -24.0,
+                                "narration": "Ducked closing summary.",
+                                "acceptance_criterion": "Narrator ducks app audio by -24 dB",
+                                "expected_result": "Ducked mix rendered",
+                                "verified": True,
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            review_path = tmp_dir / "review.json"
+            sha = "c" * 40
+            review_path.write_text(
+                json.dumps(
+                    {
+                        "repository": "PlaybookMediaLLC/textream",
+                        "base_branch": "master",
+                        "reviewed_commit_sha": sha,
+                        "reviewer_identities": ["senior-code-critic", "review-changes", "ponytail-review"],
+                        "findings_by_severity": {"P0": 0, "P1": 0, "P2": 0, "P3": 0},
+                        "unresolved_blocking_findings": [],
+                        "final_recommendation": "approved",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            class _StubTTS:
+                provider = "kokoro"
+                voice = "af_heart:0.65+af_bella:0.35"
+                precision = "fp32"
+                speed = 0.98
+                human_grade = True
+
+                def __init__(self, **_kwargs):
+                    pass
+
+                def synthesize(self, text: str, output_wav: Path, index: int = 0):
+                    import shutil as _shutil
+                    _shutil.copyfile(quiet_narr, output_wav)
+                    return tts.SynthesizedSegment(
+                        index=index,
+                        text=text,
+                        wav_path=output_wav,
+                        duration_seconds=1.5,
+                        provider=self.provider,
+                        voice=self.voice,
+                    )
+
+            out_dir = tmp_dir / "cli_out"
+            with mock.patch.object(cli, "TTSEngine", _StubTTS):
+                rc = cli.main(
+                    [
+                        "narrate",
+                        "--input-video", str(silent_video),
+                        "--app-audio-wav", str(app_wav),
+                        "--scenario", str(scenario_path),
+                        "--output-dir", str(out_dir),
+                        "--review-report", str(review_path),
+                        "--commit-sha", sha,
+                        "--width", "1920",
+                        "--height", "1080",
+                        "--no-burn-captions",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["video"]["audio_modes"], ["app_audio_solo", "ducked_mix", "narrator_only"])
+            self.assertIn("app_audio_sidecar", manifest["artifacts"])
+            pr_md = (out_dir / "pr-evidence.md").read_text(encoding="utf-8")
+            self.assertNotIn(str(tmp_dir), pr_md)
+            val = validate_pr_body(pr_md, expected_sha=sha)
+            self.assertTrue(val.passed, val.errors)
+
+            # 5. Non-zero audio start PTS (+1.5s) is preserved (not reset to t=0) and pure app_audio_solo works
+            offset_video = tmp_dir / "offset_audio.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-i", str(silent_video),
+                    "-itsoffset", "1.5",
+                    "-i", str(app_wav),
+                    "-c:v", "copy", "-c:a", "aac", "-t", "5.0", str(offset_video),
+                ],
+                check=True, capture_output=True, text=True,
+            )
+            solo_only_cues = [
+                CaptionCue(index=0, start_seconds=0.0, end_seconds=4.0, text="[Pure solo app audio]", wav_path=None, audio_mode="app_audio_solo"),
+            ]
+            out_offset = tmp_dir / "out_offset.mp4"
+            render_final_mp4(
+                raw_video_path=offset_video,
+                cues=solo_only_cues,
+                output_mp4=out_offset,
+                work_dir=tmp_dir / "work_offset",
+                width=1280,
+                height=720,
+                fps=30,
+                burn_captions=False,
+            )
+            # Before audio PTS starts (0.2..1.0s) must remain silent; after 1.5s (2.0..3.2s) must be audible
+            self.assertLess(_measure_mean_volume_db(out_offset, 0.2, 0.8), -70.0)
+            self.assertGreater(_measure_mean_volume_db(out_offset, 2.0, 1.2), -25.0)
+
+            # 6. CLI rejects narration on app_audio_solo, unused --app-audio-wav, and invalid end_seconds
+            bad_cases = [
+                (
+                    "narration_on_solo",
+                    [{"audio_mode": "app_audio_solo", "start_seconds": 0.0, "duration_seconds": 1.0, "narration": "oops", "verified": True}],
+                    ["--app-audio-wav", str(app_wav)],
+                    "must not provide 'narration'",
+                ),
+                (
+                    "unused_app_audio_wav",
+                    [{"audio_mode": "narrator_only", "start_seconds": 0.0, "narration": "Only narrator", "verified": True}],
+                    ["--app-audio-wav", str(app_wav)],
+                    "--app-audio-wav was provided",
+                ),
+                (
+                    "invalid_end_seconds",
+                    [{"audio_mode": "app_audio_solo", "start_seconds": 2.0, "end_seconds": 1.5, "verified": True}],
+                    ["--app-audio-wav", str(app_wav)],
+                    "end_seconds",
+                ),
+            ]
+            for label, beats_cfg, extra_flags, expected_msg in bad_cases:
+                with self.subTest(case=label):
+                    bad_sc = tmp_dir / f"{label}.json"
+                    bad_sc.write_text(
+                        json.dumps({"application_route": "macos://test", "test_commands": [], "beats": beats_cfg}),
+                        encoding="utf-8",
+                    )
+                    with mock.patch.object(cli, "TTSEngine", _StubTTS):
+                        with self.assertRaises(ValueError) as bad_ctx:
+                            cli.main(
+                                [
+                                    "narrate",
+                                    "--input-video", str(silent_video),
+                                    *extra_flags,
+                                    "--scenario", str(bad_sc),
+                                    "--output-dir", str(tmp_dir / f"out_{label}"),
+                                    "--review-report", str(review_path),
+                                    "--commit-sha", sha,
+                                    "--no-burn-captions",
+                                ]
+                            )
+                    self.assertIn(expected_msg, str(bad_ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
+
