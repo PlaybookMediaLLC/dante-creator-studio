@@ -50,8 +50,10 @@ def verify_catalog_sync(kit_root: pathlib.Path = KIT_ROOT) -> list[str]:
             errors.append(f"{pkg_path.name} does not pin expected FluidAudio revision {expected_rev}")
         if expected_repo and expected_repo not in text:
             errors.append(f"{pkg_path.name} does not reference expected FluidAudio repo {expected_repo}")
-        if "LuxTtsG2pResources" in text and "excluding" not in text:
-            errors.append(f"{pkg_path.name} unexpectedly references LuxTtsG2pResources")
+        code_only = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+        code_only = re.sub(r"//[^\n]*", "", code_only)
+        if "LuxTtsG2pResources" in code_only:
+            errors.append(f"{pkg_path.name} unexpectedly references LuxTtsG2pResources in active Swift code")
 
     pins = catalog.get("kokoroAneV3Pins", {})
     for key in ("revision", "baseRevision", "vocoderFloat32Revision"):

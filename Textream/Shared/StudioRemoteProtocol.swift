@@ -91,10 +91,14 @@ enum StudioProducerCueSanitizer {
                 continue
             }
 
-            if CharacterSet.controlCharacters.contains(scalar) || CharacterSet.illegalCharacters.contains(scalar) {
+            let cat = scalar.properties.generalCategory
+            if cat == .control || cat == .format || cat == .privateUse || cat == .surrogate || cat == .unassigned {
                 if scalar == "\n" || scalar == "\r" || scalar == "\t" {
                     stripped.append(" ")
                 }
+                continue
+            }
+            if CharacterSet.illegalCharacters.contains(scalar) {
                 continue
             }
             stripped.unicodeScalars.append(scalar)

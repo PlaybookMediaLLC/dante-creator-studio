@@ -64,6 +64,10 @@ nonisolated struct OutputRouteDescriptor: Equatable, Hashable, Sendable {
         self.isJackConnected = isJackConnected
         self.outputLatencySeconds = outputLatencySeconds
     }
+
+    var isBluetooth: Bool {
+        portKind == .bluetoothA2DP || portKind == .bluetoothHFP || portKind == .bluetoothLE
+    }
 }
 
 nonisolated struct PrivateCueRouteDecision: Equatable, Sendable {
@@ -73,7 +77,7 @@ nonisolated struct PrivateCueRouteDecision: Equatable, Sendable {
 }
 
 nonisolated enum AudioRoutePolicy {
-    /// Virtual loopback, aggregate, and conferencing drivers that must NEVER be accepted
+    /// Virtual loopback, aggregate, capture, and conferencing drivers that must NEVER be accepted
     /// as isolated private cue outputs during live recording.
     static let deniedDeviceNameSubstrings: [String] = [
         "blackhole",
@@ -90,6 +94,19 @@ nonisolated enum AudioRoutePolicy {
         "background music",
         "existential audio",
         "virtual",
+        "wave link",
+        "elgato",
+        "rogue amoeba",
+        "ecamm",
+        "screenflow",
+        "telestream",
+        "camtasia",
+        "ndi",
+        "dante virtual",
+        "audinate",
+        "rode connect",
+        "voicemeeter",
+        "continuity",
     ]
 
     static func isDeniedVirtualDeviceName(_ name: String) -> Bool {
@@ -129,7 +146,7 @@ nonisolated enum AudioRoutePolicy {
                 return PrivateCueRouteDecision(
                     isAllowed: false,
                     isHeadphoneClass: false,
-                    reason: "OBS has an unmuted desktop/screen audio capture input; private cues are halted."
+                    reason: "OBS has an unmuted or unverified desktop/screen audio capture input; private cues are halted."
                 )
             }
             if case .unknownDisconnected = obsRecordingState {
@@ -207,10 +224,13 @@ nonisolated enum AudioRoutePolicy {
     static func currentDefaultOutputRoute() -> OutputRouteDescriptor {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        guard let output = session.currentRoute.outputs.first else {
+        let outputs = session.currentRoute.outputs
+        // Fail closed if multiple simultaneous outputs exist (e.g. wired + AirPlay/HDMI)
+        guard outputs.count == 1, let output = outputs.first else {
+            let names = outputs.map(\.portName).joined(separator: " + ")
             return OutputRouteDescriptor(
-                identifier: "none",
-                name: "No Output",
+                identifier: "multi-or-none",
+                name: names.isEmpty ? "No Output" : "Multiple Outputs (\(names))",
                 portKind: .unknown,
                 isDefaultSystemOutput: true,
                 isJackConnected: false,
@@ -277,7 +297,17 @@ nonisolated enum AudioRoutePolicy {
         return deviceID
     }
 
-    static func macOSOutputDevices() -> [OutputRouteDescriptor] {
+    static func macOSAudioDeviceID(forUID uid: String) -> AudioDeviceID? {
+        guard !uid.isEmpty else { return nil }
+        for id in macOSOutputDeviceIDs() {
+            if macOSDeviceStringProperty(id, selector: kAudioDevicePropertyDeviceUID) == uid {
+                return id
+            }
+        }
+        return nil
+    }
+
+    static func macOSOutputDeviceIDs() -> [AudioDeviceID] {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -305,11 +335,13 @@ nonisolated enum AudioRoutePolicy {
         ) == noErr else {
             return []
         }
+        return deviceIDs.filter { macOSDeviceHasOutputStreams($0) }
+    }
 
+    static func macOSOutputDevices() -> [OutputRouteDescriptor] {
         let defaultID = macOSDefaultOutputDeviceID()
-        return deviceIDs.compactMap { id in
-            guard macOSDeviceHasOutputStreams(id) else { return nil }
-            return macOSDescriptor(for: id, defaultOutputID: defaultID)
+        return macOSOutputDeviceIDs().compactMap { id in
+            macOSDescriptor(for: id, defaultOutputID: defaultID)
         }
     }
 
@@ -323,11 +355,12 @@ nonisolated enum AudioRoutePolicy {
             selector: kAudioDevicePropertyDataSource,
             scope: kAudioDevicePropertyScopeOutput
         ) ?? 0
+        // Fail closed when jack connection status cannot be verified
         let jackConnected = (macOSDeviceUInt32Property(
             deviceID,
             selector: kAudioDevicePropertyJackIsConnected,
             scope: kAudioDevicePropertyScopeOutput
-        ) ?? 1) != 0
+        ) ?? 0) != 0
 
         let hdpnFourCC: UInt32 = 0x6864706E // 'hdpn'
         let kind: OutputPortKind
@@ -340,9 +373,10 @@ nonisolated enum AudioRoutePolicy {
         } else if transport == kAudioDeviceTransportTypeHDMI || transport == kAudioDeviceTransportTypeDisplayPort {
             kind = .hdmi
         } else if transport == kAudioDeviceTransportTypeUSB {
-            kind = name.lowercased().contains("headphone") ? .wiredHeadphones : .usbAudioInterface
+            // Never bypass usbLoopbackVerified based on device name substring (e.g. "RODECaster Headphones")
+            kind = .usbAudioInterface
         } else if transport == kAudioDeviceTransportTypeBuiltIn {
-            if dataSource == hdpnFourCC || name.lowercased().contains("headphone") {
+            if dataSource == hdpnFourCC && jackConnected {
                 kind = .wiredHeadphones
             } else {
                 kind = .builtInSpeaker
@@ -351,14 +385,40 @@ nonisolated enum AudioRoutePolicy {
             kind = .unknown
         }
 
+        let latencySec = macOSOutputLatencySeconds(deviceID)
         return OutputRouteDescriptor(
             identifier: uid,
             name: name,
             portKind: kind,
             isDefaultSystemOutput: deviceID == defaultOutputID,
             isJackConnected: jackConnected,
-            outputLatencySeconds: 0.02
+            outputLatencySeconds: latencySec
         )
+    }
+
+    private static func macOSOutputLatencySeconds(_ deviceID: AudioDeviceID) -> TimeInterval {
+        let sampleRate = macOSDeviceFloat64Property(
+            deviceID,
+            selector: kAudioDevicePropertyNominalSampleRate,
+            scope: kAudioObjectPropertyScopeGlobal
+        ) ?? 48_000.0
+        guard sampleRate > 0 else { return 0.02 }
+        let deviceLatency = Double(macOSDeviceUInt32Property(
+            deviceID,
+            selector: kAudioDevicePropertyLatency,
+            scope: kAudioDevicePropertyScopeOutput
+        ) ?? 0)
+        let safetyOffset = Double(macOSDeviceUInt32Property(
+            deviceID,
+            selector: kAudioDevicePropertySafetyOffset,
+            scope: kAudioDevicePropertyScopeOutput
+        ) ?? 0)
+        let bufferSize = Double(macOSDeviceUInt32Property(
+            deviceID,
+            selector: kAudioDevicePropertyBufferFrameSize,
+            scope: kAudioDevicePropertyScopeOutput
+        ) ?? 512)
+        return max(0.015, (deviceLatency + safetyOffset + bufferSize) / sampleRate)
     }
 
     private static func macOSDeviceHasOutputStreams(_ deviceID: AudioDeviceID) -> Bool {
@@ -403,6 +463,24 @@ nonisolated enum AudioRoutePolicy {
             return nil
         }
         return value
+    }
+
+    private static func macOSDeviceFloat64Property(
+        _ deviceID: AudioDeviceID,
+        selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope
+    ) -> Double? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var value: Float64 = 0
+        var size = UInt32(MemoryLayout<Float64>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &value) == noErr else {
+            return nil
+        }
+        return Double(value)
     }
     #endif
 }

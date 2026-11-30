@@ -41,12 +41,12 @@ public final class SynthesisModelManager {
     public private(set) var availableDiskSpaceBytes: Int64 = 0
     public private(set) var lastErrorMessage: String?
 
-    @ObservationIgnored private var activeTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var activeTasks: [String: Task<Void, Error>] = [:]
     @ObservationIgnored private var retiringTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let urlSession: URLSession
 
     public var hasActiveDownload: Bool {
-        packStates.values.contains(where: \.isInProgress)
+        packStates.values.contains(where: \.isInProgress) || !activeTasks.isEmpty
     }
 
     public init(
@@ -82,6 +82,8 @@ public final class SynthesisModelManager {
                 let g2p = storage.englishG2PDirectory()
                 let ready = FileManager.default.fileExists(atPath: g2p.appendingPathComponent("us_lexicon_cache.json").path)
                     && FileManager.default.fileExists(atPath: g2p.appendingPathComponent("G2PEncoder.mlmodelc").path)
+                    && FileManager.default.fileExists(atPath: g2p.appendingPathComponent("G2PDecoder.mlmodelc").path)
+                    && FileManager.default.fileExists(atPath: g2p.appendingPathComponent("g2p_vocab.json").path)
                 newStates[pack.id] = ready
                     ? .installed(installedAt: Date(), diskBytes: storage.directorySizeBytes(at: g2p))
                     : .notInstalled
@@ -91,7 +93,6 @@ public final class SynthesisModelManager {
         }
         packStates = newStates
 
-        // Scan installed English voice binaries
         let v3Dir = storage.kokoroV3Directory(revision: catalog.kokoroAneV3Pins.revision)
         var voices = Set<String>()
         for entry in catalog.englishVoices where SpeechVoiceCatalog.isValidKokoroEnglishVoiceID(entry.id) {
@@ -114,19 +115,26 @@ public final class SynthesisModelManager {
         packStates[packID] ?? .notInstalled
     }
 
-    /// Cancels an active download and drains its task before allowing restart/deletion.
+    /// Cancels an active download, drains its task, and cleans staging partial files.
     public func cancelDownload(packID: String) async {
         if let task = activeTasks.removeValue(forKey: packID) {
             task.cancel()
-            retiringTasks[packID] = task
-            await task.value
+            let drain = Task { _ = try? await task.value }
+            retiringTasks[packID] = drain
+            await drain.value
             retiringTasks.removeValue(forKey: packID)
         }
-        packStates[packID] = .notInstalled
+        let deterministicStage = storage.stagingRoot.appendingPathComponent(packID, isDirectory: true)
+        try? FileManager.default.removeItem(at: deterministicStage)
+        if packStates[packID]?.isInProgress == true {
+            packStates[packID] = .notInstalled
+        }
+        refreshStateFromDisk()
     }
 
-    /// Downloads, verifies (SHA-256), atomically stages, and protects a verified pack file set.
-    /// Rejects corrupted hashes and preserves any previously working pack via atomic staging + rollback.
+    /// Downloads, streams to disk (no full-file RAM buffering), cryptographically verifies SHA-256
+    /// (strictly fail-closed on empty/invalid digest), atomically swaps with rollback preserved across
+    /// `postMoveCompile`, and re-applies storage protection.
     public func installFiles(
         packID: String,
         files: [SynthesisPackFileEntry],
@@ -136,16 +144,46 @@ public final class SynthesisModelManager {
         repository: String,
         postMoveCompile: (@Sendable (URL) async throws -> Void)? = nil
     ) async throws {
-        // Drain any retiring task for this pack first
         if let retiring = retiringTasks[packID] {
             await retiring.value
         }
+        if let existingTask = activeTasks[packID] {
+            try await existingTask.value
+            return
+        }
+
+        let task = Task<Void, Error> { @MainActor in
+            try await self.performInstallFiles(
+                packID: packID,
+                files: files,
+                destinationRoot: destinationRoot,
+                requiredFreeBytes: requiredFreeBytes,
+                remoteBaseURL: remoteBaseURL,
+                repository: repository,
+                postMoveCompile: postMoveCompile
+            )
+        }
+        activeTasks[packID] = task
+        defer { activeTasks.removeValue(forKey: packID) }
+        try await task.value
+    }
+
+    private func performInstallFiles(
+        packID: String,
+        files: [SynthesisPackFileEntry],
+        destinationRoot: URL,
+        requiredFreeBytes: Int64,
+        remoteBaseURL: URL,
+        repository: String,
+        postMoveCompile: (@Sendable (URL) async throws -> Void)?
+    ) async throws {
+        try Self.validatePackID(packID)
         try storage.ensureDirectoriesExist()
         try storage.checkFreeSpace(requiredBytes: requiredFreeBytes)
 
-        let stageDir = storage.stagingRoot.appendingPathComponent("\(packID)-\(UUID().uuidString)", isDirectory: true)
+        // Deterministic staging directory enables real HTTP Range resume across retries.
+        let stageDir = storage.stagingRoot.appendingPathComponent(packID, isDirectory: true)
         try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: stageDir) }
 
         let totalExpected = max(1, files.reduce(Int64(0)) { $0 + max(0, $1.bytes) })
         var receivedTotal: Int64 = 0
@@ -155,13 +193,27 @@ public final class SynthesisModelManager {
             for entry in files {
                 try Task.checkCancellation()
                 try Self.validateRelativePath(entry.relativePath)
+                guard Self.isValidSHA256Hex(entry.sha256) else {
+                    throw SpeechSynthesisError.inferenceFailed(
+                        "Missing or invalid pinned SHA-256 digest for \(entry.relativePath)"
+                    )
+                }
+
                 let targetFile = stageDir.appendingPathComponent(entry.relativePath)
                 try FileManager.default.createDirectory(
                     at: targetFile.deletingLastPathComponent(),
                     withIntermediateDirectories: true
                 )
-                let partialURL = targetFile.appendingPathExtension("partial")
 
+                // Reuse already verified staged file if resuming a multi-file pack
+                if FileManager.default.fileExists(atPath: targetFile.path),
+                   (try? SynthesisModelCatalog.sha256Hex(ofFile: targetFile).lowercased()) == entry.sha256.lowercased()
+                {
+                    receivedTotal += max(0, entry.bytes)
+                    continue
+                }
+
+                let partialURL = targetFile.appendingPathExtension("partial")
                 let remoteURL = remoteBaseURL
                     .appendingPathComponent(repository)
                     .appendingPathComponent("resolve")
@@ -178,21 +230,27 @@ public final class SynthesisModelManager {
                     request.setValue("bytes=\(existingBytes)-", forHTTPHeaderField: "Range")
                 }
 
-                let (data, response) = try await urlSession.data(for: request)
+                // Stream to disk off-heap via URLSession.download(for:)
+                let (tempDownloadURL, response) = try await urlSession.download(for: request)
+                defer { try? FileManager.default.removeItem(at: tempDownloadURL) }
+
                 guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                     throw SpeechSynthesisError.inferenceFailed("HTTP error downloading \(entry.relativePath)")
                 }
 
+                let downloadedAttrs = try? FileManager.default.attributesOfItem(atPath: tempDownloadURL.path)
+                let downloadedSize = (downloadedAttrs?[.size] as? NSNumber)?.int64Value ?? 0
+
                 if existingBytes > 0 && http.statusCode == 206 {
-                    let handle = try FileHandle(forWritingTo: partialURL)
-                    defer { try? handle.close() }
-                    try handle.seekToEnd()
-                    try handle.write(contentsOf: data)
+                    try Self.appendFile(from: tempDownloadURL, to: partialURL)
                 } else {
-                    try data.write(to: partialURL, options: .atomic)
+                    if FileManager.default.fileExists(atPath: partialURL.path) {
+                        try FileManager.default.removeItem(at: partialURL)
+                    }
+                    try FileManager.default.moveItem(at: tempDownloadURL, to: partialURL)
                 }
 
-                receivedTotal += Int64(data.count)
+                receivedTotal += downloadedSize
                 let progress = min(1.0, Double(receivedTotal) / Double(totalExpected))
                 packStates[packID] = .downloading(
                     progress: progress,
@@ -202,7 +260,7 @@ public final class SynthesisModelManager {
 
                 packStates[packID] = .verifying
                 let actualHash = try SynthesisModelCatalog.sha256Hex(ofFile: partialURL)
-                if !entry.sha256.isEmpty && actualHash.lowercased() != entry.sha256.lowercased() {
+                guard actualHash.lowercased() == entry.sha256.lowercased() else {
                     try? FileManager.default.removeItem(at: partialURL)
                     throw SpeechSynthesisError.inferenceFailed(
                         "SHA-256 mismatch for \(entry.relativePath): expected \(entry.sha256), got \(actualHash)"
@@ -214,14 +272,28 @@ public final class SynthesisModelManager {
                 try FileManager.default.moveItem(at: partialURL, to: targetFile)
             }
 
-            // Atomic directory swap with rollback backup if destination already existed
-            try Self.atomicDirectorySwap(staged: stageDir, destination: destinationRoot)
-            try storage.applyStorageProtection(to: destinationRoot)
-
-            if let postMoveCompile {
-                packStates[packID] = .compiling
-                try await postMoveCompile(destinationRoot)
+            // Atomic swap keeping backup alive across postMoveCompile so compile failures roll back cleanly!
+            let rollbackBackup = try Self.swapWithRollbackBackup(staged: stageDir, destination: destinationRoot)
+            do {
                 try storage.applyStorageProtection(to: destinationRoot)
+                if let postMoveCompile {
+                    packStates[packID] = .compiling
+                    try await postMoveCompile(destinationRoot)
+                    try storage.applyStorageProtection(to: destinationRoot)
+                }
+                if let rollbackBackup {
+                    try? FileManager.default.removeItem(at: rollbackBackup)
+                }
+            } catch {
+                // Restore previous working pack atomically on compile/protection failure
+                if let rollbackBackup {
+                    let fm = FileManager.default
+                    if fm.fileExists(atPath: destinationRoot.path) {
+                        try? fm.removeItem(at: destinationRoot)
+                    }
+                    try? fm.moveItem(at: rollbackBackup, to: destinationRoot)
+                }
+                throw error
             }
 
             let installedBytes = storage.directorySizeBytes(at: destinationRoot)
@@ -238,34 +310,67 @@ public final class SynthesisModelManager {
         }
     }
 
-    /// Downloads and converts an optional English Kokoro voice (`voices/<voice>.json` → 522,240-byte `.bin`).
+    /// Downloads and converts an optional English Kokoro voice (`ANE/af_heart.bin` for default voice,
+    /// or `voices/<voice>.json` -> verified 522,240-byte `.bin` for optional voices), enforcing
+    /// disk space preflight, Sparkle deferral tracking, and optional SHA-256 verification.
     public func installEnglishVoice(
         _ voiceID: String,
+        expectedSHA256: String? = nil,
         remoteBaseURL: URL = URL(string: "https://huggingface.co")!
     ) async throws {
         guard SpeechVoiceCatalog.isValidKokoroEnglishVoiceID(voiceID) else {
             throw SpeechSynthesisError.unsupportedVoice(voiceID)
         }
+        try storage.ensureDirectoriesExist()
+        try storage.checkFreeSpace(requiredBytes: 16 * 1024 * 1024)
+
+        let packKey = "voice-\(voiceID)"
+        packStates[packKey] = .downloading(progress: 0.1, bytesReceived: 0, totalBytes: 1_048_576)
+        defer { packStates.removeValue(forKey: packKey) }
+
         let pins = catalog.kokoroAneV3Pins
         let v3Dir = storage.kokoroV3Directory(revision: pins.revision)
         let voicesDir = v3Dir.appendingPathComponent("voices", isDirectory: true)
         try FileManager.default.createDirectory(at: voicesDir, withIntermediateDirectories: true)
 
+        let isDefaultBinary = (voiceID == SpeechVoiceCatalog.defaultKokoroEnglishVoiceID)
+        let remotePath = isDefaultBinary ? "ANE/\(voiceID).bin" : "voices/\(voiceID).json"
         let remoteURL = remoteBaseURL
             .appendingPathComponent(pins.repository)
             .appendingPathComponent("resolve")
             .appendingPathComponent(pins.baseRevision)
-            .appendingPathComponent("voices/\(voiceID).json")
+            .appendingPathComponent(remotePath)
 
-        let (jsonData, response) = try await urlSession.data(from: remoteURL)
+        let (tempURL, response) = try await urlSession.download(for: URLRequest(url: remoteURL))
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw SpeechSynthesisError.inferenceFailed("Failed to download voice '\(voiceID)'")
         }
-        let flatBin = try SynthesisModelCatalog.convertVoiceJSONToFlatBinary(jsonData)
-        guard SynthesisModelCatalog.isValidFlatVoiceBinary(flatBin) else {
-            throw SpeechSynthesisError.audioConversionFailed("Converted voice binary failed integrity check")
+
+        packStates[packKey] = .verifying
+        if let expectedSHA256 {
+            guard Self.isValidSHA256Hex(expectedSHA256) else {
+                throw SpeechSynthesisError.inferenceFailed("Invalid SHA-256 digest specified for voice '\(voiceID)'")
+            }
+            let actual = try SynthesisModelCatalog.sha256Hex(ofFile: tempURL)
+            guard actual.lowercased() == expectedSHA256.lowercased() else {
+                throw SpeechSynthesisError.inferenceFailed("SHA-256 mismatch for voice '\(voiceID)'")
+            }
         }
-        let destURL = voicesDir.appendingPathComponent("\(voiceID).bin")
+
+        let payload = try Data(contentsOf: tempURL)
+        let flatBin: Data = isDefaultBinary
+            ? payload
+            : try SynthesisModelCatalog.convertVoiceJSONToFlatBinary(payload)
+
+        guard SynthesisModelCatalog.isValidFlatVoiceBinary(flatBin) else {
+            throw SpeechSynthesisError.audioConversionFailed("Voice binary '\(voiceID)' failed integrity check")
+        }
+
+        let destURL = isDefaultBinary
+            ? v3Dir.appendingPathComponent("\(voiceID).bin")
+            : voicesDir.appendingPathComponent("\(voiceID).bin")
         try flatBin.write(to: destURL, options: .atomic)
         try storage.applyStorageProtection(to: destURL)
         refreshStateFromDisk()
@@ -301,6 +406,21 @@ public final class SynthesisModelManager {
         refreshStateFromDisk()
     }
 
+    public static func isValidSHA256Hex(_ value: String) -> Bool {
+        guard value.count == 64 else { return false }
+        return value.utf8.allSatisfy {
+            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+        }
+    }
+
+    public static func validatePackID(_ packID: String) throws {
+        guard !packID.isEmpty,
+              packID.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 })
+        else {
+            throw SpeechSynthesisError.inferenceFailed("Invalid synthesis pack identifier: \(packID)")
+        }
+    }
+
     public static func validateRelativePath(_ path: String) throws {
         guard !path.isEmpty,
               !path.hasPrefix("/"),
@@ -316,8 +436,22 @@ public final class SynthesisModelManager {
         }
     }
 
-    /// Atomically swaps `staged` into `destination`, restoring `destination` from backup if the move fails.
-    public static func atomicDirectorySwap(staged: URL, destination: URL) throws {
+    private static func appendFile(from source: URL, to destination: URL) throws {
+        let reader = try FileHandle(forReadingFrom: source)
+        defer { try? reader.close() }
+        let writer = try FileHandle(forWritingTo: destination)
+        defer { try? writer.close() }
+        try writer.seekToEnd()
+        while true {
+            let chunk = try reader.read(upToCount: 64 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            try writer.write(contentsOf: chunk)
+        }
+    }
+
+    /// Atomically swaps `staged` into `destination`, returning the backup URL if `destination` existed
+    /// so callers can preserve rollback across post-move compilation before deleting the backup.
+    public static func swapWithRollbackBackup(staged: URL, destination: URL) throws -> URL? {
         let fm = FileManager.default
         let parent = destination.deletingLastPathComponent()
         try fm.createDirectory(at: parent, withIntermediateDirectories: true)
@@ -329,9 +463,7 @@ public final class SynthesisModelManager {
         }
         do {
             try fm.moveItem(at: staged, to: destination)
-            if hadExisting {
-                try? fm.removeItem(at: backupURL)
-            }
+            return hadExisting ? backupURL : nil
         } catch {
             if hadExisting && !fm.fileExists(atPath: destination.path) {
                 try? fm.moveItem(at: backupURL, to: destination)

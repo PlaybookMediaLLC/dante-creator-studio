@@ -502,11 +502,13 @@ class TextreamService: NSObject, ObservableObject {
         }
         directorServer.onSpeakProducerCue = { cueText in
             Task { @MainActor in
-                AudioRoutingCoordinator.shared.livePrivateCuesOptIn = NotchSettings.shared.allowDirectorSpokenCues
-                AudioRoutingCoordinator.shared.screenCaptureDisclosureAccepted = NotchSettings.shared.screenCaptureCueDisclosureAccepted
-                AudioRoutingCoordinator.shared.onEmergencyAudioHalt = { reason in
-                    RecordingCueScheduler.shared.haltImmediately(reason: reason)
-                }
+                let settings = NotchSettings.shared
+                AudioRoutingCoordinator.shared.livePrivateCuesOptIn = settings.allowDirectorSpokenCues
+                AudioRoutingCoordinator.shared.screenCaptureDisclosureAccepted = settings.screenCaptureCueDisclosureAccepted
+                AudioRoutingCoordinator.shared.usbLoopbackVerified = settings.usbLoopbackVerified
+                AudioRoutingCoordinator.shared.selectedSecondaryCueDeviceUID = settings.selectedSecondaryCueDeviceUID.isEmpty
+                    ? nil
+                    : settings.selectedSecondaryCueDeviceUID
                 RecordingCueScheduler.shared.enqueueProducerCue(cueText)
             }
         }
@@ -685,18 +687,28 @@ class TextreamService: NSObject, ObservableObject {
         }
     }
 
-    // URL scheme handler: dante://read?text=Hello%20World
-    // Security invariant (#101a): deep links may ONLY open the visual teleprompter (`read`);
-    // they are strictly forbidden from triggering TTS playback or Director spoken cues.
-    func handleURL(_ url: URL) {
-        guard url.scheme?.lowercased() == DanteAppLinks.urlScheme else { return }
+    /// Validates `dante://` URLs strictly for visual teleprompter reading (`#101a`).
+    /// Only exact `dante://read?text=...` or `dante:///read?text=...` URLs are accepted;
+    /// deep links are strictly forbidden from triggering TTS synthesis or Director spoken cues.
+    static func allowedVisualReadText(from url: URL) -> String? {
+        guard url.scheme?.lowercased() == DanteAppLinks.urlScheme else { return nil }
         let host = (url.host ?? "").lowercased()
         let path = url.path.lowercased()
-        guard host == "read" || path == "/read" else { return }
-
-        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-           let textParam = components.queryItems?.first(where: { $0.name == "text" })?.value {
-            readText(textParam)
+        let isValidVisualRoute = (host == "read" && (path.isEmpty || path == "/"))
+            || (host.isEmpty && path == "/read")
+        guard isValidVisualRoute else { return nil }
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let textParam = components.queryItems?.first(where: { $0.name == "text" })?.value,
+              !textParam.isEmpty,
+              textParam.count <= 50_000 else {
+            return nil
         }
+        return textParam
+    }
+
+    // URL scheme handler: dante://read?text=Hello%20World
+    func handleURL(_ url: URL) {
+        guard let textParam = Self.allowedVisualReadText(from: url) else { return }
+        readText(textParam)
     }
 }

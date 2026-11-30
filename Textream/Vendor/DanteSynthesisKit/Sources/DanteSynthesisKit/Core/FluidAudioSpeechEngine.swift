@@ -8,24 +8,26 @@ import FluidAudio
 /// On-device FluidAudio Kokoro v3 speech synthesis engine.
 ///
 /// Architecture & concurrency guarantees (`#94` / Council 9):
-/// - Runs Core ML inference exclusively off `@MainActor` via a dedicated serial turn lock / worker gate.
+/// - Runs Core ML inference exclusively off `@MainActor` via a dedicated serial turn gate.
 /// - `cancel(requestID:)` and `preempt(reason:)` are synchronous & non-blocking via `OSAllocatedUnfairLock`
-///   and a monotonic `generation: UInt64`.
+///   and cancel active producer `Task` handles immediately.
+/// - `unload()` uses a dedicated `unloadEpoch` independent of request cancellations so preemption +
+///   cancellation never causes `manager.cleanup()` to be skipped.
 /// - Always passes explicit `directory: storage.modelsRoot` (never `nil`), explicit `computeUnits`
 ///   derived from `routeProfile` (never `.default`), `version: .v3`, `foldedGenerator: false`,
-///   `vocoderPrecision`, and `offlineOnly: true` (zero hidden Hugging Face fetches).
-/// - Reconciles `(lexiconOverrides, punctuationPauses, chunkPolicy)` on **every** call (passing `[:]`
-///   when empty so Project A's custom pronunciations never leak into Project B).
-/// - On Intel (`x86_64`), cleanly compiles as unavailable so `SpeechSynthesisCapabilityRegistry`
-///   routes explicitly to `AppleSpeechEngine`.
+///   `vocoderPrecision`, and `offlineOnly: true`.
+/// - Reconciles `(lexiconOverrides, punctuationPauses, chunkPolicy)` on **every** call.
+/// - Streams chunks immediately without 1-chunk lookahead delay for optimal TTFA.
 public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked Sendable {
     public nonisolated let providerID: SpeechSynthesisProviderID = .fluidAudioKokoroV3
 
     public static let nativeSampleRateHz: Int = 24_000
 
     private struct ControlState {
-        var generation: UInt64 = 0
+        var preemptionEpoch: UInt64 = 0
+        var unloadEpoch: UInt64 = 0
         var activeRequestID: UUID?
+        var activeTasks: [UUID: Task<Void, Never>] = [:]
         var cancelledRequestIDs: Set<UUID> = []
         var activePreemption: PreemptionReason?
         var isLoaded: Bool = false
@@ -73,7 +75,7 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
             do {
                 try await manager.initialize(preloadVoices: nil, prewarm: [])
             } catch {
-                throw SpeechSynthesisError.inferenceFailed(error.localizedDescription)
+                throw Self.mapUpstreamError(error)
             }
             self.control.withLock { st in
                 st.isLoaded = true
@@ -121,15 +123,18 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
     }
 
     public func synthesize(_ request: SpeechSynthesisRequest) async throws -> SpeechSynthesisResult {
+        try Self.validate(request: request)
         var chunks: [SpeechSynthesisChunk] = []
         var allSamples: [Float] = []
+
         for try await chunk in synthesizeChunks(request) {
             chunks.append(chunk)
             allSamples.append(contentsOf: chunk.pcmSamples)
         }
-        guard !chunks.isEmpty else {
-            throw SpeechSynthesisError.emptyInput
+        guard !allSamples.isEmpty else {
+            throw SpeechSynthesisError.audioConversionFailed("Synthesis completed with zero PCM samples.")
         }
+
         return SpeechSynthesisResult(
             pcmSamples: allSamples,
             sampleRateHz: Self.nativeSampleRateHz,
@@ -138,78 +143,111 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
             modelRevision: catalog.kokoroAneV3Pins.revision,
             voiceID: request.voiceID,
             chunks: chunks,
-            timingProvenance: chunks.allSatisfy { $0.timingProvenance == .providerTokenDurations }
-                ? .providerTokenDurations
-                : .segmentEstimated
+            timingProvenance: .providerTokenDurations
         )
     }
 
     public nonisolated func synthesizeChunks(_ request: SpeechSynthesisRequest) -> BoundedSynthesisStream {
-        BoundedSynthesisStream(
+        let enqueueEpoch = control.withLock { $0.preemptionEpoch }
+        return BoundedSynthesisStream(
             bufferingPolicy: .bufferingOldest(2),
             onCancel: { [weak self] in
                 self?.cancel(requestID: request.id)
             },
             producer: { [weak self] continuation in
-                Task.detached(priority: .userInitiated) {
+                guard let self else {
+                    continuation.finish(throwing: SpeechSynthesisError.cancelled)
+                    return
+                }
+                let task = Task.detached(priority: .userInitiated) { [weak self] in
                     guard let self else {
                         continuation.finish(throwing: SpeechSynthesisError.cancelled)
                         return
                     }
+                    defer {
+                        self.control.withLock { st in
+                            st.activeTasks.removeValue(forKey: request.id)
+                        }
+                    }
                     do {
-                        try await self.runStreamingSynthesis(request, continuation: continuation)
+                        try await self.runStreamingSynthesis(
+                            request,
+                            enqueueEpoch: enqueueEpoch,
+                            continuation: continuation
+                        )
                         continuation.finish()
                     } catch {
                         continuation.finish(throwing: error)
                     }
+                }
+                let shouldCancelImmediately = self.control.withLock { st -> Bool in
+                    if st.cancelledRequestIDs.contains(request.id) || st.preemptionEpoch != enqueueEpoch {
+                        return true
+                    }
+                    st.activeTasks[request.id] = task
+                    return false
+                }
+                if shouldCancelImmediately {
+                    task.cancel()
                 }
             }
         )
     }
 
     public nonisolated func cancel(requestID: UUID) {
-        control.withLock { st in
+        let taskToCancel = control.withLock { st -> Task<Void, Never>? in
             st.cancelledRequestIDs.insert(requestID)
-            if st.activeRequestID == requestID {
-                st.generation &+= 1
-            }
+            return st.activeTasks.removeValue(forKey: requestID)
         }
+        taskToCancel?.cancel()
     }
 
     public nonisolated func preempt(reason: PreemptionReason) {
-        control.withLock { st in
-            st.generation &+= 1
+        let tasksToCancel = control.withLock { st -> [Task<Void, Never>] in
+            st.preemptionEpoch &+= 1
             st.activePreemption = reason
+            let tasks = Array(st.activeTasks.values)
+            st.activeTasks.removeAll()
+            return tasks
+        }
+        for task in tasksToCancel {
+            task.cancel()
         }
     }
 
-    /// Bumps generation, preempts active work, awaits any in-flight worker turn drain,
-    /// and cleans up Core ML + G2P models only if no newer turn superseded this unload.
     public func unload() async {
-        let unloadGeneration = control.withLock { st -> UInt64 in
-            st.generation &+= 1
-            st.activePreemption = .modelUnload
-            st.isLoaded = false
-            return st.generation
+        // Bump dedicated unloadEpoch (independent of per-request cancel) so preemption +
+        // cancellation never skips manager.cleanup().
+        let targetUnloadEpoch = control.withLock { st -> UInt64 in
+            st.unloadEpoch &+= 1
+            return st.unloadEpoch
         }
+        preempt(reason: .modelUnload)
 
-        #if arch(arm64) && canImport(FluidAudio)
         try? await workerGate.runTurn {
-            let stillCurrent = self.control.withLock { $0.generation == unloadGeneration }
-            guard stillCurrent else { return }
-            if let manager = self.managerLock.withLock({ $0 }) {
-                await manager.cleanup()
+            let shouldCleanup = self.control.withLock { $0.unloadEpoch == targetUnloadEpoch }
+            guard shouldCleanup else { return }
+
+            #if arch(arm64) && canImport(FluidAudio)
+            let existing = self.managerLock.withLockUnchecked { manager -> KokoroAneManager? in
+                let old = manager
+                manager = nil
+                return old
             }
-            self.managerLock.withLock { $0 = nil }
+            if let existing {
+                await existing.cleanup()
+            }
+            #endif
+
             self.control.withLock { st in
-                st.lastAppliedLexicon = [:]
-                st.lastAppliedPauses = [:]
-                st.lastAppliedChunkPolicy = .firstSentenceThenPacked
+                if st.unloadEpoch == targetUnloadEpoch {
+                    st.isLoaded = false
+                    st.lastAppliedLexicon = [:]
+                    st.lastAppliedPauses = [:]
+                    st.lastAppliedChunkPolicy = .firstSentenceThenPacked
+                }
             }
         }
-        #else
-        _ = unloadGeneration
-        #endif
     }
 
     // MARK: - PhonemeInspectableEngine
@@ -219,56 +257,53 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
         localeIdentifier: String,
         lexiconOverrides: [String: String]
     ) async throws -> String {
+        guard localeIdentifier.lowercased().hasPrefix("en") else {
+            throw SpeechSynthesisError.unsupportedLocale(localeIdentifier)
+        }
         #if arch(arm64) && canImport(FluidAudio)
-        try validateLocale(localeIdentifier)
         return try await workerGate.runTurn {
-            if self.offlineOnly {
-                guard self.storage.isOfflineClosureComplete(routeProfile: self.routeProfile, catalog: self.catalog) else {
-                    throw SpeechSynthesisError.modelNotInstalled("Kokoro offline pack not installed.")
-                }
-            }
+            try await self.ensureLoadedOnWorker(voiceID: SpeechVoiceCatalog.defaultKokoroEnglishVoiceID)
             let manager = self.getOrCreateManager()
             await self.reconcileMutableState(
-                on: manager,
+                manager: manager,
                 lexiconOverrides: lexiconOverrides,
                 punctuationPauses: [:],
                 chunkPolicy: .sentencePerChunk
             )
-            return try await manager.phonemes(for: text)
+            do {
+                return try await manager.phonemes(for: text)
+            } catch {
+                throw Self.mapUpstreamError(error)
+            }
         }
         #else
-        throw SpeechSynthesisError.providerUnavailable("Phoneme preview requires Apple Silicon (arm64).")
+        throw SpeechSynthesisError.providerUnavailable("Phoneme preview requires Apple Silicon FluidAudio runtime.")
         #endif
     }
 
     public func validVocabularyScalars(for localeIdentifier: String) async throws -> Set<Character> {
+        guard localeIdentifier.lowercased().hasPrefix("en") else {
+            throw SpeechSynthesisError.unsupportedLocale(localeIdentifier)
+        }
         #if arch(arm64) && canImport(FluidAudio)
-        try validateLocale(localeIdentifier)
         return try await workerGate.runTurn {
-            if self.offlineOnly {
-                guard self.storage.isOfflineClosureComplete(routeProfile: self.routeProfile, catalog: self.catalog) else {
-                    throw SpeechSynthesisError.modelNotInstalled("Kokoro offline pack not installed.")
-                }
-            }
+            try await self.ensureLoadedOnWorker(voiceID: SpeechVoiceCatalog.defaultKokoroEnglishVoiceID)
             let manager = self.getOrCreateManager()
-            let vocabMap = try await manager.vocabularyMap()
-            return Set(vocabMap.keys)
+            do {
+                let vocab = try await manager.vocabularyMap()
+                return Set(vocab.keys.compactMap { $0.count == 1 ? $0.first : nil })
+            } catch {
+                throw Self.mapUpstreamError(error)
+            }
         }
         #else
-        throw SpeechSynthesisError.providerUnavailable("Vocabulary inspection requires Apple Silicon (arm64).")
+        throw SpeechSynthesisError.providerUnavailable("Vocabulary inspection requires Apple Silicon FluidAudio runtime.")
         #endif
     }
 
     // MARK: - Private Worker Execution
 
-    private func validateLocale(_ localeIdentifier: String) throws {
-        let normalized = localeIdentifier.lowercased()
-        guard normalized.hasPrefix("en") else {
-            throw SpeechSynthesisError.unsupportedLocale(localeIdentifier)
-        }
-    }
-
-    private func validateRequest(_ request: SpeechSynthesisRequest) throws -> String {
+    private static func validate(request: SpeechSynthesisRequest) throws {
         let trimmed = request.input.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw SpeechSynthesisError.emptyInput }
         guard trimmed.count <= SpeechSynthesisRequest.maxPlainTextCharacters else {
@@ -277,25 +312,45 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
                 limit: SpeechSynthesisRequest.maxPlainTextCharacters
             )
         }
-        try validateLocale(request.localeIdentifier)
+        guard request.localeIdentifier.lowercased().hasPrefix("en") else {
+            throw SpeechSynthesisError.unsupportedLocale(request.localeIdentifier)
+        }
         guard SpeechVoiceCatalog.isValidKokoroEnglishVoiceID(request.voiceID) else {
             throw SpeechSynthesisError.unsupportedVoice(request.voiceID)
         }
-        return trimmed
+    }
+
+    private func checkInterruption(requestID: UUID, enqueueEpoch: UInt64) throws {
+        let interruptError: SpeechSynthesisError? = control.withLock { st in
+            if st.cancelledRequestIDs.contains(requestID) {
+                return .cancelled
+            }
+            if st.preemptionEpoch != enqueueEpoch {
+                return .resourcePreempted(st.activePreemption ?? .userStopped)
+            }
+            return nil
+        }
+        if let interruptError {
+            throw interruptError
+        }
+        if Task.isCancelled {
+            throw SpeechSynthesisError.cancelled
+        }
     }
 
     private func runStreamingSynthesis(
         _ request: SpeechSynthesisRequest,
+        enqueueEpoch: UInt64,
         continuation: AsyncThrowingStream<SpeechSynthesisChunk, Error>.Continuation
     ) async throws {
-        let trimmed = try validateRequest(request)
+        try Self.validate(request: request)
+        try checkInterruption(requestID: request.id, enqueueEpoch: enqueueEpoch)
 
         #if arch(arm64) && canImport(FluidAudio)
         try await workerGate.runTurn {
-            let turnGeneration = self.control.withLock { st -> UInt64 in
+            try self.checkInterruption(requestID: request.id, enqueueEpoch: enqueueEpoch)
+            self.control.withLock { st in
                 st.activeRequestID = request.id
-                st.activePreemption = nil
-                return st.generation
             }
             defer {
                 self.control.withLock { st in
@@ -306,200 +361,179 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
                 }
             }
 
-            try self.checkCancellationOrPreemption(requestID: request.id, generation: turnGeneration)
-
-            if self.offlineOnly {
-                guard self.storage.isOfflineClosureComplete(
-                    routeProfile: self.routeProfile,
-                    voiceID: request.voiceID,
-                    catalog: self.catalog
-                ) else {
-                    throw SpeechSynthesisError.modelNotInstalled(
-                        "Kokoro \(self.routeProfile.rawValue) pack or voice '\(request.voiceID)' is not installed locally."
-                    )
-                }
-            }
-
+            try await self.ensureLoadedOnWorker(voiceID: request.voiceID)
             let manager = self.getOrCreateManager()
-            try await manager.initialize(preloadVoices: [request.voiceID], prewarm: [])
             await self.reconcileMutableState(
-                on: manager,
+                manager: manager,
                 lexiconOverrides: request.lexiconOverrides,
                 punctuationPauses: request.punctuationPauses,
                 chunkPolicy: request.chunkPolicy
             )
 
-            try self.checkCancellationOrPreemption(requestID: request.id, generation: turnGeneration)
-
-            let speed = Float(request.speakingRate)
             switch request.input {
-            case .phonemes:
-                let detailed = try await manager.synthesizeFromPhonemesDetailed(
-                    trimmed,
-                    voice: request.voiceID,
-                    speed: speed
-                )
-                try self.checkCancellationOrPreemption(requestID: request.id, generation: turnGeneration)
+            case .phonemes(let ipa):
+                try self.checkInterruption(requestID: request.id, enqueueEpoch: enqueueEpoch)
+                let detailed: KokoroAneSynthesisResult
+                do {
+                    detailed = try await manager.synthesizeFromPhonemesDetailed(
+                        phonemes: ipa,
+                        voice: request.voiceID,
+                        speed: Float(request.speakingRate)
+                    )
+                } catch {
+                    throw Self.mapUpstreamError(error)
+                }
+                let trimmed = detailed.droppingLeadingSilence()
                 let chunk = SpeechSynthesisChunk(
                     requestID: request.id,
                     chunkIndex: 0,
-                    pcmSamples: detailed.samples,
-                    sampleRateHz: detailed.sampleRate,
-                    tokenIDs: detailed.inputIds,
-                    predictedDurations: detailed.predictedDurations,
-                    normalizedText: detailed.normalizedText,
-                    phonemes: detailed.phonemes,
-                    droppedLeadingSilenceFrames: 0,
-                    timingProvenance: detailed.predictedDurations.isEmpty ? .segmentEstimated : .providerTokenDurations,
+                    pcmSamples: trimmed.samples,
+                    sampleRateHz: Self.nativeSampleRateHz,
+                    tokenIDs: trimmed.tokenIds,
+                    predictedDurations: trimmed.predictedDurations,
+                    normalizedText: nil,
+                    phonemes: ipa,
+                    droppedLeadingSilenceFrames: detailed.samples.count - trimmed.samples.count,
+                    timingProvenance: .providerTokenDurations,
                     isFinal: true
                 )
                 continuation.yield(chunk)
 
-            case .plainText, .sanitizedSSML:
-                var chunkIndex = 0
-                let upstreamStream = manager.synthesizeStreaming(
-                    text: trimmed,
+            case .plainText(let text), .sanitizedSSML(let text):
+                let upstreamStream = await manager.synthesizeStreaming(
+                    text: text,
                     voice: request.voiceID,
-                    speed: speed
+                    speed: Float(request.speakingRate)
                 )
-                var buffered: [KokoroAneSynthesisResult] = []
-                for try await part in upstreamStream {
-                    try self.checkCancellationOrPreemption(requestID: request.id, generation: turnGeneration)
-                    if let prev = buffered.popLast() {
-                        continuation.yield(
-                            Self.makeChunk(
-                                from: prev,
-                                requestID: request.id,
-                                chunkIndex: chunkIndex,
-                                isFinal: false
-                            )
-                        )
-                        chunkIndex += 1
-                    }
-                    buffered.append(part)
-                }
-                if let last = buffered.popLast() {
-                    try self.checkCancellationOrPreemption(requestID: request.id, generation: turnGeneration)
-                    continuation.yield(
-                        Self.makeChunk(
-                            from: last,
+
+                var chunkIndex = 0
+                do {
+                    for try await rawResult in upstreamStream {
+                        try self.checkInterruption(requestID: request.id, enqueueEpoch: enqueueEpoch)
+                        let result = chunkIndex > 0 ? rawResult.droppingLeadingSilence() : rawResult
+                        let droppedSamples = max(0, rawResult.samples.count - result.samples.count)
+                        let chunk = SpeechSynthesisChunk(
                             requestID: request.id,
                             chunkIndex: chunkIndex,
-                            isFinal: true
+                            pcmSamples: result.samples,
+                            sampleRateHz: Self.nativeSampleRateHz,
+                            tokenIDs: result.tokenIds,
+                            predictedDurations: result.predictedDurations,
+                            normalizedText: nil,
+                            phonemes: result.phonemes,
+                            droppedLeadingSilenceFrames: droppedSamples,
+                            timingProvenance: .providerTokenDurations,
+                            isFinal: false
                         )
-                    )
+                        continuation.yield(chunk)
+                        chunkIndex += 1
+                    }
+                } catch {
+                    throw Self.mapUpstreamError(error)
                 }
             }
         }
         #else
-        _ = trimmed
         throw SpeechSynthesisError.providerUnavailable(
-            "FluidAudio Kokoro ANE requires Apple Silicon (arm64)."
+            "FluidAudio Kokoro ANE is unavailable on this architecture; route through AppleSpeechEngine."
         )
         #endif
     }
 
-    private func checkCancellationOrPreemption(requestID: UUID, generation: UInt64) throws {
-        try Task.checkCancellation()
-        let errorToThrow = control.withLock { st -> SpeechSynthesisError? in
-            if st.cancelledRequestIDs.contains(requestID) {
-                return .cancelled
-            }
-            if st.generation != generation {
-                if let reason = st.activePreemption {
-                    return .resourcePreempted(reason)
-                }
-                return .cancelled
-            }
-            return nil
+    private static func mapUpstreamError(_ error: Error) -> Error {
+        if error is SpeechSynthesisError || error is CancellationError {
+            return error
         }
-        if let errorToThrow {
-            throw errorToThrow
+        let msg = error.localizedDescription
+        if msg.localizedCaseInsensitiveContains("offline") || msg.localizedCaseInsensitiveContains("missing") {
+            return SpeechSynthesisError.modelNotInstalled(msg)
         }
+        return SpeechSynthesisError.inferenceFailed(msg)
     }
 
     #if arch(arm64) && canImport(FluidAudio)
+    private func ensureLoadedOnWorker(voiceID: String) async throws {
+        if offlineOnly {
+            guard storage.isOfflineClosureComplete(routeProfile: routeProfile, voiceID: voiceID, catalog: catalog) else {
+                throw SpeechSynthesisError.modelNotInstalled(
+                    "Kokoro \(routeProfile.rawValue) offline closure missing for voice '\(voiceID)'."
+                )
+            }
+        }
+        let alreadyLoaded = control.withLock { $0.isLoaded }
+        if !alreadyLoaded {
+            let manager = getOrCreateManager()
+            do {
+                try await manager.initialize(preloadVoices: [voiceID], prewarm: [])
+            } catch {
+                throw Self.mapUpstreamError(error)
+            }
+            control.withLock { $0.isLoaded = true }
+        }
+    }
+
     private func getOrCreateManager() -> KokoroAneManager {
-        managerLock.withLock { existing in
+        managerLock.withLockUnchecked { existing in
             if let existing { return existing }
             let computeUnits: KokoroAneComputeUnits = routeProfile.usesGPUForTail ? .aneTailGpu : .aneTailCpu
-            let manager = KokoroAneManager(
-                variant: .english,
-                defaultVoice: SpeechVoiceCatalog.defaultKokoroEnglishVoiceID,
+            let created = KokoroAneManager(
                 directory: storage.modelsRoot,
-                computeUnits: computeUnits,
+                variant: .english,
                 version: .v3,
+                computeUnits: computeUnits,
                 vocoderPrecision: .automatic,
                 foldedGenerator: false,
                 offlineOnly: offlineOnly
             )
-            existing = manager
-            return manager
+            existing = created
+            return created
         }
     }
 
     private func reconcileMutableState(
-        on manager: KokoroAneManager,
+        manager: KokoroAneManager,
         lexiconOverrides: [String: String],
         punctuationPauses: [Character: TimeInterval],
         chunkPolicy: SynthesisChunkPolicy
     ) async {
         let diff = control.withLock { st -> (lexiconChanged: Bool, pausesChanged: Bool, policyChanged: Bool) in
-            let lex = st.lastAppliedLexicon != lexiconOverrides
-            let pauses = st.lastAppliedPauses != punctuationPauses
-            let policy = st.lastAppliedChunkPolicy != chunkPolicy
+            let l = st.lastAppliedLexicon != lexiconOverrides
+            let p = st.lastAppliedPauses != punctuationPauses
+            let c = st.lastAppliedChunkPolicy != chunkPolicy
             st.lastAppliedLexicon = lexiconOverrides
             st.lastAppliedPauses = punctuationPauses
             st.lastAppliedChunkPolicy = chunkPolicy
-            return (lex, pauses, policy)
+            return (l, p, c)
         }
 
         if diff.lexiconChanged {
             await manager.setEnglishCustomLexicon(lexiconOverrides)
         }
         if diff.pausesChanged {
-            let durations = punctuationPauses.mapValues { Duration.seconds($0) }
-            await manager.setPunctuationPauses(durations)
+            let floatPauses = punctuationPauses.mapValues { Float($0) }
+            await manager.setPunctuationPauses(floatPauses)
         }
         if diff.policyChanged {
-            let upstreamPolicy: KokoroAneChunkPolicy
+            let upstreamPolicy: KokoroAneSentenceChunker.ChunkPolicy
             switch chunkPolicy {
-            case .sentencePerChunk: upstreamPolicy = .sentencePerChunk
-            case .firstSentenceThenPacked: upstreamPolicy = .firstSentenceThenPacked
-            case .packed: upstreamPolicy = .packed
+            case .sentencePerChunk:
+                upstreamPolicy = .sentencePerChunk
+            case .firstSentenceThenPacked:
+                upstreamPolicy = .firstSentenceThenPacked
+            case .packed:
+                upstreamPolicy = .packed
             }
             await manager.setChunkPolicy(upstreamPolicy)
         }
     }
-
-    private static func makeChunk(
-        from part: KokoroAneSynthesisResult,
-        requestID: UUID,
-        chunkIndex: Int,
-        isFinal: Bool
-    ) -> SpeechSynthesisChunk {
-        SpeechSynthesisChunk(
-            requestID: requestID,
-            chunkIndex: chunkIndex,
-            pcmSamples: part.samples,
-            sampleRateHz: part.sampleRate,
-            tokenIDs: part.inputIds,
-            predictedDurations: part.predictedDurations,
-            normalizedText: part.normalizedText,
-            phonemes: part.phonemes,
-            droppedLeadingSilenceFrames: 0,
-            timingProvenance: part.predictedDurations.isEmpty ? .segmentEstimated : .providerTokenDurations,
-            isFinal: isFinal
-        )
-    }
     #endif
 }
 
-// MARK: - FIFO Cancellation-Safe Serial Turn Gate
+// MARK: - FIFO Serial Async Turn Gate (Cancellation-Safe, Single-Resume Lock)
 
-/// Serializes Core ML inference and `unload()` turns in strict FIFO order while ensuring
-/// cancelled waiters resume immediately without hanging or double-resuming.
-final class SerialAsyncTurnGate: Sendable {
+/// Serializes async Core ML / speech turns with FIFO waiters, cancellation-safe wakeups
+/// (even when cancellation fires before registration), and single-resume protection.
+public final class SerialAsyncTurnGate: Sendable {
     private struct Waiter {
         let id: UUID
         let continuation: CheckedContinuation<Void, Error>
@@ -508,11 +542,14 @@ final class SerialAsyncTurnGate: Sendable {
     private struct GateState {
         var isBusy: Bool = false
         var waiters: [Waiter] = []
+        var preCancelledIDs: Set<UUID> = []
     }
 
     private let lock = OSAllocatedUnfairLock<GateState>(initialState: GateState())
 
-    func runTurn<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+    public init() {}
+
+    public func runTurn<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
         try await acquire()
         defer { release() }
         return try await operation()
@@ -520,47 +557,51 @@ final class SerialAsyncTurnGate: Sendable {
 
     private func acquire() async throws {
         try Task.checkCancellation()
-        let acquiredImmediately = lock.withLock { st -> Bool in
-            if !st.isBusy {
-                st.isBusy = true
-                return true
-            }
-            return false
-        }
-        if acquiredImmediately { return }
-
         let waiterID = UUID()
+
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let resumeNow = lock.withLock { st -> Bool in
+                enum Action { case resumeNow, resumeCancelled, parked }
+                let action: Action = lock.withLockUnchecked { st in
+                    if st.preCancelledIDs.remove(waiterID) != nil || Task.isCancelled {
+                        return .resumeCancelled
+                    }
                     if !st.isBusy {
                         st.isBusy = true
-                        return true
+                        return .resumeNow
                     }
                     st.waiters.append(Waiter(id: waiterID, continuation: continuation))
-                    return false
+                    return .parked
                 }
-                if resumeNow {
-                    continuation.resume()
+                switch action {
+                case .resumeNow:
+                    continuation.resume(returning: ())
+                case .resumeCancelled:
+                    continuation.resume(throwing: SpeechSynthesisError.cancelled)
+                case .parked:
+                    break
                 }
             }
         } onCancel: {
-            let cancelledWaiter = lock.withLock { st -> CheckedContinuation<Void, Error>? in
-                guard let idx = st.waiters.firstIndex(where: { $0.id == waiterID }) else { return nil }
-                return st.waiters.remove(at: idx).continuation
+            let cancelledCont: CheckedContinuation<Void, Error>? = lock.withLockUnchecked { st in
+                if let idx = st.waiters.firstIndex(where: { $0.id == waiterID }) {
+                    return st.waiters.remove(at: idx).continuation
+                }
+                st.preCancelledIDs.insert(waiterID)
+                return nil
             }
-            cancelledWaiter?.resume(throwing: SpeechSynthesisError.cancelled)
+            cancelledCont?.resume(throwing: SpeechSynthesisError.cancelled)
         }
     }
 
     private func release() {
-        let next = lock.withLock { st -> CheckedContinuation<Void, Error>? in
+        let nextCont: CheckedContinuation<Void, Error>? = lock.withLockUnchecked { st in
             if st.waiters.isEmpty {
                 st.isBusy = false
                 return nil
             }
             return st.waiters.removeFirst().continuation
         }
-        next?.resume()
+        nextCont?.resume(returning: ())
     }
 }

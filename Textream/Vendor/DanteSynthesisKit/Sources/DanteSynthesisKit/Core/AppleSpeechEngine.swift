@@ -5,37 +5,98 @@ import os
 /// Explicit, dual-path Apple `AVSpeechSynthesizer` engine used as the verified fallback on Intel Macs,
 /// OS/RAM-gated devices, and low-latency dynamic cues during active capture.
 ///
+/// Concurrency & safety invariants (`#94`, `#101a`):
+/// - Never invokes `stopSpeaking(at:)` or resumes continuations while holding `OSAllocatedUnfairLock`
+///   (eliminating re-entrant delegate deadlock).
+/// - Serializes offline `synthesize(_:)` renders via `SerialAsyncTurnGate` so concurrent calls never
+///   clobber `AVSpeechSynthesizer` state.
+/// - Supports immediate `Task` cancellation, `cancel(requestID:)`, and `preempt(reason:)` without
+///   waiting for `renderTimeoutSeconds`.
 /// - Never calls `AVSpeechUtterance(ssmlRepresentation:)` (uses `NSAttributedString` +
 ///   `AVSpeechSynthesisIPANotationAttribute` programmatically).
-/// - Normalizes arbitrary Int16/Float32 `AVAudioPCMBuffer` outputs to canonical mono 24 kHz Float32 PCM
-///   via `AVAudioConverter`, with timeout/recreate guards for stalled enhanced/Siri voices.
-/// - Reports honest `.segmentEstimated` timing provenance.
+/// - Reuses a single `AVAudioConverter` per render for matching input formats to avoid FIR seam clicks.
 public final class AppleSpeechEngine: NSObject, LiveUtterancePlaybackEngine, @unchecked Sendable {
     public nonisolated let providerID: SpeechSynthesisProviderID = .appleSystemSpeech
 
     public static let canonicalSampleRateHz: Int = 24_000
     public static let defaultRenderTimeoutSeconds: TimeInterval = 12.0
 
+    private final class ActiveRenderHandle: @unchecked Sendable {
+        private let stateLock = OSAllocatedUnfairLock<(finished: Bool, continuation: CheckedContinuation<[Float], Error>?, timeoutTask: Task<Void, Never>?)>(
+            initialState: (false, nil, nil)
+        )
+
+        func attach(continuation: CheckedContinuation<[Float], Error>, timeoutTask: Task<Void, Never>) {
+            let earlyCancel = stateLock.withLock { st -> Bool in
+                if st.finished { return true }
+                st.continuation = continuation
+                st.timeoutTask = timeoutTask
+                return false
+            }
+            if earlyCancel {
+                timeoutTask.cancel()
+                continuation.resume(throwing: SpeechSynthesisError.cancelled)
+            }
+        }
+
+        func finish(_ result: Result<[Float], Error>) {
+            let extracted = stateLock.withLock { st -> (CheckedContinuation<[Float], Error>?, Task<Void, Never>?) in
+                guard !st.finished else { return (nil, nil) }
+                st.finished = true
+                let cont = st.continuation
+                let task = st.timeoutTask
+                st.continuation = nil
+                st.timeoutTask = nil
+                return (cont, task)
+            }
+            extracted.1?.cancel()
+            if let cont = extracted.0 {
+                switch result {
+                case .success(let samples): cont.resume(returning: samples)
+                case .failure(let error): cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     private struct LockState {
         var synthesizer: AVSpeechSynthesizer = AVSpeechSynthesizer()
         var activeRequestID: UUID?
+        var activeRenderHandle: ActiveRenderHandle?
         var cancelledRequestIDs: Set<UUID> = []
-        var activeLiveToken: UUID?
+        var activeLiveUtteranceID: ObjectIdentifier?
         var liveContinuation: CheckedContinuation<Void, Error>?
         var liveWordCallback: (@Sendable (NSRange) -> Void)?
         var generation: UInt64 = 0
     }
 
     private let lock = OSAllocatedUnfairLock<LockState>(initialState: LockState())
-    private let renderQueue = DispatchQueue(label: "com.playbookinteractivemediallc.app.apple-speech.render", qos: .userInitiated)
+    private let renderGate = SerialAsyncTurnGate()
     private let renderTimeoutSeconds: TimeInterval
 
     public init(renderTimeoutSeconds: TimeInterval = AppleSpeechEngine.defaultRenderTimeoutSeconds) {
         self.renderTimeoutSeconds = renderTimeoutSeconds
         super.init()
-        lock.withLock { st in
+        lock.withLockUnchecked { st in
             st.synthesizer.delegate = self
         }
+    }
+
+    deinit {
+        let cleanup = lock.withLockUnchecked { st -> (AVSpeechSynthesizer, ActiveRenderHandle?, CheckedContinuation<Void, Error>?) in
+            let synth = st.synthesizer
+            synth.delegate = nil
+            let render = st.activeRenderHandle
+            let live = st.liveContinuation
+            st.activeRenderHandle = nil
+            st.liveContinuation = nil
+            st.liveWordCallback = nil
+            st.activeLiveUtteranceID = nil
+            return (synth, render, live)
+        }
+        cleanup.0.stopSpeaking(at: .immediate)
+        cleanup.1?.finish(.failure(SpeechSynthesisError.cancelled))
+        cleanup.2?.resume(throwing: SpeechSynthesisError.cancelled)
     }
 
     public func initialize() async throws {
@@ -69,51 +130,50 @@ public final class AppleSpeechEngine: NSObject, LiveUtterancePlaybackEngine, @un
             )
         }
 
-        let utterance = Self.buildUtterance(for: request)
-        let startGeneration = lock.withLock { st -> UInt64 in
-            st.activeRequestID = request.id
-            return st.generation
-        }
-        defer {
-            lock.withLock { st in
-                if st.activeRequestID == request.id {
-                    st.activeRequestID = nil
-                }
-                st.cancelledRequestIDs.remove(request.id)
-            }
+        let wasPreCancelled = lock.withLock { $0.cancelledRequestIDs.remove(request.id) != nil }
+        if wasPreCancelled || Task.isCancelled {
+            throw SpeechSynthesisError.cancelled
         }
 
-        let samples = try await renderPCM(utterance: utterance, requestID: request.id, generation: startGeneration)
-        let chunk = SpeechSynthesisChunk(
-            requestID: request.id,
-            chunkIndex: 0,
-            pcmSamples: samples,
-            sampleRateHz: Self.canonicalSampleRateHz,
-            normalizedText: trimmed,
-            phonemes: nil,
-            droppedLeadingSilenceFrames: 0,
-            timingProvenance: .segmentEstimated,
-            isFinal: true
-        )
-        return SpeechSynthesisResult(
-            pcmSamples: samples,
-            sampleRateHz: Self.canonicalSampleRateHz,
-            channelCount: 1,
-            provider: .appleSystemSpeech,
-            modelRevision: "apple-avspeech-system",
-            voiceID: request.voiceID,
-            chunks: [chunk],
-            timingProvenance: .segmentEstimated
-        )
+        return try await renderGate.runTurn {
+            if Task.isCancelled {
+                throw SpeechSynthesisError.cancelled
+            }
+            let utterance = Self.buildUtterance(for: request)
+            let samples = try await self.renderPCM(utterance: utterance, requestID: request.id)
+            let chunk = SpeechSynthesisChunk(
+                requestID: request.id,
+                chunkIndex: 0,
+                pcmSamples: samples,
+                sampleRateHz: Self.canonicalSampleRateHz,
+                normalizedText: trimmed,
+                phonemes: nil,
+                droppedLeadingSilenceFrames: 0,
+                timingProvenance: .segmentEstimated,
+                isFinal: true
+            )
+            return SpeechSynthesisResult(
+                pcmSamples: samples,
+                sampleRateHz: Self.canonicalSampleRateHz,
+                channelCount: 1,
+                provider: .appleSystemSpeech,
+                modelRevision: "apple-avspeech-system",
+                voiceID: request.voiceID,
+                chunks: [chunk],
+                timingProvenance: .segmentEstimated
+            )
+        }
     }
 
     public nonisolated func synthesizeChunks(_ request: SpeechSynthesisRequest) -> BoundedSynthesisStream {
-        BoundedSynthesisStream(
+        let taskHolder = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+        return BoundedSynthesisStream(
             onCancel: { [weak self] in
+                taskHolder.withLock { $0?.cancel(); $0 = nil }
                 self?.cancel(requestID: request.id)
             },
             producer: { [weak self] continuation in
-                Task {
+                let task = Task {
                     guard let self else {
                         continuation.finish(throwing: SpeechSynthesisError.cancelled)
                         return
@@ -128,42 +188,57 @@ public final class AppleSpeechEngine: NSObject, LiveUtterancePlaybackEngine, @un
                         continuation.finish(throwing: error)
                     }
                 }
+                taskHolder.withLock { $0 = task }
             }
         )
     }
 
     public nonisolated func cancel(requestID: UUID) {
-        let shouldStop = lock.withLock { st -> Bool in
+        let extracted = lock.withLockUnchecked { st -> (AVSpeechSynthesizer?, ActiveRenderHandle?) in
             st.cancelledRequestIDs.insert(requestID)
-            if st.activeRequestID == requestID {
-                st.generation &+= 1
-                return true
-            }
-            return false
+            guard st.activeRequestID == requestID else { return (nil, nil) }
+            st.generation &+= 1
+            st.activeRequestID = nil
+            let render = st.activeRenderHandle
+            st.activeRenderHandle = nil
+            let oldSynth = st.synthesizer
+            oldSynth.delegate = nil
+            let fresh = AVSpeechSynthesizer()
+            fresh.delegate = self
+            st.synthesizer = fresh
+            return (oldSynth, render)
         }
-        if shouldStop {
-            stopAndRecreateSynthesizer()
-        }
+        extracted.0?.stopSpeaking(at: .immediate)
+        extracted.1?.finish(.failure(SpeechSynthesisError.cancelled))
     }
 
     public nonisolated func preempt(reason: PreemptionReason) {
-        let liveCont = lock.withLock { st -> CheckedContinuation<Void, Error>? in
+        let extracted = lock.withLockUnchecked { st -> (AVSpeechSynthesizer, ActiveRenderHandle?, CheckedContinuation<Void, Error>?) in
             st.generation &+= 1
-            st.activeLiveToken = nil
-            st.liveWordCallback = nil
-            let cont = st.liveContinuation
+            st.activeRequestID = nil
+            let render = st.activeRenderHandle
+            st.activeRenderHandle = nil
+            let live = st.liveContinuation
             st.liveContinuation = nil
-            return cont
+            st.liveWordCallback = nil
+            st.activeLiveUtteranceID = nil
+            let oldSynth = st.synthesizer
+            oldSynth.delegate = nil
+            let fresh = AVSpeechSynthesizer()
+            fresh.delegate = self
+            st.synthesizer = fresh
+            return (oldSynth, render, live)
         }
-        stopAndRecreateSynthesizer()
-        liveCont?.resume(throwing: SpeechSynthesisError.resourcePreempted(reason))
+        extracted.0.stopSpeaking(at: .immediate)
+        extracted.1?.finish(.failure(SpeechSynthesisError.resourcePreempted(reason)))
+        extracted.2?.resume(throwing: SpeechSynthesisError.resourcePreempted(reason))
     }
 
     public func unload() async {
         preempt(reason: .modelUnload)
     }
 
-    // MARK: - Live Playback Path (.playbackOnly outside capture/ASR)
+    // MARK: - LiveUtterancePlaybackEngine (.playbackOnly direct playback)
 
     public func speakLive(
         _ request: SpeechSynthesisRequest,
@@ -171,24 +246,28 @@ public final class AppleSpeechEngine: NSObject, LiveUtterancePlaybackEngine, @un
     ) async throws {
         let trimmed = request.input.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw SpeechSynthesisError.emptyInput }
-
         let utterance = Self.buildUtterance(for: request)
-        let token = UUID()
+        let utteranceID = ObjectIdentifier(utterance)
 
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let synth = lock.withLock { st -> AVSpeechSynthesizer in
-                    if let prev = st.liveContinuation {
-                        st.liveContinuation = nil
-                        prev.resume(throwing: SpeechSynthesisError.cancelled)
-                    }
-                    st.activeLiveToken = token
-                    st.liveWordCallback = onWordRange
+                let (oldSynth, freshSynth, prevCont) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer, AVSpeechSynthesizer, CheckedContinuation<Void, Error>?) in
+                    let prev = st.liveContinuation
+                    let prevSynth = st.synthesizer
+                    prevSynth.delegate = nil
+
+                    let fresh = AVSpeechSynthesizer()
+                    fresh.delegate = self
+                    st.synthesizer = fresh
                     st.liveContinuation = continuation
-                    st.synthesizer.stopSpeaking(at: .immediate)
-                    return st.synthesizer
+                    st.liveWordCallback = onWordRange
+                    st.activeLiveUtteranceID = utteranceID
+                    return (prevSynth, fresh, prev)
                 }
-                synth.speak(utterance)
+                // Strictly outside OSAllocatedUnfairLock to avoid re-entrant delegate deadlock
+                oldSynth.stopSpeaking(at: .immediate)
+                prevCont?.resume(throwing: SpeechSynthesisError.cancelled)
+                freshSynth.speak(utterance)
             }
         } onCancel: { [weak self] in
             self?.stopLivePlayback()
@@ -196,73 +275,85 @@ public final class AppleSpeechEngine: NSObject, LiveUtterancePlaybackEngine, @un
     }
 
     public nonisolated func stopLivePlayback() {
-        let cont = lock.withLock { st -> CheckedContinuation<Void, Error>? in
-            st.activeLiveToken = nil
-            st.liveWordCallback = nil
-            st.synthesizer.stopSpeaking(at: .immediate)
-            let existing = st.liveContinuation
+        let (oldSynth, cont) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer, CheckedContinuation<Void, Error>?) in
+            let prev = st.liveContinuation
             st.liveContinuation = nil
-            return existing
+            st.liveWordCallback = nil
+            st.activeLiveUtteranceID = nil
+            let old = st.synthesizer
+            old.delegate = nil
+            let fresh = AVSpeechSynthesizer()
+            fresh.delegate = self
+            st.synthesizer = fresh
+            return (old, prev)
         }
+        oldSynth.stopSpeaking(at: .immediate)
         cont?.resume(throwing: SpeechSynthesisError.cancelled)
     }
 
-    // MARK: - Utterance Construction & Format Normalization
+    // MARK: - Programmatic Utterance Builder (Zero SSML Parser Surface)
 
-    /// Builds an `AVSpeechUtterance` programmatically using `AVSpeechSynthesisIPANotationAttribute`
-    /// when IPA overrides are present — never calling `AVSpeechUtterance(ssmlRepresentation:)`.
     public static func buildUtterance(for request: SpeechSynthesisRequest) -> AVSpeechUtterance {
         let utterance: AVSpeechUtterance
         switch request.input {
         case .phonemes(let ipa):
-            let attr = NSAttributedString(
-                string: ipa,
-                attributes: [.init(AVSpeechSynthesisIPANotationAttribute): ipa]
+            let attributed = NSMutableAttributedString(string: " ")
+            attributed.addAttribute(
+                NSAttributedString.Key(rawValue: AVSpeechSynthesisIPANotationAttribute),
+                value: ipa,
+                range: NSRange(location: 0, length: attributed.length)
             )
-            utterance = AVSpeechUtterance(attributedString: attr)
+            utterance = AVSpeechUtterance(attributedString: attributed)
+
         case .plainText(let text), .sanitizedSSML(let text):
-            if request.lexiconOverrides.isEmpty {
-                utterance = AVSpeechUtterance(string: text)
-            } else {
-                let mutable = NSMutableAttributedString(string: text)
-                let nsText = text as NSString
-                for (term, ipa) in request.lexiconOverrides where !term.isEmpty && !ipa.isEmpty {
-                    var searchRange = NSRange(location: 0, length: nsText.length)
-                    while searchRange.location < nsText.length {
-                        let found = nsText.range(of: term, options: [.caseInsensitive], range: searchRange)
-                        if found.location == NSNotFound { break }
-                        mutable.addAttribute(
-                            .init(AVSpeechSynthesisIPANotationAttribute),
-                            value: ipa,
-                            range: found
-                        )
-                        let nextLoc = found.location + found.length
-                        searchRange = NSRange(location: nextLoc, length: nsText.length - nextLoc)
-                    }
-                }
-                utterance = AVSpeechUtterance(attributedString: mutable)
-            }
+            let clean = applyWholeWordLexiconOverrides(text: text, overrides: request.lexiconOverrides)
+            utterance = AVSpeechUtterance(string: clean)
         }
 
-        if let exactVoice = AVSpeechSynthesisVoice(identifier: request.voiceID) {
-            utterance.voice = exactVoice
+        if !request.voiceID.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: request.voiceID) {
+            utterance.voice = voice
         } else if let localeVoice = AVSpeechSynthesisVoice(language: request.localeIdentifier) {
             utterance.voice = localeVoice
         } else {
             utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
         }
 
-        // Map Dante speakingRate (0.5...2.0, default 1.0) onto AVSpeechUtterance rate smoothly.
-        let scaledRate = Float(Double(AVSpeechUtteranceDefaultSpeechRate) * request.speakingRate)
-        utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, scaledRate))
+        let mappedRate = Float(AVSpeechUtteranceDefaultSpeechRate) * Float(request.speakingRate)
+        utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, mappedRate))
         return utterance
     }
 
-    /// Converts an arbitrary `AVAudioPCMBuffer` (Int16, Int32, Float32, mono or stereo) into
-    /// canonical mono Float32 samples at `targetSampleRateHz`.
+    /// Applies lexicon overrides on whole-word boundaries sorted longest-key-first so short keys
+    /// never corrupt substrings inside longer words.
+    static func applyWholeWordLexiconOverrides(text: String, overrides: [String: String]) -> String {
+        guard !overrides.isEmpty else { return text }
+        let sortedEntries = overrides
+            .filter { !$0.key.isEmpty && !$0.value.isEmpty }
+            .sorted { lhs, rhs in
+                if lhs.key.count != rhs.key.count { return lhs.key.count > rhs.key.count }
+                return lhs.key < rhs.key
+            }
+
+        var result = text
+        for (term, replacement) in sortedEntries {
+            let escaped = NSRegularExpression.escapedPattern(for: term)
+            let pattern = "(?<![\\p{L}\\p{N}_])\(escaped)(?![\\p{L}\\p{N}_])"
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let range = NSRange(result.startIndex..<result.endIndex, in: result)
+                let escapedReplacement = NSRegularExpression.escapedTemplate(for: replacement)
+                result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: escapedReplacement)
+            }
+        }
+        return result
+    }
+
+    // MARK: - Canonical PCM Format Normalization
+
     public static func normalizeToCanonicalMonoFloat32(
         _ buffer: AVAudioPCMBuffer,
-        targetSampleRateHz: Int = AppleSpeechEngine.canonicalSampleRateHz
+        targetSampleRateHz: Int = AppleSpeechEngine.canonicalSampleRateHz,
+        cachedConverter: inout AVAudioConverter?,
+        cachedSourceFormat: inout AVAudioFormat?
     ) throws -> [Float] {
         guard buffer.frameLength > 0 else { return [] }
         guard let targetFormat = AVAudioFormat(
@@ -271,177 +362,220 @@ public final class AppleSpeechEngine: NSObject, LiveUtterancePlaybackEngine, @un
             channels: 1,
             interleaved: false
         ) else {
-            throw SpeechSynthesisError.audioConversionFailed("Could not create canonical 24 kHz mono Float32 format")
+            throw SpeechSynthesisError.audioConversionFailed("Could not construct canonical 24 kHz mono Float32 format.")
         }
 
-        if buffer.format.sampleRate == targetFormat.sampleRate,
-           buffer.format.channelCount == 1,
-           buffer.format.commonFormat == .pcmFormatFloat32,
-           let channel = buffer.floatChannelData?[0]
+        let sourceFormat = buffer.format
+        if sourceFormat.commonFormat == .pcmFormatFloat32,
+           sourceFormat.channelCount == 1,
+           !sourceFormat.isInterleaved,
+           abs(sourceFormat.sampleRate - Double(targetSampleRateHz)) < 1.0,
+           let channelData = buffer.floatChannelData?[0]
         {
-            return Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+            return Array(UnsafeBufferPointer(start: channelData, count: Int(buffer.frameLength)))
         }
 
-        guard let converter = AVAudioConverter(from: buffer.format, to: targetFormat) else {
-            throw SpeechSynthesisError.audioConversionFailed(
-                "Could not create AVAudioConverter from \(buffer.format.sampleRate) Hz / \(buffer.format.channelCount) ch"
-            )
+        let converter: AVAudioConverter
+        if let existing = cachedConverter,
+           let prevFmt = cachedSourceFormat,
+           prevFmt.sampleRate == sourceFormat.sampleRate,
+           prevFmt.channelCount == sourceFormat.channelCount,
+           prevFmt.commonFormat == sourceFormat.commonFormat,
+           prevFmt.isInterleaved == sourceFormat.isInterleaved
+        {
+            converter = existing
+        } else {
+            guard let created = AVAudioConverter(from: sourceFormat, to: targetFormat) else {
+                throw SpeechSynthesisError.audioConversionFailed(
+                    "Unable to build AVAudioConverter from \(sourceFormat.sampleRate) Hz to \(targetSampleRateHz) Hz."
+                )
+            }
+            cachedConverter = created
+            cachedSourceFormat = sourceFormat
+            converter = created
         }
 
-        let ratio = targetFormat.sampleRate / max(1.0, buffer.format.sampleRate)
-        let capacity = max(1, AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 32)
-        guard let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else {
-            throw SpeechSynthesisError.audioConversionFailed("Failed to allocate conversion PCM buffer")
+        let ratio = Double(targetSampleRateHz) / max(1.0, sourceFormat.sampleRate)
+        let outCapacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 64
+        guard let outBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else {
+            throw SpeechSynthesisError.audioConversionFailed("Failed to allocate output PCM buffer.")
         }
 
-        let consumed = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let supplied = OSAllocatedUnfairLock<Bool>(initialState: false)
         var conversionError: NSError?
-        let status = converter.convert(to: converted, error: &conversionError) { _, outStatus in
-            let shouldProvide = consumed.withLock { done -> Bool in
-                if done { return false }
-                done = true
-                return true
+        let status = converter.convert(to: outBuffer, error: &conversionError) { _, outStatus in
+            let already = supplied.withLock { flag -> Bool in
+                if flag { return true }
+                flag = true
+                return false
             }
-            if shouldProvide {
-                outStatus.pointee = .haveData
-                return buffer
+            if already {
+                outStatus.pointee = .noDataNow
+                return nil
             }
-            outStatus.pointee = .endOfStream
-            return nil
+            outStatus.pointee = .haveData
+            return buffer
         }
 
         if let conversionError {
             throw SpeechSynthesisError.audioConversionFailed(conversionError.localizedDescription)
         }
-        guard status == .haveData || status == .endOfStream || status == .inputRanDry,
-              let channel = converted.floatChannelData?[0]
-        else {
-            throw SpeechSynthesisError.audioConversionFailed("AVAudioConverter returned status \(status.rawValue)")
+        guard status != .error, outBuffer.frameLength > 0, let channel = outBuffer.floatChannelData?[0] else {
+            return []
         }
-        return Array(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
+        return Array(UnsafeBufferPointer(start: channel, count: Int(outBuffer.frameLength)))
     }
 
-    // MARK: - Offline PCM Write Implementation
+    public static func normalizeToCanonicalMonoFloat32(
+        _ buffer: AVAudioPCMBuffer,
+        targetSampleRateHz: Int = AppleSpeechEngine.canonicalSampleRateHz
+    ) throws -> [Float] {
+        var converter: AVAudioConverter?
+        var format: AVAudioFormat?
+        return try normalizeToCanonicalMonoFloat32(
+            buffer,
+            targetSampleRateHz: targetSampleRateHz,
+            cachedConverter: &converter,
+            cachedSourceFormat: &format
+        )
+    }
 
-    private func renderPCM(
-        utterance: AVSpeechUtterance,
-        requestID: UUID,
-        generation: UInt64
-    ) async throws -> [Float] {
-        try await withCheckedThrowingContinuation { continuation in
-            let finished = OSAllocatedUnfairLock<Bool>(initialState: false)
-            let accumulated = OSAllocatedUnfairLock<[Float]>(initialState: [])
+    // MARK: - Offline PCM Rendering via AVSpeechSynthesizer.write(_:toBufferCallback:)
 
-            let finishOnce: @Sendable (Result<[Float], Error>) -> Void = { result in
-                let shouldResume = finished.withLock { done -> Bool in
-                    if done { return false }
-                    done = true
-                    return true
-                }
-                guard shouldResume else { return }
-                switch result {
-                case .success(let samples):
-                    continuation.resume(returning: samples)
-                case .failure(let error):
-                    continuation.resume(throwing: error)
-                }
-            }
+    private func renderPCM(utterance: AVSpeechUtterance, requestID: UUID) async throws -> [Float] {
+        let handle = ActiveRenderHandle()
+        let timeoutSec = renderTimeoutSeconds
 
-            let timeoutWork = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                let didTimeout = finished.withLock { !$0 }
-                if didTimeout {
-                    self.stopAndRecreateSynthesizer()
-                    finishOnce(.failure(SpeechSynthesisError.inferenceFailed("Apple Speech render timed out")))
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[Float], Error>) in
+                final class RenderAccumulator: @unchecked Sendable {
+                    var samples: [Float] = []
+                    var converter: AVAudioConverter?
+                    var sourceFormat: AVAudioFormat?
                 }
-            }
-            renderQueue.asyncAfter(deadline: .now() + renderTimeoutSeconds, execute: timeoutWork)
+                let accumulator = OSAllocatedUnfairLock<RenderAccumulator>(initialState: RenderAccumulator())
 
-            let synth = lock.withLock { $0.synthesizer }
-            synth.write(utterance) { [weak self] audioBuffer in
-                guard let self else {
-                    timeoutWork.cancel()
-                    finishOnce(.failure(SpeechSynthesisError.cancelled))
-                    return
+                let timeoutTask = Task.detached(priority: .utility) { [weak self] in
+                    let ns = UInt64(max(0.1, timeoutSec) * 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: ns)
+                    guard !Task.isCancelled else { return }
+                    self?.cancel(requestID: requestID)
+                    handle.finish(.failure(SpeechSynthesisError.inferenceFailed("Apple Speech render timed out (stalled system voice).")))
                 }
-                let isStale = self.lock.withLock { st in
-                    st.generation != generation || st.cancelledRequestIDs.contains(requestID)
-                }
-                if isStale {
-                    timeoutWork.cancel()
-                    finishOnce(.failure(SpeechSynthesisError.cancelled))
-                    return
-                }
-                guard let pcmBuffer = audioBuffer as? AVAudioPCMBuffer else {
-                    timeoutWork.cancel()
-                    finishOnce(.failure(SpeechSynthesisError.audioConversionFailed("Non-PCM buffer returned by AVSpeechSynthesizer")))
-                    return
-                }
-                if pcmBuffer.frameLength == 0 {
-                    timeoutWork.cancel()
-                    let allSamples = accumulated.withLock { $0 }
-                    if allSamples.isEmpty {
-                        finishOnce(.failure(SpeechSynthesisError.audioConversionFailed("AVSpeechSynthesizer produced 0 audio frames")))
-                    } else {
-                        finishOnce(.success(allSamples))
+                handle.attach(continuation: continuation, timeoutTask: timeoutTask)
+
+                let (synth, generation, alreadyCancelled) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer, UInt64, Bool) in
+                    if st.cancelledRequestIDs.remove(requestID) != nil || Task.isCancelled {
+                        return (st.synthesizer, st.generation, true)
                     }
+                    st.activeRequestID = requestID
+                    st.activeRenderHandle = handle
+                    return (st.synthesizer, st.generation, false)
+                }
+
+                if alreadyCancelled {
+                    handle.finish(.failure(SpeechSynthesisError.cancelled))
                     return
                 }
-                do {
-                    let converted = try Self.normalizeToCanonicalMonoFloat32(pcmBuffer)
-                    accumulated.withLock { $0.append(contentsOf: converted) }
-                } catch {
-                    timeoutWork.cancel()
-                    finishOnce(.failure(error))
+
+                synth.write(utterance) { [weak self] buffer in
+                    guard let self else {
+                        handle.finish(.failure(SpeechSynthesisError.cancelled))
+                        return
+                    }
+                    let stillValid = self.lock.withLock { st in
+                        st.generation == generation && st.activeRequestID == requestID
+                    }
+                    guard stillValid else {
+                        handle.finish(.failure(SpeechSynthesisError.cancelled))
+                        return
+                    }
+
+                    guard let pcm = buffer as? AVAudioPCMBuffer else {
+                        handle.finish(.failure(SpeechSynthesisError.audioConversionFailed("Non-PCM buffer returned by AVSpeechSynthesizer.")))
+                        return
+                    }
+
+                    if pcm.frameLength == 0 {
+                        let collected = accumulator.withLockUnchecked { $0.samples }
+                        self.clearRenderHandleIfCurrent(requestID: requestID, generation: generation)
+                        if collected.isEmpty {
+                            handle.finish(.failure(SpeechSynthesisError.audioConversionFailed("AVSpeechSynthesizer produced 0 audio frames.")))
+                        } else {
+                            handle.finish(.success(collected))
+                        }
+                        return
+                    }
+
+                    do {
+                        try accumulator.withLockUnchecked { acc in
+                            let normalized = try Self.normalizeToCanonicalMonoFloat32(
+                                pcm,
+                                cachedConverter: &acc.converter,
+                                cachedSourceFormat: &acc.sourceFormat
+                            )
+                            acc.samples.append(contentsOf: normalized)
+                        }
+                    } catch {
+                        self.clearRenderHandleIfCurrent(requestID: requestID, generation: generation)
+                        handle.finish(.failure(error))
+                    }
                 }
+            }
+        } onCancel: { [weak self] in
+            self?.cancel(requestID: requestID)
+        }
+    }
+
+    private func clearRenderHandleIfCurrent(requestID: UUID, generation: UInt64) {
+        lock.withLock { st in
+            if st.generation == generation && st.activeRequestID == requestID {
+                st.activeRequestID = nil
+                st.activeRenderHandle = nil
             }
         }
     }
 
-    private func stopAndRecreateSynthesizer() {
-        lock.withLock { st in
-            st.synthesizer.stopSpeaking(at: .immediate)
-            st.synthesizer.delegate = nil
-            let fresh = AVSpeechSynthesizer()
-            fresh.delegate = self
-            st.synthesizer = fresh
-        }
-    }
-}
+    // MARK: - AVSpeechSynthesizerDelegate
 
-extension AppleSpeechEngine: AVSpeechSynthesizerDelegate {
     public func speechSynthesizer(
         _ synthesizer: AVSpeechSynthesizer,
         willSpeakRangeOfSpeechString characterRange: NSRange,
         utterance: AVSpeechUtterance
     ) {
-        let callback = lock.withLock { st -> (@Sendable (NSRange) -> Void)? in
-            guard st.synthesizer === synthesizer, st.activeLiveToken != nil else { return nil }
+        let synthID = ObjectIdentifier(synthesizer)
+        let utteranceID = ObjectIdentifier(utterance)
+        let callback = lock.withLockUnchecked { st -> (@Sendable (NSRange) -> Void)? in
+            guard ObjectIdentifier(st.synthesizer) == synthID, st.activeLiveUtteranceID == utteranceID else { return nil }
             return st.liveWordCallback
         }
         callback?(characterRange)
     }
 
     public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        let cont = lock.withLock { st -> CheckedContinuation<Void, Error>? in
-            guard st.synthesizer === synthesizer else { return nil }
-            st.activeLiveToken = nil
-            st.liveWordCallback = nil
-            let existing = st.liveContinuation
+        let synthID = ObjectIdentifier(synthesizer)
+        let utteranceID = ObjectIdentifier(utterance)
+        let cont = lock.withLockUnchecked { st -> CheckedContinuation<Void, Error>? in
+            guard ObjectIdentifier(st.synthesizer) == synthID, st.activeLiveUtteranceID == utteranceID else { return nil }
+            let c = st.liveContinuation
             st.liveContinuation = nil
-            return existing
+            st.liveWordCallback = nil
+            st.activeLiveUtteranceID = nil
+            return c
         }
         cont?.resume(returning: ())
     }
 
     public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        let cont = lock.withLock { st -> CheckedContinuation<Void, Error>? in
-            guard st.synthesizer === synthesizer else { return nil }
-            st.activeLiveToken = nil
-            st.liveWordCallback = nil
-            let existing = st.liveContinuation
+        let synthID = ObjectIdentifier(synthesizer)
+        let utteranceID = ObjectIdentifier(utterance)
+        let cont = lock.withLockUnchecked { st -> CheckedContinuation<Void, Error>? in
+            guard ObjectIdentifier(st.synthesizer) == synthID, st.activeLiveUtteranceID == utteranceID else { return nil }
+            let c = st.liveContinuation
             st.liveContinuation = nil
-            return existing
+            st.liveWordCallback = nil
+            st.activeLiveUtteranceID = nil
+            return c
         }
         cont?.resume(throwing: SpeechSynthesisError.cancelled)
     }

@@ -52,8 +52,21 @@ public struct SynthesisStorageController: Sendable {
     }
 
     /// Re-applies `isExcludedFromBackup = true` (required after atomic `moveItem` swaps, which reset xattrs)
-    /// and sets `completeUntilFirstUserAuthentication` file protection on iOS.
+    /// and sets `completeUntilFirstUserAuthentication` file protection on iOS recursively for directories.
     public func applyStorageProtection(to url: URL) throws {
+        try applyProtectionSingleItem(url)
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue,
+              let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: nil) else {
+            return
+        }
+        for case let childURL as URL in enumerator {
+            try? applyProtectionSingleItem(childURL)
+        }
+    }
+
+    private func applyProtectionSingleItem(_ url: URL) throws {
         var mutableURL = url
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -92,16 +105,25 @@ public struct SynthesisStorageController: Sendable {
         if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 {
             return important
         }
-        if let regular = values.volumeAvailableCapacity {
+        if let regular = values.volumeAvailableCapacity, regular > 0 {
             return Int64(regular)
         }
         return 0
     }
 
+    /// Fail-closed disk space preflight (`#95`): rejects both genuinely insufficient space and
+    /// unqueryable (`<= 0`) capacity so downloads never proceed blindly into disk exhaustion.
     public func checkFreeSpace(requiredBytes: Int64) throws {
-        let available = availableDiskSpaceBytes()
-        if available > 0 && available < requiredBytes {
-            throw SpeechSynthesisError.storageQuotaExceeded(requiredBytes: requiredBytes, availableBytes: available)
+        try checkFreeSpace(requiredBytes: requiredBytes, availableBytes: availableDiskSpaceBytes())
+    }
+
+    public func checkFreeSpace(requiredBytes: Int64, availableBytes: Int64) throws {
+        guard requiredBytes >= 0 else { return }
+        guard availableBytes >= requiredBytes else {
+            throw SpeechSynthesisError.storageQuotaExceeded(
+                requiredBytes: requiredBytes,
+                availableBytes: max(0, availableBytes)
+            )
         }
     }
 
@@ -126,7 +148,7 @@ public struct SynthesisStorageController: Sendable {
         return total
     }
 
-    /// Verifies that the local offline closure for the requested route profile & voice exists on disk
+    /// Verifies that the complete local offline closure for `routeProfile` & `voiceID` exists on disk
     /// so `FluidAudioSpeechEngine` can initialize with `offlineOnly: true` and 0 HTTP calls.
     public func isOfflineClosureComplete(
         routeProfile: KokoroRouteProfile,
@@ -138,17 +160,20 @@ public struct SynthesisStorageController: Sendable {
         let manifestURL = v3Dir.appendingPathComponent("manifest.json")
         let vocabURL = v3Dir.appendingPathComponent("vocab.json")
         let baseIndexURL = v3Dir.appendingPathComponent("base-index-v3.json")
+        let vocoderIndexURL = v3Dir.appendingPathComponent("vocoder-v2-index-v3.json")
 
+        // Both `.enV3GPU` and `.enV3CPUBase` run `.automatic` fp32 vocoder on ANE, requiring
+        // `vocoder-v2-index-v3.json` alongside `base-index-v3.json`, `manifest.json`, and `vocab.json`.
         guard fm.fileExists(atPath: manifestURL.path),
               fm.fileExists(atPath: vocabURL.path),
-              fm.fileExists(atPath: baseIndexURL.path)
+              fm.fileExists(atPath: baseIndexURL.path),
+              fm.fileExists(atPath: vocoderIndexURL.path)
         else { return false }
 
-        // Verify voice binary (either bundled root `<voice>.bin` or `voices/<voice>.bin`)
-        let rootVoice = v3Dir.appendingPathComponent("\(voiceID).bin")
-        let subVoice = v3Dir.appendingPathComponent("voices/\(voiceID).bin")
-        let hasVoice = fm.fileExists(atPath: rootVoice.path) || fm.fileExists(atPath: subVoice.path)
-        guard hasVoice else { return false }
+        // Default voice `af_heart.bin` is always loaded by `KokoroAneModelStore.loadModels()`.
+        guard hasVoiceBinary(SpeechVoiceCatalog.defaultKokoroEnglishVoiceID, in: v3Dir, fm: fm),
+              hasVoiceBinary(voiceID, in: v3Dir, fm: fm)
+        else { return false }
 
         // Verify English G2P Core ML models + vocab + Misaki lexicon cache
         let g2pDir = englishG2PDirectory()
@@ -158,20 +183,39 @@ public struct SynthesisStorageController: Sendable {
             "G2PDecoder.mlmodelc",
             "us_lexicon_cache.json",
         ]
-        guard requiredG2P.allSatisfy({ fm.fileExists(atPath: g2pDir.appendingPathComponent($0).path) }) else {
-            return false
+        for rel in requiredG2P {
+            guard fm.fileExists(atPath: g2pDir.appendingPathComponent(rel).path) else {
+                return false
+            }
         }
 
-        // Verify fp32 vocoder index for `.automatic` vocoder precision on CPU-vocoder routes
-        if !routeProfile.usesGPUForTail {
-            let vocoderIndexURL = v3Dir.appendingPathComponent("vocoder-v2-index-v3.json")
-            guard fm.fileExists(atPath: vocoderIndexURL.path) else { return false }
+        // Route-specific compiled model directories
+        switch routeProfile {
+        case .enV3GPU:
+            return hasNonEmptyDirectory(v3Dir.appendingPathComponent("fast"), fm: fm)
+                && hasNonEmptyDirectory(v3Dir.appendingPathComponent("decoder"), fm: fm)
+                && hasNonEmptyDirectory(v3Dir.appendingPathComponent("base"), fm: fm)
+        case .enV3CPUBase:
+            return hasNonEmptyDirectory(v3Dir.appendingPathComponent("base"), fm: fm)
         }
-
-        return true
     }
 
-    /// Removes only generated ephemeral narration cache (`Caches/.../NarrationCache/`). Always offline-safe.
+    private func hasVoiceBinary(_ voiceID: String, in v3Dir: URL, fm: FileManager) -> Bool {
+        let rootVoice = v3Dir.appendingPathComponent("\(voiceID).bin")
+        let subVoice = v3Dir.appendingPathComponent("voices/\(voiceID).bin")
+        return fm.fileExists(atPath: rootVoice.path) || fm.fileExists(atPath: subVoice.path)
+    }
+
+    private func hasNonEmptyDirectory(_ url: URL, fm: FileManager) -> Bool {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+            return false
+        }
+        let contents = (try? fm.contentsOfDirectory(atPath: url.path)) ?? []
+        return !contents.isEmpty
+    }
+
+    /// Clears only generated audio cache (`Caches/Dante for Creators/NarrationCache`). Offline-safe.
     public func clearGeneratedAudioCache() throws {
         let fm = FileManager.default
         if fm.fileExists(atPath: narrationCacheRoot.path) {
@@ -181,7 +225,7 @@ public struct SynthesisStorageController: Sendable {
         try applyStorageProtection(to: narrationCacheRoot)
     }
 
-    /// Removes all installed model packs and staging artifacts. Caller must unload engines first.
+    /// Deletes all installed Kokoro model packs and staging files.
     public func deleteAllInstalledModelPacks() throws {
         let fm = FileManager.default
         for dir in [modelsRoot, stagingRoot] {
@@ -193,49 +237,50 @@ public struct SynthesisStorageController: Sendable {
         }
     }
 
-    /// Cascade-deletes all persisted synthesis artifacts (voiceover assets, rehearsals, queue) for one script.
-    public func deleteScriptSynthesisArtifacts(scriptID: UUID) {
-        let fm = FileManager.default
-        let scriptKey = scriptID.uuidString
-        let targets = [
-            voiceoverAssetsRoot.appendingPathComponent(scriptKey, isDirectory: true),
-            rehearsalsRoot.appendingPathComponent(scriptKey, isDirectory: true),
-        ]
-        for url in targets where fm.fileExists(atPath: url.path) {
-            try? fm.removeItem(at: url)
-        }
-    }
-
-    /// Cascade purge for Settings -> "Delete All Speech Synthesis & Rehearsal Data".
+    /// Cascade purge for "Delete All Speech Synthesis & Rehearsal Data" (`#95`).
     public func deleteAllSynthesisAndRehearsalData() throws {
         let fm = FileManager.default
         for dir in [modelsRoot, stagingRoot, narrationCacheRoot, voiceoverAssetsRoot, rehearsalsRoot, synthesisQueueRoot] {
             if fm.fileExists(atPath: dir.path) {
                 try fm.removeItem(at: dir)
             }
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try applyStorageProtection(to: dir)
         }
-        try ensureDirectoriesExist()
+    }
+
+    /// Deletes voiceover assets, rehearsals, and synthesis queue artifacts belonging to a deleted script.
+    public func deleteScriptSynthesisArtifacts(scriptID: UUID) {
+        let fm = FileManager.default
+        let key = scriptID.uuidString
+        for root in [voiceoverAssetsRoot, rehearsalsRoot, synthesisQueueRoot] {
+            let folder = root.appendingPathComponent(key, isDirectory: true)
+            if fm.fileExists(atPath: folder.path) {
+                try? fm.removeItem(at: folder)
+            }
+        }
     }
 }
 
-/// Privacy-enforcing logger for `DanteSynthesisKit`.
-/// Never accepts raw script text, audio buffers, or custom pronunciation terms as public log arguments.
+// MARK: - Privacy-Safe Logger Helper
+
+/// Enforces `.private` redaction so raw script text, pronunciation lexicons, or audio payloads
+/// are never emitted into unified system logs (`#95`).
 public enum SynthesisPrivacyLogger {
-    private static let logger = Logger(subsystem: "com.playbookinteractivemediallc.app", category: "SpeechSynthesis")
+    private static let logger = Logger(
+        subsystem: "com.playbookinteractivemediallc.app",
+        category: "SpeechSynthesis"
+    )
 
-    public static func info(_ message: StaticString) {
-        logger.info("\(message, privacy: .public)")
+    public static func info(_ event: StaticString, detail: String = "") {
+        if detail.isEmpty {
+            logger.info("\(event, privacy: .public)")
+        } else {
+            logger.info("\(event, privacy: .public): \(detail, privacy: .private)")
+        }
     }
 
-    public static func info(event: String, detail: String) {
-        logger.info("[\(event, privacy: .public)] \(detail, privacy: .private)")
-    }
-
-    public static func warning(event: String, detail: String) {
-        logger.warning("[\(event, privacy: .public)] \(detail, privacy: .private)")
-    }
-
-    public static func error(event: String, detail: String) {
-        logger.error("[\(event, privacy: .public)] \(detail, privacy: .private)")
+    public static func error(_ event: StaticString, detail: String) {
+        logger.error("\(event, privacy: .public): \(detail, privacy: .private)")
     }
 }

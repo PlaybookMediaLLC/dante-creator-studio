@@ -25,6 +25,7 @@ enum DirectorAuthTier: Equatable, Sendable {
 class DirectorServer {
     static let maxWebSocketFrameBytes = 64 * 1024
     static let maxFailedAuthAttemptsBeforeLockout = 5
+    static let pinLockoutDurationSeconds: TimeInterval = 30.0
     static let cueRateLimitIntervalSeconds: TimeInterval = 5.0
 
     private var httpListener: NWListener?
@@ -32,6 +33,7 @@ class DirectorServer {
     private var wsConnections: [NWConnection] = []
     private var authenticatedConnectionTiers: [ObjectIdentifier: DirectorAuthTier] = [:]
     private var failedAuthAttempts: Int = 0
+    private var pinLockoutUntil: Date = .distantPast
     private var lastGlobalCueAcceptedAt: Date = .distantPast
     private var lastConnectionCueAcceptedAt: [ObjectIdentifier: Date] = [:]
     private var broadcastTimer: Timer?
@@ -262,25 +264,34 @@ class DirectorServer {
         guard optInEnabled else { return nil }
         guard tier == .pairingPIN else { return nil }
         guard let sanitized = StudioProducerCueSanitizer.sanitize(rawText) else { return nil }
-        guard now.timeIntervalSince(lastGlobalCueAcceptedAt) >= Self.cueRateLimitIntervalSeconds else {
+        let globalDelta = now.timeIntervalSince(lastGlobalCueAcceptedAt)
+        if globalDelta >= 0 && globalDelta < Self.cueRateLimitIntervalSeconds {
             return nil
         }
-        if let lastConnAt = lastConnectionCueAcceptedAt[connectionID],
-           now.timeIntervalSince(lastConnAt) < Self.cueRateLimitIntervalSeconds {
-            return nil
+        if let lastConnAt = lastConnectionCueAcceptedAt[connectionID] {
+            let connDelta = now.timeIntervalSince(lastConnAt)
+            if connDelta >= 0 && connDelta < Self.cueRateLimitIntervalSeconds {
+                return nil
+            }
         }
         lastGlobalCueAcceptedAt = now
         lastConnectionCueAcceptedAt[connectionID] = now
         return sanitized
     }
 
-    /// Records a failed auth attempt; rotates the 6-digit pairing PIN automatically on lockout (`#101a`).
+    func isPINLockedOut(at now: Date = Date()) -> Bool {
+        now < pinLockoutUntil
+    }
+
+    /// Records a failed auth attempt; rotates the 6-digit pairing PIN and starts a lockout cooldown
+    /// after `maxFailedAuthAttemptsBeforeLockout` consecutive failures (`#101a`).
     @discardableResult
-    func recordFailedAuthAttemptAndCheckRotation() -> Bool {
+    func recordFailedAuthAttemptAndCheckRotation(now: Date = Date()) -> Bool {
         failedAuthAttempts += 1
         if failedAuthAttempts >= Self.maxFailedAuthAttemptsBeforeLockout {
             failedAuthAttempts = 0
             pairingCode = Self.generatePairingCode()
+            pinLockoutUntil = now.addingTimeInterval(Self.pinLockoutDurationSeconds)
             return true
         }
         return false
@@ -291,81 +302,83 @@ class DirectorServer {
             conn.cancel()
             return
         }
-        guard let command = try? JSONDecoder().decode(DirectorCommand.self, from: data) else { return }
         let connId = ObjectIdentifier(conn)
+        guard let command = try? JSONDecoder().decode(DirectorCommand.self, from: data) else {
+            if self.authenticatedConnectionTiers[connId] == nil {
+                _ = self.recordFailedAuthAttemptAndCheckRotation()
+                conn.cancel()
+            }
+            return
+        }
 
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-
-            // First message must be authentication (full token -> browserToken tier, or 6-digit PIN -> pairingPIN tier)
-            guard let tier = self.authenticatedConnectionTiers[connId] else {
-                let candidate = command.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if command.action == .auth, !candidate.isEmpty {
-                    if Self.constantTimeEquals(candidate, self.pairingCode) {
-                        self.failedAuthAttempts = 0
-                        self.authenticatedConnectionTiers[connId] = .pairingPIN
-                    } else if Self.constantTimeEquals(candidate, self.authToken) {
-                        self.failedAuthAttempts = 0
-                        self.authenticatedConnectionTiers[connId] = .browserToken
-                    } else {
-                        _ = self.recordFailedAuthAttemptAndCheckRotation()
-                        conn.cancel()
-                        return
-                    }
-                    self.lastBroadcastState = nil
-                    if self.contentActive {
-                        self.broadcastCurrentState()
-                    } else {
-                        self.broadcastInactive()
-                    }
+        // First message must be authentication (full token -> browserToken tier, or 6-digit PIN -> pairingPIN tier)
+        guard let tier = self.authenticatedConnectionTiers[connId] else {
+            let candidate = command.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if command.action == .auth, !candidate.isEmpty {
+                if !self.isPINLockedOut(), Self.constantTimeEquals(candidate, self.pairingCode) {
+                    self.failedAuthAttempts = 0
+                    self.authenticatedConnectionTiers[connId] = .pairingPIN
+                } else if Self.constantTimeEquals(candidate, self.authToken) {
+                    // Security invariant (#101a): NEVER reset failedAuthAttempts on public HTTP authToken!
+                    self.authenticatedConnectionTiers[connId] = .browserToken
                 } else {
                     _ = self.recordFailedAuthAttemptAndCheckRotation()
                     conn.cancel()
+                    return
                 }
-                return
+                self.lastBroadcastState = nil
+                if self.contentActive {
+                    self.broadcastCurrentState()
+                } else {
+                    self.broadcastInactive()
+                }
+            } else {
+                _ = self.recordFailedAuthAttemptAndCheckRotation()
+                conn.cancel()
             }
+            return
+        }
 
-            switch command.action {
-            case .setText:
-                if let text = command.text {
-                    self.onSetText?(text)
-                }
-            case .updateText:
-                if let text = command.text, let readCharCount = command.readCharCount {
-                    self.onUpdateText?(text, readCharCount)
-                }
-            case .stop:
-                self.onStop?()
-            case .toggleListening:
-                self.onToggleListening?()
-            case .pause:
-                self.onPause?()
-            case .resume:
-                self.onResume?()
-            case .rewindSentence:
-                self.onRewindSentence?()
-            case .nextPage:
-                self.onNextPage?()
-            case .previousPage:
-                self.onPreviousPage?()
-            case .adjustSpeed:
-                if let delta = command.delta {
-                    self.onAdjustSpeed?(delta)
-                }
-            case .dropMarker:
-                self.onDropMarker?(command.label)
-            case .speakProducerCue:
-                if let sanitized = self.evaluateProducerCueRequest(
-                    tier: tier,
-                    rawText: command.text,
-                    optInEnabled: NotchSettings.shared.allowDirectorSpokenCues,
-                    connectionID: connId
-                ) {
-                    self.onSpeakProducerCue?(sanitized)
-                }
-            case .auth, .none:
-                break
+        switch command.action {
+        case .setText:
+            if let text = command.text {
+                self.onSetText?(text)
             }
+        case .updateText:
+            if let text = command.text, let readCharCount = command.readCharCount {
+                self.onUpdateText?(text, readCharCount)
+            }
+        case .stop:
+            self.onStop?()
+        case .toggleListening:
+            self.onToggleListening?()
+        case .pause:
+            self.onPause?()
+        case .resume:
+            self.onResume?()
+        case .rewindSentence:
+            self.onRewindSentence?()
+        case .nextPage:
+            self.onNextPage?()
+        case .previousPage:
+            self.onPreviousPage?()
+        case .adjustSpeed:
+            if let delta = command.delta {
+                self.onAdjustSpeed?(delta)
+            }
+        case .dropMarker:
+            self.onDropMarker?(command.label)
+        case .speakProducerCue:
+            if let sanitized = self.evaluateProducerCueRequest(
+                tier: tier,
+                rawText: command.text,
+                optInEnabled: NotchSettings.shared.allowDirectorSpokenCues,
+                connectionID: connId
+            ) {
+                self.onSpeakProducerCue?(sanitized)
+            }
+        case .auth, .none:
+            break
         }
     }
 

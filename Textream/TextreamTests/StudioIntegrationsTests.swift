@@ -397,4 +397,89 @@ final class StudioIntegrationsTests: XCTestCase {
             usbLoopbackVerified: false
         ).isAllowed)
     }
+
+    func testDeepLinkValidatorStrictlyAllowsOnlyVisualReadAndBansTTSRoutes() {
+        XCTAssertEqual(
+            TextreamService.allowedVisualReadText(from: URL(string: "dante://read?text=Hello%20World")!),
+            "Hello World"
+        )
+        XCTAssertNil(TextreamService.allowedVisualReadText(from: URL(string: "dante://speak?text=Inject")!))
+        XCTAssertNil(TextreamService.allowedVisualReadText(from: URL(string: "dante://cue?text=Inject")!))
+        XCTAssertNil(TextreamService.allowedVisualReadText(from: URL(string: "dante://speak/read?text=Bypass")!))
+        XCTAssertNil(TextreamService.allowedVisualReadText(from: URL(string: "dante://read/speak?text=Bypass")!))
+        XCTAssertNil(TextreamService.allowedVisualReadText(from: URL(string: "https://read?text=WrongScheme")!))
+    }
+
+    func testDirectorServerPINLockoutCooldownAndZeroWidthSanitization() {
+        // Zero-width format characters (U+200B, U+FEFF) must be stripped so invisible cues cannot consume rate limit
+        XCTAssertNil(StudioProducerCueSanitizer.sanitize("\u{200B}\u{FEFF}\u{2060}"))
+        XCTAssertEqual(StudioProducerCueSanitizer.sanitize("Slow\u{200B} down"), "Slow down")
+
+        let server = DirectorServer()
+        let t0 = Date(timeIntervalSince1970: 5_000)
+        XCTAssertFalse(server.isPINLockedOut(at: t0))
+        for _ in 1...4 {
+            XCTAssertFalse(server.recordFailedAuthAttemptAndCheckRotation(now: t0))
+        }
+        XCTAssertTrue(server.recordFailedAuthAttemptAndCheckRotation(now: t0))
+        XCTAssertTrue(server.isPINLockedOut(at: t0.addingTimeInterval(10)))
+        XCTAssertFalse(server.isPINLockedOut(at: t0.addingTimeInterval(31)))
+    }
+
+    @MainActor
+    func testAudioRoutingCoordinatorGateHoldEmergencyHaltAndCueVisualFallback() {
+        let coordinator = AudioRoutingCoordinator()
+        XCTAssertTrue(coordinator.isMicCaptureAllowed)
+
+        var haltReasons: [String] = []
+        let token = coordinator.registerEmergencyHaltHandler { reason in
+            haltReasons.append(reason)
+        }
+        defer { coordinator.unregisterEmergencyHaltHandler(token) }
+
+        _ = coordinator.beginSynthesisPlayback()
+        XCTAssertFalse(coordinator.isMicCaptureAllowed)
+
+        coordinator.handleAppSceneInactiveOrBackgrounded()
+        XCTAssertFalse(haltReasons.isEmpty)
+        XCTAssertTrue(coordinator.isMicCaptureAllowed)
+
+        // With live cues disabled by default, RecordingCueScheduler falls back to visual banner
+        let scheduler = RecordingCueScheduler(routingCoordinator: coordinator)
+        var visualFallback: String?
+        scheduler.onVisualCueFallback = { visualFallback = $0 }
+        scheduler.enqueueProducerCue("Slow down slightly")
+        XCTAssertEqual(visualFallback, "Slow down slightly")
+        XCTAssertFalse(scheduler.isPlayingCue)
+    }
+
+    func testOBSWebSocketDynamicInputAndStatusParsers() throws {
+        let recResp = """
+        {"op":7,"d":{"requestType":"GetRecordStatus","requestId":"r1","responseData":{"outputActive":true}}}
+        """
+        XCTAssertEqual(OBSWebSocketProtocol.parseGetRecordStatusResponse(from: Data(recResp.utf8)), true)
+
+        let streamResp = """
+        {"op":7,"d":{"requestType":"GetStreamStatus","requestId":"s1","responseData":{"outputActive":false}}}
+        """
+        XCTAssertEqual(OBSWebSocketProtocol.parseGetStreamStatusResponse(from: Data(streamResp.utf8)), false)
+
+        let createdEvt = """
+        {"op":5,"d":{"eventType":"InputCreated","eventData":{"inputName":"Desktop","inputKind":"sck_audio_capture"}}}
+        """
+        let created = try XCTUnwrap(OBSWebSocketProtocol.parseInputCreatedEvent(from: Data(createdEvt.utf8)))
+        XCTAssertTrue(created.isUnmutedDesktopAudioCapture)
+
+        let removedEvt = """
+        {"op":5,"d":{"eventType":"InputRemoved","eventData":{"inputName":"Desktop"}}}
+        """
+        XCTAssertEqual(OBSWebSocketProtocol.parseInputRemovedEvent(from: Data(removedEvt.utf8)), "Desktop")
+
+        let renamedEvt = """
+        {"op":5,"d":{"eventType":"InputNameChanged","eventData":{"oldInputName":"Desktop","inputName":"ScreenAudio"}}}
+        """
+        let renamed = try XCTUnwrap(OBSWebSocketProtocol.parseInputNameChangedEvent(from: Data(renamedEvt.utf8)))
+        XCTAssertEqual(renamed.oldName, "Desktop")
+        XCTAssertEqual(renamed.newName, "ScreenAudio")
+    }
 }

@@ -177,6 +177,28 @@ enum OBSWebSocketProtocol {
         return try? JSONSerialization.data(withJSONObject: message, options: [.sortedKeys])
     }
 
+    static func makeGetRecordStatusPayload(requestId: String = "dante-get-record-status") -> Data? {
+        let message: [String: Any] = [
+            "op": 6,
+            "d": [
+                "requestType": "GetRecordStatus",
+                "requestId": requestId,
+            ]
+        ]
+        return try? JSONSerialization.data(withJSONObject: message, options: [.sortedKeys])
+    }
+
+    static func makeGetStreamStatusPayload(requestId: String = "dante-get-stream-status") -> Data? {
+        let message: [String: Any] = [
+            "op": 6,
+            "d": [
+                "requestType": "GetStreamStatus",
+                "requestId": requestId,
+            ]
+        ]
+        return try? JSONSerialization.data(withJSONObject: message, options: [.sortedKeys])
+    }
+
     static func parseRecordStateEvent(from data: Data) -> OBSRecordOutputState? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["op"] as? Int) == 5,
@@ -214,6 +236,45 @@ enum OBSWebSocketProtocol {
         return (inputName, isMuted)
     }
 
+    static func parseInputCreatedEvent(from data: Data) -> OBSInputDescriptor? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (object["op"] as? Int) == 5,
+              let d = object["d"] as? [String: Any],
+              (d["eventType"] as? String) == "InputCreated",
+              let eventData = d["eventData"] as? [String: Any],
+              let inputName = eventData["inputName"] as? String,
+              let inputKind = eventData["inputKind"] as? String else {
+            return nil
+        }
+        // Fail-closed: assume newly created input is unmuted until GetInputMute confirms otherwise
+        return OBSInputDescriptor(inputName: inputName, inputKind: inputKind, isMuted: false)
+    }
+
+    static func parseInputRemovedEvent(from data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (object["op"] as? Int) == 5,
+              let d = object["d"] as? [String: Any],
+              (d["eventType"] as? String) == "InputRemoved",
+              let eventData = d["eventData"] as? [String: Any],
+              let inputName = eventData["inputName"] as? String else {
+            return nil
+        }
+        return inputName
+    }
+
+    static func parseInputNameChangedEvent(from data: Data) -> (oldName: String, newName: String)? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (object["op"] as? Int) == 5,
+              let d = object["d"] as? [String: Any],
+              (d["eventType"] as? String) == "InputNameChanged",
+              let eventData = d["eventData"] as? [String: Any],
+              let oldName = eventData["oldInputName"] as? String,
+              let newName = eventData["inputName"] as? String else {
+            return nil
+        }
+        return (oldName, newName)
+    }
+
     static func parseGetInputListResponse(from data: Data) -> [OBSInputDescriptor]? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["op"] as? Int) == 7,
@@ -244,5 +305,29 @@ enum OBSWebSocketProtocol {
             return nil
         }
         return (requestId, isMuted)
+    }
+
+    static func parseGetRecordStatusResponse(from data: Data) -> Bool? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (object["op"] as? Int) == 7,
+              let d = object["d"] as? [String: Any],
+              (d["requestType"] as? String) == "GetRecordStatus",
+              let responseData = d["responseData"] as? [String: Any],
+              let active = responseData["outputActive"] as? Bool else {
+            return nil
+        }
+        return active
+    }
+
+    static func parseGetStreamStatusResponse(from data: Data) -> Bool? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (object["op"] as? Int) == 7,
+              let d = object["d"] as? [String: Any],
+              (d["requestType"] as? String) == "GetStreamStatus",
+              let responseData = d["responseData"] as? [String: Any],
+              let active = responseData["outputActive"] as? Bool else {
+            return nil
+        }
+        return active
     }
 }

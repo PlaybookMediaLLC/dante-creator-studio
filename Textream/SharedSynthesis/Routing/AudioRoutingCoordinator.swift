@@ -13,6 +13,10 @@ import Foundation
 import Observation
 import os
 
+#if os(macOS)
+import CoreAudio
+#endif
+
 @Observable
 @MainActor
 final class AudioRoutingCoordinator {
@@ -45,12 +49,13 @@ final class AudioRoutingCoordinator {
         didSet { evaluatePrivateCueEligibility() }
     }
 
-    /// Callback invoked when route change, interruption, OBS hazard, or backgrounding requires
-    /// immediate fail-closed stoppage of synthesis or private cues (without stopping video capture).
-    @ObservationIgnored var onEmergencyAudioHalt: (@MainActor (String) -> Void)?
+    /// Multi-subscriber emergency audio halt registry so RecordingCueScheduler, TableRead, and
+    /// RehearsalCoordinator can all receive fail-closed halts without overwriting each other.
+    @ObservationIgnored private var emergencyHaltHandlers: [UUID: @MainActor (String) -> Void] = [:]
 
-    /// Atomic mirror of microphone capture allowance safe to read from any thread (`nonisolated`).
+    /// Atomic mirrors safe to read from any thread (`nonisolated`).
     @ObservationIgnored private let micAllowedLock = OSAllocatedUnfairLock<Bool>(initialState: true)
+    @ObservationIgnored private let captureRecordingActiveLock = OSAllocatedUnfairLock<Bool>(initialState: false)
     @ObservationIgnored private var activeGateHoldToken: UUID?
     @ObservationIgnored private var drainTask: Task<Void, Never>?
     @ObservationIgnored private let audioSessionQueue = DispatchQueue(
@@ -58,6 +63,7 @@ final class AudioRoutingCoordinator {
         qos: .userInitiated
     )
     @ObservationIgnored private var observersInstalled = false
+    @ObservationIgnored private var notificationTokens: [NSObjectProtocol] = []
 
     let inputGate: AudioInputGate
     let resourceArbiter: SpeechResourceArbiter
@@ -72,9 +78,26 @@ final class AudioRoutingCoordinator {
     }
 
     /// Thread-safe guard checked by `SpeechRecognizer.start/resume`, `SpeechFollower.start/resume`,
-    /// and `DictationManager.start` (`#101a`).
+    /// and `DictationManager.start` (`#101a`). Always intersects with `inputGate.isOpen`.
     nonisolated var isMicCaptureAllowed: Bool {
-        micAllowedLock.withLock { $0 }
+        micAllowedLock.withLock { $0 } && inputGate.isOpen
+    }
+
+    @discardableResult
+    func registerEmergencyHaltHandler(_ handler: @escaping @MainActor (String) -> Void) -> UUID {
+        let id = UUID()
+        emergencyHaltHandlers[id] = handler
+        return id
+    }
+
+    func unregisterEmergencyHaltHandler(_ id: UUID) {
+        emergencyHaltHandlers.removeValue(forKey: id)
+    }
+
+    private func notifyEmergencyAudioHalt(_ reason: String) {
+        for handler in emergencyHaltHandlers.values {
+            handler(reason)
+        }
     }
 
     func installSystemObservers() {
@@ -82,35 +105,68 @@ final class AudioRoutingCoordinator {
         observersInstalled = true
 
         #if os(iOS)
-        NotificationCenter.default.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handleAudioRouteChanged()
+        notificationTokens.append(
+            NotificationCenter.default.addObserver(
+                forName: AVAudioSession.routeChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleAudioRouteChanged()
+                }
             }
-        }
-        NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handleSystemInterruption(reason: "iOS audio session interruption")
+        )
+        notificationTokens.append(
+            NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemInterruption(reason: "iOS audio session interruption")
+                }
             }
-        }
-        NotificationCenter.default.addObserver(
-            forName: AVAudioSession.mediaServicesWereResetNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handleSystemInterruption(reason: "Media services were reset")
+        )
+        notificationTokens.append(
+            NotificationCenter.default.addObserver(
+                forName: AVAudioSession.mediaServicesWereResetNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemInterruption(reason: "Media services were reset")
+                }
             }
-        }
+        )
+        #elseif os(macOS)
+        installMacOSCoreAudioListeners()
         #endif
     }
+
+    #if os(macOS)
+    private func installMacOSCoreAudioListeners() {
+        let selectors: [AudioObjectPropertySelector] = [
+            kAudioHardwarePropertyDefaultOutputDevice,
+            kAudioHardwarePropertyDevices,
+        ]
+        for selector in selectors {
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            _ = AudioObjectAddPropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                DispatchQueue.main
+            ) { [weak self] _, _ in
+                Task { @MainActor [weak self] in
+                    self?.handleAudioRouteChanged()
+                }
+            }
+        }
+    }
+    #endif
 
     func setMode(_ newMode: AudioIsolationMode) {
         mode = newMode
@@ -118,14 +174,16 @@ final class AudioRoutingCoordinator {
         evaluatePrivateCueEligibility()
     }
 
-    /// Marks active video/camera recording state. On iOS, while `isCaptureRecordingActive == true`,
-    /// `AudioRoutingCoordinator` NEVER mutates `AVAudioSession` category/active state.
+    /// Marks active video/camera recording state (including `.stopping` until file finalize completes).
+    /// On iOS, while `isCaptureRecordingActive == true`, `AudioRoutingCoordinator` NEVER mutates
+    /// `AVAudioSession` category/active state.
     func setCaptureRecordingActive(_ active: Bool) {
         isCaptureRecordingActive = active
+        captureRecordingActiveLock.withLock { $0 = active }
         if active {
             evaluatePrivateCueEligibility()
             if !lastPrivateCueDecision.isAllowed {
-                onEmergencyAudioHalt?(lastPrivateCueDecision.reason)
+                notifyEmergencyAudioHalt(lastPrivateCueDecision.reason)
             }
         }
     }
@@ -134,9 +192,9 @@ final class AudioRoutingCoordinator {
         obsRecordingState = recordingState
         obsHasUnmutedDesktopAudioCapture = hasUnmutedDesktopAudioCapture
         evaluatePrivateCueEligibility()
-        if isCaptureRecordingActive || recordingState.isLiveOrUnknown {
+        if isCaptureRecordingActive || recordingState.isLiveOrUnknown || hasUnmutedDesktopAudioCapture {
             if !lastPrivateCueDecision.isAllowed {
-                onEmergencyAudioHalt?(lastPrivateCueDecision.reason)
+                notifyEmergencyAudioHalt(lastPrivateCueDecision.reason)
             }
         }
     }
@@ -173,14 +231,12 @@ final class AudioRoutingCoordinator {
         let route = AudioRoutePolicy.currentDefaultOutputRoute()
         currentOutputRoute = route
 
-        let isHeadphones = route.portKind == .wiredHeadphones
-            || route.portKind == .bluetoothA2DP
-            || route.portKind == .bluetoothHFP
-            || route.portKind == .bluetoothLE
+        let isHeadphones = route.portKind == .wiredHeadphones || route.isBluetooth
         let drainSec = AudioInputGate.acousticTailDrainSeconds(
             outputPresentationLatency: outputLatency ?? route.outputLatencySeconds,
             inputPresentationLatency: inputLatency,
-            isHeadphones: isHeadphones
+            isHeadphones: isHeadphones,
+            isBluetooth: route.isBluetooth
         )
 
         drainTask?.cancel()
@@ -215,31 +271,36 @@ final class AudioRoutingCoordinator {
         currentOutputRoute = AudioRoutePolicy.currentDefaultOutputRoute()
         evaluatePrivateCueEligibility()
         if !lastPrivateCueDecision.isAllowed {
-            onEmergencyAudioHalt?("Audio output route changed: \(lastPrivateCueDecision.reason)")
+            notifyEmergencyAudioHalt("Audio output route changed: \(lastPrivateCueDecision.reason)")
         }
     }
 
     func handleSystemInterruption(reason: String) {
-        onEmergencyAudioHalt?(reason)
+        notifyEmergencyAudioHalt(reason)
         if isSynthesisPlaybackActive || isAcousticDrainPending {
             abortSynthesisPlaybackImmediately()
         }
     }
 
     func handleAppSceneInactiveOrBackgrounded() {
-        onEmergencyAudioHalt?("App became inactive or backgrounded; cues halted fail-closed.")
+        notifyEmergencyAudioHalt("App became inactive or backgrounded; cues halted fail-closed.")
         if isSynthesisPlaybackActive || isAcousticDrainPending {
             abortSynthesisPlaybackImmediately()
         }
     }
 
     /// Serializes iOS `AVAudioSession` transitions during `.turnBasedRehearsal` ONLY when
-    /// `isCaptureRecordingActive == false` (hard `#101a` invariant).
+    /// `isCaptureRecordingActive == false` (re-checked atomically on `audioSessionQueue` to prevent TOCTOU).
     func configureIOSRehearsalAudioSession(forPlayback: Bool) async {
         #if os(iOS)
-        guard !isCaptureRecordingActive else { return }
+        guard !captureRecordingActiveLock.withLock({ $0 }) else { return }
+        let recordingLock = captureRecordingActiveLock
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             audioSessionQueue.async {
+                guard !recordingLock.withLock({ $0 }) else {
+                    continuation.resume()
+                    return
+                }
                 let session = AVAudioSession.sharedInstance()
                 do {
                     if forPlayback {
@@ -263,7 +324,7 @@ final class AudioRoutingCoordinator {
     func evaluatePrivateCueEligibility() -> PrivateCueRouteDecision {
         let route: OutputRouteDescriptor
         #if os(macOS)
-        if let uid = selectedSecondaryCueDeviceUID,
+        if let uid = selectedSecondaryCueDeviceUID, !uid.isEmpty,
            let matched = AudioRoutePolicy.macOSOutputDevices().first(where: { $0.identifier == uid })
         {
             route = matched

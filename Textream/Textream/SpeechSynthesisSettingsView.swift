@@ -4,7 +4,7 @@
 //
 //  Settings -> Speech Synthesis panel (`#94`, `#95`, `#101a`).
 //  Manages on-device FluidAudio Kokoro v3 packs, curated English stock voices,
-//  Apple System Speech fallback status, isolated private live cue settings,
+//  Apple System Speech fallback status, isolated secondary headphone cue routing,
 //  and separate offline-safe cache vs. model pack deletion controls.
 //
 
@@ -18,18 +18,14 @@ struct SpeechSynthesisSettingsView: View {
 
     @State private var modelManager = SynthesisModelManager.shared
     @State private var routingCoordinator = AudioRoutingCoordinator.shared
+    @State private var availableOutputDevices: [OutputRouteDescriptor] = []
+    @State private var capabilityDecision: SpeechSynthesisCapabilityDecision = SpeechSynthesisCapabilityRegistry.evaluate(
+        hardware: HardwareCapabilitySnapshot.current(),
+        isKokoroPackInstalled: false
+    )
     @State private var statusBanner: String?
     @State private var showDeleteModelsConfirm = false
     @State private var showDeleteAllConfirm = false
-
-    private var capabilityDecision: SpeechSynthesisCapabilityDecision {
-        let hw = HardwareCapabilitySnapshot.current()
-        let route: KokoroRouteProfile = hw.physicalMemoryBytes < SpeechSynthesisCapabilityRegistry.lowRAMMacThresholdBytes
-            ? .enV3CPUBase
-            : .enV3GPU
-        let installed = modelManager.isCorePackInstalled(for: route)
-        return SpeechSynthesisCapabilityRegistry.evaluate(hardware: hw, isKokoroPackInstalled: installed)
-    }
 
     private var kokoroVoices: [SpeechVoiceDescriptor] {
         SpeechVoiceCatalog.kokoroEnglishVoices(from: modelManager.catalog)
@@ -193,6 +189,7 @@ struct SpeechSynthesisSettingsView: View {
                         Button("Clear Audio Cache") {
                             do {
                                 try modelManager.clearGeneratedAudioCache()
+                                refreshHardwareAndRouteState()
                                 statusBanner = "Cleared generated audio cache. Installed model packs remain offline-ready."
                             } catch {
                                 statusBanner = error.localizedDescription
@@ -228,9 +225,30 @@ struct SpeechSynthesisSettingsView: View {
                     }
                     .toggleStyle(.switch)
                     .padding(14)
-                    .onChange(of: settings.allowDirectorSpokenCues) { _, enabled in
-                        routingCoordinator.livePrivateCuesOptIn = enabled
+
+                    SettingsRowDivider(palette: palette)
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Dedicated Cue Output Device (Non-Default)")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                            Text("Select a secondary physical headphone device separate from macOS's default system output.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        Spacer()
+                        Picker("Dedicated Cue Output", selection: $settings.selectedSecondaryCueDeviceUID) {
+                            Text("None (Blocked Fail-Closed)").tag("")
+                            ForEach(availableOutputDevices, id: \.identifier) { dev in
+                                Text("\(dev.name)\(dev.isDefaultSystemOutput ? " (System Default)" : "")")
+                                    .tag(dev.identifier)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 240)
                     }
+                    .padding(14)
 
                     SettingsRowDivider(palette: palette)
 
@@ -246,9 +264,21 @@ struct SpeechSynthesisSettingsView: View {
                     }
                     .toggleStyle(.switch)
                     .padding(14)
-                    .onChange(of: settings.screenCaptureCueDisclosureAccepted) { _, accepted in
-                        routingCoordinator.screenCaptureDisclosureAccepted = accepted
+
+                    SettingsRowDivider(palette: palette)
+
+                    Toggle(isOn: $settings.usbLoopbackVerified) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("USB Audio Interface Loopback Disabled & Self-Tested")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                            Text("Required only when routing private cues to a secondary USB audio interface.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.textSecondary)
+                        }
                     }
+                    .toggleStyle(.switch)
+                    .padding(14)
 
                     SettingsRowDivider(palette: palette)
 
@@ -260,7 +290,7 @@ struct SpeechSynthesisSettingsView: View {
                             .foregroundStyle(palette.textSecondary)
                         Spacer()
                         Button("Refresh Route") {
-                            _ = routingCoordinator.evaluatePrivateCueEligibility()
+                            refreshHardwareAndRouteState()
                         }
                         .buttonStyle(.bordered)
                     }
@@ -283,16 +313,14 @@ struct SpeechSynthesisSettingsView: View {
             }
         }
         .onAppear {
-            modelManager.refreshStateFromDisk()
-            routingCoordinator.livePrivateCuesOptIn = settings.allowDirectorSpokenCues
-            routingCoordinator.screenCaptureDisclosureAccepted = settings.screenCaptureCueDisclosureAccepted
-            _ = routingCoordinator.evaluatePrivateCueEligibility()
+            refreshHardwareAndRouteState()
         }
         .confirmationDialog("Delete Installed Synthesis Model Packs?", isPresented: $showDeleteModelsConfirm) {
             Button("Delete Model Packs", role: .destructive) {
                 Task {
                     do {
                         try await modelManager.deleteInstalledModelPacks()
+                        refreshHardwareAndRouteState()
                         statusBanner = "Deleted installed speech synthesis model packs."
                     } catch {
                         statusBanner = error.localizedDescription
@@ -308,6 +336,7 @@ struct SpeechSynthesisSettingsView: View {
                 Task {
                     do {
                         try await modelManager.deleteAllSynthesisAndRehearsalData()
+                        refreshHardwareAndRouteState()
                         statusBanner = "Deleted all synthesis models, audio caches, voiceover assets, and rehearsal sessions."
                     } catch {
                         statusBanner = error.localizedDescription
@@ -318,6 +347,28 @@ struct SpeechSynthesisSettingsView: View {
         } message: {
             Text("Removes all downloaded synthesis packs, generated audio caches, and local rehearsal history.")
         }
+    }
+
+    private func refreshHardwareAndRouteState() {
+        modelManager.refreshStateFromDisk()
+        let hw = HardwareCapabilitySnapshot.current()
+        let baseline = SpeechSynthesisCapabilityRegistry.evaluate(hardware: hw, isKokoroPackInstalled: true)
+        let installed: Bool
+        if let route = baseline.routeProfile {
+            installed = modelManager.isCorePackInstalled(for: route)
+        } else {
+            installed = false
+        }
+        capabilityDecision = SpeechSynthesisCapabilityRegistry.evaluate(hardware: hw, isKokoroPackInstalled: installed)
+
+        availableOutputDevices = AudioRoutePolicy.macOSOutputDevices()
+        routingCoordinator.livePrivateCuesOptIn = settings.allowDirectorSpokenCues
+        routingCoordinator.screenCaptureDisclosureAccepted = settings.screenCaptureCueDisclosureAccepted
+        routingCoordinator.usbLoopbackVerified = settings.usbLoopbackVerified
+        routingCoordinator.selectedSecondaryCueDeviceUID = settings.selectedSecondaryCueDeviceUID.isEmpty
+            ? nil
+            : settings.selectedSecondaryCueDeviceUID
+        _ = routingCoordinator.evaluatePrivateCueEligibility()
     }
 
     @ViewBuilder

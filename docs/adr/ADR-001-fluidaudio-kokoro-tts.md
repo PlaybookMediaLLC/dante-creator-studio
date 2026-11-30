@@ -26,9 +26,9 @@ Key constraints:
    - **Tier 2 (`Textream/Vendor/DanteSynthesisKit/`):** Local SwiftPM package exposing `SpeechSynthesisEngine`, `FluidAudioSpeechEngine`, `AppleSpeechEngine`, `SpeechSynthesisCapabilityRegistry`, `SpeechVoiceCatalog` (28 curated Apache-2.0 English `af_/am_/bf_/bm_` stock voices; zero voice cloning), `SpeechResourceArbiter`, `AudioInputGate`, `SynthesisModelCatalog`, `SynthesisStorageController`, and `SynthesisModelManager`. Linked strictly to app targets (`Textream`, `TextreamAppStore`, `TextreamiOS`) — never hosted test targets.
    - **Tier 3 (`Textream/SharedSynthesis/`):** App-layer audio routing (`AudioRoutePolicy`, `AudioRoutingCoordinator`, `RecordingCueScheduler`) and future rehearsal/voiceover/timeline coordinators.
 3. **Explicit Route Profiles & Fail-Closed Capability Policy:**
-   - macOS 15–26 Apple Silicon (`>= 12 GB` RAM): `.enV3GPU` (~425 MB download, ANE + Metal GPU tail, `foldedGenerator: false`, `vocoderPrecision: .automatic`).
-   - macOS 26.4–26.5 Metal regression window, macOS 27+, or `< 12 GB` RAM with large local ASR model: `.enV3CPUBase` (~149 MB download, ANE + CPU base chain).
-   - Intel (`x86_64`) Macs, iOS Simulator, iOS `< 6 GB` RAM, iOS 26.4–26.6 ANE regression window, and un-allowlisted iOS hardware: explicit `AppleSpeechEngine` fallback.
+   - macOS 15–26 (outside 26.4–26.5) Apple Silicon (`>= 12 GB` RAM): `.enV3GPU` (~425 MB download, ANE + Metal GPU tail, `foldedGenerator: false`, `vocoderPrecision: .automatic`).
+   - macOS 27+ or `< 12 GB` RAM with large (`>= 400 MB`) local ASR model: `.enV3CPUBase` (~149 MB download, ANE + CPU base chain).
+   - macOS 26.4–26.5 (libBNNS crash window), Intel (`x86_64`) Macs, iOS Simulator, iOS `< 6 GB` RAM, iOS 26.4–26.6 ANE regression window, and un-allowlisted iOS hardware: explicit `AppleSpeechEngine` fallback.
 4. **Hardware Allowlist Graduation Criteria (Physical Soak Gate):**
    - A physical iPhone/iPad device class graduates to Kokoro `.enV3CPUBase` allowlist only after passing:
      - **100/100** consecutive crash-free synthesis soak passes on physical hardware.

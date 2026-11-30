@@ -84,8 +84,13 @@ func runMicro(root string, check bool) int {
 	}
 
 	emit(report, start)
-	if check && !report.CatalogSyncOK {
-		return 1
+	if check {
+		if !report.CatalogSyncOK {
+			return 1
+		}
+		if runtime.GOOS == "darwin" && !report.SwiftTestsPassed {
+			return 1
+		}
 	}
 	return 0
 }
@@ -98,9 +103,13 @@ func runHardware(root string, check bool) int {
 		}
 		return 0
 	}
-	fmt.Println("Hardware Kokoro Core ML benchmark harness ready (requires pre-installed offline pack under Application Support/Dante for Creators/SynthesisModels).")
+	fmt.Println("Hardware Kokoro Core ML benchmark harness: requires pre-installed offline pack under Application Support/Dante for Creators/SynthesisModels.")
 	fmt.Println("Target thresholds: RTF < 1.0, cold TTFA < 1500 ms, warm TTFA < 350 ms, 100/100 crash-free soak.")
-	return runMicro(root, check)
+	if check {
+		fmt.Fprintln(os.Stderr, "hardware -check requires physical-device Kokoro RTF/TTFA soak runner (Phase D #106); use micro -check on CI.")
+		return 2
+	}
+	return runMicro(root, false)
 }
 
 func emit(r MicroReport, start time.Time) {

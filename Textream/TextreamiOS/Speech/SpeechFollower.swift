@@ -196,6 +196,11 @@ final class SpeechFollower {
 
     private func beginRecognition() {
         guard shouldFollow, mode == .wordTracking, !source.text.isEmpty else { return }
+        guard AudioRoutingCoordinator.shared.isMicCaptureAllowed else {
+            isStarting = false
+            isListening = false
+            return
+        }
         cleanupRecognition()
         generation &+= 1
         let currentGeneration = generation
@@ -237,7 +242,7 @@ final class SpeechFollower {
             let errorMessage = speechError?.localizedDescription
             Task { @MainActor [weak self] in
                 guard let self, self.generation == currentGeneration, self.shouldFollow else { return }
-                if let transcript {
+                if let transcript, AudioInputGate.shared.isOpen {
                     self.retryCount = 0
                     self.handleTranscript(transcript)
                 }
@@ -340,6 +345,7 @@ final class SpeechFollower {
         isSpeaking = false
         errorMessage = message
         cleanupRecognition()
+        releaseLiveASRLease()
     }
 
     // Speech invokes its authorization completion on an arbitrary queue. Keep

@@ -275,6 +275,12 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(settings.obsPassword, "")
         XCTAssertTrue(settings.obsAutoStartTeleprompter)
         XCTAssertTrue(settings.obsAutoStopTeleprompter)
+        XCTAssertEqual(settings.synthesisVoiceID, "af_heart")
+        XCTAssertEqual(settings.synthesisSpeakingRate, 1.0, accuracy: 0.001)
+        XCTAssertFalse(settings.allowDirectorSpokenCues)
+        XCTAssertFalse(settings.screenCaptureCueDisclosureAccepted)
+        XCTAssertEqual(settings.selectedSecondaryCueDeviceUID, "")
+        XCTAssertFalse(settings.usbLoopbackVerified)
     }
 
     // MARK: - Opt-In Live Preview Policy

@@ -99,8 +99,10 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
                 isActive: recordingState.preventsIdleSleep,
                 owner: recordingIdleTimerOwner
             )
-            AudioRoutingCoordinator.shared.setCaptureRecordingActive(recordingState.preventsIdleSleep)
-            if recordingState.preventsIdleSleep {
+            // Keep AVAudioSession immutable and .recording lease held through .stopping until file finalize completes
+            let activeCapture = isRecording
+            AudioRoutingCoordinator.shared.setCaptureRecordingActive(activeCapture)
+            if activeCapture {
                 if recordingResourceLease == nil {
                     recordingResourceLease = SpeechResourceArbiter.shared.acquireLease(
                         priority: .recording,

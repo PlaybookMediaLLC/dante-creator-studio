@@ -692,6 +692,7 @@ class SpeechRecognizer {
             max(1, tapFormat.sampleRate / waveformUpdatesPerSecond)
         )
         var framesSinceWaveformUpdate = waveformFrameInterval
+        var wasGateOpen = true
 
         inputNode.installTap(
             onBus: 0,
@@ -700,9 +701,13 @@ class SpeechRecognizer {
         ) { [weak self] buffer, _ in
             let gateSnapshot = AudioInputGate.shared.snapshot()
             guard gateSnapshot.isOpen else {
-                self?.resetLocalConverterOnGateClose()
+                if wasGateOpen {
+                    wasGateOpen = false
+                    self?.resetLocalConverterOnGateClose()
+                }
                 return
             }
+            wasGateOpen = true
             self?.appendBufferToRequest(buffer)
 
             framesSinceWaveformUpdate &+= buffer.frameLength
@@ -739,8 +744,9 @@ class SpeechRecognizer {
                     let spoken = result.bestTranscription.formattedString
                     benchLog("asr.partial", ["engine": "apple", "len": spoken.count])
                     DispatchQueue.main.async {
-                        // Ignore stale results from a previous session
-                        guard self.sessionGeneration == currentGeneration,
+                        // Ignore stale results from a previous session or while AudioInputGate is closed
+                        guard AudioInputGate.shared.isOpen,
+                              self.sessionGeneration == currentGeneration,
                               self.recognitionGeneration == currentRecognitionGeneration else { return }
                         self.retryCount = 0 // Reset on success
                         self.lastSpokenText = spoken

@@ -3,9 +3,10 @@
 //  Dante for Creators
 //
 //  Zero-dependency OBS Studio WebSocket v5 client using URLSessionWebSocketTask.
-//  Subscribes to Outputs | Inputs events (`#101a`) to auto-start/stop the teleprompter,
-//  maintain a 3-state `OBSRecordingState`, detect unmuted macOS desktop audio capture
-//  inputs (`GetInputList`), and coordinate `AudioRoutingCoordinator` + `SpeechResourceArbiter`.
+//  Subscribes to Outputs | Inputs events (`#101a`), queries initial GetRecordStatus,
+//  GetStreamStatus, and GetInputList on connect, tracks InputCreated/InputRemoved/
+//  InputNameChanged/InputMuteStateChanged dynamically, fails closed until initial
+//  input audit completes, and coordinates AudioRoutingCoordinator + SpeechResourceArbiter.
 //
 
 import DanteSynthesisKit
@@ -20,9 +21,15 @@ final class OBSWebSocketClient {
     private(set) var isOBSStreaming: Bool = false
     private(set) var recordingState: OBSRecordingState = .idle
     private(set) var trackedInputs: [OBSInputDescriptor] = []
+    private(set) var isInputsAuditComplete: Bool = true
 
+    /// True if OBS has any unmuted desktop/screen audio capture input OR if we are connected
+    /// and the initial `GetInputList` audit has not yet returned (fail-closed `#101a`).
     var hasUnmutedDesktopAudioCapture: Bool {
-        trackedInputs.contains(where: \.isUnmutedDesktopAudioCapture)
+        if state.isConnected && !isInputsAuditComplete {
+            return true
+        }
+        return trackedInputs.contains(where: \.isUnmutedDesktopAudioCapture)
     }
 
     var onRecordingStarted: (() -> Void)?
@@ -38,6 +45,12 @@ final class OBSWebSocketClient {
 
     nonisolated init() {}
 
+    deinit {
+        if let lease = obsRecordingLease {
+            SpeechResourceArbiter.shared.releaseLease(lease)
+        }
+    }
+
     func connect(host: String, port: UInt16, password: String) {
         disconnect()
 
@@ -51,6 +64,7 @@ final class OBSWebSocketClient {
         activeHost = resolvedHost
         activePassword = password
         wasConnectedBeforeDrop = false
+        isInputsAuditComplete = false
         state = .connecting
 
         let task = URLSession.shared.webSocketTask(with: url)
@@ -70,6 +84,7 @@ final class OBSWebSocketClient {
         wasConnectedBeforeDrop = false
         isOBSRecording = false
         isOBSStreaming = false
+        isInputsAuditComplete = true
         trackedInputs = []
         pendingMuteRequestMap = [:]
         recordingState = .idle
@@ -96,6 +111,7 @@ final class OBSWebSocketClient {
                 if !Task.isCancelled && webSocketTask === task {
                     isOBSRecording = false
                     isOBSStreaming = false
+                    isInputsAuditComplete = false
                     state = .error("Connection closed")
                     webSocketTask = nil
                     // Fail-closed (#101a): unexpected disconnect transitions to unknownDisconnected
@@ -134,25 +150,34 @@ final class OBSWebSocketClient {
 
         case 2: // Identified
             wasConnectedBeforeDrop = true
+            isInputsAuditComplete = false
             state = .connected(activeHost)
             updateCompositeRecordingState()
-            if let getInputs = OBSWebSocketProtocol.makeGetInputListPayload(),
-               let text = String(data: getInputs, encoding: .utf8) {
-                try? await task.send(.string(text))
+            for payload in [
+                OBSWebSocketProtocol.makeGetRecordStatusPayload(),
+                OBSWebSocketProtocol.makeGetStreamStatusPayload(),
+                OBSWebSocketProtocol.makeGetInputListPayload(),
+            ] {
+                if let payload, let text = String(data: payload, encoding: .utf8) {
+                    try? await task.send(.string(text))
+                }
             }
 
         case 5: // Event
             if let recordState = OBSWebSocketProtocol.parseRecordStateEvent(from: data) {
                 switch recordState {
-                case .started:
+                case .starting, .started, .resumed:
+                    let wasActive = isOBSRecording
                     isOBSRecording = true
                     updateCompositeRecordingState()
-                    onRecordingStarted?()
+                    if !wasActive && recordState == .started {
+                        onRecordingStarted?()
+                    }
                 case .stopped:
                     isOBSRecording = false
                     updateCompositeRecordingState()
                     onRecordingStopped?()
-                case .starting, .stopping, .paused, .resumed:
+                case .stopping, .paused:
                     break
                 }
             } else if let streamActive = OBSWebSocketProtocol.parseStreamStateEvent(from: data) {
@@ -160,20 +185,41 @@ final class OBSWebSocketClient {
                 updateCompositeRecordingState()
             } else if let muteEvent = OBSWebSocketProtocol.parseInputMuteStateChangedEvent(from: data) {
                 applyInputMuteUpdate(name: muteEvent.inputName, isMuted: muteEvent.isMuted)
+            } else if let created = OBSWebSocketProtocol.parseInputCreatedEvent(from: data) {
+                trackedInputs.removeAll { $0.inputName == created.inputName }
+                trackedInputs.append(created)
+                syncAudioRoutingSafetyState()
+                if OBSInputDescriptor.desktopAudioCaptureKinds.contains(created.inputKind.lowercased()) {
+                    await queryInputMute(inputName: created.inputName, on: task)
+                }
+            } else if let removedName = OBSWebSocketProtocol.parseInputRemovedEvent(from: data) {
+                trackedInputs.removeAll { $0.inputName == removedName }
+                syncAudioRoutingSafetyState()
+            } else if let renamed = OBSWebSocketProtocol.parseInputNameChangedEvent(from: data) {
+                if let idx = trackedInputs.firstIndex(where: { $0.inputName == renamed.oldName }) {
+                    let old = trackedInputs[idx]
+                    trackedInputs[idx] = OBSInputDescriptor(
+                        inputName: renamed.newName,
+                        inputKind: old.inputKind,
+                        isMuted: old.isMuted
+                    )
+                    syncAudioRoutingSafetyState()
+                }
             }
 
         case 7: // RequestResponse
-            if let inputs = OBSWebSocketProtocol.parseGetInputListResponse(from: data) {
+            if let recActive = OBSWebSocketProtocol.parseGetRecordStatusResponse(from: data) {
+                isOBSRecording = recActive
+                updateCompositeRecordingState()
+            } else if let streamActive = OBSWebSocketProtocol.parseGetStreamStatusResponse(from: data) {
+                isOBSStreaming = streamActive
+                updateCompositeRecordingState()
+            } else if let inputs = OBSWebSocketProtocol.parseGetInputListResponse(from: data) {
                 trackedInputs = inputs
+                isInputsAuditComplete = true
                 syncAudioRoutingSafetyState()
-                // Query explicit mute state for any desktop audio capture input
                 for input in inputs where OBSInputDescriptor.desktopAudioCaptureKinds.contains(input.inputKind.lowercased()) {
-                    let reqID = "dante-mute-\(UUID().uuidString)"
-                    pendingMuteRequestMap[reqID] = input.inputName
-                    if let payload = OBSWebSocketProtocol.makeGetInputMutePayload(inputName: input.inputName, requestId: reqID),
-                       let text = String(data: payload, encoding: .utf8) {
-                        try? await task.send(.string(text))
-                    }
+                    await queryInputMute(inputName: input.inputName, on: task)
                 }
             } else if let muteResp = OBSWebSocketProtocol.parseGetInputMuteResponse(from: data),
                       let inputName = pendingMuteRequestMap.removeValue(forKey: muteResp.requestId) {
@@ -182,6 +228,15 @@ final class OBSWebSocketClient {
 
         default:
             break
+        }
+    }
+
+    private func queryInputMute(inputName: String, on task: URLSessionWebSocketTask) async {
+        let reqID = "dante-mute-\(UUID().uuidString)"
+        pendingMuteRequestMap[reqID] = inputName
+        if let payload = OBSWebSocketProtocol.makeGetInputMutePayload(inputName: inputName, requestId: reqID),
+           let text = String(data: payload, encoding: .utf8) {
+            try? await task.send(.string(text))
         }
     }
 

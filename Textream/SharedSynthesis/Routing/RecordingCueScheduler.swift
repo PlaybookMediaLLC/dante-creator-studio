@@ -3,7 +3,11 @@
 //  Dante for Creators
 //
 //  Fixed-format (48 kHz mono Float32) private recording cue scheduler (`#101a`).
-//  - Never mutates `AVAudioEngine` graph connections mid-recording.
+//  - Connects `AVAudioPlayerNode -> mainMixerNode` once at fixed 48 kHz mono Float32.
+//  - On macOS, binds `audioEngine.outputNode.audioUnit` explicitly via
+//    `kAudioOutputUnitProperty_CurrentDevice` to the verified secondary headphone `AudioDeviceID`
+//    (failing closed to visual banner if binding fails or the device is default/disconnected).
+//  - Re-verifies route eligibility immediately before playback (eliminating async TOCTOU).
 //  - Pre-renders static cues before recording starts; never runs Kokoro Core ML during capture.
 //  - Dynamic producer cues (`<= 120` chars) route strictly to lightweight `AppleSpeechEngine`
 //    on a `.utility` queue with `<= 1.5 s` timeout, thermal guard, coalescing, quiet period,
@@ -15,6 +19,11 @@ import DanteSynthesisKit
 import Foundation
 import Observation
 import os
+
+#if os(macOS)
+import AudioToolbox
+import CoreAudio
+#endif
 
 nonisolated enum RecordingCuePriority: Int, Comparable, Codable, Hashable, Sendable {
     case pacingReminder = 10
@@ -80,11 +89,14 @@ final class RecordingCueScheduler {
     @ObservationIgnored private let playerNode = AVAudioPlayerNode()
     @ObservationIgnored private let canonicalFormat: AVAudioFormat
     @ObservationIgnored private var isGraphPrepared = false
+    @ObservationIgnored private var boundMacOSDeviceID: UInt32 = 0
     @ObservationIgnored private var preRenderedBuffers: [String: AVAudioPCMBuffer] = [:]
     @ObservationIgnored private var pendingQueue: [RecordingCueItem] = []
     @ObservationIgnored private var lastCueFinishedAt: Date = .distantPast
     @ObservationIgnored private var playbackGeneration: UInt64 = 0
     @ObservationIgnored private var activeDynamicTask: Task<Void, Never>?
+    @ObservationIgnored private var activeDynamicRequestID: UUID?
+    @ObservationIgnored private var emergencyHaltToken: UUID?
 
     init(
         routingCoordinator: AudioRoutingCoordinator = .shared,
@@ -98,6 +110,9 @@ final class RecordingCueScheduler {
             channels: 1,
             interleaved: false
         )!
+        self.emergencyHaltToken = routingCoordinator.registerEmergencyHaltHandler { [weak self] reason in
+            self?.haltImmediately(reason: reason)
+        }
     }
 
     /// Connects `playerNode -> mainMixerNode` once at fixed 48 kHz mono Float32 before capture starts.
@@ -117,7 +132,7 @@ final class RecordingCueScheduler {
         preRenderedBuffers[key] = buffer
     }
 
-    /// Instant mute & immediate fade-out stop of any active cue.
+    /// Instant mute & immediate stop of any active cue.
     func setMuted(_ muted: Bool) {
         isMuted = muted
         if muted {
@@ -127,6 +142,10 @@ final class RecordingCueScheduler {
 
     func haltImmediately(reason: String? = nil) {
         playbackGeneration &+= 1
+        if let reqID = activeDynamicRequestID {
+            activeDynamicRequestID = nil
+            appleSpeechEngine.cancel(requestID: reqID)
+        }
         activeDynamicTask?.cancel()
         activeDynamicTask = nil
         pendingQueue.removeAll()
@@ -144,7 +163,7 @@ final class RecordingCueScheduler {
     }
 
     /// Enqueues a cue subject to strict `#101a` route verification, priority preemption,
-    /// coalescing (max queue depth 1 per non-emergency priority), and quiet period enforcement.
+    /// coalescing (max queue depth 1 per priority), and quiet period enforcement.
     func enqueue(_ item: RecordingCueItem) {
         guard enabledPriorities.contains(item.priority) else { return }
 
@@ -162,6 +181,10 @@ final class RecordingCueScheduler {
         // Preempt lower-priority active playback immediately
         if isPlayingCue, let activePrio = activeCuePriority, item.priority > activePrio {
             playbackGeneration &+= 1
+            if let reqID = activeDynamicRequestID {
+                activeDynamicRequestID = nil
+                appleSpeechEngine.cancel(requestID: reqID)
+            }
             activeDynamicTask?.cancel()
             activeDynamicTask = nil
             playerNode.stop()
@@ -197,9 +220,22 @@ final class RecordingCueScheduler {
         guard !isMuted, !pendingQueue.isEmpty else { return }
         let next = pendingQueue.removeFirst()
 
+        // Re-check quiet period at dequeue time so queued pacing reminders don't play back-to-back
+        if next.priority == .pacingReminder, Date().timeIntervalSince(lastCueFinishedAt) < quietPeriodSeconds {
+            drainNextCue()
+            return
+        }
+
+        // Re-verify isolation policy right before dispatch
+        guard routingCoordinator.evaluatePrivateCueEligibility().isAllowed else {
+            emitVisualFallback(next.spokenText)
+            drainNextCue()
+            return
+        }
+
         // 1. Pre-rendered static buffer path (zero inference during capture)
         if let key = next.isPreRenderedStaticKey, let buffer = preRenderedBuffers[key] {
-            playBuffer(buffer, priority: next.priority)
+            playBuffer(buffer, text: next.spokenText, priority: next.priority)
             return
         }
 
@@ -221,19 +257,27 @@ final class RecordingCueScheduler {
         let engine = appleSpeechEngine
         let text = next.spokenText
         let priority = next.priority
+        let req = SpeechSynthesisRequest(
+            input: .plainText(text),
+            localeIdentifier: "en-US",
+            voiceID: "",
+            speakingRate: 1.05
+        )
+        activeDynamicRequestID = req.id
 
         activeDynamicTask?.cancel()
         activeDynamicTask = Task.detached(priority: .utility) { [weak self] in
             do {
-                let req = SpeechSynthesisRequest(
-                    input: .plainText(text),
-                    localeIdentifier: "en-US",
-                    voiceID: "",
-                    speakingRate: 1.05
-                )
                 let result = try await engine.synthesize(req)
                 await MainActor.run {
                     guard let self, self.playbackGeneration == gen, !self.isMuted else { return }
+                    self.activeDynamicRequestID = nil
+                    // Re-verify route eligibility synchronously after async synthesis (eliminates TOCTOU)
+                    guard self.routingCoordinator.evaluatePrivateCueEligibility().isAllowed else {
+                        self.emitVisualFallback(text)
+                        self.finishActiveCue(generation: gen)
+                        return
+                    }
                     guard let buffer = self.convertToCanonicalBuffer(
                         samples: result.pcmSamples,
                         sourceSampleRateHz: Double(result.sampleRateHz)
@@ -242,11 +286,12 @@ final class RecordingCueScheduler {
                         self.finishActiveCue(generation: gen)
                         return
                     }
-                    self.playBuffer(buffer, priority: priority, existingGeneration: gen)
+                    self.playBuffer(buffer, text: text, priority: priority, existingGeneration: gen)
                 }
             } catch {
                 await MainActor.run {
                     guard let self, self.playbackGeneration == gen else { return }
+                    self.activeDynamicRequestID = nil
                     self.emitVisualFallback(text)
                     self.finishActiveCue(generation: gen)
                 }
@@ -254,28 +299,73 @@ final class RecordingCueScheduler {
         }
     }
 
+    /// On macOS, explicitly binds `audioEngine.outputNode.audioUnit` to the verified secondary
+    /// physical headphone device via `kAudioOutputUnitProperty_CurrentDevice`. Fails closed if
+    /// unavailable or if the device became the macOS default output.
+    private func bindIsolatedOutputDeviceIfRequired() -> Bool {
+        #if os(macOS)
+        guard let uid = routingCoordinator.selectedSecondaryCueDeviceUID,
+              !uid.isEmpty,
+              let deviceID = AudioRoutePolicy.macOSAudioDeviceID(forUID: uid),
+              deviceID != AudioRoutePolicy.macOSDefaultOutputDeviceID(),
+              let outputUnit = audioEngine.outputNode.audioUnit
+        else {
+            return false
+        }
+        if boundMacOSDeviceID != deviceID {
+            var mutableDeviceID = deviceID
+            let status = AudioUnitSetProperty(
+                outputUnit,
+                kAudioOutputUnitProperty_CurrentDevice,
+                kAudioUnitScope_Global,
+                0,
+                &mutableDeviceID,
+                UInt32(MemoryLayout<AudioDeviceID>.size)
+            )
+            guard status == noErr else { return false }
+            boundMacOSDeviceID = deviceID
+        }
+        return true
+        #else
+        return true
+        #endif
+    }
+
     private func playBuffer(
         _ buffer: AVAudioPCMBuffer,
+        text: String,
         priority: RecordingCuePriority,
         existingGeneration: UInt64? = nil
     ) {
-        prepareFixedFormatGraphIfNeeded()
-        do {
-            if !audioEngine.isRunning {
-                try audioEngine.start()
-            }
-        } catch {
-            isPlayingCue = false
-            activeCuePriority = nil
-            return
-        }
-
         let gen: UInt64
         if let existingGeneration {
             gen = existingGeneration
         } else {
             playbackGeneration &+= 1
             gen = playbackGeneration
+        }
+
+        guard routingCoordinator.evaluatePrivateCueEligibility().isAllowed else {
+            emitVisualFallback(text)
+            finishActiveCue(generation: gen)
+            return
+        }
+
+        prepareFixedFormatGraphIfNeeded()
+        guard bindIsolatedOutputDeviceIfRequired() else {
+            emitVisualFallback(text)
+            finishActiveCue(generation: gen)
+            return
+        }
+
+        do {
+            if !audioEngine.isRunning {
+                try audioEngine.start()
+            }
+        } catch {
+            emitVisualFallback(text)
+            finishActiveCue(generation: gen)
+            return
         }
 
         isPlayingCue = true
@@ -336,21 +426,20 @@ final class RecordingCueScheduler {
             let capacity = AVAudioFrameCount(ceil(Double(samples.count) * ratio)) + 64
             guard let dst = AVAudioPCMBuffer(pcmFormat: canonicalFormat, frameCapacity: capacity) else { return nil }
 
-            final class SourceBox: @unchecked Sendable {
-                var consumed = false
-                let buffer: AVAudioPCMBuffer
-                init(_ buffer: AVAudioPCMBuffer) { self.buffer = buffer }
-            }
-            let box = SourceBox(srcBuffer)
+            let consumedLock = OSAllocatedUnfairLock<Bool>(initialState: false)
             var convError: NSError?
             let status = converter.convert(to: dst, error: &convError) { _, outStatus in
-                if box.consumed {
+                let already = consumedLock.withLock { flag -> Bool in
+                    if flag { return true }
+                    flag = true
+                    return false
+                }
+                if already {
                     outStatus.pointee = .endOfStream
                     return nil
                 }
-                box.consumed = true
                 outStatus.pointee = .haveData
-                return box.buffer
+                return srcBuffer
             }
             guard status != .error, convError == nil, dst.frameLength > 0 else { return nil }
             outputBuffer = dst

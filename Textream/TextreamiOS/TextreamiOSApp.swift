@@ -1,8 +1,16 @@
+import DanteSynthesisKit
 import SwiftUI
 
 @main
 struct TextreamiOSApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model = AppModel()
+
+    init() {
+        SpeechResourceArbiter.shared.installSystemWatchdogs()
+        AudioRoutingCoordinator.shared.installSystemObservers()
+        _ = RecordingCueScheduler.shared
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -12,6 +20,11 @@ struct TextreamiOSApp: App {
             RootView(model: model)
                 .preferredColorScheme(model.appAppearance.colorScheme)
             #endif
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .inactive || newPhase == .background {
+                AudioRoutingCoordinator.shared.handleAppSceneInactiveOrBackgrounded()
+            }
         }
     }
 

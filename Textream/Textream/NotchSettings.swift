@@ -652,11 +652,41 @@ class NotchSettings {
     }
 
     var allowDirectorSpokenCues: Bool {
-        didSet { defaults.set(allowDirectorSpokenCues, forKey: "dante.mac.allowDirectorSpokenCues") }
+        didSet {
+            defaults.set(allowDirectorSpokenCues, forKey: "dante.mac.allowDirectorSpokenCues")
+            if notifyServices {
+                AudioRoutingCoordinator.shared.livePrivateCuesOptIn = allowDirectorSpokenCues
+            }
+        }
     }
 
     var screenCaptureCueDisclosureAccepted: Bool {
-        didSet { defaults.set(screenCaptureCueDisclosureAccepted, forKey: "dante.mac.screenCaptureCueDisclosureAccepted") }
+        didSet {
+            defaults.set(screenCaptureCueDisclosureAccepted, forKey: "dante.mac.screenCaptureCueDisclosureAccepted")
+            if notifyServices {
+                AudioRoutingCoordinator.shared.screenCaptureDisclosureAccepted = screenCaptureCueDisclosureAccepted
+            }
+        }
+    }
+
+    var selectedSecondaryCueDeviceUID: String {
+        didSet {
+            defaults.set(selectedSecondaryCueDeviceUID, forKey: "dante.mac.selectedSecondaryCueDeviceUID")
+            if notifyServices {
+                AudioRoutingCoordinator.shared.selectedSecondaryCueDeviceUID = selectedSecondaryCueDeviceUID.isEmpty
+                    ? nil
+                    : selectedSecondaryCueDeviceUID
+            }
+        }
+    }
+
+    var usbLoopbackVerified: Bool {
+        didSet {
+            defaults.set(usbLoopbackVerified, forKey: "dante.mac.usbLoopbackVerified")
+            if notifyServices {
+                AudioRoutingCoordinator.shared.usbLoopbackVerified = usbLoopbackVerified
+            }
+        }
     }
 
     var font: NSFont {
@@ -793,6 +823,8 @@ class NotchSettings {
         self.synthesisSpeakingRate = savedSynthRate > 0 ? min(1.5, max(0.75, savedSynthRate)) : 1.0
         self.allowDirectorSpokenCues = defaults.bool(forKey: "dante.mac.allowDirectorSpokenCues")
         self.screenCaptureCueDisclosureAccepted = defaults.bool(forKey: "dante.mac.screenCaptureCueDisclosureAccepted")
+        self.selectedSecondaryCueDeviceUID = defaults.string(forKey: "dante.mac.selectedSecondaryCueDeviceUID") ?? ""
+        self.usbLoopbackVerified = defaults.bool(forKey: "dante.mac.usbLoopbackVerified")
     }
 
     /// Restores every user-configurable preference to its factory default.
@@ -852,5 +884,7 @@ class NotchSettings {
         synthesisSpeakingRate = 1.0
         allowDirectorSpokenCues = false
         screenCaptureCueDisclosureAccepted = false
+        selectedSecondaryCueDeviceUID = ""
+        usbLoopbackVerified = false
     }
 }

@@ -7,6 +7,7 @@ on:
       - 'scripts/**'
       - 'tests/**'
       - 'benchmarks/desktop/run.go'
+      - 'benchmarks/speech-synthesis/**'
       - '.github/workflows/ci-apple.yml'
       - '.github/workflows/release.yml'
       - '.github/workflows/desktop-bench.yml'

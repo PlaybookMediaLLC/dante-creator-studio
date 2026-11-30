@@ -243,6 +243,14 @@ class DictationManager {
         cleanup()
         isFinalizing = false
         releaseLocalModel()
+        releaseLiveASRLease()
+    }
+
+    private func releaseLiveASRLease() {
+        if let lease = liveASRLease {
+            liveASRLease = nil
+            SpeechResourceArbiter.shared.releaseLease(lease)
+        }
     }
 
     private func cleanup() {
@@ -267,6 +275,10 @@ class DictationManager {
 
     private func beginRecognition() {
         guard shouldRecord else { return }
+        guard AudioRoutingCoordinator.shared.isMicCaptureAllowed else {
+            fail("Microphone capture is paused while speech synthesis playback is active.")
+            return
+        }
         if engine == .local, localEngineInfo == nil {
             prepareLocalRecognition(for: sessionGeneration)
             return
@@ -357,6 +369,7 @@ class DictationManager {
 
         let waveformFrameInterval = AVAudioFrameCount(max(1, tapFormat.sampleRate / 20.0))
         var framesSinceWaveformUpdate = waveformFrameInterval
+        var wasGateOpen = true
 
         inputNode.installTap(
             onBus: 0,
@@ -364,7 +377,14 @@ class DictationManager {
             format: tapFormat
         ) { [weak self] buffer, _ in
             let gateSnapshot = AudioInputGate.shared.snapshot()
-            guard gateSnapshot.isOpen else { return }
+            guard gateSnapshot.isOpen else {
+                if wasGateOpen {
+                    wasGateOpen = false
+                    self?.resetLocalConverterOnGateClose()
+                }
+                return
+            }
+            wasGateOpen = true
             self?.appendBuffer(buffer)
 
             framesSinceWaveformUpdate &+= buffer.frameLength
@@ -421,6 +441,12 @@ class DictationManager {
         }
     }
 
+    private func resetLocalConverterOnGateClose() {
+        requestLock.lock()
+        localAudioConverter?.reset()
+        requestLock.unlock()
+    }
+
     private func appendBuffer(_ buffer: AVAudioPCMBuffer) {
         requestLock.lock()
         defer { requestLock.unlock() }
@@ -442,9 +468,8 @@ class DictationManager {
 
         let generation = sessionGeneration
         let localEngine = LocalSpeechEngine.shared
-        currentLocalEngineIsActive = true
 
-        localEngineSessionID = localEngine.start(
+        let startedID = localEngine.start(
             language: Self.localLanguageHint(
                 for: info,
                 preferredLocale: NotchSettings.shared.speechLocale
@@ -456,7 +481,7 @@ class DictationManager {
                 guard let self,
                       (self.shouldRecord || self.isFinalizing),
                       self.sessionGeneration == generation,
-                      self.localEngineSessionID == engineSessionID else { return }
+                      self.matchesLocalSessionID(engineSessionID) else { return }
                 if isNewWindow {
                     self.transcript.beginSegment(overlapping: true)
                 }
@@ -468,7 +493,7 @@ class DictationManager {
                 guard let self,
                       (self.shouldRecord || self.isFinalizing),
                       self.sessionGeneration == generation,
-                      self.localEngineSessionID == engineSessionID else { return }
+                      self.matchesLocalSessionID(engineSessionID) else { return }
                 if self.isFinalizing {
                     self.error = message
                 } else {
@@ -482,6 +507,18 @@ class DictationManager {
                 )
             }
         )
+
+        requestLock.lock()
+        localEngineSessionID = startedID
+        currentLocalEngineIsActive = true
+        requestLock.unlock()
+    }
+
+    private func matchesLocalSessionID(_ engineSessionID: Int) -> Bool {
+        requestLock.lock()
+        let matches = (localEngineSessionID == engineSessionID)
+        requestLock.unlock()
+        return matches
     }
 
     private func localEngineDidFinish(
@@ -489,7 +526,7 @@ class DictationManager {
         managerGeneration: Int
     ) {
         guard sessionGeneration == managerGeneration,
-              localEngineSessionID == engineSessionID else { return }
+              matchesLocalSessionID(engineSessionID) else { return }
 
         if isFinalizing {
             completeFinalization()
@@ -499,18 +536,24 @@ class DictationManager {
     }
 
     private func stopLocalEngineSession() {
-        guard currentLocalEngineIsActive || isFinalizing else { return }
-        currentLocalEngineIsActive = false
-
-        if let engineSessionID = localEngineSessionID {
-            LocalSpeechEngine.shared.cancel(sessionID: engineSessionID)
+        requestLock.lock()
+        guard currentLocalEngineIsActive || isFinalizing else {
+            requestLock.unlock()
+            return
         }
+        currentLocalEngineIsActive = false
+        let engineSessionID = localEngineSessionID
         localEngineSessionID = nil
-        finalizationCompletion = nil
-
+        localAudioConverter?.reset()
         localAudioConverter = nil
         localConverterInputFormat = nil
         localConverterOutputFormat = nil
+        requestLock.unlock()
+
+        if let engineSessionID {
+            LocalSpeechEngine.shared.cancel(sessionID: engineSessionID)
+        }
+        finalizationCompletion = nil
     }
 
     private func releaseLocalModel() {

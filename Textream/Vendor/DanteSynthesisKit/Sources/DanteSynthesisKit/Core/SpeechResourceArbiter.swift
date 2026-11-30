@@ -60,46 +60,80 @@ public final class SpeechResourceArbiter: Sendable {
         var thermalState: ProcessInfo.ThermalState = .nominal
     }
 
+    private struct WatchdogState {
+        var installed: Bool = false
+        var memorySource: DispatchSourceMemoryPressure?
+        var notificationTokens: [NSObjectProtocol] = []
+    }
+
     private let state = OSAllocatedUnfairLock<State>(initialState: State())
-    private let memorySourceLock = OSAllocatedUnfairLock<DispatchSourceMemoryPressure?>(initialState: nil)
+    private let watchdogLock = OSAllocatedUnfairLock<WatchdogState>(initialState: WatchdogState())
 
     public init() {}
 
-    /// Installs OS memory-pressure and thermal watchdogs (idempotent).
-    public func installSystemWatchdogs() {
-        memorySourceLock.withLock { existing in
-            guard existing == nil else { return }
+    deinit {
+        let (source, tokens) = watchdogLock.withLockUnchecked { wd -> (DispatchSourceMemoryPressure?, [NSObjectProtocol]) in
+            let s = wd.memorySource
+            let t = wd.notificationTokens
+            wd.memorySource = nil
+            wd.notificationTokens = []
+            wd.installed = false
+            return (s, t)
+        }
+        source?.cancel()
+        for token in tokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    /// Installs OS memory-pressure and thermal watchdogs (strictly idempotent).
+    @discardableResult
+    public func installSystemWatchdogs() -> Bool {
+        let shouldInstall = watchdogLock.withLockUnchecked { wd -> Bool in
+            guard !wd.installed else { return false }
+            wd.installed = true
+
             let source = DispatchSource.makeMemoryPressureSource(
-                eventMask: [.warning, .critical],
+                eventMask: [.normal, .warning, .critical],
                 queue: DispatchQueue.global(qos: .utility)
             )
-            source.setEventHandler { [weak self] in
-                guard let self else { return }
-                self.handleMemoryPressure()
+            source.setEventHandler { [weak self, weak source] in
+                guard let self, let source else { return }
+                let flags = source.data
+                if flags.contains(.warning) || flags.contains(.critical) {
+                    self.handleMemoryPressure()
+                } else if flags.contains(.normal) {
+                    self.clearMemoryPressureFlag()
+                }
             }
             source.resume()
-            existing = source
-        }
+            wd.memorySource = source
 
-        NotificationCenter.default.addObserver(
-            forName: ProcessInfo.thermalStateDidChangeNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.handleThermalStateChange(ProcessInfo.processInfo.thermalState)
-        }
+            var tokens: [NSObjectProtocol] = []
+            let thermalToken = NotificationCenter.default.addObserver(
+                forName: ProcessInfo.thermalStateDidChangeNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.handleThermalStateChange(ProcessInfo.processInfo.thermalState)
+            }
+            tokens.append(thermalToken)
 
-        #if canImport(UIKit)
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.handleMemoryPressure()
+            #if canImport(UIKit)
+            let memToken = NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.handleMemoryPressure()
+            }
+            tokens.append(memToken)
+            #endif
+
+            wd.notificationTokens = tokens
+            return true
         }
-        #endif
+        return shouldInstall
     }
 
     @discardableResult
@@ -122,14 +156,22 @@ public final class SpeechResourceArbiter: Sendable {
         }
     }
 
-    /// Acquires a lease at `priority`. Returns `nil` if a strictly higher-priority lease is active
-    /// and blocks lower-priority synthesis; higher-priority leases immediately preempt lower synthesis.
+    /// Acquires a lease at `priority`. Returns `nil` if a strictly higher-priority lease or
+    /// thermal/memory-pressure guard blocks lower-priority synthesis.
     @discardableResult
     public func acquireLease(priority: SpeechResourcePriority, label: String) -> SpeechResourceLease? {
         let outcome = state.withLock { st -> (lease: SpeechResourceLease?, preemptHandlers: [@Sendable (PreemptionReason) -> Void], unloadHandlers: [@Sendable () async -> Void]) in
             let highestExisting = st.leases.values.map(\.priority).max()
             if priority < .liveASR, let highestExisting, highestExisting >= .liveASR {
                 return (nil, [], [])
+            }
+            if priority == .batchSynthesis {
+                if st.isUnderMemoryPressure || st.thermalState == .serious || st.thermalState == .critical {
+                    return (nil, [], [])
+                }
+                if let highestExisting, highestExisting > .batchSynthesis {
+                    return (nil, [], [])
+                }
             }
             let lease = SpeechResourceLease(priority: priority, label: label)
             st.leases[lease.id] = lease
@@ -161,13 +203,13 @@ public final class SpeechResourceArbiter: Sendable {
 
     public func releaseLease(_ lease: SpeechResourceLease) {
         state.withLock { st in
-            st.leases.removeValue(forKey: lease.id)
+            _ = st.leases.removeValue(forKey: lease.id)
         }
     }
 
     public func releaseLease(id: UUID) {
         state.withLock { st in
-            st.leases.removeValue(forKey: id)
+            _ = st.leases.removeValue(forKey: id)
         }
     }
 
