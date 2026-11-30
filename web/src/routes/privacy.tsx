@@ -1,3 +1,4 @@
+import { breadcrumbScript } from '../data/seo'
 import { createFileRoute } from '@tanstack/react-router'
 import { BandFrame } from '../components/layout/BandFrame'
 import { SITE } from '../data/site'
@@ -15,6 +16,7 @@ export const Route = createFileRoute('/privacy')({
       { property: 'og:url', content: `${SITE.origin}/privacy` },
     ],
     links: [{ rel: 'canonical', href: `${SITE.origin}/privacy` }],
+    scripts: [breadcrumbScript([{ name: 'Home', path: '/' }, { name: 'Privacy Policy', path: '/privacy' }])],
   }),
   component: PrivacyPage,
 })

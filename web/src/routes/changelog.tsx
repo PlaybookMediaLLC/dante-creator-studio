@@ -1,3 +1,4 @@
+import { breadcrumbScript } from '../data/seo'
 import { createFileRoute } from '@tanstack/react-router'
 import { BandFrame } from '../components/layout/BandFrame'
 import { FinalCtaBand } from '../components/sections/FinalCtaBand'
@@ -20,6 +21,7 @@ export const Route = createFileRoute('/changelog')({
       { property: 'og:url', content: `${SITE.origin}/changelog` },
     ],
     links: [{ rel: 'canonical', href: `${SITE.origin}/changelog` }],
+    scripts: [breadcrumbScript([{ name: 'Home', path: '/' }, { name: 'Release Notes', path: '/changelog' }])],
   }),
   component: ChangelogPage,
 })

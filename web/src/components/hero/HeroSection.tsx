@@ -3,7 +3,7 @@ import { ECOSYSTEM_BADGES } from '../../data/site'
 import { ArrowRightIcon } from '../icons/Icons'
 import { BandFrame } from '../layout/BandFrame'
 import { useDownloadModal } from '../layout/DownloadContext'
-import { LiveStudioWindow } from './LiveStudioWindow'
+import { MacStudioShowcase } from './MacStudioShowcase'
 
 function EcoGlyph({ kind }: { kind: (typeof ECOSYSTEM_BADGES)[number]['kind'] }) {
   switch (kind) {
@@ -113,11 +113,7 @@ export function HeroSection() {
       </div>
 
       <div className="stage">
-        <div className="screens">
-          <figure>
-            <LiveStudioWindow />
-          </figure>
-        </div>
+        <MacStudioShowcase />
       </div>
     </BandFrame>
   )

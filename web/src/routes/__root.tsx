@@ -82,8 +82,14 @@ export const Route = createRootRoute({
         { name: 'theme-color', content: '#fbfbfa' },
         { property: 'og:type', content: 'website' },
         { property: 'og:site_name', content: SITE.name },
-        { property: 'og:image', content: `${SITE.origin}/apple-touch-icon.png` },
-        { name: 'twitter:card', content: 'summary' },
+        { property: 'og:image', content: `${SITE.origin}/og-image.png` },
+        { property: 'og:image:width', content: '1200' },
+        { property: 'og:image:height', content: '630' },
+        {
+          property: 'og:image:alt',
+          content: 'Dante for Creators teleprompter snapped beneath the MacBook notch on macOS',
+        },
+        { name: 'twitter:card', content: 'summary_large_image' },
       ],
       links: [
         { rel: 'stylesheet', href: appCssUrl },
@@ -129,7 +135,7 @@ function RootDocument() {
               Skip to main content
             </a>
             <SiteHeader />
-            <main id="top">
+            <main id="top" tabIndex={-1}>
               <Outlet />
             </main>
             <SiteFooter />

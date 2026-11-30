@@ -121,33 +121,108 @@
 }
 
 .stage {
-  margin-top: 56px;
+  margin-top: 48px;
 }
 
-.screens {
-  position: relative;
-  aspect-ratio: 3 / 2;
+.mac-showcase {
   border-radius: 16px;
-  overflow: hidden;
-  background:
-    radial-gradient(120% 95% at 15% 10%, #e7ddd1 0%, transparent 56%),
-    radial-gradient(110% 90% at 88% 18%, #d9e2ec 0%, transparent 54%),
-    radial-gradient(100% 85% at 50% 92%, #dfd6ca 0%, transparent 60%),
-    #e9e6e1;
   border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 16px;
+  box-shadow: 0 24px 60px -28px rgba(0, 0, 0, 0.14);
 }
 
-.screens figure {
-  position: absolute;
-  inset: 0;
+.mac-showcase-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.mac-showcase-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--line-soft);
+}
+
+.mac-showcase-tabs button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 13px/1 var(--sans);
+  padding: 7px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.mac-showcase-tabs button.on {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.mac-showcase-mode {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink-2);
+  font: 500 12.5px/1 var(--sans);
+  padding: 7px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.mac-showcase-mode:hover {
+  color: var(--ink);
+  border-color: var(--ink-2);
+}
+
+.mac-showcase-panel {
   margin: 0;
-  padding: 5%;
+}
+
+.mac-showcase-panel[hidden] {
+  display: none;
+}
+
+.mac-showcase-frame {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  background: var(--bg);
   display: grid;
   place-items: center;
 }
 
-.screens figure .app-view {
+.mac-showcase-frame picture,
+.mac-showcase-frame img {
+  display: block;
   width: 100%;
+  height: auto;
+}
+
+.mac-showcase-panel.summary .mac-showcase-frame {
+  padding: 36px 20px;
+}
+
+.mac-showcase-panel.summary .mac-showcase-frame img {
+  max-width: 560px;
+  border-radius: 12px;
+  box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.22);
+}
+
+.mac-showcase-cap {
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: center;
 }
 
 /* 2. Editorial 3-column hairline workflow pillars (zero testimonials) */

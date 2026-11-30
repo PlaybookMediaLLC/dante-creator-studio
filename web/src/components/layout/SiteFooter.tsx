@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { Link } from '@tanstack/react-router'
 import { FOOTER_COLUMNS } from '../../data/navigation'
 import { SITE } from '../../data/site'
@@ -15,6 +15,30 @@ export function SiteFooter() {
       popoverRef.current.open = false
     }
   }
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && popoverRef.current?.open) {
+        popoverRef.current.open = false
+        popoverRef.current.querySelector('summary')?.focus()
+      }
+    }
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        popoverRef.current?.open &&
+        e.target instanceof Node &&
+        !popoverRef.current.contains(e.target)
+      ) {
+        popoverRef.current.open = false
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [])
 
   return (
     <BandFrame as="footer" className="foot">

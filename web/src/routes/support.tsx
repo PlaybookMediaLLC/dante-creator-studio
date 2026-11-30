@@ -1,3 +1,4 @@
+import { breadcrumbScript } from '../data/seo'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { BandFrame } from '../components/layout/BandFrame'
 import { SITE } from '../data/site'
@@ -20,6 +21,7 @@ export const Route = createFileRoute('/support')({
       { property: 'og:url', content: `${SITE.origin}/support` },
     ],
     links: [{ rel: 'canonical', href: `${SITE.origin}/support` }],
+    scripts: [breadcrumbScript([{ name: 'Home', path: '/' }, { name: 'Support', path: '/support' }])],
   }),
   component: SupportPage,
 })

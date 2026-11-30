@@ -1,3 +1,4 @@
+import { breadcrumbScript } from '../../data/seo'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { BandFrame } from '../../components/layout/BandFrame'
 import { FinalCtaBand } from '../../components/sections/FinalCtaBand'
@@ -22,6 +23,7 @@ export const Route = createFileRoute('/docs/')({
       { property: 'og:url', content: `${SITE.origin}/docs` },
     ],
     links: [{ rel: 'canonical', href: `${SITE.origin}/docs` }],
+    scripts: [breadcrumbScript([{ name: 'Home', path: '/' }, { name: 'Creator Guide', path: '/docs' }])],
   }),
   component: DocsPage,
 })

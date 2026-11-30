@@ -74,29 +74,33 @@ export function EveryCreatorSection() {
                       </button>
                     ))}
                   </div>
-                  <div
-                    id={`preset-panel-${preset.id}`}
-                    role="tabpanel"
-                    aria-labelledby={`preset-tab-${preset.id}`}
-                    className="presets-spec"
-                  >
-                    <div>
-                      <small>Target Pace</small>
-                      <strong>{preset.targetWpm} WPM</strong>
+                  {CREATOR_PRESETS.map((item) => (
+                    <div
+                      key={item.id}
+                      id={`preset-panel-${item.id}`}
+                      role="tabpanel"
+                      aria-labelledby={`preset-tab-${item.id}`}
+                      hidden={item.id !== preset.id}
+                      className="presets-spec"
+                    >
+                      <div>
+                        <small>Target Pace</small>
+                        <strong>{item.targetWpm} WPM</strong>
+                      </div>
+                      <div>
+                        <small>Duration</small>
+                        <strong>{item.duration}</strong>
+                      </div>
+                      <div>
+                        <small>Placement</small>
+                        <strong>{item.placement}</strong>
+                      </div>
+                      <div>
+                        <small>Also sets</small>
+                        <strong>{item.behaviors}</strong>
+                      </div>
                     </div>
-                    <div>
-                      <small>Duration</small>
-                      <strong>{preset.duration}</strong>
-                    </div>
-                    <div>
-                      <small>Placement</small>
-                      <strong>{preset.placement}</strong>
-                    </div>
-                    <div>
-                      <small>Also sets</small>
-                      <strong>{preset.behaviors}</strong>
-                    </div>
-                  </div>
+                  ))}
                 </div>
               </div>
             </div>
@@ -180,23 +184,21 @@ export function EveryCreatorSection() {
           </button>
         </div>
 
-        {showAll && (
-          <div className="fx-all" id="all-features-list">
-            {ALL_FEATURE_CATEGORIES.map((group) => (
-              <div key={group.title} className="fx-group">
-                <h4>
-                  {group.title}
-                  <span>{group.items.length}</span>
-                </h4>
-                <ul>
-                  {group.items.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-        )}
+        <div className="fx-all" id="all-features-list" hidden={!showAll}>
+          {ALL_FEATURE_CATEGORIES.map((group) => (
+            <div key={group.title} className="fx-group">
+              <h4>
+                {group.title}
+                <span>{group.items.length}</span>
+              </h4>
+              <ul>
+                {group.items.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
       </div>
     </BandFrame>
   )

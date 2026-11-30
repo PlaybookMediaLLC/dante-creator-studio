@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EveryCreatorSection } from '../src/components/features/EveryCreatorSection'
-import { LiveStudioWindow } from '../src/components/hero/LiveStudioWindow'
+import { MacStudioShowcase } from '../src/components/hero/MacStudioShowcase'
+import { SiteFooter } from '../src/components/layout/SiteFooter'
+import { buildBreadcrumbSchema } from '../src/data/seo'
 import { DownloadContext } from '../src/components/layout/DownloadContext'
 import { DownloadModal, isIosDevice } from '../src/components/layout/DownloadModal'
 import { TrustSection } from '../src/components/sections/TrustSection'
@@ -261,50 +263,100 @@ describe('Site configuration, navigation & release metadata', () => {
 })
 
 describe('Interactive UI & accessibility behaviors', () => {
-  it('switches TrustSection panes via click and vertical ArrowDown navigation', () => {
+  it('switches TrustSection panes via click and ArrowDown while keeping all aria-controls targets in DOM', () => {
     render(<TrustSection />)
+    const tabs = screen.getAllByRole('tab')
+    for (const tab of tabs) {
+      const targetId = tab.getAttribute('aria-controls')
+      expect(targetId).toBeTruthy()
+      expect(document.getElementById(targetId!)).toBeTruthy()
+    }
+
     const firstTab = screen.getByRole('tab', { name: /Signed & notarized by Apple/i })
-    expect(screen.getByText('Developer ID signed & Apple notarized')).toBeTruthy()
+    expect(document.getElementById('trust-panel-notarized')?.hidden).toBe(false)
+    expect(document.getElementById('trust-panel-offline')?.hidden).toBe(true)
 
     fireEvent.keyDown(firstTab, { key: 'ArrowDown' })
-    expect(screen.getByText('No accounts, no telemetry')).toBeTruthy()
+    expect(document.getElementById('trust-panel-offline')?.hidden).toBe(false)
+    expect(document.getElementById('trust-panel-notarized')?.hidden).toBe(true)
 
     fireEvent.click(screen.getByRole('tab', { name: /Hidden from screen shares/i }))
-    expect(screen.getByText('Left out of screen capture')).toBeTruthy()
+    expect(document.getElementById('trust-panel-screenshare')?.hidden).toBe(false)
   })
 
-  it('switches Creator Presets via keyboard and expands the full feature drawer', () => {
+  it('switches Creator Presets via keyboard, keeps all aria-controls targets in DOM, and toggles feature drawer', () => {
     render(<EveryCreatorSection />)
+    const tabs = screen.getAllByRole('tab')
+    for (const tab of tabs) {
+      const targetId = tab.getAttribute('aria-controls')
+      expect(targetId).toBeTruthy()
+      expect(document.getElementById(targetId!)).toBeTruthy()
+    }
+
     const ytTab = screen.getByRole('tab', { name: 'YouTube' })
-    expect(screen.getByText('150 WPM')).toBeTruthy()
+    expect(document.getElementById('preset-panel-youtube')?.hidden).toBe(false)
+    expect(document.getElementById('preset-panel-shorts')?.hidden).toBe(true)
 
     fireEvent.keyDown(ytTab, { key: 'ArrowRight' })
-    expect(screen.getByText('165 WPM')).toBeTruthy()
+    expect(document.getElementById('preset-panel-shorts')?.hidden).toBe(false)
 
     const toggle = screen.getByRole('button', {
       name: `See all ${TOTAL_FEATURE_COUNT} studio features`,
     })
-    expect(screen.queryByText('Prompter & Notch')).toBeNull()
+    const drawer = document.getElementById('all-features-list')
+    expect(drawer?.hidden).toBe(true)
     fireEvent.click(toggle)
-    expect(screen.getByText('Prompter & Notch')).toBeTruthy()
-    expect(screen.getByText('Smart Follow & AI')).toBeTruthy()
+    expect(drawer?.hidden).toBe(false)
   })
 
-  it('renders distinct views for Composer, Notch Live, and Take Summary in LiveStudioWindow', () => {
-    render(<LiveStudioWindow />)
-    fireEvent.click(screen.getByText('60-Second Lighting Hook'))
-    expect(screen.getByText('174 WPM')).toBeTruthy()
-    expect(screen.getByText('Notch Overlay · 340 px')).toBeTruthy()
+  it('renders real macOS screenshots with 1x/2x WebP srcSet, tab switching, and dark/light preview in MacStudioShowcase', () => {
+    render(<MacStudioShowcase />)
+    const notchPanel = document.getElementById('showcase-panel-notch')
+    const editorPanel = document.getElementById('showcase-panel-editor')
+    const summaryPanel = document.getElementById('showcase-panel-summary')
+    expect(notchPanel?.hidden).toBe(false)
+    expect(editorPanel?.hidden).toBe(true)
+    expect(summaryPanel?.hidden).toBe(true)
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Notch Live' }))
-    expect(screen.getByText(/Notch Teleprompter Live · 340 px/i)).toBeTruthy()
+    const heroImg = notchPanel?.querySelector('img')
+    expect(heroImg?.getAttribute('src')).toBe('/images/screenshots/mac-notch-light.webp')
+    expect(heroImg?.getAttribute('srcset')).toContain('mac-notch-light@2x.webp 2x')
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Script Editor' }))
+    expect(editorPanel?.hidden).toBe(false)
+    expect(notchPanel?.hidden).toBe(true)
 
     fireEvent.click(screen.getByRole('tab', { name: 'Take Summary' }))
-    expect(screen.getByText('Take 2 — Clean Pass Ready')).toBeTruthy()
+    expect(summaryPanel?.hidden).toBe(false)
 
-    const themeBtn = screen.getByRole('button', { name: /Switch preview to Dark Mode/i })
-    fireEvent.click(themeBtn)
-    expect(screen.getByRole('button', { name: /Switch preview to Light Mode/i })).toBeTruthy()
+    const modeBtn = screen.getByRole('button', { name: /Switch screenshot preview to Dark Mode/i })
+    fireEvent.click(modeBtn)
+    expect(screen.getByRole('button', { name: /Switch screenshot preview to Light Mode/i })).toBeTruthy()
+    expect(summaryPanel?.querySelector('img')?.getAttribute('src')).toBe(
+      '/images/screenshots/mac-take-summary-dark.webp',
+    )
+  })
+
+  it('closes the SiteFooter Platforms popover on Escape and outside click, and builds BreadcrumbList schema', () => {
+    const { container } = render(<SiteFooter />)
+    const details = container.querySelector('details.langs') as HTMLDetailsElement
+    expect(details).toBeTruthy()
+
+    details.open = true
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(details.open).toBe(false)
+
+    details.open = true
+    fireEvent.pointerDown(document.body)
+    expect(details.open).toBe(false)
+
+    const schema = buildBreadcrumbSchema([
+      { name: 'Home', path: '/' },
+      { name: 'Creator Guide', path: '/docs' },
+    ])
+    expect(schema['@type']).toBe('BreadcrumbList')
+    expect(schema.itemListElement).toHaveLength(2)
+    expect(schema.itemListElement[1]!.item).toBe('https://creators.usedante.app/docs')
   })
 
   it('traps focus, restores focus on close, and closes on Escape in DownloadModal', () => {

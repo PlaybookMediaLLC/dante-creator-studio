@@ -1,3 +1,4 @@
+import { breadcrumbScript } from '../data/seo'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { CheckCircleIcon } from '../components/icons/Icons'
 import { BandFrame } from '../components/layout/BandFrame'
@@ -22,6 +23,7 @@ export const Route = createFileRoute('/ios')({
       { property: 'og:url', content: `${SITE.origin}/ios` },
     ],
     links: [{ rel: 'canonical', href: `${SITE.origin}/ios` }],
+    scripts: [breadcrumbScript([{ name: 'Home', path: '/' }, { name: 'iPhone & iPad', path: '/ios' }])],
   }),
   component: IosPage,
 })
