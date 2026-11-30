@@ -876,8 +876,22 @@ final class TakeExportTests: XCTestCase {
         XCTAssertFalse(edl.contains("OBS Record Start"))
 
         let fcpxml = NLEMarkerExporter.exportFCPXML(from: collidingRecord, frameRate: 30)
-        XCTAssertTrue(fcpxml.contains("<chapter-marker start=\"0/30s\" duration=\"1/30s\" value=\"Act One\" posterOffset=\"0s\"/>"))
+        XCTAssertTrue(fcpxml.contains("<chapter-marker start=\"0/30s\" duration=\"1/30s\" value=\"Act One\" posterOffset=\"0s\" note=\"Chapter\"/>"))
         XCTAssertFalse(fcpxml.contains("<chapter-marker start=\"0/30s\" duration=\"1/30s\" value=\"OBS Record Start\""))
+
+        let nbspFormulaRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "CSV Whitespace",
+            createdAt: Date(),
+            durationSeconds: 5,
+            targetWPM: 150,
+            wordTimings: [],
+            markers: [
+                TakeMarker(kind: .manual, timestampSeconds: 1.0, label: "\u{00A0}=SUM(A1)", wordIndex: 0)
+            ]
+        )
+        let nbspCSV = NLEMarkerExporter.exportPremiereCSV(from: nbspFormulaRecord, frameRate: 30)
+        XCTAssertTrue(nbspCSV.contains("'\u{00A0}=SUM(A1),"))
 
         // 2. External/ad-hoc launch clears overlayContent.pageTitles via updatePageInfo()
         let tempDir = FileManager.default.temporaryDirectory

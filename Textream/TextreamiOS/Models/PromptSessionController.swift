@@ -551,14 +551,17 @@ final class PromptSessionController {
     }
 
     func focusAndExpose(atDevicePoint point: CGPoint, lock: Bool) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         captureController.focusAndExpose(atDevicePoint: point, lock: lock)
     }
 
     func toggleFocusExposureLock() {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         captureController.toggleFocusExposureLock()
     }
 
     func setExposureBias(_ ev: Float) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         captureController.setExposureBias(ev)
     }
 

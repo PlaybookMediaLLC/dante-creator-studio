@@ -180,7 +180,7 @@ struct CreatorFeaturesTests {
         #expect(reloaded.selectedPageIndex == 1)
         #expect(reloaded.script == "Page two revised body")
 
-        // PromptSessionController multi-page navigation emits chapter markers
+        // PromptSessionController multi-page navigation updates titles and defers pre-speech chapter markers
         let config = reloaded.configuration()
         #expect(config.resolvedPages == ["Page one hook", "Page two revised body"])
         #expect(config.pageTitles == ["Hook", "Body"])

@@ -382,6 +382,7 @@ final class ScriptLibraryStore {
             if notifyService,
                TextreamService.shared.currentFileURL == nil,
                !TextreamService.shared.directorIsReading,
+               !TextreamService.shared.isPrompterActive,
                TextreamService.shared.activeScriptID == active.id {
                 syncActiveScriptToService(active)
             }
@@ -397,6 +398,7 @@ final class ScriptLibraryStore {
             if notifyService,
                TextreamService.shared.currentFileURL == nil,
                !TextreamService.shared.directorIsReading,
+               !TextreamService.shared.isPrompterActive,
                TextreamService.shared.activeScriptID == previousSelectedID {
                 syncActiveScriptToService(first)
             }

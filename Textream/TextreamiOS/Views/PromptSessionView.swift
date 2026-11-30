@@ -104,7 +104,7 @@ struct PromptSessionView: View {
             let canInteractWithCameraFocus = controller.showsCamera
                 && controller.captureController.isCameraAvailable
                 && !isShowingAnySettingsPanel
-                && !controller.isPreRollActive
+                && !isPreRollOrLaunching
             let isFocusModeActive = isCameraFocusTouchMode && canInteractWithCameraFocus
             let showsZoomPills = controller.showsCamera
                 && controller.captureController.isCameraAvailable
@@ -124,7 +124,7 @@ struct PromptSessionView: View {
                 : (isTabletopFold ? (stageSize.height + geometry.safeAreaInsets.top) : stageSize.height)
             let baseLeadingSafe = max(16, geometry.safeAreaInsets.leading + 12)
             // On a foldable in Book posture, the trailing edge of the stage touches the inner hinge, not the outer bezel.
-            let verticalZoomPillClearance: CGFloat = (showsZoomPills && isCompactLandscape && showsSessionControls && !isBookFold) ? 62 : 0
+            let verticalZoomPillClearance: CGFloat = (showsZoomPills && isCompactLandscape && showsSessionControls) ? 62 : 0
             let baseTrailingSafe = (isBookFold ? 16 : max(16, geometry.safeAreaInsets.trailing + 12)) + verticalZoomPillClearance
             let horizontalInsets = ReadingErgonomicsLayout.horizontalInsets(
                 containerWidth: fullViewportWidth,
@@ -676,6 +676,13 @@ struct PromptSessionView: View {
                         isPreRollFocused = true
                     }
                 }
+            }
+        }
+        .onChange(of: controller.isLaunchingRecording) { _, isLaunching in
+            if isLaunching {
+                isCameraFocusTouchMode = false
+                isShowingMirrorSettings = false
+                isShowingCameraRigSettings = false
             }
         }
         .onChange(of: controller.retakeBannerRevision) { _, revision in
