@@ -59,300 +59,15 @@ struct ScriptLibrarySheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Segmented filter + sync + tag + preset filter menus
-                HStack(spacing: 8) {
-                    HStack(spacing: 2) {
-                        ForEach(IOSLibrarySegment.allCases) { item in
-                            let isSelected = segment == item
-                            Button {
-                                withAnimation(.snappy) { segment = item }
-                            } label: {
-                                Text(item.label)
-                                    .font(.caption.weight(isSelected ? .semibold : .medium))
-                                    .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        isSelected ? palette.activeTabBackground : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .strokeBorder(isSelected ? palette.borderSubtle : Color.clear, lineWidth: 1)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(3)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                    )
-
-                    Spacer()
-
-                    Button {
-                        Task {
-                            await model.syncWithCloud()
-                        }
-                    } label: {
-                        Image(systemName: model.syncStatus.systemImage)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(model.syncStatus == .syncing ? palette.accent : palette.textSecondary)
-                            .frame(width: 32, height: 32)
-                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("iCloud Sync: \(model.syncStatus.label)")
-
-                    if !model.availableTags.isEmpty {
-                        Menu {
-                            Button {
-                                model.selectedTagFilter = nil
-                            } label: {
-                                Label("All Tags", systemImage: model.selectedTagFilter == nil ? "checkmark" : "tag")
-                            }
-                            Divider()
-                            ForEach(model.availableTags, id: \.self) { tag in
-                                Button {
-                                    model.selectedTagFilter = tag
-                                } label: {
-                                    Label(
-                                        "#\(tag)",
-                                        systemImage: model.selectedTagFilter?.caseInsensitiveCompare(tag) == .orderedSame ? "checkmark" : "number"
-                                    )
-                                }
-                            }
-                        } label: {
-                            Image(systemName: model.selectedTagFilter == nil ? "tag" : "tag.fill")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(model.selectedTagFilter == nil ? palette.textSecondary : palette.accent)
-                                .frame(width: 32, height: 32)
-                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                                )
-                        }
-                        .accessibilityLabel("Filter by tag")
-                    }
-
-                    Menu {
-                        Button {
-                            presetFilter = nil
-                        } label: {
-                            Label("All Presets", systemImage: presetFilter == nil ? "checkmark" : "line.3.horizontal.decrease")
-                        }
-                        Divider()
-                        ForEach(CreatorPreset.all) { preset in
-                            Button {
-                                presetFilter = preset.id
-                            } label: {
-                                Label(preset.name, systemImage: preset.systemImage)
-                            }
-                        }
-                    } label: {
-                        Image(systemName: presetFilter == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(presetFilter == nil ? palette.textSecondary : palette.accent)
-                            .frame(width: 32, height: 32)
-                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                            )
-                    }
-                    .accessibilityLabel("Filter by creator preset")
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-
-                // Horizontal scrollable Project Folders chip bar
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        folderChip(
-                            title: "All",
-                            icon: "tray.full",
-                            tint: palette.textSecondary,
-                            count: model.scriptCount(for: .all),
-                            isSelected: model.selectedFolderFilter == .all
-                        ) {
-                            model.selectedFolderFilter = .all
-                        }
-
-                        folderChip(
-                            title: "Unfiled",
-                            icon: "tray",
-                            tint: palette.textTertiary,
-                            count: model.scriptCount(for: .unfiled),
-                            isSelected: model.selectedFolderFilter == .unfiled
-                        ) {
-                            model.selectedFolderFilter = .unfiled
-                        }
-
-                        ForEach(model.folders) { folder in
-                            folderChip(
-                                title: folder.name,
-                                icon: folder.iconName,
-                                tint: folder.colorToken.resolvedColor(colorScheme: colorScheme),
-                                count: model.scriptCount(for: .folder(folder.id)),
-                                isSelected: model.selectedFolderFilter == .folder(folder.id)
-                            ) {
-                                model.selectedFolderFilter = .folder(folder.id)
-                            }
-                            .contextMenu {
-                                Button {
-                                    renameFolderDraft = folder.name
-                                    renamingFolder = folder
-                                } label: {
-                                    Label("Rename Project", systemImage: "pencil")
-                                }
-                                Menu {
-                                    ForEach(FolderColorToken.allCases) { token in
-                                        Button {
-                                            model.updateFolder(id: folder.id, colorToken: token)
-                                        } label: {
-                                            Label(token.label, systemImage: folder.colorToken == token ? "checkmark" : "circle.fill")
-                                        }
-                                    }
-                                } label: {
-                                    Label("Project Color", systemImage: "paintpalette")
-                                }
-                                Divider()
-                                Button(role: .destructive) {
-                                    model.deleteFolder(id: folder.id)
-                                } label: {
-                                    Label("Delete Project (Keep Scripts)", systemImage: "trash")
-                                }
-                            }
-                        }
-
-                        Button {
-                            newFolderDraft = ""
-                            isCreatingFolder = true
-                        } label: {
-                            Label("New Project", systemImage: "folder.badge.plus")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.accent)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(palette.accentSubtle, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("newProjectFolderButton")
-                    }
-                    .padding(.horizontal, 16)
-                }
-                .padding(.bottom, 10)
-
-                if presetFilter != nil || model.selectedTagFilter != nil {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            if let activeTag = model.selectedTagFilter {
-                                DanteFilterPill(
-                                    icon: "tag",
-                                    field: "Tag",
-                                    relation: "is",
-                                    value: "#\(activeTag)",
-                                    palette: palette
-                                ) {
-                                    model.selectedTagFilter = nil
-                                }
-                            }
-                            if let presetFilter {
-                                let preset = CreatorPreset.preset(for: presetFilter)
-                                DanteFilterPill(
-                                    icon: preset.systemImage,
-                                    field: "Preset",
-                                    relation: "is",
-                                    value: preset.shortName,
-                                    palette: palette
-                                ) {
-                                    self.presetFilter = nil
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                    }
-                    .padding(.bottom, 8)
-                }
+                topSegmentAndFilterBar
+                folderFilterBar
+                activeFiltersStrip
 
                 ScrollView {
                     VStack(spacing: 0) {
-                        // Read-Time Estimator inline strip
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("Speaking Pace Estimator")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.textSecondary)
-                                Spacer()
-                                Text("\(model.activeTargetWPM) WPM")
-                                    .font(.caption.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(palette.accent)
-                            }
-                            Slider(
-                                value: Binding(
-                                    get: { Double(model.activeTargetWPM) },
-                                    set: { model.setActiveTargetWPM(Int($0.rounded())) }
-                                ),
-                                in: Double(ScriptMetrics.minWPM)...Double(ScriptMetrics.maxWPM),
-                                step: 5
-                            )
-                            .tint(palette.accent)
-                        }
-                        .padding(14)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 12)
-
-                        if segment != .templates {
-                            if !pinnedScripts.isEmpty {
-                                DanteSectionHeaderBand(title: "Pinned", count: pinnedScripts.count, palette: palette)
-                                ForEach(pinnedScripts) { script in
-                                    scriptRow(script)
-                                }
-                            }
-
-                            if segment == .all {
-                                DanteSectionHeaderBand(title: "Active Scripts", count: unpinnedScripts.count, palette: palette)
-                                if unpinnedScripts.isEmpty {
-                                    emptyRow
-                                } else {
-                                    ForEach(unpinnedScripts) { script in
-                                        scriptRow(script)
-                                    }
-                                }
-                            } else if pinnedScripts.isEmpty {
-                                emptyRow
-                            }
-                        }
-
-                        // Creator Templates 2-column grid
-                        DanteSectionHeaderBand(title: "Templates", count: CreatorPreset.all.count, palette: palette)
-                            .padding(.top, segment == .templates ? 0 : 10)
-
-                        LazyVGrid(
-                            columns: [
-                                GridItem(.flexible(), spacing: 10),
-                                GridItem(.flexible(), spacing: 10)
-                            ],
-                            spacing: 10
-                        ) {
-                            ForEach(CreatorPreset.all) { preset in
-                                templateCard(preset)
-                            }
-                        }
-                        .padding(16)
+                        wpmEstimatorCard
+                        scriptListSections
+                        templatesGridSection
                     }
                 }
             }
@@ -360,65 +75,13 @@ struct ScriptLibrarySheet: View {
             .searchable(text: $searchQuery, prompt: "Search scripts")
             .navigationTitle("Scripts")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarLeading) {
-                    Button {
-                        model.createNewScript()
-                        dismiss()
-                    } label: {
-                        Label("New Script", systemImage: "square.and.pencil")
-                    }
-                    .accessibilityIdentifier("newScriptLibraryButton")
-
-                    Button {
-                        isShowingImporter = true
-                    } label: {
-                        Label("Import Document", systemImage: "square.and.arrow.down")
-                    }
-                    .accessibilityIdentifier("importScriptLibraryButton")
-                }
-
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .buttonStyle(.glassProminent)
-                }
-            }
+            .toolbar { libraryToolbarContent }
             .fileImporter(
                 isPresented: $isShowingImporter,
                 allowedContentTypes: ScriptImportFormat.allowedContentTypes,
                 allowsMultipleSelection: true
             ) { result in
-                switch result {
-                case .success(let urls):
-                    guard !urls.isEmpty else { return }
-                    let targetFolderID: UUID? = {
-                        if case .folder(let id) = model.selectedFolderFilter { return id }
-                        return nil
-                    }()
-                    Task {
-                        var importedCount = 0
-                        var failures: [String] = []
-                        for url in urls {
-                            do {
-                                _ = try await model.importDocument(
-                                    from: url,
-                                    options: model.defaultImportOptions,
-                                    folderID: targetFolderID
-                                )
-                                importedCount += 1
-                            } catch {
-                                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
-                            }
-                        }
-                        if failures.isEmpty && importedCount > 0 {
-                            dismiss()
-                        } else if !failures.isEmpty {
-                            importError = failures.joined(separator: "\n")
-                        }
-                    }
-                case .failure(let error):
-                    importError = error.localizedDescription
-                }
+                handleFileImportResult(result)
             }
             .alert("Import Error", isPresented: Binding(
                 get: { importError != nil },
@@ -487,6 +150,368 @@ struct ScriptLibrarySheet: View {
             }
         }
         .preferredColorScheme(model.appAppearance.colorScheme)
+    }
+
+    @ToolbarContentBuilder
+    private var libraryToolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarLeading) {
+            Button {
+                model.createNewScript()
+                dismiss()
+            } label: {
+                Label("New Script", systemImage: "square.and.pencil")
+            }
+            .accessibilityIdentifier("newScriptLibraryButton")
+
+            Button {
+                isShowingImporter = true
+            } label: {
+                Label("Import Document", systemImage: "square.and.arrow.down")
+            }
+            .accessibilityIdentifier("importScriptLibraryButton")
+        }
+
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Done") { dismiss() }
+                .buttonStyle(.glassProminent)
+        }
+    }
+
+    private func handleFileImportResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard !urls.isEmpty else { return }
+            let targetFolderID: UUID? = {
+                if case .folder(let id) = model.selectedFolderFilter { return id }
+                return nil
+            }()
+            Task {
+                var importedCount = 0
+                var failures: [String] = []
+                for url in urls {
+                    do {
+                        _ = try await model.importDocument(
+                            from: url,
+                            options: model.defaultImportOptions,
+                            folderID: targetFolderID
+                        )
+                        importedCount += 1
+                    } catch {
+                        failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                    }
+                }
+                if failures.isEmpty && importedCount > 0 {
+                    dismiss()
+                } else if !failures.isEmpty {
+                    importError = failures.joined(separator: "\n")
+                }
+            }
+        case .failure(let error):
+            importError = error.localizedDescription
+        }
+    }
+
+    private var topSegmentAndFilterBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(IOSLibrarySegment.allCases) { item in
+                    let isSelected = segment == item
+                    Button {
+                        withAnimation(.snappy) { segment = item }
+                    } label: {
+                        Text(item.label)
+                            .font(.caption.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                isSelected ? palette.activeTabBackground : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(isSelected ? palette.borderSubtle : Color.clear, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+
+            Spacer()
+
+            Button {
+                Task {
+                    await model.syncWithCloud()
+                }
+            } label: {
+                Image(systemName: model.syncStatus.systemImage)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(model.syncStatus == .syncing ? palette.accent : palette.textSecondary)
+                    .frame(width: 32, height: 32)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("iCloud Sync: \(model.syncStatus.label)")
+
+            if !model.availableTags.isEmpty {
+                Menu {
+                    Button {
+                        model.selectedTagFilter = nil
+                    } label: {
+                        Label("All Tags", systemImage: model.selectedTagFilter == nil ? "checkmark" : "tag")
+                    }
+                    Divider()
+                    ForEach(model.availableTags, id: \.self) { tag in
+                        Button {
+                            model.selectedTagFilter = tag
+                        } label: {
+                            Label(
+                                "#\(tag)",
+                                systemImage: model.selectedTagFilter?.caseInsensitiveCompare(tag) == .orderedSame ? "checkmark" : "number"
+                            )
+                        }
+                    }
+                } label: {
+                    Image(systemName: model.selectedTagFilter == nil ? "tag" : "tag.fill")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(model.selectedTagFilter == nil ? palette.textSecondary : palette.accent)
+                        .frame(width: 32, height: 32)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                }
+                .accessibilityLabel("Filter by tag")
+            }
+
+            Menu {
+                Button {
+                    presetFilter = nil
+                } label: {
+                    Label("All Presets", systemImage: presetFilter == nil ? "checkmark" : "line.3.horizontal.decrease")
+                }
+                Divider()
+                ForEach(CreatorPreset.all) { preset in
+                    Button {
+                        presetFilter = preset.id
+                    } label: {
+                        Label(preset.name, systemImage: preset.systemImage)
+                    }
+                }
+            } label: {
+                Image(systemName: presetFilter == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(presetFilter == nil ? palette.textSecondary : palette.accent)
+                    .frame(width: 32, height: 32)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+            }
+            .accessibilityLabel("Filter by creator preset")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private var folderFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                folderChip(
+                    title: "All",
+                    icon: "tray.full",
+                    tint: palette.textSecondary,
+                    count: model.scriptCount(for: .all),
+                    isSelected: model.selectedFolderFilter == .all
+                ) {
+                    model.selectedFolderFilter = .all
+                }
+
+                folderChip(
+                    title: "Unfiled",
+                    icon: "tray",
+                    tint: palette.textTertiary,
+                    count: model.scriptCount(for: .unfiled),
+                    isSelected: model.selectedFolderFilter == .unfiled
+                ) {
+                    model.selectedFolderFilter = .unfiled
+                }
+
+                ForEach(model.folders) { folder in
+                    folderChip(
+                        title: folder.name,
+                        icon: folder.iconName,
+                        tint: folder.colorToken.resolvedColor(colorScheme: colorScheme),
+                        count: model.scriptCount(for: .folder(folder.id)),
+                        isSelected: model.selectedFolderFilter == .folder(folder.id)
+                    ) {
+                        model.selectedFolderFilter = .folder(folder.id)
+                    }
+                    .contextMenu {
+                        Button {
+                            renameFolderDraft = folder.name
+                            renamingFolder = folder
+                        } label: {
+                            Label("Rename Project", systemImage: "pencil")
+                        }
+                        Menu {
+                            ForEach(FolderColorToken.allCases) { token in
+                                Button {
+                                    model.updateFolder(id: folder.id, colorToken: token)
+                                } label: {
+                                    Label(token.label, systemImage: folder.colorToken == token ? "checkmark" : "circle.fill")
+                                }
+                            }
+                        } label: {
+                            Label("Project Color", systemImage: "paintpalette")
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            model.deleteFolder(id: folder.id)
+                        } label: {
+                            Label("Delete Project (Keep Scripts)", systemImage: "trash")
+                        }
+                    }
+                }
+
+                Button {
+                    newFolderDraft = ""
+                    isCreatingFolder = true
+                } label: {
+                    Label("New Project", systemImage: "folder.badge.plus")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(palette.accentSubtle, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("newProjectFolderButton")
+            }
+            .padding(.horizontal, 16)
+        }
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private var activeFiltersStrip: some View {
+        if presetFilter != nil || model.selectedTagFilter != nil {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if let activeTag = model.selectedTagFilter {
+                        DanteFilterPill(
+                            icon: "tag",
+                            field: "Tag",
+                            relation: "is",
+                            value: "#\(activeTag)",
+                            palette: palette
+                        ) {
+                            model.selectedTagFilter = nil
+                        }
+                    }
+                    if let presetFilter {
+                        let preset = CreatorPreset.preset(for: presetFilter)
+                        DanteFilterPill(
+                            icon: preset.systemImage,
+                            field: "Preset",
+                            relation: "is",
+                            value: preset.shortName,
+                            palette: palette
+                        ) {
+                            self.presetFilter = nil
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            .padding(.bottom, 8)
+        }
+    }
+
+    private var wpmEstimatorCard: some View {
+        let wpmBinding = Binding<Double>(
+            get: { Double(model.activeTargetWPM) },
+            set: { model.setActiveTargetWPM(Int($0.rounded())) }
+        )
+        let wpmRange = Double(ScriptMetrics.minWPM)...Double(ScriptMetrics.maxWPM)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Speaking Pace Estimator")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textSecondary)
+                Spacer()
+                Text("\(model.activeTargetWPM) WPM")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(palette.accent)
+            }
+            Slider(value: wpmBinding, in: wpmRange, step: 5)
+                .tint(palette.accent)
+        }
+        .padding(14)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+        )
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+    }
+
+    @ViewBuilder
+    private var scriptListSections: some View {
+        if segment != .templates {
+            if !pinnedScripts.isEmpty {
+                DanteSectionHeaderBand(title: "Pinned", count: pinnedScripts.count, palette: palette)
+                ForEach(pinnedScripts) { script in
+                    scriptRow(script)
+                }
+            }
+
+            if segment == .all {
+                DanteSectionHeaderBand(title: "Active Scripts", count: unpinnedScripts.count, palette: palette)
+                if unpinnedScripts.isEmpty {
+                    emptyRow
+                } else {
+                    ForEach(unpinnedScripts) { script in
+                        scriptRow(script)
+                    }
+                }
+            } else if pinnedScripts.isEmpty {
+                emptyRow
+            }
+        }
+    }
+
+    private var templatesGridSection: some View {
+        VStack(spacing: 0) {
+            DanteSectionHeaderBand(title: "Templates", count: CreatorPreset.all.count, palette: palette)
+                .padding(.top, segment == .templates ? 0 : 10)
+
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10)
+                ],
+                spacing: 10
+            ) {
+                ForEach(CreatorPreset.all) { preset in
+                    templateCard(preset)
+                }
+            }
+            .padding(16)
+        }
     }
 
     private func folderChip(
