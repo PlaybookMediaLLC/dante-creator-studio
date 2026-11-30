@@ -212,12 +212,12 @@ final class AppModel {
         if defaults.object(forKey: Key.readingMarginPercent) != nil {
             readingMarginPercent = ReadingErgonomicsBounds.clampMargin(defaults.double(forKey: Key.readingMarginPercent))
         } else {
-            readingMarginPercent = ReadingErgonomicsBounds.defaultMarginPercent
+            readingMarginPercent = ReadingErgonomicsBounds.defaultMargin
         }
         if defaults.object(forKey: Key.lineSpacingMultiplier) != nil {
             lineSpacingMultiplier = ReadingErgonomicsBounds.clampLineSpacing(defaults.double(forKey: Key.lineSpacingMultiplier))
         } else {
-            lineSpacingMultiplier = ReadingErgonomicsBounds.defaultLineSpacingMultiplier
+            lineSpacingMultiplier = ReadingErgonomicsBounds.defaultLineSpacing
         }
         eyeLineIndicatorStyle = EyeLineIndicatorStyle(
             rawValue: defaults.string(forKey: Key.eyeLineIndicatorStyle) ?? ""
@@ -591,7 +591,6 @@ final class AppModel {
         refreshVisibleScripts()
         selectScript(newEntry)
         apply(preset: preset)
-        persistLibrary()
         return newEntry
     }
 
@@ -816,9 +815,10 @@ final class AppModel {
                 let migrated = ScriptLibraryJSONCodec.decodeArrayLossy(DanteScript.self, from: data)
                 if !migrated.isEmpty {
                     let sorted = ScriptLibraryPersistence.sorted(migrated)
-                    filePersistence.save(sorted)
-                    defaults.removeObject(forKey: Key.scriptLibrary)
-                    defaults.removeObject(forKey: Key.script)
+                    if filePersistence.save(sorted) {
+                        defaults.removeObject(forKey: Key.scriptLibrary)
+                        defaults.removeObject(forKey: Key.script)
+                    }
                     return sorted
                 }
             }
@@ -831,8 +831,9 @@ final class AppModel {
                         targetWPM: ScriptMetrics.defaultWPM
                     )
                 ]
-                filePersistence.save(migrated)
-                defaults.removeObject(forKey: Key.script)
+                if filePersistence.save(migrated) {
+                    defaults.removeObject(forKey: Key.script)
+                }
                 return migrated
             }
             return [DanteScript.welcomeScript(forMac: false)]

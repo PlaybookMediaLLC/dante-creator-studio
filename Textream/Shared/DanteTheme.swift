@@ -177,10 +177,10 @@ struct DantePalette: Sendable {
             : Color(red: 92.0 / 255.0, green: 92.0 / 255.0, blue: 100.0 / 255.0)
     }
 
-    /// Muted metadata / timestamps / shortcut hints (`#86868F` dark / `#666670` light — WCAG AA).
+    /// Muted metadata / timestamps / shortcut hints (`#8E8E98` dark / `#666670` light — WCAG AA >= 4.65:1 on elevatedSurface).
     var textTertiary: Color {
         isDark
-            ? Color(red: 134.0 / 255.0, green: 134.0 / 255.0, blue: 143.0 / 255.0)
+            ? Color(red: 142.0 / 255.0, green: 142.0 / 255.0, blue: 152.0 / 255.0)
             : Color(red: 102.0 / 255.0, green: 102.0 / 255.0, blue: 112.0 / 255.0)
     }
 
@@ -258,6 +258,10 @@ extension FolderColorToken {
 
     func color(in palette: DantePalette) -> Color {
         color(isDark: palette.isDark)
+    }
+
+    func resolvedColor(colorScheme: ColorScheme) -> Color {
+        color(isDark: colorScheme == .dark)
     }
 }
 

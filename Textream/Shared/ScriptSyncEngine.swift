@@ -385,8 +385,13 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         }
     }
 
-    private func saveSingleBatch(_ records: [CKRecord], in db: CKDatabase) async throws {
+    private func saveSingleBatch(
+        _ records: [CKRecord],
+        in db: CKDatabase,
+        allowConflictRetry: Bool = true
+    ) async throws {
         guard !records.isEmpty else { return }
+        let recordsByID = Dictionary(records.map { ($0.recordID, $0) }, uniquingKeysWith: { _, latest in latest })
         do {
             let result = try await db.modifyRecords(
                 saving: records,
@@ -394,6 +399,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                 savePolicy: .changedKeys,
                 atomically: false
             )
+            var conflictRetries: [CKRecord] = []
             var firstFailure: Error?
             for (recordID, saveResult) in result.saveResults {
                 switch saveResult {
@@ -404,11 +410,23 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                        ckError.code == .serverRecordChanged,
                        let serverRecord = ckError.userInfo[CKRecordChangedErrorServerRecordKey] as? CKRecord {
                         cachedRecords[recordID] = serverRecord
+                        if allowConflictRetry,
+                           let pending = recordsByID[recordID],
+                           let rebased = serverRecord.copy() as? CKRecord {
+                            for key in pending.changedKeys() {
+                                rebased[key] = pending[key]
+                            }
+                            conflictRetries.append(rebased)
+                            continue
+                        }
                     }
                     if firstFailure == nil {
                         firstFailure = error
                     }
                 }
+            }
+            if !conflictRetries.isEmpty {
+                try await saveSingleBatch(conflictRetries, in: db, allowConflictRetry: false)
             }
             if let firstFailure {
                 throw firstFailure
@@ -416,8 +434,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         } catch let ckError as CKError where ckError.code == .limitExceeded && records.count > 1 {
             // Bisect batch on CKError.limitExceeded
             let mid = records.count / 2
-            try await saveSingleBatch(Array(records[..<mid]), in: db)
-            try await saveSingleBatch(Array(records[mid...]), in: db)
+            try await saveSingleBatch(Array(records[..<mid]), in: db, allowConflictRetry: allowConflictRetry)
+            try await saveSingleBatch(Array(records[mid...]), in: db, allowConflictRetry: allowConflictRetry)
         } catch let ckError as CKError where ckError.code == .zoneNotFound || ckError.code == .userDeletedZone {
             resetZoneCache()
             throw ckError
@@ -693,11 +711,18 @@ final class ScriptSyncCoordinator {
                 try await transport.push(scripts: scriptsToPush)
             }
             if !foldersToPush.isEmpty {
-                // Isolate folder push errors so script sync still succeeds even if folder schema lags
                 do {
                     try await transport.push(folders: foldersToPush)
                 } catch {
-                    // Best-effort folder push; scripts already synced cleanly
+                    #if canImport(CloudKit)
+                    if let ckError = error as? CKError, ckError.code == .unknownItem {
+                        // Folder record schema not yet deployed in this CloudKit environment; scripts synced cleanly.
+                    } else {
+                        throw error
+                    }
+                    #else
+                    throw error
+                    #endif
                 }
             }
 

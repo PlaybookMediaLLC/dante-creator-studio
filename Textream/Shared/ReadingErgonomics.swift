@@ -126,7 +126,7 @@ enum EmphasisColorPreset: String, CaseIterable, Codable, Identifiable, Hashable,
             case .orange:
                 return ErgonomicsRGBColor(red: 1.00, green: 0.62, blue: 0.04, hex: "#FF9F0A")
             case .pink:
-                return ErgonomicsRGBColor(red: 1.00, green: 0.38, blue: 0.57, hex: "#FF6191")
+                return ErgonomicsRGBColor(red: 1.00, green: 0.46, blue: 0.63, hex: "#FF75A0")
             case .blue:
                 return ErgonomicsRGBColor(red: 0.22, green: 0.74, blue: 0.97, hex: "#38BDF8")
             case .green:
@@ -136,33 +136,27 @@ enum EmphasisColorPreset: String, CaseIterable, Codable, Identifiable, Hashable,
             }
         } else {
             // Light / Floating Light / Translucent Glass surfaces: darkened high-contrast inks (>= 4.5:1)
-            let boost = isTranslucentSurface ? 0.88 : 1.0
             switch effectivePreset {
             case .auto, .yellow:
-                return ErgonomicsRGBColor(
-                    red: 0.63 * boost, green: 0.38 * boost, blue: 0.03 * boost,
-                    hex: isTranslucentSurface ? "#8F5706" : "#A16207"
-                )
+                return isTranslucentSurface
+                    ? ErgonomicsRGBColor(red: 0.46, green: 0.27, blue: 0.00, hex: "#754600")
+                    : ErgonomicsRGBColor(red: 0.55, green: 0.33, blue: 0.02, hex: "#8C5405")
             case .orange:
-                return ErgonomicsRGBColor(
-                    red: 0.71 * boost, green: 0.33 * boost, blue: 0.04 * boost,
-                    hex: isTranslucentSurface ? "#9E4908" : "#B45309"
-                )
+                return isTranslucentSurface
+                    ? ErgonomicsRGBColor(red: 0.52, green: 0.23, blue: 0.00, hex: "#853B00")
+                    : ErgonomicsRGBColor(red: 0.64, green: 0.29, blue: 0.03, hex: "#A34A08")
             case .pink:
-                return ErgonomicsRGBColor(
-                    red: 0.75 * boost, green: 0.09 * boost, blue: 0.36 * boost,
-                    hex: isTranslucentSurface ? "#A81451" : "#BE185D"
-                )
+                return isTranslucentSurface
+                    ? ErgonomicsRGBColor(red: 0.61, green: 0.06, blue: 0.29, hex: "#9B1049")
+                    : ErgonomicsRGBColor(red: 0.75, green: 0.09, blue: 0.36, hex: "#BE185D")
             case .blue:
-                return ErgonomicsRGBColor(
-                    red: 0.11 * boost, green: 0.31 * boost, blue: 0.85 * boost,
-                    hex: isTranslucentSurface ? "#1945BF" : "#1D4ED8"
-                )
+                return isTranslucentSurface
+                    ? ErgonomicsRGBColor(red: 0.08, green: 0.24, blue: 0.66, hex: "#153CA8")
+                    : ErgonomicsRGBColor(red: 0.11, green: 0.31, blue: 0.85, hex: "#1D4ED8")
             case .green:
-                return ErgonomicsRGBColor(
-                    red: 0.08 * boost, green: 0.50 * boost, blue: 0.24 * boost,
-                    hex: isTranslucentSurface ? "#117036" : "#15803D"
-                )
+                return isTranslucentSurface
+                    ? ErgonomicsRGBColor(red: 0.04, green: 0.36, blue: 0.17, hex: "#0B5C2B")
+                    : ErgonomicsRGBColor(red: 0.07, green: 0.46, blue: 0.22, hex: "#127538")
             case .white:
                 return ErgonomicsRGBColor(red: 0.06, green: 0.09, blue: 0.16, hex: "#0F172A")
             }
@@ -327,6 +321,8 @@ struct EyeLineGuideOverlay: View {
     let trailingInset: CGFloat
     let accentColor: Color
     let isDarkSurface: Bool
+    let rendersBar: Bool
+    let rendersArrows: Bool
 
     init(
         style: EyeLineIndicatorStyle,
@@ -335,7 +331,9 @@ struct EyeLineGuideOverlay: View {
         leadingInset: CGFloat = 12,
         trailingInset: CGFloat? = nil,
         accentColor: Color = Color(red: 1.0, green: 0.84, blue: 0.04),
-        isDarkSurface: Bool = true
+        isDarkSurface: Bool = true,
+        rendersBar: Bool = true,
+        rendersArrows: Bool = true
     ) {
         self.style = style
         self.anchorY = anchorY
@@ -344,10 +342,14 @@ struct EyeLineGuideOverlay: View {
         self.trailingInset = max(0, trailingInset ?? leadingInset)
         self.accentColor = accentColor
         self.isDarkSurface = isDarkSurface
+        self.rendersBar = rendersBar
+        self.rendersArrows = rendersArrows
     }
 
     var body: some View {
-        if style != .off {
+        let shouldShowBand = rendersBar && style.showsBand
+        let shouldShowArrows = rendersArrows && style.showsArrows
+        if shouldShowBand || shouldShowArrows {
             GeometryReader { geo in
                 let bandHeight = max(20, lineHeight + 10)
                 let minY = bandHeight * 0.5 + 2
@@ -358,10 +360,16 @@ struct EyeLineGuideOverlay: View {
                 let bandStrokeOpacity: Double = isDarkSurface ? 0.36 : 0.30
                 let arrowOpacity: Double = isDarkSurface ? 0.90 : 0.85
 
+                // Frame the active text column independently on leading & trailing edges so
+                // asymmetric safe areas (e.g. Dynamic Island landscape, Book fold) and wide
+                // horizontal margins remain properly aligned without clipping.
+                let leftEdge = min(geo.size.width * 0.5 - 20, max(4, leadingInset - 10))
+                let rightEdge = max(geo.size.width * 0.5 + 20, min(geo.size.width - 4, geo.size.width - trailingInset + 10))
+                let bandWidth = max(40, rightEdge - leftEdge)
+                let bandCenterX = (leftEdge + rightEdge) * 0.5
+
                 ZStack(alignment: .topLeading) {
-                    if style.showsBand {
-                        let bandHorizontalPad = max(4, min(leadingInset, trailingInset) * 0.35)
-                        let bandWidth = max(40, geo.size.width - bandHorizontalPad * 2)
+                    if shouldShowBand {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(accentColor.opacity(bandFillOpacity))
                             .overlay(
@@ -369,12 +377,14 @@ struct EyeLineGuideOverlay: View {
                                     .strokeBorder(accentColor.opacity(bandStrokeOpacity), lineWidth: 1)
                             )
                             .frame(width: bandWidth, height: bandHeight)
-                            .position(x: geo.size.width * 0.5, y: clampedY)
+                            .position(x: bandCenterX, y: clampedY)
                     }
 
-                    if style.showsArrows {
-                        let leftX = max(arrowSize * 0.6 + 3, min(leadingInset * 0.5, 22))
-                        let rightX = geo.size.width - max(arrowSize * 0.6 + 3, min(trailingInset * 0.5, 22))
+                    if shouldShowArrows {
+                        let minLeftX = arrowSize * 0.6 + 3
+                        let maxRightX = geo.size.width - arrowSize * 0.6 - 3
+                        let leftX = min(geo.size.width * 0.5 - 20, max(minLeftX, leadingInset - arrowSize * 0.7 - 4))
+                        let rightX = max(geo.size.width * 0.5 + 20, min(maxRightX, geo.size.width - trailingInset + arrowSize * 0.7 + 4))
 
                         EyeLineArrowShape(pointsRight: true)
                             .fill(accentColor.opacity(arrowOpacity))

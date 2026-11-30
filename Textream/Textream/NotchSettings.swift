@@ -83,7 +83,8 @@ enum FontFamilyPreset: String, CaseIterable, Identifiable {
             }
             return NSFont.monospacedSystemFont(ofSize: size, weight: weight)
         case .dyslexia:
-            if let dyslexicFont = NSFont(name: "OpenDyslexic3", size: size) {
+            if let dyslexicFont = NSFont(name: "OpenDyslexicThree-Regular", size: size)
+                ?? NSFont(name: "OpenDyslexic3", size: size) {
                 return dyslexicFont
             }
             // Fallback to rounded system font if OpenDyslexic not available

@@ -21,13 +21,13 @@ func splitTextIntoWords(_ text: String) -> [String] {
 
 /// Returns the word indices (in `PromptScript.words` coordinates) that begin a new visual
 /// paragraph or chapter heading. Consecutive blank lines collapse into a single separator.
-func paragraphBreakWordIndices(in text: String) -> Set<Int> {
+func paragraphBreakWordIndices(in text: String, script prebuiltScript: PromptScript? = nil) -> Set<Int> {
     let parsed = PromptMarkupParser.parse(text)
     let normalized = parsed.plainText
         .replacingOccurrences(of: "\r\n", with: "\n")
         .replacingOccurrences(of: "\r", with: "\n")
     let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
-    let script = PromptScript(text)
+    let script = prebuiltScript ?? PromptScript(text)
 
     var result = script.paragraphBreakWordIndices
     var rawWordCount = 0
@@ -476,6 +476,9 @@ struct SpeechScrollView: View {
     private func activeAnchorY(containerHeight: CGFloat, rowHeight: CGFloat) -> CGFloat {
         switch readingPosition {
         case .nearTop:
+            if scrollOffset >= -0.5 && manualOffset >= -0.5 {
+                return stableTopLineCenter ?? (rowHeight * 0.5)
+            }
             return topReadingAnchor
         case .centered:
             if smoothScroll {
@@ -711,15 +714,19 @@ struct WordFlowLayout: View {
         let emphasizedFontSize: CGFloat
         let containerWidthInt: Int
         let contentRevision: Int
+        let wordCount: Int
         let paragraphBreakCount: Int
         let paragraphBreakHash: Int
         let emphasisCount: Int
+        let headingCount: Int
     }
 
     private final class LayoutCacheEntry {
         let key: LayoutCacheKey
         let words: [String]
         let paragraphBreaks: Set<Int>
+        let emphasisRanges: [Range<Int>]
+        let chapterHeadings: [PromptChapterHeading]
         let items: [WordItem]
         let lines: [[WordItem]]
         let paragraphPrefixCounts: [Int]
@@ -728,6 +735,8 @@ struct WordFlowLayout: View {
             key: LayoutCacheKey,
             words: [String],
             paragraphBreaks: Set<Int>,
+            emphasisRanges: [Range<Int>],
+            chapterHeadings: [PromptChapterHeading],
             items: [WordItem],
             lines: [[WordItem]],
             paragraphPrefixCounts: [Int]
@@ -735,6 +744,8 @@ struct WordFlowLayout: View {
             self.key = key
             self.words = words
             self.paragraphBreaks = paragraphBreaks
+            self.emphasisRanges = emphasisRanges
+            self.chapterHeadings = chapterHeadings
             self.items = items
             self.lines = lines
             self.paragraphPrefixCounts = paragraphPrefixCounts
@@ -746,6 +757,8 @@ struct WordFlowLayout: View {
 
     private func cachedLayout() -> ([WordItem], [[WordItem]], [Int]) {
         let effEmpFont = effectiveEmphasizedFont
+        let currentEmphasisRanges = promptScript?.emphasisRanges ?? []
+        let currentChapterHeadings = promptScript?.chapterHeadings ?? []
         let key = LayoutCacheKey(
             fontName: font.fontName,
             fontSize: font.pointSize,
@@ -753,9 +766,11 @@ struct WordFlowLayout: View {
             emphasizedFontSize: effEmpFont.pointSize,
             containerWidthInt: Int(containerWidth),
             contentRevision: contentRevision,
+            wordCount: words.count,
             paragraphBreakCount: paragraphBreakBeforeWordIndices.count,
             paragraphBreakHash: paragraphBreakBeforeWordIndices.hashValue,
-            emphasisCount: promptScript?.emphasisRanges.count ?? 0
+            emphasisCount: currentEmphasisRanges.count,
+            headingCount: currentChapterHeadings.count
         )
 
         if let hitIndex = Self._cacheLRU.firstIndex(where: { entry in
@@ -763,7 +778,10 @@ struct WordFlowLayout: View {
             if contentRevision != 0 {
                 return true
             }
-            return entry.words == words && entry.paragraphBreaks == paragraphBreakBeforeWordIndices
+            return entry.words == words
+                && entry.paragraphBreaks == paragraphBreakBeforeWordIndices
+                && entry.emphasisRanges == currentEmphasisRanges
+                && entry.chapterHeadings == currentChapterHeadings
         }) {
             let entry = Self._cacheLRU[hitIndex]
             if hitIndex != 0 {
@@ -790,6 +808,8 @@ struct WordFlowLayout: View {
             key: key,
             words: contentRevision == 0 ? words : [],
             paragraphBreaks: contentRevision == 0 ? paragraphBreakBeforeWordIndices : [],
+            emphasisRanges: contentRevision == 0 ? currentEmphasisRanges : [],
+            chapterHeadings: contentRevision == 0 ? currentChapterHeadings : [],
             items: items,
             lines: lines,
             paragraphPrefixCounts: paragraphPrefixCounts
@@ -1016,13 +1036,19 @@ struct WordFlowLayout: View {
             ? 1.0
             : (isFullyLit ? 0.32 : (isCurrentWord ? 0.78 : 1.0))
         let empResolvedColor = emphasisColor.opacity(empOpacity)
+        // WCAG 1.4.1 non-color differentiation when the active typeface has no distinct bold face (e.g. OpenDyslexic3)
+        let needsNonColorCue = effectiveEmphasizedFont.fontName == font.fontName
 
         // Whole-word emphasis fast path (plain Text, zero AttributedString overhead)
         if item.isWholeWordEmphasized {
+            let showUnderline = (highlightWords && isCurrentWord) || needsNonColorCue
+            let underlineColor = (highlightWords && isCurrentWord)
+                ? empResolvedColor
+                : empResolvedColor.opacity(0.65)
             return Text(display)
                 .font(Font(effectiveEmphasizedFont))
                 .foregroundStyle(empResolvedColor)
-                .underline(highlightWords && isCurrentWord, color: empResolvedColor)
+                .underline(showUnderline, color: underlineColor)
         }
 
         // Partial-word emphasis (e.g. `**now**!`): AttributedString for exact subranges
@@ -1044,6 +1070,9 @@ struct WordFlowLayout: View {
             let endIdx = attributed.index(attributed.startIndex, offsetByCharacters: hi)
             attributed[startIdx..<endIdx].font = Font(effectiveEmphasizedFont)
             attributed[startIdx..<endIdx].foregroundColor = empResolvedColor
+            if needsNonColorCue {
+                attributed[startIdx..<endIdx].underlineStyle = .single
+            }
         }
         return Text(attributed)
     }

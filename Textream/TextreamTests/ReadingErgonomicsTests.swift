@@ -72,39 +72,39 @@ final class ReadingErgonomicsTests: XCTestCase {
     func testReadingErgonomicsLineSpacingMatchesLegacyDefaults() {
         // Default 1.2x preserves exact legacy macOS spacing (ratio > 1.5 ? 2 : 8)
         XCTAssertEqual(
-            ReadingErgonomicsLayout.macOSLineSpacing(fontSize: 20, multiplier: 1.2, aspectRatio: 1.8),
+            ReadingErgonomicsLayout.macOSLineSpacing(fontPointSize: 20, intrinsicLineHeight: 36, multiplier: 1.2),
             2,
             accuracy: 0.01
         )
         XCTAssertEqual(
-            ReadingErgonomicsLayout.macOSLineSpacing(fontSize: 20, multiplier: 1.2, aspectRatio: 1.0),
+            ReadingErgonomicsLayout.macOSLineSpacing(fontPointSize: 20, intrinsicLineHeight: 20, multiplier: 1.2),
             8,
             accuracy: 0.01
         )
         // Larger multipliers increase spacing monotonically
-        let looser = ReadingErgonomicsLayout.macOSLineSpacing(fontSize: 20, multiplier: 2.0, aspectRatio: 1.8)
+        let looser = ReadingErgonomicsLayout.macOSLineSpacing(fontPointSize: 20, intrinsicLineHeight: 36, multiplier: 2.0)
         XCTAssertGreaterThan(looser, 14)
 
         // Default 1.2x preserves exact legacy iOS spacing max(8, size * 0.28)
         XCTAssertEqual(
-            ReadingErgonomicsLayout.iOSLineSpacing(fontSize: 44, multiplier: 1.2),
+            ReadingErgonomicsLayout.iOSLineSpacing(fontPointSize: 44, multiplier: 1.2),
             max(8, 44 * 0.28),
             accuracy: 0.01
         )
         XCTAssertGreaterThan(
-            ReadingErgonomicsLayout.iOSLineSpacing(fontSize: 44, multiplier: 2.0),
-            ReadingErgonomicsLayout.iOSLineSpacing(fontSize: 44, multiplier: 1.2)
+            ReadingErgonomicsLayout.iOSLineSpacing(fontPointSize: 44, multiplier: 2.0),
+            ReadingErgonomicsLayout.iOSLineSpacing(fontPointSize: 44, multiplier: 1.2)
         )
     }
 
     func testHorizontalInsetsPreserveMinimumReadableWidthAndSafeArea() {
-        // Narrow phone with huge safe area + max 35% margin must still guarantee minReadableWidth
+        // Narrow phone with huge safe area + max 35% margin must still guarantee minTextWidth
         let insets = ReadingErgonomicsLayout.horizontalInsets(
-            viewportWidth: 320,
-            marginPercent: 0.35,
+            containerWidth: 320,
             baseLeading: 56,
             baseTrailing: 16,
-            minReadableWidth: 180
+            marginPercent: 0.35,
+            minTextWidth: 180
         )
         let readableWidth = 320 - insets.leading - insets.trailing
         XCTAssertGreaterThanOrEqual(readableWidth, 180 - 0.5)
@@ -142,21 +142,21 @@ final class ReadingErgonomicsTests: XCTestCase {
 
         // Clamping guards
         settings.readingMarginPercent = 0.99
-        XCTAssertEqual(settings.readingMarginPercent, ReadingErgonomicsBounds.maxMarginPercent, accuracy: 0.0001)
+        XCTAssertEqual(settings.readingMarginPercent, ReadingErgonomicsBounds.marginRange.upperBound, accuracy: 0.0001)
         settings.lineSpacingMultiplier = 9.0
-        XCTAssertEqual(settings.lineSpacingMultiplier, ReadingErgonomicsBounds.maxLineSpacingMultiplier, accuracy: 0.0001)
+        XCTAssertEqual(settings.lineSpacingMultiplier, ReadingErgonomicsBounds.lineSpacingRange.upperBound, accuracy: 0.0001)
 
         settings.eyeLineIndicatorStyle = .arrowsAndBar
-        settings.emphasisColorPreset = .cyan
+        settings.emphasisColorPreset = .blue
         settings.splitMarkdownOnHeadings = false
         settings.markdownHeadingSplitLevel = .h1AndH2
 
         // Reload in new instance
         let reloaded = NotchSettings(defaults: defaults, notifyServices: false)
-        XCTAssertEqual(reloaded.readingMarginPercent, ReadingErgonomicsBounds.maxMarginPercent, accuracy: 0.0001)
-        XCTAssertEqual(reloaded.lineSpacingMultiplier, ReadingErgonomicsBounds.maxLineSpacingMultiplier, accuracy: 0.0001)
+        XCTAssertEqual(reloaded.readingMarginPercent, ReadingErgonomicsBounds.marginRange.upperBound, accuracy: 0.0001)
+        XCTAssertEqual(reloaded.lineSpacingMultiplier, ReadingErgonomicsBounds.lineSpacingRange.upperBound, accuracy: 0.0001)
         XCTAssertEqual(reloaded.eyeLineIndicatorStyle, .arrowsAndBar)
-        XCTAssertEqual(reloaded.emphasisColorPreset, .cyan)
+        XCTAssertEqual(reloaded.emphasisColorPreset, .blue)
         XCTAssertFalse(reloaded.splitMarkdownOnHeadings)
         XCTAssertEqual(reloaded.markdownHeadingSplitLevel, .h1AndH2)
 
@@ -171,7 +171,7 @@ final class ReadingErgonomicsTests: XCTestCase {
     }
 
     func testSettingsSearchIndexIncludesAllNewErgonomicsAndImportItems() {
-        XCTAssertTrue(SettingsSearchIndex.search("eye-line").contains { $0.id == "reading.eyeLineGuide" })
+        XCTAssertTrue(SettingsSearchIndex.search("eye-line").contains { $0.id == "reading.eyeLine" })
         XCTAssertTrue(SettingsSearchIndex.search("margins").contains { $0.id == "reading.margins" })
         XCTAssertTrue(SettingsSearchIndex.search("line spacing").contains { $0.id == "reading.lineSpacing" })
         XCTAssertTrue(SettingsSearchIndex.search("vocal emphasis").contains { $0.id == "reading.emphasisColor" })
@@ -212,10 +212,10 @@ final class ReadingErgonomicsTests: XCTestCase {
             lastSpokenText: "",
             emphasizedWordIndices: [1],
             ergonomics: BrowserErgonomics(
-                readingMarginPercent: 0.15,
+                marginPercent: 0.15,
                 lineSpacingMultiplier: 1.5,
-                eyeLineIndicatorStyle: EyeLineIndicatorStyle.arrows.rawValue,
-                emphasisColorHex: "#FACC15"
+                eyeLineStyle: EyeLineIndicatorStyle.arrows.rawValue,
+                emphasisColor: "#FACC15"
             )
         )
         let contentJSON = String(decoding: try JSONEncoder().encode(contentPush), as: UTF8.self)

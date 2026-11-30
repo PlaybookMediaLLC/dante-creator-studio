@@ -201,73 +201,110 @@ enum KeynoteIWAReader {
         return result
     }
 
+    private nonisolated static let maxBundleIWAFiles = 512
+
+    private nonisolated static func readBoundedBundleData(from url: URL, maxBytes: Int) throws -> Data {
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: url)
+        } catch {
+            throw KeynoteIWAError.corruptArchive("Could not open Keynote bundle file.")
+        }
+        defer { try? handle.close() }
+        do {
+            let chunk = try handle.read(upToCount: maxBytes + 1) ?? Data()
+            if chunk.count > maxBytes {
+                throw KeynoteIWAError.sizeLimitExceeded("Keynote bundle stream exceeds safety size limit.")
+            }
+            return chunk
+        } catch let error as KeynoteIWAError {
+            throw error
+        } catch {
+            throw KeynoteIWAError.corruptArchive("Could not read Keynote bundle stream.")
+        }
+    }
+
     private nonisolated static func extractSlidesFromBundle(
         at bundleURL: URL,
         budget: ArchiveDecodeBudget
     ) throws -> [KeynoteExtractedSlide] {
         let fm = FileManager.default
         let canonicalBundle = bundleURL.resolvingSymlinksInPath().standardizedFileURL
+        let canonicalBundlePrefix = canonicalBundle.path.hasSuffix("/")
+            ? canonicalBundle.path
+            : canonicalBundle.path + "/"
 
         let indexDirURL = canonicalBundle.appendingPathComponent("Index", isDirectory: true)
-        let encryptionKeyURL = indexDirURL.appendingPathComponent("EncryptionKey")
-        if fm.fileExists(atPath: encryptionKeyURL.path) {
-            throw KeynoteIWAError.encryptedArchive
-        }
-
-        // Modern iWork '15+ bundle with Index/*.iwa
         var isIndexDir: ObjCBool = false
-        if fm.fileExists(atPath: indexDirURL.path, isDirectory: &isIndexDir), isIndexDir.boolValue {
-            let canonicalIndexPrefix = indexDirURL.resolvingSymlinksInPath().standardizedFileURL.path + "/"
-            let contents: [URL]
-            do {
-                contents = try fm.contentsOfDirectory(
-                    at: indexDirURL,
-                    includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
-                    options: [.skipsHiddenFiles]
-                )
-            } catch {
-                throw KeynoteIWAError.corruptArchive("Could not enumerate Keynote bundle Index directory.")
+        if fm.fileExists(atPath: indexDirURL.path, isDirectory: &isIndexDir) {
+            let dirValues = try? indexDirURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+            let resolvedIndexDir = indexDirURL.resolvingSymlinksInPath().standardizedFileURL.path
+            guard dirValues?.isSymbolicLink != true,
+                  dirValues?.isDirectory == true,
+                  resolvedIndexDir.hasPrefix(canonicalBundlePrefix) else {
+                throw KeynoteIWAError.corruptArchive("Keynote bundle Index directory contains unsafe symlink.")
             }
 
-            var iwaURLs: [URL] = []
-            for fileURL in contents {
-                guard fileURL.pathExtension.lowercased() == "iwa" else { continue }
-                let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-                guard values?.isSymbolicLink != true, values?.isRegularFile == true else {
-                    continue
-                }
-                let canonicalFile = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
-                guard canonicalFile.hasPrefix(canonicalIndexPrefix) else {
-                    throw KeynoteIWAError.corruptArchive("Keynote bundle contains invalid symlink path.")
-                }
-                if let size = values?.fileSize, size > budget.maxEntryBytes {
-                    throw KeynoteIWAError.sizeLimitExceeded("Keynote Index stream exceeds safety size limit.")
-                }
-                iwaURLs.append(fileURL)
+            let encryptionKeyURL = indexDirURL.appendingPathComponent("EncryptionKey")
+            if fm.fileExists(atPath: encryptionKeyURL.path) {
+                throw KeynoteIWAError.encryptedArchive
             }
 
-            if !iwaURLs.isEmpty {
-                let ordered = iwaURLs.sorted { lhs, rhs in
-                    let lp = iwaPriority(lhs.lastPathComponent.lowercased())
-                    let rp = iwaPriority(rhs.lastPathComponent.lowercased())
-                    if lp != rp { return lp < rp }
-                    return lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending
+            if isIndexDir.boolValue {
+                let canonicalIndexPrefix = resolvedIndexDir.hasSuffix("/") ? resolvedIndexDir : resolvedIndexDir + "/"
+                let contents: [URL]
+                do {
+                    contents = try fm.contentsOfDirectory(
+                        at: indexDirURL,
+                        includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+                        options: [.skipsHiddenFiles]
+                    )
+                } catch {
+                    throw KeynoteIWAError.corruptArchive("Could not enumerate Keynote bundle Index directory.")
                 }
-                var blobs: [(String, Data)] = []
-                blobs.reserveCapacity(ordered.count)
-                for fileURL in ordered {
-                    let data: Data
-                    do {
-                        data = try Data(contentsOf: fileURL)
-                    } catch {
-                        throw KeynoteIWAError.corruptArchive("Could not read Keynote Index stream.")
+
+                var iwaURLs: [URL] = []
+                for fileURL in contents {
+                    guard fileURL.pathExtension.lowercased() == "iwa" else { continue }
+                    let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                    guard values?.isSymbolicLink != true, values?.isRegularFile == true else {
+                        continue
                     }
-                    guard data.count <= budget.maxEntryBytes else {
+                    let canonicalFile = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+                    guard canonicalFile.hasPrefix(canonicalIndexPrefix) else {
+                        throw KeynoteIWAError.corruptArchive("Keynote bundle contains invalid symlink path.")
+                    }
+                    if let size = values?.fileSize, size > budget.maxEntryBytes {
                         throw KeynoteIWAError.sizeLimitExceeded("Keynote Index stream exceeds safety size limit.")
                     }
-                    blobs.append(("Index/\(fileURL.lastPathComponent)", data))
+                    iwaURLs.append(fileURL)
+                    if iwaURLs.count > maxBundleIWAFiles {
+                        throw KeynoteIWAError.sizeLimitExceeded("Keynote bundle exceeds maximum Index file count.")
+                    }
                 }
-                return try decodeSlides(fromIWABlobs: blobs, budget: budget)
+
+                if !iwaURLs.isEmpty {
+                    let ordered = iwaURLs.sorted { lhs, rhs in
+                        let lp = iwaPriority(lhs.lastPathComponent.lowercased())
+                        let rp = iwaPriority(rhs.lastPathComponent.lowercased())
+                        if lp != rp { return lp < rp }
+                        return lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending
+                    }
+                    // Stream-decode each .iwa file immediately against the shared decode budget
+                    // instead of preloading all raw blobs into RAM at once.
+                    var archivesByID: [UInt64: [ParsedMessage]] = [:]
+                    var objectCount = 0
+                    for fileURL in ordered {
+                        let rawIWA = try readBoundedBundleData(from: fileURL, maxBytes: budget.maxEntryBytes)
+                        let decompressed = try decodeSnappyIWAStream(rawIWA, budget: budget)
+                        try parseArchiveFrames(
+                            from: decompressed,
+                            into: &archivesByID,
+                            objectCount: &objectCount
+                        )
+                    }
+                    return try finalizeSlides(from: archivesByID)
+                }
             }
         }
 
@@ -275,18 +312,13 @@ enum KeynoteIWAReader {
         let indexZipURL = canonicalBundle.appendingPathComponent("Index.zip")
         if fm.fileExists(atPath: indexZipURL.path) {
             let values = try? indexZipURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-            guard values?.isSymbolicLink != true, values?.isRegularFile == true else {
+            let resolvedIndexZip = indexZipURL.resolvingSymlinksInPath().standardizedFileURL.path
+            guard values?.isSymbolicLink != true,
+                  values?.isRegularFile == true,
+                  resolvedIndexZip.hasPrefix(canonicalBundlePrefix) else {
                 throw KeynoteIWAError.corruptArchive("Invalid Keynote Index.zip file.")
             }
-            if let size = values?.fileSize, size > budget.maxTotalBytes {
-                throw KeynoteIWAError.sizeLimitExceeded("Keynote Index.zip exceeds safety size limit.")
-            }
-            let indexZipData: Data
-            do {
-                indexZipData = try Data(contentsOf: indexZipURL)
-            } catch {
-                throw KeynoteIWAError.corruptArchive("Could not read Keynote Index.zip.")
-            }
+            let indexZipData = try readBoundedBundleData(from: indexZipURL, maxBytes: budget.maxTotalBytes)
             let blobs = try loadIWABlobsFromIndexZipData(indexZipData, budget: budget)
             return try decodeSlides(fromIWABlobs: blobs, budget: budget)
         }
@@ -364,6 +396,12 @@ enum KeynoteIWAReader {
             )
         }
 
+        return try finalizeSlides(from: archivesByID)
+    }
+
+    private nonisolated static func finalizeSlides(
+        from archivesByID: [UInt64: [ParsedMessage]]
+    ) throws -> [KeynoteExtractedSlide] {
         // Resolve slide order via DocumentArchive (1) -> ShowArchive (2) -> SlideTreeArchive
         let slideNodeIDs = resolveSlideNodeOrder(in: archivesByID)
 
@@ -412,6 +450,7 @@ enum KeynoteIWAReader {
         let bytes = [UInt8](data)
         var cursor = 0
         var assembled = Data()
+        var compressedConsumedSoFar = 0
 
         while cursor < bytes.count {
             guard cursor + 4 <= bytes.count else {
@@ -423,18 +462,20 @@ enum KeynoteIWAReader {
                 | (Int(bytes[cursor + 3]) << 16)
             cursor += 4
 
-            guard chunkLength >= 0, cursor + chunkLength <= bytes.count else {
+            guard chunkLength >= 0, chunkLength <= bytes.count - cursor else {
                 throw KeynoteIWAError.corruptArchive("Truncated Keynote IWA chunk payload.")
             }
 
             let chunkSlice = bytes[cursor..<(cursor + chunkLength)]
             cursor += chunkLength
+            compressedConsumedSoFar += max(1, chunkLength)
 
             switch chunkType {
             case 0x00:
                 let decodedChunk = try decodeSnappyBlock(
                     chunkSlice,
                     existingEntryBytes: assembled.count,
+                    cumulativeCompressedBytes: compressedConsumedSoFar,
                     budget: budget
                 )
                 assembled.append(contentsOf: decodedChunk)
@@ -442,7 +483,7 @@ enum KeynoteIWAReader {
                 try budget.consume(
                     chunkLength,
                     entryTotalSoFar: assembled.count,
-                    compressedSourceBytes: chunkLength
+                    compressedSourceBytes: compressedConsumedSoFar
                 )
                 assembled.append(contentsOf: chunkSlice)
             default:
@@ -458,6 +499,7 @@ enum KeynoteIWAReader {
     nonisolated static func decodeSnappyBlock(
         _ slice: ArraySlice<UInt8>,
         existingEntryBytes: Int,
+        cumulativeCompressedBytes: Int? = nil,
         budget: ArchiveDecodeBudget
     ) throws -> [UInt8] {
         guard !slice.isEmpty else { return [] }
@@ -490,7 +532,7 @@ enum KeynoteIWAReader {
         try budget.consume(
             targetCount,
             entryTotalSoFar: existingEntryBytes,
-            compressedSourceBytes: slice.count
+            compressedSourceBytes: cumulativeCompressedBytes ?? slice.count
         )
 
         var output: [UInt8] = []
@@ -519,7 +561,7 @@ enum KeynoteIWAReader {
                     idx += extraBytes
                     literalLen = v + 1
                 }
-                guard literalLen > 0, idx + literalLen <= end, output.count + literalLen <= targetCount else {
+                guard literalLen > 0, literalLen <= end - idx, literalLen <= targetCount - output.count else {
                     throw KeynoteIWAError.corruptArchive("Snappy literal overflows declared length.")
                 }
                 output.append(contentsOf: slice[idx..<(idx + literalLen)])
@@ -555,13 +597,13 @@ enum KeynoteIWAReader {
                         | (UInt32(slice[idx + 2]) << 16)
                         | (UInt32(slice[idx + 3]) << 24)
                     idx += 4
-                    guard rawOffset <= UInt32(Int.max) else {
+                    guard let exactOffset = Int(exactly: rawOffset) else {
                         throw KeynoteIWAError.corruptArchive("Invalid Snappy copy-4 offset.")
                     }
-                    offset = Int(rawOffset)
+                    offset = exactOffset
                 }
 
-                guard offset >= 1, offset <= output.count, output.count + copyLen <= targetCount else {
+                guard offset >= 1, offset <= output.count, copyLen <= targetCount - output.count else {
                     throw KeynoteIWAError.corruptArchive("Invalid Snappy back-reference.")
                 }
 
@@ -706,26 +748,30 @@ enum KeynoteIWAReader {
 
         var orderedNodeIDs: [UInt64] = []
         var visited: Set<UInt64> = []
+        let maxTreeDepth = 64
 
-        func visitNode(_ nodeID: UInt64) {
-            guard visited.insert(nodeID).inserted else { return }
-            orderedNodeIDs.append(nodeID)
-            guard let messages = archives[nodeID],
-                  let nodeMsg = messages.first(where: { $0.type == typeSlideNodeArchive }) else {
-                return
-            }
-            let children = (try? extractRepeatedReferences(from: nodeMsg.payload, targetField: 1)) ?? []
-            for childID in children {
-                visitNode(childID)
-            }
-        }
-
+        var stack: [(id: UInt64, depth: Int)] = []
         if !directSlides.isEmpty {
-            for slideNodeID in directSlides {
-                visitNode(slideNodeID)
+            for slideNodeID in directSlides.reversed() {
+                stack.append((slideNodeID, 0))
             }
         } else if let rootSlideNode {
-            visitNode(rootSlideNode)
+            stack.append((rootSlideNode, 0))
+        }
+
+        while let current = stack.popLast() {
+            guard current.depth <= maxTreeDepth, visited.insert(current.id).inserted else {
+                continue
+            }
+            orderedNodeIDs.append(current.id)
+            guard let messages = archives[current.id],
+                  let nodeMsg = messages.first(where: { $0.type == typeSlideNodeArchive }) else {
+                continue
+            }
+            let children = (try? extractRepeatedReferences(from: nodeMsg.payload, targetField: 1)) ?? []
+            for childID in children.reversed() {
+                stack.append((childID, current.depth + 1))
+            }
         }
 
         return orderedNodeIDs
@@ -1025,7 +1071,7 @@ enum KeynoteIWAReader {
         }
 
         nonisolated mutating func readBytes(count: Int) throws -> Data {
-            guard count >= 0, cursor + count <= bytes.count else {
+            guard count >= 0, count <= bytes.count - cursor else {
                 throw KeynoteIWAError.corruptArchive("Truncated Protobuf byte payload.")
             }
             let slice = bytes[cursor..<(cursor + count)]

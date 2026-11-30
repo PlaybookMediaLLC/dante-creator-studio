@@ -131,6 +131,10 @@ final class SpeechFollower {
             case .wordTracking:
                 beginRecognition()
             }
+        } else {
+            isStarting = false
+            isListening = false
+            retryCount = 0
         }
     }
 

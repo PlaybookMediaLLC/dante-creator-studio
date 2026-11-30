@@ -306,8 +306,8 @@ struct PromptSessionConfiguration: Equatable {
     var pages: [String] = []
     var pageTitles: [String] = []
     var initialPageIndex: Int = 0
-    var readingMarginPercent: Double = ReadingErgonomicsBounds.defaultMarginPercent
-    var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacingMultiplier
+    var readingMarginPercent: Double = ReadingErgonomicsBounds.defaultMargin
+    var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
     var eyeLineIndicatorStyle: EyeLineIndicatorStyle = .off
     var emphasisColorPreset: EmphasisColorPreset = .auto
 
@@ -337,8 +337,8 @@ struct PromptDisplaySettings: Equatable {
     var mirrorAxis: PromptMirrorAxis
     var readingPosition: PromptReadingPosition
     var fontSize: PromptFontSize
-    var readingMarginPercent: Double = ReadingErgonomicsBounds.defaultMarginPercent
-    var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacingMultiplier
+    var readingMarginPercent: Double = ReadingErgonomicsBounds.defaultMargin
+    var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
     var eyeLineIndicatorStyle: EyeLineIndicatorStyle = .off
 
     init(configuration: PromptSessionConfiguration) {

@@ -68,11 +68,11 @@ struct OuterDisplayPromptView: View {
                     weight: .semibold
                 )
                 let horizontalInsets = ReadingErgonomicsLayout.horizontalInsets(
-                    viewportWidth: stageGeo.size.width,
-                    marginPercent: settings.readingMarginPercent,
+                    containerWidth: stageGeo.size.width,
                     baseLeading: 16,
                     baseTrailing: 16,
-                    minReadableWidth: 160
+                    marginPercent: settings.readingMarginPercent,
+                    minTextWidth: 160
                 )
                 let anchorY = PromptReadingAnchorLayout.effectiveAnchorY(
                     viewportHeight: stageGeo.size.height,
@@ -83,6 +83,20 @@ struct OuterDisplayPromptView: View {
                 )
 
                 ZStack {
+                    if settings.eyeLineIndicatorStyle.showsBand {
+                        EyeLineGuideOverlay(
+                            style: settings.eyeLineIndicatorStyle,
+                            anchorY: anchorY,
+                            lineHeight: promptFont.lineHeight,
+                            leadingInset: horizontalInsets.leading,
+                            trailingInset: horizontalInsets.trailing,
+                            accentColor: configuration.textColor.color,
+                            isDarkSurface: true,
+                            rendersBar: true,
+                            rendersArrows: false
+                        )
+                    }
+
                     PromptTextView(
                         prompt: controller.prompt,
                         highlightedCharacterCount: controller.effectiveCharacterCount,
@@ -129,14 +143,19 @@ struct OuterDisplayPromptView: View {
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("outerDisplayPromptText")
 
-                    EyeLineGuideOverlay(
-                        style: settings.eyeLineIndicatorStyle,
-                        anchorY: anchorY,
-                        bandHeight: promptFont.lineHeight * 1.15,
-                        accentColor: configuration.textColor.color,
-                        leadingInset: max(4, horizontalInsets.leading - 12),
-                        trailingInset: max(4, horizontalInsets.trailing - 12)
-                    )
+                    if settings.eyeLineIndicatorStyle.showsArrows {
+                        EyeLineGuideOverlay(
+                            style: settings.eyeLineIndicatorStyle,
+                            anchorY: anchorY,
+                            lineHeight: promptFont.lineHeight,
+                            leadingInset: horizontalInsets.leading,
+                            trailingInset: horizontalInsets.trailing,
+                            accentColor: configuration.textColor.color,
+                            isDarkSurface: true,
+                            rendersBar: false,
+                            rendersArrows: true
+                        )
+                    }
                 }
             }
         }

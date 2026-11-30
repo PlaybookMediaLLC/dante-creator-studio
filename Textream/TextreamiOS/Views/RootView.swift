@@ -515,6 +515,7 @@ struct RootView: View {
                 try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
                 try FileManager.default.copyItem(at: url, to: destURL)
             } catch {
+                try? FileManager.default.removeItem(at: tempDir)
                 Task { @MainActor in
                     dropImportError = error.localizedDescription
                 }

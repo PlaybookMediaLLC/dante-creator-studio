@@ -141,15 +141,22 @@ struct HighlightingTextEditor: NSViewRepresentable {
             textView.selectedRanges = selectedRanges
             textView.font = font
             context.coordinator.applyHighlighting(textView, fullDocument: true)
+            context.coordinator.lastStyledLength = text.utf16.count
+            context.coordinator.lastColorScheme = colorScheme
+            context.coordinator.lastFont = font
+            updateWritingDirection(textView, text: text)
         } else if appearanceChanged || fontChanged {
-            textView.font = font
             if !textView.hasMarkedText() {
+                textView.font = font
                 context.coordinator.applyHighlighting(textView, fullDocument: true)
+                context.coordinator.lastStyledLength = textView.string.utf16.count
+                context.coordinator.lastColorScheme = colorScheme
+                context.coordinator.lastFont = font
+                updateWritingDirection(textView, text: text)
             }
+        } else if !textView.hasMarkedText() {
+            updateWritingDirection(textView, text: text)
         }
-        context.coordinator.lastColorScheme = colorScheme
-        context.coordinator.lastFont = font
-        updateWritingDirection(textView, text: text)
 
         // Apply temporary bump highlight on newly dictated range (non-destructive to undo/storage)
         if let range = highlightRange, Range(range, in: textView.string) != nil {
@@ -195,6 +202,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         weak var textView: NSTextView?
         var lastColorScheme: ColorScheme?
         var lastFont: NSFont?
+        var lastStyledLength: Int = 0
         var isUpdating = false
 
         private var cachedBaseFont: NSFont?
@@ -219,8 +227,11 @@ struct HighlightingTextEditor: NSViewRepresentable {
             guard !textView.hasMarkedText() else { return }
             parent.text = textView.string
             parent.updateWritingDirection(textView, text: textView.string)
-            let isLarge = textView.string.utf16.count > Self.paragraphScopeThreshold
-            applyHighlighting(textView, fullDocument: !isLarge)
+            let newLength = textView.string.utf16.count
+            let isLarge = newLength > Self.paragraphScopeThreshold
+            let isMultiParagraphPaste = abs(newLength - lastStyledLength) > 80
+            applyHighlighting(textView, fullDocument: !isLarge || isMultiParagraphPaste)
+            lastStyledLength = newLength
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {

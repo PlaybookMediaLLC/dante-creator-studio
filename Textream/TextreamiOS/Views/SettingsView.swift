@@ -75,7 +75,7 @@ struct SettingsView: View {
                         }
                         Slider(
                             value: $model.readingMarginPercent,
-                            in: ReadingErgonomicsBounds.minMarginPercent...ReadingErgonomicsBounds.maxMarginPercent,
+                            in: ReadingErgonomicsBounds.marginRange,
                             step: 0.01
                         )
                         .tint(Color.accentColor)
@@ -92,7 +92,7 @@ struct SettingsView: View {
                         }
                         Slider(
                             value: $model.lineSpacingMultiplier,
-                            in: ReadingErgonomicsBounds.minLineSpacingMultiplier...ReadingErgonomicsBounds.maxLineSpacingMultiplier,
+                            in: ReadingErgonomicsBounds.lineSpacingRange,
                             step: 0.1
                         )
                         .tint(Color.accentColor)
@@ -102,7 +102,7 @@ struct SettingsView: View {
                     if dynamicTypeSize.isAccessibilitySize {
                         Picker("Eye-Line Guide", selection: $model.eyeLineIndicatorStyle) {
                             ForEach(EyeLineIndicatorStyle.allCases) { style in
-                                Text(style.label).tag(style)
+                                Text(style.displayName).tag(style)
                             }
                         }
                         .pickerStyle(.menu)
@@ -112,7 +112,7 @@ struct SettingsView: View {
                             Text("Eye-Line Guide")
                             Picker("Eye-Line Guide", selection: $model.eyeLineIndicatorStyle) {
                                 ForEach(EyeLineIndicatorStyle.allCases) { style in
-                                    Text(style.label).tag(style)
+                                    Text(style.shortLabel).tag(style)
                                 }
                             }
                             .pickerStyle(.segmented)
@@ -123,7 +123,7 @@ struct SettingsView: View {
 
                     Picker("Vocal Emphasis (**bold**)", selection: $model.emphasisColorPreset) {
                         ForEach(EmphasisColorPreset.allCases) { preset in
-                            Text(preset.label).tag(preset)
+                            Text(preset.displayName).tag(preset)
                         }
                     }
                     .accessibilityIdentifier("settingsEmphasisColorPicker")
@@ -181,13 +181,23 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settingsSplitMarkdownToggle")
 
                     if model.splitMarkdownOnHeadings {
-                        Picker("Split level", selection: $model.markdownHeadingSplitLevel) {
-                            ForEach(MarkdownHeadingSplitLevel.allCases) { level in
-                                Text(level.displayName).tag(level)
+                        if dynamicTypeSize.isAccessibilitySize {
+                            Picker("Split level", selection: $model.markdownHeadingSplitLevel) {
+                                ForEach(MarkdownHeadingSplitLevel.allCases) { level in
+                                    Text(level.displayName).tag(level)
+                                }
                             }
+                            .pickerStyle(.menu)
+                            .accessibilityIdentifier("settingsMarkdownSplitLevelPicker")
+                        } else {
+                            Picker("Split level", selection: $model.markdownHeadingSplitLevel) {
+                                ForEach(MarkdownHeadingSplitLevel.allCases) { level in
+                                    Text(level.displayName).tag(level)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .accessibilityIdentifier("settingsMarkdownSplitLevelPicker")
                         }
-                        .pickerStyle(.segmented)
-                        .accessibilityIdentifier("settingsMarkdownSplitLevelPicker")
                     }
                 } header: {
                     Text("Script import")

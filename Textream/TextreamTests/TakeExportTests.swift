@@ -178,4 +178,28 @@ final class TakeExportTests: XCTestCase {
         let estimated = TakeTranscriptRecord.estimatedRecord(from: script)
         XCTAssertEqual(estimated.markers.filter { $0.kind == .chapter }.map(\.label), ["Intro", "Outro"])
     }
+
+    func testInitialPageIndexRevisitAndCSVFormulaSanitization() {
+        let page0 = PromptScript("Intro page zero.")
+        let page1 = PromptScript("Second page start.")
+        var recorder = TakeTimelineRecorder(script: page1, initialPageIndex: 1)
+        recorder.markStart(at: 200.0, chapterTitle: "+cmd|' /C calc'!A0")
+        recorder.recordProgress(characterOffset: page1.characterCount, at: 202.0)
+
+        // Navigate back to page 0 then revisit page 1: page 1 must reuse its word base (0) with higher passIndex
+        recorder.switchPage(to: page0, pageIndex: 0, chapterTitle: "-2+3", at: 203.0)
+        recorder.recordProgress(characterOffset: page0.characterCount, at: 205.0)
+        recorder.switchPage(to: page1, pageIndex: 1, chapterTitle: "-3.5", at: 206.0)
+        recorder.recordProgress(characterOffset: page1.characterCount, at: 208.0)
+
+        let record = recorder.makeRecord(at: 209.0, scriptTitle: "Page1 Start", targetWPM: 150)
+        let cleanWords = record.resolvedWordTimings(cleanPassOnly: true)
+        XCTAssertEqual(cleanWords.count, 6) // 3 words on page1 + 3 words on page0, deduplicated cleanly
+
+        let csv = NLEMarkerExporter.exportPremiereCSV(from: record, frameRate: 30)
+        XCTAssertTrue(csv.contains("'+cmd|' /C calc'!A0"))
+        XCTAssertTrue(csv.contains("'-2+3"))
+        // Plain signed numeric literal "-3.5" remains unprefixed
+        XCTAssertTrue(csv.contains("\n-3.5,"))
+    }
 }

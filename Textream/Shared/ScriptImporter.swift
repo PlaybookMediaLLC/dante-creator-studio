@@ -71,7 +71,7 @@ enum ScriptImportFormat: String, CaseIterable, Codable, Identifiable, Hashable, 
 
     #if canImport(UniformTypeIdentifiers)
     nonisolated static var allowedContentTypes: [UTType] {
-        var types: [UTType] = [.plainText, .rtf]
+        var types: [UTType] = []
         let identifiers = [
             "net.daringfireball.markdown",
             "org.openxmlformats.wordprocessingml.document",
@@ -80,7 +80,7 @@ enum ScriptImportFormat: String, CaseIterable, Codable, Identifiable, Hashable, 
             "com.apple.iwork.keynote.key"
         ]
         for identifier in identifiers {
-            if let utType = UTType(identifier) {
+            if let utType = UTType(identifier), !types.contains(utType) {
                 types.append(utType)
             }
         }
@@ -89,6 +89,9 @@ enum ScriptImportFormat: String, CaseIterable, Codable, Identifiable, Hashable, 
             if let utType = UTType(filenameExtension: ext), !types.contains(utType) {
                 types.append(utType)
             }
+        }
+        for fallback in [UTType.rtf, UTType.plainText] where !types.contains(fallback) {
+            types.append(fallback)
         }
         return types
     }
@@ -426,19 +429,18 @@ enum ScriptImporter {
             let line = lines[idx]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
-            // Fenced code block state machine (``` or ~~~)
+            // Fenced code block state machine (``` or ~~~) — omit raw code blocks from spoken teleprompter copy
             if let fenceChar = activeFenceChar {
                 if isClosingFence(trimmed, char: fenceChar, minCount: activeFenceCount) {
                     activeFenceChar = nil
                     activeFenceCount = 0
-                } else {
-                    pendingParagraphLines.append(line)
                 }
                 idx += 1
                 continue
             }
 
             if let (fenceChar, fenceCount) = parseOpeningFence(trimmed) {
+                flushParagraph()
                 activeFenceChar = fenceChar
                 activeFenceCount = fenceCount
                 idx += 1
@@ -570,7 +572,7 @@ enum ScriptImporter {
         if let stylesEntry = entries.first(where: { $0.normalizedLowercasedName == "word/styles.xml" }),
            let stylesXML = try? extractor(stylesEntry) {
             let stylesParser = DOCXStylesXMLParser(data: stylesXML)
-            styleHeadingLevels = stylesParser.parse()
+            styleHeadingLevels = try stylesParser.parse()
         }
 
         let docParser = DOCXDocumentXMLParser(
@@ -703,8 +705,8 @@ enum ScriptImporter {
            let presRelsEntry = entryByLowerPath["ppt/_rels/presentation.xml.rels"],
            let presData = try? extractor(presEntry),
            let presRelsData = try? extractor(presRelsEntry) {
-            let slideRelIDs = PPTXPresentationSlideIDParser(data: presData).parse()
-            let presRels = OOXMLRelationshipsParser(data: presRelsData).parse()
+            let slideRelIDs = try PPTXPresentationSlideIDParser(data: presData).parse()
+            let presRels = try OOXMLRelationshipsParser(data: presRelsData).parse()
 
             for (idx, relID) in slideRelIDs.enumerated() {
                 guard let slideTarget = presRels[relID] else { continue }
@@ -716,7 +718,7 @@ enum ScriptImporter {
                       let slideRelsData = try? extractor(slideRelsEntry) else {
                     continue
                 }
-                let slideRels = OOXMLRelationshipsParser(data: slideRelsData).parseByTypeSuffix("notesSlide")
+                let slideRels = try OOXMLRelationshipsParser(data: slideRelsData).parseByTypeSuffix("notesSlide")
                 if let notesTarget = slideRels.first {
                     let notesPath = resolveOOXMLPath(baseDir: "ppt/slides", target: notesTarget)
                     if let notesEntry = entryByLowerPath[notesPath.lowercased()] {
@@ -772,7 +774,7 @@ enum ScriptImporter {
             if let slideEntry = pair.slideEntry,
                let slideData = try? extractor(slideEntry) {
                 let titleParser = PPTXSlideTitleXMLParser(data: slideData)
-                if let extractedTitle = titleParser.parse(), !extractedTitle.isEmpty {
+                if let extractedTitle = try titleParser.parse(), !extractedTitle.isEmpty {
                     title = extractedTitle
                 }
             }
@@ -1570,43 +1572,76 @@ private final class DOCXStylesXMLParser: HardenedXMLParserDelegate {
     private nonisolated(unsafe) var basedOnByID: [String: String] = [:]
     private nonisolated(unsafe) var outlineLevelByID: [String: Int] = [:]
 
+    @available(*, unavailable)
+    nonisolated override init() {
+        self.data = Data()
+        super.init()
+    }
+
     nonisolated init(data: Data) {
         self.data = data
         super.init()
     }
 
-    nonisolated func parse() -> [String: Int] {
+    nonisolated func parse() throws -> [String: Int] {
         let parser = XMLParser.makeHardened(data: data)
         parser.delegate = self
         parser.parse()
-        guard !abortedForSecurity else { return [:] }
+        if abortedForSecurity {
+            throw ScriptImportError.extractionFailed("Word styles failed XML security validation.")
+        }
 
+        var memo: [String: Int?] = [:]
         var resolved: [String: Int] = [:]
         for styleID in Set(styleNameByID.keys).union(outlineLevelByID.keys).union(basedOnByID.keys) {
-            if let level = resolveHeadingLevel(for: styleID, visited: []) {
+            if let level = resolveHeadingLevel(for: styleID, memo: &memo) {
                 resolved[styleID] = level
             }
         }
         return resolved
     }
 
-    private nonisolated func resolveHeadingLevel(for styleID: String, visited: Set<String>) -> Int? {
-        guard !visited.contains(styleID) else { return nil }
-        if let outline = outlineLevelByID[styleID] {
-            return min(6, max(1, outline + 1))
+    private nonisolated func resolveHeadingLevel(for startStyleID: String, memo: inout [String: Int?]) -> Int? {
+        if let cached = memo[startStyleID] {
+            return cached
         }
-        if let name = styleNameByID[styleID], let byName = Self.headingLevelFromStyleName(name) {
-            return byName
+        var visited = Set<String>()
+        var chain: [String] = []
+        var current: String? = startStyleID
+        var found: Int? = nil
+        var depth = 0
+        let maxDepth = 64
+
+        while let styleID = current, depth < maxDepth {
+            depth += 1
+            if let cached = memo[styleID] {
+                found = cached
+                break
+            }
+            if !visited.insert(styleID).inserted {
+                break
+            }
+            chain.append(styleID)
+
+            if let outline = outlineLevelByID[styleID] {
+                found = min(6, max(1, outline + 1))
+                break
+            }
+            if let name = styleNameByID[styleID], let byName = Self.headingLevelFromStyleName(name) {
+                found = byName
+                break
+            }
+            if let byID = Self.headingLevelFromStyleName(styleID) {
+                found = byID
+                break
+            }
+            current = basedOnByID[styleID]
         }
-        if let byID = Self.headingLevelFromStyleName(styleID) {
-            return byID
+
+        for id in chain {
+            memo[id] = found
         }
-        if let parent = basedOnByID[styleID] {
-            var nextVisited = visited
-            nextVisited.insert(styleID)
-            return resolveHeadingLevel(for: parent, visited: nextVisited)
-        }
-        return nil
+        return found
     }
 
     nonisolated static func headingLevelFromStyleName(_ raw: String) -> Int? {
@@ -1684,6 +1719,14 @@ private final class DOCXDocumentXMLParser: HardenedXMLParserDelegate {
     private nonisolated(unsafe) var insideText = false
     private nonisolated(unsafe) var currentTextBuffer = ""
     private nonisolated(unsafe) var skipDepth = 0
+
+    @available(*, unavailable)
+    nonisolated override init() {
+        self.data = Data()
+        self.styleHeadingLevels = [:]
+        self.preserveBoldEmphasis = true
+        super.init()
+    }
 
     nonisolated init(
         data: Data,
@@ -1856,16 +1899,25 @@ private final class PPTXPresentationSlideIDParser: HardenedXMLParserDelegate {
     private let data: Data
     private nonisolated(unsafe) var relIDs: [String] = []
 
+    @available(*, unavailable)
+    nonisolated override init() {
+        self.data = Data()
+        super.init()
+    }
+
     nonisolated init(data: Data) {
         self.data = data
         super.init()
     }
 
-    nonisolated func parse() -> [String] {
+    nonisolated func parse() throws -> [String] {
         let parser = XMLParser.makeHardened(data: data)
         parser.delegate = self
         parser.parse()
-        return abortedForSecurity ? [] : relIDs
+        if abortedForSecurity {
+            throw ScriptImportError.extractionFailed("PowerPoint presentation manifest failed XML security validation.")
+        }
+        return relIDs
     }
 
     nonisolated func parser(
@@ -1875,8 +1927,11 @@ private final class PPTXPresentationSlideIDParser: HardenedXMLParserDelegate {
         qualifiedName: String?,
         attributes: [String: String]
     ) {
-        if localElementName(elementName) == "sldId",
-           let relID = attributeValue(attributes, localName: "id") {
+        guard localElementName(elementName) == "sldId" else { return }
+        // OOXML `<p:sldId id="256" r:id="rId2"/>` carries both a numeric `id` and a namespaced
+        // relationship `r:id`. Always read the namespaced relationship attribute, never unprefixed `id`.
+        if let relID = attributes["r:id"] ?? attributes.first(where: { $0.key.hasSuffix(":id") })?.value,
+           !relID.isEmpty {
             relIDs.append(relID)
         }
     }
@@ -1887,23 +1942,34 @@ private final class OOXMLRelationshipsParser: HardenedXMLParserDelegate {
     private nonisolated(unsafe) var targetByID: [String: String] = [:]
     private nonisolated(unsafe) var targetsWithTypes: [(type: String, target: String)] = []
 
+    @available(*, unavailable)
+    nonisolated override init() {
+        self.data = Data()
+        super.init()
+    }
+
     nonisolated init(data: Data) {
         self.data = data
         super.init()
     }
 
-    nonisolated func parse() -> [String: String] {
+    nonisolated func parse() throws -> [String: String] {
         let parser = XMLParser.makeHardened(data: data)
         parser.delegate = self
         parser.parse()
-        return abortedForSecurity ? [:] : targetByID
+        if abortedForSecurity {
+            throw ScriptImportError.extractionFailed("OOXML relationships failed XML security validation.")
+        }
+        return targetByID
     }
 
-    nonisolated func parseByTypeSuffix(_ suffix: String) -> [String] {
+    nonisolated func parseByTypeSuffix(_ suffix: String) throws -> [String] {
         let parser = XMLParser.makeHardened(data: data)
         parser.delegate = self
         parser.parse()
-        guard !abortedForSecurity else { return [] }
+        if abortedForSecurity {
+            throw ScriptImportError.extractionFailed("OOXML relationships failed XML security validation.")
+        }
         let lowerSuffix = suffix.lowercased()
         return targetsWithTypes.compactMap { entry in
             entry.type.lowercased().hasSuffix(lowerSuffix) ? entry.target : nil
@@ -1934,6 +2000,12 @@ private final class PPTXNoteXMLParser: HardenedXMLParserDelegate {
     private nonisolated(unsafe) var insideTextRun = false
     private nonisolated(unsafe) var insideParagraph = false
     private nonisolated(unsafe) var skipPlaceholder = false
+
+    @available(*, unavailable)
+    nonisolated override init() {
+        self.data = Data()
+        super.init()
+    }
 
     nonisolated init(data: Data) {
         self.data = data
@@ -2031,16 +2103,24 @@ private final class PPTXSlideTitleXMLParser: HardenedXMLParserDelegate {
     private nonisolated(unsafe) var titleParts: [String] = []
     private nonisolated(unsafe) var currentText = ""
 
+    @available(*, unavailable)
+    nonisolated override init() {
+        self.data = Data()
+        super.init()
+    }
+
     nonisolated init(data: Data) {
         self.data = data
         super.init()
     }
 
-    nonisolated func parse() -> String? {
+    nonisolated func parse() throws -> String? {
         let parser = XMLParser.makeHardened(data: data)
         parser.delegate = self
         parser.parse()
-        guard !abortedForSecurity else { return nil }
+        if abortedForSecurity {
+            throw ScriptImportError.extractionFailed("PowerPoint slide title failed XML security validation.")
+        }
         let joined = titleParts.joined(separator: " ")
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)

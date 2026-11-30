@@ -42,6 +42,7 @@ final class ArchiveDecodeBudget: @unchecked Sendable {
     nonisolated let maxEntryBytes: Int
     nonisolated let maxTotalBytes: Int
     nonisolated let maxRatio: Int
+    private nonisolated let lock = NSLock()
     nonisolated(unsafe) private var totalDecodedBytes: Int = 0
 
     nonisolated init(
@@ -55,7 +56,9 @@ final class ArchiveDecodeBudget: @unchecked Sendable {
     }
 
     nonisolated var consumedBytes: Int {
-        totalDecodedBytes
+        lock.lock()
+        defer { lock.unlock() }
+        return totalDecodedBytes
     }
 
     nonisolated func consume(
@@ -66,6 +69,8 @@ final class ArchiveDecodeBudget: @unchecked Sendable {
         guard additionalBytes >= 0, entryTotalSoFar >= 0 else {
             throw ArchiveZipError.corruptArchive("Invalid decoded byte count.")
         }
+        lock.lock()
+        defer { lock.unlock() }
         let (newEntryTotal, entryOverflow) = entryTotalSoFar.addingReportingOverflow(additionalBytes)
         if entryOverflow || newEntryTotal > maxEntryBytes {
             throw ArchiveZipError.sizeLimitExceeded("Archive entry exceeds safety size limit.")
@@ -157,7 +162,7 @@ enum ArchiveZipReader {
     /// without memory-mapping (`mappedIfSafe`), allowing safe selective reading of
     /// metadata/XML entries inside large media-heavy `.pptx` or `.key` decks.
     final class FileArchive {
-        private nonisolated(unsafe) let handle: FileHandle
+        private nonisolated let handle: FileHandle
         nonisolated let fileSize: UInt64
         nonisolated let entries: [Entry]
 
@@ -311,7 +316,8 @@ enum ArchiveZipReader {
             let locator = try read(locatorOffset, 20)
             if readUInt32(locator, at: 0) == zip64EOCDLocatorSignature {
                 let zip64EOCDOffset = readUInt64(locator, at: 8)
-                guard zip64EOCDOffset + 56 <= fileSize else {
+                let (zip64End, zip64Overflow) = zip64EOCDOffset.addingReportingOverflow(56)
+                guard !zip64Overflow, zip64End <= fileSize else {
                     throw ArchiveZipError.corruptArchive("Corrupt Zip64 directory locator.")
                 }
                 let zip64Header = try read(zip64EOCDOffset, 56)

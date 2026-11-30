@@ -305,22 +305,81 @@ final class ScriptImporterTests: XCTestCase {
         XCTAssertEqual(doc.suggestedPresetID, .keynoteLive)
     }
 
+    func testPPTXReversedPresentationOrderHonorsRelationshipIDs() throws {
+        // presentation.xml lists rId1 (slide2.xml) BEFORE rId2 (slide1.xml) to verify r:id ordering
+        // does not fall back to filename sorting.
+        let presXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <p:sldIdLst>
+            <p:sldId id="256" r:id="rId1"/>
+            <p:sldId id="257" r:id="rId2"/>
+          </p:sldIdLst>
+        </p:presentation>
+        """
+        let presRels = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
+          <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+        </Relationships>
+        """
+        let slide1Rels = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rIdN1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>
+        </Relationships>
+        """
+        let slide2Rels = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rIdN2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide2.xml"/>
+        </Relationships>
+        """
+        let notes1XML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Second in deck order.</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+        </p:notes>
+        """
+        let notes2XML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>First in deck order.</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+        </p:notes>
+        """
+
+        let zipData = Self.makeZipArchive([
+            ("ppt/presentation.xml", Data(presXML.utf8)),
+            ("ppt/_rels/presentation.xml.rels", Data(presRels.utf8)),
+            ("ppt/slides/_rels/slide1.xml.rels", Data(slide1Rels.utf8)),
+            ("ppt/slides/_rels/slide2.xml.rels", Data(slide2Rels.utf8)),
+            ("ppt/notesSlides/notesSlide1.xml", Data(notes1XML.utf8)),
+            ("ppt/notesSlides/notesSlide2.xml", Data(notes2XML.utf8))
+        ])
+        let doc = try ScriptImporter.parsePPTX(fromArchiveData: zipData, fallbackTitle: "Reversed")
+        XCTAssertEqual(doc.pages, ["First in deck order.", "Second in deck order."])
+    }
+
     // MARK: - Keynote (.key / IWA + Snappy)
 
     func testKeynoteIWAExtractsVisibleSlideNotesAndSkipsHiddenSlides() throws {
         // Build minimal valid iWork IWA stream:
-        // Document(1) -> Show(2) -> embedded SlideTree -> [SlideNode(10, visible), SlideNode(20, hidden)]
-        // SlideNode(10) -> Slide(11) -> Note(12) -> Storage(13, "Visible presenter note.")
-        // SlideNode(20, isHidden=1) -> Slide(21) -> Note(22) -> Storage(23, "Hidden slide note.")
+        // Document(1) -> Show(2) -> embedded SlideTree (field 3) -> [SlideNode(10, visible), SlideNode(20, hidden)]
+        // SlideNode(10) -> Slide(11, field 2) -> Note(12, field 27) -> Storage(13, "Visible presenter note.")
+        // SlideNode(20, isHidden=1 field 4) -> Slide(21, field 2) -> Note(22) -> Storage(23, "Hidden slide note.")
         let storage13 = Self.encodeIWAObject(id: 13, type: 2001, payload: Self.pbString(field: 3, "Visible presenter note."))
         let note12 = Self.encodeIWAObject(id: 12, type: 15, payload: Self.pbRef(field: 1, targetID: 13))
-        let slide11 = Self.encodeIWAObject(id: 11, type: 5, payload: Self.pbRef(field: 27, targetID: 12))
-        let slideNode10 = Self.encodeIWAObject(id: 10, type: 4, payload: Self.pbRef(field: 17, targetID: 11))
+        var slide11Payload = Self.pbRef(field: 27, targetID: 12)
+        slide11Payload.append(Self.pbString(field: 37, "Intro Slide"))
+        let slide11 = Self.encodeIWAObject(id: 11, type: 5, payload: slide11Payload)
+        let slideNode10 = Self.encodeIWAObject(id: 10, type: 4, payload: Self.pbRef(field: 2, targetID: 11))
 
         let storage23 = Self.encodeIWAObject(id: 23, type: 2001, payload: Self.pbString(field: 3, "Hidden slide note."))
         let note22 = Self.encodeIWAObject(id: 22, type: 15, payload: Self.pbRef(field: 1, targetID: 23))
         let slide21 = Self.encodeIWAObject(id: 21, type: 5, payload: Self.pbRef(field: 27, targetID: 22))
-        var node20Payload = Self.pbRef(field: 17, targetID: 21)
+        var node20Payload = Self.pbRef(field: 2, targetID: 21)
         node20Payload.append(Self.pbVarint(field: 4, value: 1)) // isHidden = true
         let slideNode20 = Self.encodeIWAObject(id: 20, type: 4, payload: node20Payload)
 
@@ -329,7 +388,7 @@ final class ScriptImporterTests: XCTestCase {
         let rootSlideNode = Self.encodeIWAObject(id: 3, type: 4, payload: rootSlideNodePayload)
 
         let slideTreeBytes = Self.pbRef(field: 1, targetID: 3)
-        let showPayload = Self.pbBytes(field: 2, slideTreeBytes)
+        let showPayload = Self.pbBytes(field: 3, slideTreeBytes)
         let showObj = Self.encodeIWAObject(id: 2, type: 2, payload: showPayload)
         let docObj = Self.encodeIWAObject(id: 1, type: 1, payload: Self.pbRef(field: 2, targetID: 2))
 
@@ -345,8 +404,9 @@ final class ScriptImporterTests: XCTestCase {
         try zipData.write(to: tempURL)
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
-        let extracted = try KeynoteIWAReader.extractPresenterNotes(from: tempURL)
+        let extracted = try KeynoteIWAReader.extractSlides(from: tempURL)
         XCTAssertEqual(extracted.count, 1)
+        XCTAssertEqual(extracted[0].title, "Intro Slide")
         XCTAssertEqual(extracted[0].notes, "Visible presenter note.")
     }
 
@@ -357,8 +417,8 @@ final class ScriptImporterTests: XCTestCase {
         try encryptedZip.write(to: encryptedURL)
         defer { try? FileManager.default.removeItem(at: encryptedURL) }
 
-        XCTAssertThrowsError(try KeynoteIWAReader.extractPresenterNotes(from: encryptedURL)) { error in
-            XCTAssertEqual(error as? ScriptImportError, .encryptedArchive)
+        XCTAssertThrowsError(try KeynoteIWAReader.extractSlides(from: encryptedURL)) { error in
+            XCTAssertEqual(error as? KeynoteIWAError, .encryptedArchive)
         }
 
         let legacyZip = Self.makeZipArchive([("index.apxl", Data("<key:presentation/>".utf8))])
@@ -367,14 +427,74 @@ final class ScriptImporterTests: XCTestCase {
         try legacyZip.write(to: legacyURL)
         defer { try? FileManager.default.removeItem(at: legacyURL) }
 
-        XCTAssertThrowsError(try KeynoteIWAReader.extractPresenterNotes(from: legacyURL)) { error in
-            XCTAssertEqual(error as? ScriptImportError, .unsupportedLegacyFormat)
+        XCTAssertThrowsError(try KeynoteIWAReader.extractSlides(from: legacyURL)) { error in
+            if case .unsupportedLegacyFormat = error as? KeynoteIWAError {
+                // Expected
+            } else {
+                XCTFail("Expected KeynoteIWAError.unsupportedLegacyFormat, got \(error)")
+            }
         }
+    }
+
+    func testKeynoteSnappyCopy4AndCorruptProtobufAndSymlinkBundleAreHandledSafely() throws {
+        // 1. Snappy copy-4 (tagType == 3) back-reference must decode cleanly on 64-bit without trapping
+        // Uncompressed: "ABCD" (4 bytes) + copy-4 len=4 offset=4 -> "ABCDABCD" (8 bytes)
+        var copy4Block = Data([0x08]) // uncompressed length = 8
+        copy4Block.append(UInt8((4 - 1) << 2)) // literal len 4
+        copy4Block.append(Data("ABCD".utf8))
+        copy4Block.append(UInt8(((4 - 1) << 2) | 3)) // copy-4 len 4
+        copy4Block.appendLE32(4) // offset = 4
+        var copy4Frame = Data([0x00])
+        copy4Frame.append(UInt8(copy4Block.count & 0xFF))
+        copy4Frame.append(UInt8((copy4Block.count >> 8) & 0xFF))
+        copy4Frame.append(UInt8((copy4Block.count >> 16) & 0xFF))
+        copy4Frame.append(copy4Block)
+        let decoded = try KeynoteIWAReader.decodeSnappyIWAStream(copy4Frame, budget: ArchiveDecodeBudget())
+        XCTAssertEqual(String(data: decoded, encoding: .utf8), "ABCDABCD")
+
+        // 2. Malicious Snappy copy-4 with out-of-bounds offset throws corruptArchive instead of trapping
+        var badCopy4Block = Data([0x08, UInt8((4 - 1) << 2)])
+        badCopy4Block.append(Data("ABCD".utf8))
+        badCopy4Block.append(UInt8(((4 - 1) << 2) | 3))
+        badCopy4Block.appendLE32(0xFFFF_FFFF)
+        var badFrame = Data([0x00, UInt8(badCopy4Block.count), 0, 0])
+        badFrame.append(badCopy4Block)
+        XCTAssertThrowsError(try KeynoteIWAReader.decodeSnappyIWAStream(badFrame, budget: ArchiveDecodeBudget()))
+
+        // 3. Corrupt IWA with huge protobuf length varint (Int.max) must throw cleanly, not overflow
+        var overflowProto = Data()
+        overflowProto.append(Self.pbVarintRaw(10)) // archiveInfoLen = 10
+        overflowProto.append(Self.pbVarintRaw((1 << 3) | 2)) // field 1 length-delimited
+        overflowProto.append(Self.pbVarintRaw(UInt64(Int.max))) // huge length
+        let overflowIWA = Self.wrapIWASnappyFrame(uncompressed: overflowProto)
+        let overflowZip = Self.makeZipArchive([("Index/Document.iwa", overflowIWA)])
+        let overflowURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("overflow-\(UUID().uuidString).key")
+        try overflowZip.write(to: overflowURL)
+        defer { try? FileManager.default.removeItem(at: overflowURL) }
+        XCTAssertThrowsError(try KeynoteIWAReader.extractSlides(from: overflowURL))
+
+        // 4. .key bundle whose Index is a symlink escaping the bundle must be rejected
+        let bundleURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("symlink-\(UUID().uuidString).key", isDirectory: true)
+        let outsideDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("outside-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundleURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: bundleURL)
+            try? FileManager.default.removeItem(at: outsideDir)
+        }
+        try FileManager.default.createSymbolicLink(
+            at: bundleURL.appendingPathComponent("Index"),
+            withDestinationURL: outsideDir
+        )
+        XCTAssertThrowsError(try KeynoteIWAReader.extractSlides(from: bundleURL))
     }
 
     // MARK: - ArchiveZipReader Security & Sanitization
 
-    func testArchiveZipReaderSanitizesWindowsPathsAndBlocksTraversal() {
+    func testArchiveZipReaderSanitizesWindowsPathsBlocksTraversalAndHandlesZip64Overflow() {
         XCTAssertEqual(
             PPTXZipReader.sanitizedEntryPath("ppt\\notesSlides\\notesSlide1.xml"),
             "ppt/notesSlides/notesSlide1.xml"
@@ -382,6 +502,26 @@ final class ScriptImporterTests: XCTestCase {
         XCTAssertEqual(ArchiveZipReader.sanitizedEntryPath("./word/document.xml"), "word/document.xml")
         XCTAssertNil(ArchiveZipReader.sanitizedEntryPath("../etc/passwd"))
         XCTAssertNil(ArchiveZipReader.sanitizedEntryPath("/absolute/path"))
+
+        // Malformed Zip64 EOCD locator with UInt64.max offset must throw corruptArchive without overflowing
+        var maliciousZip = Data()
+        // Zip64 EOCD locator (20 bytes): sig 0x07064b50, disk 0, zip64EOCDOffset = UInt64.max - 10, disks = 1
+        maliciousZip.appendLE32(0x07064B50)
+        maliciousZip.appendLE32(0)
+        maliciousZip.appendLE32(0xFFFF_FFF5)
+        maliciousZip.appendLE32(0xFFFF_FFFF)
+        maliciousZip.appendLE32(1)
+        // Standard EOCD (22 bytes) with Zip64 sentinels
+        maliciousZip.appendLE32(0x06054B50)
+        maliciousZip.appendLE16(0)
+        maliciousZip.appendLE16(0)
+        maliciousZip.appendLE16(0xFFFF)
+        maliciousZip.appendLE16(0xFFFF)
+        maliciousZip.appendLE32(0xFFFF_FFFF)
+        maliciousZip.appendLE32(0xFFFF_FFFF)
+        maliciousZip.appendLE16(0)
+
+        XCTAssertThrowsError(try ArchiveZipReader.listEntries(in: maliciousZip))
     }
 
     // MARK: - Minimal Test Archive & IWA Builders

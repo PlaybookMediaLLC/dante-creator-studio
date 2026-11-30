@@ -48,7 +48,7 @@ class ExternalDisplayController {
         overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
         overlayContent.totalCharCount = totalCharCount
         overlayContent.hasNextPage = hasNextPage
-        overlayContent.contentRevision &+= 1
+        overlayContent.contentRevision = OverlayContent.allocateContentRevision()
         overlayContent.sessionRevision &+= 1
 
         let mirrorAxis = settings.externalDisplayMode == .mirror ? settings.mirrorAxis : nil
@@ -136,6 +136,7 @@ struct ExternalDisplayView: View {
     @State private var countdownTimer: Timer? = nil
     @State private var timelineRecorder: TakeTimelineRecorder
     @State private var recordedPageIndex: Int
+    @State private var lastRecordedOffset: Int = 0
 
     init(
         content: OverlayContent,
@@ -147,7 +148,10 @@ struct ExternalDisplayView: View {
         self.speechRecognizer = speechRecognizer
         self.mirrorAxis = mirrorAxis
         self.handlesAutoNextPage = handlesAutoNextPage
-        var initialRecorder = TakeTimelineRecorder(script: content.promptScript)
+        var initialRecorder = TakeTimelineRecorder(
+            script: content.promptScript,
+            initialPageIndex: content.currentPageIndex
+        )
         if handlesAutoNextPage {
             initialRecorder.markStart(
                 at: ProcessInfo.processInfo.systemUptime,
@@ -281,8 +285,12 @@ struct ExternalDisplayView: View {
             timerWordProgress = 0
             isUserScrolling = false
             recordedPageIndex = content.currentPageIndex
+            lastRecordedOffset = 0
             if handlesAutoNextPage {
-                timelineRecorder.reset(script: content.promptScript)
+                timelineRecorder.reset(
+                    script: content.promptScript,
+                    initialPageIndex: content.currentPageIndex
+                )
                 timelineRecorder.markStart(
                     at: ProcessInfo.processInfo.systemUptime,
                     chapterTitle: content.currentPageTitle
@@ -293,6 +301,7 @@ struct ExternalDisplayView: View {
             timerWordProgress = 0
             isUserScrolling = false
             recordedPageIndex = newPage
+            lastRecordedOffset = 0
             cancelCountdown()
             if handlesAutoNextPage {
                 timelineRecorder.switchPage(
@@ -303,13 +312,15 @@ struct ExternalDisplayView: View {
                 )
             }
         }
-        .onChange(of: effectiveCharCount) { oldOffset, newOffset in
+        .onChange(of: effectiveCharCount) { _, newOffset in
             guard handlesAutoNextPage else { return }
-            if newOffset == 0 && recordedPageIndex != content.currentPageIndex {
+            if newOffset == 0 && (recordedPageIndex != content.currentPageIndex || lastRecordedOffset == 0) {
+                lastRecordedOffset = 0
                 return
             }
             let now = ProcessInfo.processInfo.systemUptime
-            let isRetake = newOffset < oldOffset
+            let isRetake = newOffset < lastRecordedOffset
+            lastRecordedOffset = newOffset
             timelineRecorder.recordProgress(
                 characterOffset: newOffset,
                 at: now,

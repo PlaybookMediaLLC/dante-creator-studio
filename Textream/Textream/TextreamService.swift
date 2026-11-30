@@ -153,9 +153,9 @@ class TextreamService: NSObject, ObservableObject {
         let trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        // Update pageTitles before switching content so chapter marker gets the exact title
-        overlayController.updateContent(text: trimmed, hasNextPage: hasNextPage)
+        // Update page index & titles before switching content so chapter marker & retake guards see the new page
         updatePageInfo()
+        overlayController.updateContent(text: trimmed, hasNextPage: hasNextPage)
 
         // Also update external display content in-place
         let promptScript = overlayController.overlayContent.promptScript
@@ -467,6 +467,7 @@ class TextreamService: NSObject, ObservableObject {
             let loadedPages = try JSONDecoder().decode([String].self, from: data)
             guard !loadedPages.isEmpty else { return }
             pages = loadedPages
+            pageTitles = []
             savedPages = loadedPages
             currentPageIndex = 0
             readPages.removeAll()
@@ -658,8 +659,9 @@ class TextreamService: NSObject, ObservableObject {
         let totalCharCount = promptScript.characterCount
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
 
-        // Convert incoming UTF-16 raw offset from Web Director to plain prompt offset before clamping
-        let parsed = PromptMarkupParser.parse(trimmed)
+        // Normalize identically to Web Director JS before converting incoming UTF-16 raw offset to plain prompt offset
+        let normalizedRaw = DirectorServer.normalizeDirectorRawText(trimmed)
+        let parsed = PromptMarkupParser.parse(normalizedRaw)
         let plainReadOffset = parsed.plainCharOffset(forUTF16RawOffset: max(0, readCharCount))
 
         let recognizedCharCount = overlayController.speechRecognizer.recognizedCharCount

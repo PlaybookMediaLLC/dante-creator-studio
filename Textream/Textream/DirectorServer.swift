@@ -114,7 +114,7 @@ class DirectorServer {
     }
 
     /// Mirrors `normalizeDirectorText` in the Web Director JS so UTF-16 offsets stay 1-to-1.
-    private static func normalizeDirectorRawText(_ text: String) -> String {
+    static func normalizeDirectorRawText(_ text: String) -> String {
         let normalized = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -570,8 +570,9 @@ class DirectorServer {
           document.getElementById('progress-text').textContent=pct+'%';
 
           // Update read boundary (use UTF-16 raw offset when **bold** or # headings are present)
-          lastReadCount=s.highlightedCharCount;
-          updateReadBoundary(s.directorRawCharCount!=null?s.directorRawCharCount:s.highlightedCharCount);
+          const rawReadPos=s.directorRawCharCount!=null?s.directorRawCharCount:s.highlightedCharCount;
+          lastReadCount=rawReadPos;
+          updateReadBoundary(rawReadPos);
 
           // Waveform
           const wf=document.getElementById('waveform'),

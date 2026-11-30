@@ -590,11 +590,12 @@ struct ScriptLibrarySheet: View {
 
                 Spacer(minLength: 8)
 
+                let metrics = script.metrics
                 VStack(alignment: .trailing, spacing: 3) {
-                    Text(script.metrics.formattedDuration)
+                    Text(metrics.formattedDuration)
                         .font(.caption.monospacedDigit().weight(.medium))
                         .foregroundStyle(palette.textSecondary)
-                    Text("\(script.metrics.spokenWordCount)w")
+                    Text("\(metrics.spokenWordCount)w")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(palette.textTertiary)
                 }

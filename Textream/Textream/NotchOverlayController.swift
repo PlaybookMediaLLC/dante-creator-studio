@@ -66,6 +66,16 @@ class OverlayContent {
     var lastMarkerLabel: String = "Studio Marker"
     var externalPauseToggleRevision: Int = 0
 
+    private static var nextContentRevision: Int = 0
+
+    static func allocateContentRevision() -> Int {
+        nextContentRevision &+= 1
+        if nextContentRevision == 0 {
+            nextContentRevision = 1
+        }
+        return nextContentRevision
+    }
+
     var currentPageTitle: String? {
         guard currentPageIndex >= 0, currentPageIndex < pageTitles.count else { return nil }
         let trimmed = pageTitles[currentPageIndex].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -76,12 +86,12 @@ class OverlayContent {
         let built = PromptScript(text)
         promptScript = built
         words = built.words.map(\.text)
-        paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: text)
+        paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: text, script: built)
         totalCharCount = built.characterCount
         if let hasNextPage {
             self.hasNextPage = hasNextPage
         }
-        contentRevision &+= 1
+        contentRevision = Self.allocateContentRevision()
     }
 }
 
@@ -976,6 +986,7 @@ struct NotchOverlayView: View {
     @State private var paceSnapshot: PaceSnapshot? = nil
     @State private var timelineRecorder: TakeTimelineRecorder
     @State private var recordedPageIndex: Int
+    @State private var lastRecordedOffset: Int = 0
 
     private let topInset: CGFloat = 16
     private let collapsedInset: CGFloat = 8
@@ -1004,7 +1015,10 @@ struct NotchOverlayView: View {
             script: content.promptScript,
             targetWPM: content.targetWPM
         ))
-        var initialRecorder = TakeTimelineRecorder(script: content.promptScript)
+        var initialRecorder = TakeTimelineRecorder(
+            script: content.promptScript,
+            initialPageIndex: content.currentPageIndex
+        )
         initialRecorder.markStart(
             at: ProcessInfo.processInfo.systemUptime,
             chapterTitle: content.currentPageTitle
@@ -1185,8 +1199,12 @@ struct NotchOverlayView: View {
             timerWordProgress = 0
             isUserScrolling = false
             recordedPageIndex = content.currentPageIndex
+            lastRecordedOffset = 0
             pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
-            timelineRecorder.reset(script: content.promptScript)
+            timelineRecorder.reset(
+                script: content.promptScript,
+                initialPageIndex: content.currentPageIndex
+            )
             timelineRecorder.markStart(
                 at: ProcessInfo.processInfo.systemUptime,
                 chapterTitle: content.currentPageTitle
@@ -1198,6 +1216,7 @@ struct NotchOverlayView: View {
             timerWordProgress = 0
             isUserScrolling = false
             recordedPageIndex = newPage
+            lastRecordedOffset = 0
             pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
             timelineRecorder.switchPage(
                 to: content.promptScript,
@@ -1207,13 +1226,14 @@ struct NotchOverlayView: View {
             )
             paceSnapshot = nil
         }
-        .onChange(of: effectiveCharCount) { oldOffset, newOffset in
+        .onChange(of: effectiveCharCount) { _, newOffset in
             let now = ProcessInfo.processInfo.systemUptime
-            let isPageTransitionDrop = newOffset == 0 && recordedPageIndex != content.currentPageIndex
-            if isPageTransitionDrop {
+            if newOffset == 0 && (recordedPageIndex != content.currentPageIndex || lastRecordedOffset == 0) {
+                lastRecordedOffset = 0
                 return
             }
-            let isRetake = newOffset < oldOffset && !(newOffset == 0 && oldOffset > 0 && content.currentPageIndex != recordedPageIndex)
+            let isRetake = newOffset < lastRecordedOffset
+            lastRecordedOffset = newOffset
             let snapshot = pacingEngine.recordProgress(
                 characterOffset: newOffset,
                 at: now,
@@ -1390,12 +1410,14 @@ struct NotchOverlayView: View {
             .mask {
                 VStack(spacing: 0) {
                     Color.white
-                    LinearGradient(
-                        colors: [.white, .clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: compactControlFadeHeight)
+                    if settings.eyeLineIndicatorStyle == .off {
+                        LinearGradient(
+                            colors: [.white, .clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: compactControlFadeHeight)
+                    }
                 }
             }
             .transition(.move(edge: .top).combined(with: .opacity))
@@ -1824,6 +1846,7 @@ struct FloatingOverlayView: View {
     @State private var paceSnapshot: PaceSnapshot? = nil
     @State private var timelineRecorder: TakeTimelineRecorder
     @State private var recordedPageIndex: Int
+    @State private var lastRecordedOffset: Int = 0
 
     init(
         content: OverlayContent,
@@ -1842,7 +1865,10 @@ struct FloatingOverlayView: View {
             script: content.promptScript,
             targetWPM: content.targetWPM
         ))
-        var initialRecorder = TakeTimelineRecorder(script: content.promptScript)
+        var initialRecorder = TakeTimelineRecorder(
+            script: content.promptScript,
+            initialPageIndex: content.currentPageIndex
+        )
         initialRecorder.markStart(
             at: ProcessInfo.processInfo.systemUptime,
             chapterTitle: content.currentPageTitle
@@ -2005,8 +2031,12 @@ struct FloatingOverlayView: View {
             timerWordProgress = 0
             isUserScrolling = false
             recordedPageIndex = content.currentPageIndex
+            lastRecordedOffset = 0
             pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
-            timelineRecorder.reset(script: content.promptScript)
+            timelineRecorder.reset(
+                script: content.promptScript,
+                initialPageIndex: content.currentPageIndex
+            )
             timelineRecorder.markStart(
                 at: ProcessInfo.processInfo.systemUptime,
                 chapterTitle: content.currentPageTitle
@@ -2018,6 +2048,7 @@ struct FloatingOverlayView: View {
             timerWordProgress = 0
             isUserScrolling = false
             recordedPageIndex = newPage
+            lastRecordedOffset = 0
             pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
             timelineRecorder.switchPage(
                 to: content.promptScript,
@@ -2027,12 +2058,14 @@ struct FloatingOverlayView: View {
             )
             paceSnapshot = nil
         }
-        .onChange(of: effectiveCharCount) { oldOffset, newOffset in
+        .onChange(of: effectiveCharCount) { _, newOffset in
             let now = ProcessInfo.processInfo.systemUptime
-            if newOffset == 0 && recordedPageIndex != content.currentPageIndex {
+            if newOffset == 0 && (recordedPageIndex != content.currentPageIndex || lastRecordedOffset == 0) {
+                lastRecordedOffset = 0
                 return
             }
-            let isRetake = newOffset < oldOffset
+            let isRetake = newOffset < lastRecordedOffset
+            lastRecordedOffset = newOffset
             let snapshot = pacingEngine.recordProgress(
                 characterOffset: newOffset,
                 at: now,

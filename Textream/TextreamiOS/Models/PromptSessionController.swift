@@ -81,7 +81,7 @@ final class PromptSessionController {
             script: builtPrompt,
             targetWPM: configuration.targetWPM
         )
-        timelineRecorder = TakeTimelineRecorder(script: builtPrompt)
+        timelineRecorder = TakeTimelineRecorder(script: builtPrompt, initialPageIndex: initialIndex)
         showsCamera = configuration.usesCamera
         let initialScrollSpeed = min(
             PromptScrollSpeedAdjustment.maximumSpeed,
@@ -267,7 +267,7 @@ final class PromptSessionController {
             guard canRecord else { return }
             let started = await captureController.startRecording()
             if started {
-                timelineRecorder.reset(script: prompt)
+                timelineRecorder.reset(script: prompt, initialPageIndex: currentPageIndex)
                 timelineRecorder.markStart(
                     at: ProcessInfo.processInfo.systemUptime,
                     chapterTitle: currentPageTitle

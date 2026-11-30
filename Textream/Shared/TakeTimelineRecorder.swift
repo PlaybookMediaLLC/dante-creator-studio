@@ -138,18 +138,20 @@ struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Sendable {
 
             let spokenWords = prompt.words.filter { !$0.isAnnotation }
             var emittedHeadingStarts = Set<Int>()
+            var spokenCursor = 0
 
             for heading in prompt.chapterHeadings {
-                let wordsBeforeHeading = spokenWords.reduce(0) { acc, word in
-                    acc + (word.characterRange.upperBound <= heading.characterRange.lowerBound ? 1 : 0)
+                while spokenCursor < spokenWords.count
+                    && spokenWords[spokenCursor].characterRange.upperBound <= heading.characterRange.lowerBound {
+                    spokenCursor += 1
                 }
                 if emittedHeadingStarts.insert(heading.characterRange.lowerBound).inserted {
-                    let ts = nextMonotonicTimestamp(forWordCount: cumulativeWords + wordsBeforeHeading)
+                    let ts = nextMonotonicTimestamp(forWordCount: cumulativeWords + spokenCursor)
                     markers.append(TakeMarker(
                         kind: .chapter,
                         timestampSeconds: ts,
                         label: heading.title,
-                        wordIndex: cumulativeWords + wordsBeforeHeading
+                        wordIndex: cumulativeWords + spokenCursor
                     ))
                 }
             }
@@ -209,13 +211,15 @@ struct TakeTimelineRecorder: Sendable {
     private var recordedTimings: [WordTimingSample] = []
     private var recordedMarkers: [TakeMarker] = []
 
-    nonisolated init(script: PromptScript) {
+    nonisolated init(script: PromptScript, initialPageIndex: Int = 0) {
         self.script = script
         let spoken = script.words.filter { !$0.isAnnotation }
+        let safePage = max(0, initialPageIndex)
         self.spokenWords = spoken
-        self.pageWordBase = [0: 0]
+        self.currentPageIndex = safePage
+        self.pageWordBase = [safePage: 0]
         self.nextWordBase = spoken.count
-        self.visitedPages = [0]
+        self.visitedPages = [safePage]
     }
 
     nonisolated var hasRecordedContent: Bool {
@@ -226,19 +230,20 @@ struct TakeTimelineRecorder: Sendable {
         pageWordBase[currentPageIndex] ?? 0
     }
 
-    nonisolated mutating func reset(script: PromptScript? = nil) {
+    nonisolated mutating func reset(script: PromptScript? = nil, initialPageIndex: Int = 0) {
         if let script {
             self.script = script
             self.spokenWords = script.words.filter { !$0.isAnnotation }
         }
+        let safePage = max(0, initialPageIndex)
         startedAt = nil
         lastEventAt = nil
         lastSpokenWordCursor = 0
         currentPassIndex = 0
-        currentPageIndex = 0
-        pageWordBase = [0: 0]
+        currentPageIndex = safePage
+        pageWordBase = [safePage: 0]
         nextWordBase = spokenWords.count
-        visitedPages = [0]
+        visitedPages = [safePage]
         emittedInlineChapterOffsets.removeAll(keepingCapacity: true)
         recordedTimings.removeAll(keepingCapacity: true)
         recordedMarkers.removeAll(keepingCapacity: true)

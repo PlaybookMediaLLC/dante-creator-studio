@@ -1558,31 +1558,50 @@ struct SettingsInlinePrompterPreview: View {
             GeometryReader { geo in
                 let inset = ReadingErgonomicsLayout.horizontalInset(
                     containerWidth: geo.size.width,
-                    baseInset: 4,
+                    baseInset: 16,
                     marginPercent: marginPercent,
                     minTextWidth: 160
                 )
-                ZStack(alignment: .leading) {
-                    if eyeLineIndicatorStyle != .off {
+                let lineH = max(18, ceil(intrinsicH))
+                let anchorY = lineH * 0.5 + 4
+                ZStack(alignment: .topLeading) {
+                    if eyeLineIndicatorStyle.showsBand {
                         EyeLineGuideOverlay(
                             style: eyeLineIndicatorStyle,
-                            anchorY: max(18, ceil(intrinsicH) * 0.5 + 4),
-                            lineHeight: max(18, ceil(intrinsicH)),
-                            leadingInset: max(12, inset),
-                            trailingInset: max(12, inset),
+                            anchorY: anchorY,
+                            lineHeight: lineH,
+                            leadingInset: inset,
+                            trailingInset: inset,
                             accentColor: emphasisColor,
-                            isDarkSurface: true
+                            isDarkSurface: true,
+                            rendersBar: true,
+                            rendersArrows: false
                         )
                     }
 
                     Text(previewAttributedText)
                         .font(Font(nsFont))
                         .lineSpacing(computedLineSpacing)
+                        .padding(.top, 4)
                         .padding(.horizontal, inset)
                         .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if eyeLineIndicatorStyle.showsArrows {
+                        EyeLineGuideOverlay(
+                            style: eyeLineIndicatorStyle,
+                            anchorY: anchorY,
+                            lineHeight: lineH,
+                            leadingInset: inset,
+                            trailingInset: inset,
+                            accentColor: emphasisColor,
+                            isDarkSurface: true,
+                            rendersBar: false,
+                            rendersArrows: true
+                        )
+                    }
                 }
             }
-            .frame(minHeight: max(54, ceil(intrinsicH) * 2 + computedLineSpacing + 12))
+            .frame(minHeight: max(58, ceil(intrinsicH) * 2 + computedLineSpacing + 16))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)

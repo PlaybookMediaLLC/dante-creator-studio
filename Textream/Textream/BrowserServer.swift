@@ -168,11 +168,13 @@ class BrowserServer {
     private func buildHTTPResponse() -> Data {
         let html = Self.generateHTML(wsPort: wsPort)
         let body = Data(html.utf8)
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
         return Data(header.utf8) + body
     }
 
     // MARK: - WebSocket Server
+
+    private static let maxConnections = 16
 
     private func startWSListener() {
         guard let port = NWEndpoint.Port(rawValue: wsPort) else { return }
@@ -194,6 +196,10 @@ class BrowserServer {
     }
 
     private func handleWSConnection(_ conn: NWConnection) {
+        if wsConnections.count >= Self.maxConnections {
+            conn.cancel()
+            return
+        }
         conn.start(queue: .main)
         wsConnections.append(conn)
         needsWords.insert(ObjectIdentifier(conn))
@@ -612,9 +618,13 @@ class BrowserServer {
                 hcc=s.highlightedCharCount||0;
 
           if(s.ergonomics){
-            window._danteErg=s.ergonomics;
-            const mPct=Math.max(0,Math.min(35,Math.round((s.ergonomics.marginPercent||0)*100)));
-            const lh=Math.max(1.0,Math.min(2.2,s.ergonomics.lineSpacingMultiplier||1.2))+0.25;
+            const rawHex=typeof s.ergonomics.emphasisColor==='string'&&/^#[0-9a-fA-F]{6}$/.test(s.ergonomics.emphasisColor)?s.ergonomics.emphasisColor:'#FFD60A';
+            const rawMargin=Number.isFinite(s.ergonomics.marginPercent)?s.ergonomics.marginPercent:0;
+            const rawLH=Number.isFinite(s.ergonomics.lineSpacingMultiplier)?s.ergonomics.lineSpacingMultiplier:1.2;
+            const rawStyle=typeof s.ergonomics.eyeLineStyle==='string'?s.ergonomics.eyeLineStyle:'off';
+            window._danteErg={marginPercent:rawMargin,lineSpacingMultiplier:rawLH,eyeLineStyle:rawStyle,emphasisColor:rawHex};
+            const mPct=Math.max(0,Math.min(35,Math.round(rawMargin*100)));
+            const lh=Math.max(1.0,Math.min(2.2,rawLH))+0.25;
             c.style.paddingLeft=mPct+'%';
             c.style.paddingRight=mPct+'%';
             c.style.lineHeight=lh.toFixed(2);
@@ -623,24 +633,32 @@ class BrowserServer {
               guide=document.createElement('div');
               guide.id='eyeline-guide';
               guide.style.cssText='position:fixed;left:0;right:0;top:40%;transform:translateY(-50%);pointer-events:none;z-index:5;display:none;align-items:center;justify-content:space-between;padding:0 12px;';
-              guide.innerHTML='<span class="el-arrow-l" style="font-size:18px;font-weight:800;">▶</span><span class="el-arrow-r" style="font-size:18px;font-weight:800;">◀</span>';
+              const arrowL=document.createElement('span');
+              arrowL.className='el-arrow-l';
+              arrowL.style.cssText='font-size:18px;font-weight:800;';
+              arrowL.textContent='▶';
+              const arrowR=document.createElement('span');
+              arrowR.className='el-arrow-r';
+              arrowR.style.cssText='font-size:18px;font-weight:800;';
+              arrowR.textContent='◀';
+              guide.appendChild(arrowL);
+              guide.appendChild(arrowR);
               pEl.appendChild(guide);
             }
-            const st=s.ergonomics.eyeLineStyle||'off';
-            const ec=s.ergonomics.emphasisColor||'#FFD60A';
-            if(st==='off'){
+            const bandRgb=parseColor(rawHex);
+            if(rawStyle==='off'){
               guide.style.display='none';
             } else {
               guide.style.display='flex';
               guide.style.height='1.6em';
-              guide.style.background=(st==='bar'||st==='arrowsAndBar')?'rgba(255,214,10,0.12)':'transparent';
-              guide.style.borderTop=(st==='bar'||st==='arrowsAndBar')?'1px solid rgba(255,214,10,0.32)':'none';
-              guide.style.borderBottom=(st==='bar'||st==='arrowsAndBar')?'1px solid rgba(255,214,10,0.32)':'none';
-              const showArrows=(st==='arrows'||st==='arrowsAndBar');
+              guide.style.background=(rawStyle==='bar'||rawStyle==='arrowsAndBar')?rgba(bandRgb,0.12):'transparent';
+              guide.style.borderTop=(rawStyle==='bar'||rawStyle==='arrowsAndBar')?('1px solid '+rgba(bandRgb,0.32)):'none';
+              guide.style.borderBottom=(rawStyle==='bar'||rawStyle==='arrowsAndBar')?('1px solid '+rgba(bandRgb,0.32)):'none';
+              const showArrows=(rawStyle==='arrows'||rawStyle==='arrowsAndBar');
               guide.querySelector('.el-arrow-l').style.visibility=showArrows?'visible':'hidden';
               guide.querySelector('.el-arrow-r').style.visibility=showArrows?'visible':'hidden';
-              guide.querySelector('.el-arrow-l').style.color=ec;
-              guide.querySelector('.el-arrow-r').style.color=ec;
+              guide.querySelector('.el-arrow-l').style.color=rawHex;
+              guide.querySelector('.el-arrow-r').style.color=rawHex;
             }
           }
           const empHex=(window._danteErg&&window._danteErg.emphasisColor)||'#FFD60A';

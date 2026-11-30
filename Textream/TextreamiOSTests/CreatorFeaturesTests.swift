@@ -139,7 +139,7 @@ struct CreatorFeaturesTests {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let model = AppModel(defaults: defaults)
-        let folder = model.createFolder(name: "YouTube Series", colorToken: .teal)
+        let folder = model.createFolder(name: "YouTube Series", colorToken: .emerald)
         let multi = model.createNewScript(
             title: "Launch Episode",
             pages: ["Page one hook", "Page two body"],
@@ -153,7 +153,7 @@ struct CreatorFeaturesTests {
         #expect(model.script == "Page one hook")
 
         // Editing page 2 must NEVER overwrite page 1!
-        model.selectPage(at: 1)
+        model.selectPage(1)
         #expect(model.script == "Page two body")
         model.script = "Page two revised body"
         #expect(model.activePages == ["Page one hook", "Page two revised body"])
@@ -168,14 +168,14 @@ struct CreatorFeaturesTests {
         model.readingMarginPercent = 0.85
         model.lineSpacingMultiplier = 5.0
         model.eyeLineIndicatorStyle = .arrowsAndBar
-        model.emphasisColorPreset = .cyan
+        model.emphasisColorPreset = .blue
         model.markdownHeadingSplitLevel = .h1AndH2
 
         let reloaded = AppModel(defaults: defaults)
-        #expect(abs(reloaded.readingMarginPercent - ReadingErgonomicsBounds.maxMarginPercent) < 0.001)
-        #expect(abs(reloaded.lineSpacingMultiplier - ReadingErgonomicsBounds.maxLineSpacingMultiplier) < 0.001)
+        #expect(abs(reloaded.readingMarginPercent - ReadingErgonomicsBounds.marginRange.upperBound) < 0.001)
+        #expect(abs(reloaded.lineSpacingMultiplier - ReadingErgonomicsBounds.lineSpacingRange.upperBound) < 0.001)
         #expect(reloaded.eyeLineIndicatorStyle == .arrowsAndBar)
-        #expect(reloaded.emphasisColorPreset == .cyan)
+        #expect(reloaded.emphasisColorPreset == .blue)
         #expect(reloaded.markdownHeadingSplitLevel == .h1AndH2)
         #expect(reloaded.selectedPageIndex == 1)
         #expect(reloaded.script == "Page two revised body")

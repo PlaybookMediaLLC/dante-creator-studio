@@ -2889,15 +2889,16 @@ struct ContentView: View {
     }
 
     private func handleImportURLs(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
+        let fileURLs = urls.filter(\.isFileURL)
+        guard !fileURLs.isEmpty else { return }
         if service.currentFileURL != nil {
             guard service.confirmDiscardIfNeeded() else { return }
         }
         if isRecording { stopRecording() }
 
-        let danteURLs = urls.filter { $0.pathExtension.lowercased() == DanteAppLinks.fileExtension }
-        let importableURLs = urls.filter { ScriptImportFormat.isSupported(url: $0) }
-        let unsupportedURLs = urls.filter {
+        let danteURLs = fileURLs.filter { $0.pathExtension.lowercased() == DanteAppLinks.fileExtension }
+        let importableURLs = fileURLs.filter { ScriptImportFormat.isSupported(url: $0) }
+        let unsupportedURLs = fileURLs.filter {
             $0.pathExtension.lowercased() != DanteAppLinks.fileExtension && !ScriptImportFormat.isSupported(url: $0)
         }
 
@@ -3032,9 +3033,15 @@ private struct FolderEditorSheet: View {
     let onCancel: () -> Void
     let onSave: () -> Void
 
-    private static let iconOptions: [String] = [
-        "folder.fill", "film.fill", "video.fill", "mic.fill",
-        "sparkles", "star.fill", "bookmark.fill", "megaphone.fill"
+    private static let iconOptions: [(symbol: String, label: String)] = [
+        ("folder.fill", "Folder"),
+        ("film.fill", "Film"),
+        ("video.fill", "Video"),
+        ("mic.fill", "Microphone"),
+        ("sparkles", "Sparkles"),
+        ("star.fill", "Star"),
+        ("bookmark.fill", "Bookmark"),
+        ("megaphone.fill", "Megaphone")
     ]
 
     private var palette: DantePalette {
@@ -3052,8 +3059,10 @@ private struct FolderEditorSheet: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(palette.textTertiary)
+                        .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Close")
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -3085,6 +3094,7 @@ private struct FolderEditorSheet: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(token.label)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
             }
@@ -3094,12 +3104,12 @@ private struct FolderEditorSheet: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.textSecondary)
                 HStack(spacing: 8) {
-                    ForEach(Self.iconOptions, id: \.self) { symbol in
-                        let selected = iconName == symbol
+                    ForEach(Self.iconOptions, id: \.symbol) { option in
+                        let selected = iconName == option.symbol
                         Button {
-                            iconName = symbol
+                            iconName = option.symbol
                         } label: {
-                            Image(systemName: symbol)
+                            Image(systemName: option.symbol)
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(selected ? colorToken.resolvedColor(colorScheme: colorScheme) : palette.textSecondary)
                                 .frame(width: 30, height: 30)
@@ -3113,6 +3123,8 @@ private struct FolderEditorSheet: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(option.label)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
             }

@@ -90,6 +90,8 @@ enum FolderColorToken: String, CaseIterable, Codable, Identifiable, Hashable, Se
         }
     }
 
+    nonisolated var label: String { displayName }
+
     nonisolated init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let raw = (try? container.decode(String.self)) ?? Self.blue.rawValue
@@ -470,7 +472,8 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
 
     nonisolated var previewSnippet: String {
         let joined = pages.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? ""
-        let stripped = PromptMarkupParser.parse(joined).plainText
+        let bounded = joined.count > 512 ? String(joined.prefix(512)) : joined
+        let stripped = PromptMarkupParser.parse(bounded).plainText
         let collapsed = stripped
             .replacingOccurrences(of: "\n", with: " ")
             .split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
@@ -533,10 +536,14 @@ private struct LossyDecodableArray<Element: Decodable>: Decodable {
         var container = try decoder.unkeyedContainer()
         var decoded: [Element] = []
         while !container.isAtEnd {
+            let before = container.currentIndex
             if let item = try? container.decode(Element.self) {
                 decoded.append(item)
             } else {
                 _ = try? container.decode(AnyDecodableElement.self)
+            }
+            if container.currentIndex == before {
+                break
             }
         }
         self.elements = decoded
@@ -544,14 +551,42 @@ private struct LossyDecodableArray<Element: Decodable>: Decodable {
 }
 
 enum ScriptLibraryJSONCodec {
+    private final class LockedDateFormatters: @unchecked Sendable {
+        private let lock = NSLock()
+        private let fractional: ISO8601DateFormatter
+        private let standard: ISO8601DateFormatter
+
+        nonisolated init() {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            self.fractional = f
+
+            let s = ISO8601DateFormatter()
+            s.formatOptions = [.withInternetDateTime]
+            self.standard = s
+        }
+
+        nonisolated func string(from date: Date) -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            return fractional.string(from: date)
+        }
+
+        nonisolated func date(from string: String) -> Date? {
+            lock.lock()
+            defer { lock.unlock() }
+            return fractional.date(from: string) ?? standard.date(from: string)
+        }
+    }
+
+    private nonisolated static let dateFormatters = LockedDateFormatters()
+
     nonisolated static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            try container.encode(formatter.string(from: date))
+            try container.encode(dateFormatters.string(from: date))
         }
         return encoder
     }
@@ -561,14 +596,7 @@ enum ScriptLibraryJSONCodec {
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             if let str = try? container.decode(String.self) {
-                let fractional = ISO8601DateFormatter()
-                fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                if let date = fractional.date(from: str) {
-                    return date
-                }
-                let standard = ISO8601DateFormatter()
-                standard.formatOptions = [.withInternetDateTime]
-                if let date = standard.date(from: str) {
+                if let date = dateFormatters.date(from: str) {
                     return date
                 }
                 throw DecodingError.dataCorruptedError(
@@ -582,9 +610,17 @@ enum ScriptLibraryJSONCodec {
         return decoder
     }
 
+    nonisolated static func encode<T: Encodable>(_ value: T) throws -> Data {
+        try makeEncoder().encode(value)
+    }
+
     nonisolated static func decodeLossyArray<T: Decodable>(_ type: T.Type, from data: Data) -> [T]? {
         let decoder = makeDecoder()
         return (try? decoder.decode(LossyDecodableArray<T>.self, from: data))?.elements
+    }
+
+    nonisolated static func decodeArrayLossy<T: Decodable>(_ type: T.Type, from data: Data) -> [T] {
+        decodeLossyArray(type, from: data) ?? []
     }
 }
 

@@ -135,7 +135,7 @@ struct PromptTextView: UIViewRepresentable {
     var emphasizedFont: UIFont? = nil
     var emphasisColor: UIColor? = nil
     var isDyslexiaFont: Bool = false
-    var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacingMultiplier
+    var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -254,7 +254,7 @@ struct PromptTextView: UIViewRepresentable {
 
             guard !isDragging,
                   force || progressChanged || needsTextUpdate || viewportGeometryChanged else { return }
-            let forceJump = force || viewportGeometryChanged || textChanged
+            let forceJump = force || viewportGeometryChanged || needsTextUpdate
             DispatchQueue.main.async { [weak textView, weak self] in
                 guard let textView, let self, !self.isDragging else { return }
                 textView.layoutIfNeeded()
@@ -384,7 +384,7 @@ struct PromptTextView: UIViewRepresentable {
                 ? .rightToLeft
                 : .leftToRight
             paragraph.lineSpacing = ReadingErgonomicsLayout.iOSLineSpacing(
-                fontSize: parent.font.pointSize,
+                fontPointSize: parent.font.pointSize,
                 multiplier: parent.lineSpacingMultiplier
             )
             paragraph.paragraphSpacing = parent.font.pointSize * 0.22
@@ -430,13 +430,12 @@ struct PromptTextView: UIViewRepresentable {
                 result.addAttributes(attributes, range: cueRange)
             }
 
-            // Apply subtle structural styling to inline # Chapter Headings
+            // Apply subtle structural styling to inline # Chapter Headings using precomputed UTF-16 NSRanges
             let headingFont = UIFont.systemFont(
                 ofSize: max(18, parent.font.pointSize * 0.78),
                 weight: .bold
             )
-            for heading in parent.prompt.chapterHeadings {
-                let nsRange = parent.prompt.nsRange(forCharacterRange: heading.characterRange)
+            for nsRange in parent.prompt.chapterHeadingNSRanges {
                 guard nsRange.location >= 0,
                       NSMaxRange(nsRange) <= result.length else { continue }
                 result.addAttributes(
@@ -551,13 +550,15 @@ struct PromptTextView: UIViewRepresentable {
                 result.removeAttribute(.underlineColor, range: cueRange)
             }
 
-            // Apply distinct legible tint to inline # Chapter Headings (even when cueBrightness == .dim)
-            for heading in parent.prompt.chapterHeadings {
-                let headingNSRange = parent.prompt.nsRange(forCharacterRange: heading.characterRange)
+            // Apply distinct legible tint to inline # Chapter Headings using precomputed UTF-16 NSRanges
+            let headingCount = min(parent.prompt.chapterHeadings.count, parent.prompt.chapterHeadingNSRanges.count)
+            for index in 0..<headingCount {
+                let heading = parent.prompt.chapterHeadings[index]
+                let headingNSRange = parent.prompt.chapterHeadingNSRanges[index]
                 guard headingNSRange.location >= 0,
                       NSMaxRange(headingNSRange) <= result.length else { continue }
                 let wasRead = heading.characterRange.upperBound <= parent.highlightedCharacterCount
-                let opacity = parent.wordTracking && wasRead ? 0.45 : 0.72
+                let opacity = parent.wordTracking && wasRead ? 0.52 : 0.85
                 result.addAttributes(
                     [
                         .foregroundColor: parent.cueColor.withAlphaComponent(opacity),

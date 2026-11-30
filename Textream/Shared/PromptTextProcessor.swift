@@ -53,25 +53,43 @@ struct ParsedPromptMarkup: Equatable, Sendable {
     /// Maps each plain `Character` index `0...plainText.count` to its corresponding raw
     /// `Character` index in `rawText` (empty when `rawText == plainText` on the fast path).
     let plainToRawCharOffsets: [Int]
+    /// Precomputed `Character` -> UTF-16 code unit offsets for `rawText` (`count == rawText.count + 1`).
+    let rawCharToUTF16: [Int]
 
     nonisolated init(
         rawText: String,
         plainText: String,
         emphasisRanges: [Range<Int>],
         chapterHeadings: [PromptChapterHeading],
-        plainToRawCharOffsets: [Int]
+        plainToRawCharOffsets: [Int],
+        rawCharToUTF16: [Int]? = nil
     ) {
         self.rawText = rawText
         self.plainText = plainText
         self.emphasisRanges = emphasisRanges
         self.chapterHeadings = chapterHeadings
         self.plainToRawCharOffsets = plainToRawCharOffsets
+        if let rawCharToUTF16 {
+            self.rawCharToUTF16 = rawCharToUTF16
+        } else if rawText.isEmpty {
+            self.rawCharToUTF16 = [0]
+        } else {
+            var table: [Int] = []
+            table.reserveCapacity(rawText.count + 1)
+            var pos = 0
+            for ch in rawText {
+                table.append(pos)
+                pos += ch.utf16.count
+            }
+            table.append(pos)
+            self.rawCharToUTF16 = table
+        }
     }
 
     /// Maps a `Character` offset in `plainText` back to the corresponding `Character` offset in `rawText`.
     nonisolated func rawOffset(forPlainOffset plainOffset: Int) -> Int {
         if plainToRawCharOffsets.isEmpty {
-            return max(0, min(plainOffset, rawText.count))
+            return max(0, min(plainOffset, max(0, rawCharToUTF16.count - 1)))
         }
         let clamped = max(0, min(plainOffset, plainToRawCharOffsets.count - 1))
         return plainToRawCharOffsets[clamped]
@@ -79,10 +97,11 @@ struct ParsedPromptMarkup: Equatable, Sendable {
 
     /// Maps a `Character` offset in `rawText` forward to the corresponding `Character` offset in `plainText`.
     nonisolated func plainOffset(forRawOffset rawOffset: Int) -> Int {
+        let rawCount = max(0, rawCharToUTF16.count - 1)
         if plainToRawCharOffsets.isEmpty {
-            return max(0, min(rawOffset, plainText.count))
+            return max(0, min(rawOffset, rawCount))
         }
-        let clamped = max(0, min(rawOffset, rawText.count))
+        let clamped = max(0, min(rawOffset, rawCount))
         // Binary search for the largest plain index whose mapped raw offset <= clamped
         var lo = 0
         var hi = plainToRawCharOffsets.count - 1
@@ -97,22 +116,30 @@ struct ParsedPromptMarkup: Equatable, Sendable {
         return lo
     }
 
-    /// Maps a `Character` offset in `plainText` to a UTF-16 code unit offset in `rawText`
+    /// Maps a `Character` offset in `plainText` to a UTF-16 code unit offset in `rawText` in O(1)
     /// (suitable for JavaScript `String.prototype.slice` in `DirectorServer`).
     nonisolated func utf16RawOffset(forPlainCharOffset plainOffset: Int) -> Int {
+        guard !rawCharToUTF16.isEmpty else { return 0 }
         let rawCharIdx = rawOffset(forPlainOffset: plainOffset)
-        let idx = rawText.index(rawText.startIndex, offsetBy: max(0, min(rawCharIdx, rawText.count)))
-        return rawText.utf16.distance(from: rawText.startIndex, to: idx)
+        let clamped = max(0, min(rawCharIdx, rawCharToUTF16.count - 1))
+        return rawCharToUTF16[clamped]
     }
 
-    /// Maps a UTF-16 code unit offset in `rawText` to a `Character` offset in `plainText`.
+    /// Maps a UTF-16 code unit offset in `rawText` to a `Character` offset in `plainText` in O(log N).
     nonisolated func plainCharOffset(forUTF16RawOffset utf16Offset: Int) -> Int {
-        let clampedUTF16 = max(0, min(utf16Offset, rawText.utf16.count))
-        let utf16Index = rawText.utf16.index(rawText.utf16.startIndex, offsetBy: clampedUTF16)
-        let charIndex = utf16Index.samePosition(in: rawText)
-            ?? rawText.index(before: rawText.index(after: utf16Index))
-        let rawCharOffset = rawText.distance(from: rawText.startIndex, to: charIndex)
-        return plainOffset(forRawOffset: rawCharOffset)
+        guard let maxUTF16 = rawCharToUTF16.last, maxUTF16 > 0 else { return 0 }
+        let clampedUTF16 = max(0, min(utf16Offset, maxUTF16))
+        var lo = 0
+        var hi = rawCharToUTF16.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if rawCharToUTF16[mid] <= clampedUTF16 {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return plainOffset(forRawOffset: lo)
     }
 }
 
@@ -716,6 +743,7 @@ struct PromptWord: Identifiable, Equatable, Sendable {
 }
 
 struct PromptScript: Equatable, Sendable {
+    let rawText: String
     let text: String
     let words: [PromptWord]
     let annotationRanges: [Range<Int>]
@@ -723,12 +751,18 @@ struct PromptScript: Equatable, Sendable {
     let emphasisRanges: [Range<Int>]
     let emphasisNSRanges: [NSRange]
     let annotationStyleNSRanges: [NSRange]
+    let chapterHeadingNSRanges: [NSRange]
     let chapterHeadings: [PromptChapterHeading]
     let paragraphBreakWordIndices: Set<Int>
     let sentenceStartOffsets: [Int]
     let direction: PromptTextDirection
 
+    nonisolated static func == (lhs: PromptScript, rhs: PromptScript) -> Bool {
+        lhs.rawText == rhs.rawText
+    }
+
     nonisolated init(_ rawText: String) {
+        self.rawText = rawText
         let parsed = PromptMarkupParser.parse(rawText)
         let rawWordsWithRanges = PromptMarkupParser.splitWordsWithRanges(parsed.plainText)
         let rawWords = rawWordsWithRanges.map(\.word)
@@ -746,22 +780,26 @@ struct PromptScript: Equatable, Sendable {
             return offsets
         }()
 
+        var headingWordCursor = 0
         let projectedHeadings: [PromptChapterHeading] = parsed.chapterHeadings.compactMap { heading in
             guard let projectedRange = Self.projectRange(
                 heading.characterRange,
                 rawWordsWithRanges: rawWordsWithRanges,
-                collapsedOffsets: collapsedRawWordOffsets
+                collapsedOffsets: collapsedRawWordOffsets,
+                wordCursor: &headingWordCursor
             ) else { return nil }
             return PromptChapterHeading(title: heading.title, characterRange: projectedRange)
         }
         let chapterHeadingRanges = projectedHeadings.map(\.characterRange)
 
+        var emphasisWordCursor = 0
         let projectedEmphasisRanges: [Range<Int>] = Self.coalesceRanges(
             parsed.emphasisRanges.compactMap { empRange in
                 Self.projectRange(
                     empRange,
                     rawWordsWithRanges: rawWordsWithRanges,
-                    collapsedOffsets: collapsedRawWordOffsets
+                    collapsedOffsets: collapsedRawWordOffsets,
+                    wordCursor: &emphasisWordCursor
                 )
             }
         )
@@ -780,6 +818,8 @@ struct PromptScript: Equatable, Sendable {
         let cueBoundaries = allAnnotationRanges.flatMap { [$0.lowerBound, $0.upperBound] }
         var styleRanges = allAnnotationRanges
         var boundaryIndex = 0
+        var headingCursor = 0
+        var emphasisCursor = 0
         var offset = 0
         var builtWords: [PromptWord] = []
         builtWords.reserveCapacity(rawWords.count)
@@ -800,9 +840,15 @@ struct PromptScript: Equatable, Sendable {
                 let part = String(word[start..<end])
                 let isInsideAnnotationSpan = !boundaryIndex.isMultiple(of: 2)
                 let range = offset..<endOffset
-                let isHeadingWord = chapterHeadingRanges.contains {
-                    $0.lowerBound <= range.lowerBound && $0.upperBound >= range.upperBound
+
+                while headingCursor < chapterHeadingRanges.count
+                    && chapterHeadingRanges[headingCursor].upperBound <= range.lowerBound {
+                    headingCursor += 1
                 }
+                let isHeadingWord = headingCursor < chapterHeadingRanges.count
+                    && chapterHeadingRanges[headingCursor].lowerBound <= range.lowerBound
+                    && chapterHeadingRanges[headingCursor].upperBound >= range.upperBound
+
                 let hasNoReadableCharacters = !part.contains { $0.isLetter || $0.isNumber }
                 let isAnnotation = isInsideAnnotationSpan || isHeadingWord || hasNoReadableCharacters
                 if !isInsideAnnotationSpan && !isHeadingWord && hasNoReadableCharacters {
@@ -811,14 +857,20 @@ struct PromptScript: Equatable, Sendable {
 
                 var localEmphasis: [Range<Int>] = []
                 if !isAnnotation && !projectedEmphasisRanges.isEmpty {
-                    for emp in projectedEmphasisRanges {
-                        if emp.upperBound <= range.lowerBound { continue }
+                    while emphasisCursor < projectedEmphasisRanges.count
+                        && projectedEmphasisRanges[emphasisCursor].upperBound <= range.lowerBound {
+                        emphasisCursor += 1
+                    }
+                    var scanIdx = emphasisCursor
+                    while scanIdx < projectedEmphasisRanges.count {
+                        let emp = projectedEmphasisRanges[scanIdx]
                         if emp.lowerBound >= range.upperBound { break }
                         let lo = max(range.lowerBound, emp.lowerBound) - range.lowerBound
                         let hi = min(range.upperBound, emp.upperBound) - range.lowerBound
                         if hi > lo {
                             localEmphasis.append(lo..<hi)
                         }
+                        scanIdx += 1
                     }
                 }
 
@@ -858,6 +910,11 @@ struct PromptScript: Equatable, Sendable {
             let hi = charToUTF16[max(0, min(range.upperBound, charToUTF16.count - 1))]
             return NSRange(location: lo, length: max(0, hi - lo))
         }
+        let precomputedChapterHeadingNSRanges = chapterHeadingRanges.map { range -> NSRange in
+            let lo = charToUTF16[max(0, min(range.lowerBound, charToUTF16.count - 1))]
+            let hi = charToUTF16[max(0, min(range.upperBound, charToUTF16.count - 1))]
+            return NSRange(location: lo, length: max(0, hi - lo))
+        }
 
         let (computedSentenceStarts, computedParagraphBreaks) = Self.computeSentenceAndParagraphStructure(
             plainText: parsed.plainText,
@@ -871,6 +928,7 @@ struct PromptScript: Equatable, Sendable {
         emphasisRanges = cleanEmphasisRanges
         emphasisNSRanges = precomputedEmphasisNSRanges
         annotationStyleNSRanges = precomputedAnnotationNSRanges
+        chapterHeadingNSRanges = precomputedChapterHeadingNSRanges
         chapterHeadings = projectedHeadings
         paragraphBreakWordIndices = computedParagraphBreaks
         sentenceStartOffsets = computedSentenceStarts
@@ -961,25 +1019,35 @@ struct PromptScript: Equatable, Sendable {
     private nonisolated static func projectRange(
         _ sourceRange: Range<Int>,
         rawWordsWithRanges: [(word: String, sourceRange: Range<Int>)],
-        collapsedOffsets: [Int]
+        collapsedOffsets: [Int],
+        wordCursor: inout Int
     ) -> Range<Int>? {
+        while wordCursor < rawWordsWithRanges.count
+            && rawWordsWithRanges[wordCursor].sourceRange.upperBound <= sourceRange.lowerBound {
+            wordCursor += 1
+        }
         var projectedLower: Int? = nil
         var projectedUpper: Int? = nil
+        var idx = wordCursor
 
-        for (idx, item) in rawWordsWithRanges.enumerated() {
-            if item.sourceRange.upperBound <= sourceRange.lowerBound { continue }
+        while idx < rawWordsWithRanges.count {
+            let item = rawWordsWithRanges[idx]
             if item.sourceRange.lowerBound >= sourceRange.upperBound { break }
             let overlapStart = max(item.sourceRange.lowerBound, sourceRange.lowerBound)
             let overlapEnd = min(item.sourceRange.upperBound, sourceRange.upperBound)
-            guard overlapEnd > overlapStart else { continue }
-
-            let wordCollapsedStart = collapsedOffsets[idx]
-            let localStart = overlapStart - item.sourceRange.lowerBound
-            let localEnd = overlapEnd - item.sourceRange.lowerBound
-            let cStart = wordCollapsedStart + localStart
-            let cEnd = wordCollapsedStart + localEnd
-            if projectedLower == nil { projectedLower = cStart }
-            projectedUpper = cEnd
+            if overlapEnd > overlapStart {
+                let wordCollapsedStart = collapsedOffsets[idx]
+                let localStart = overlapStart - item.sourceRange.lowerBound
+                let localEnd = overlapEnd - item.sourceRange.lowerBound
+                let cStart = wordCollapsedStart + localStart
+                let cEnd = wordCollapsedStart + localEnd
+                if projectedLower == nil { projectedLower = cStart }
+                projectedUpper = cEnd
+            }
+            if item.sourceRange.upperBound <= sourceRange.upperBound {
+                wordCursor = idx + 1
+            }
+            idx += 1
         }
 
         guard let lo = projectedLower, let hi = projectedUpper, hi > lo else { return nil }
