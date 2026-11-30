@@ -277,6 +277,7 @@ nonisolated struct TakeTimelineRecorder: Sendable {
     private var lastSpokenWordCursor: Int = 0
     private var currentPassIndex: Int = 0
     private var emittedInlineChapterOffsets: Set<Int> = []
+    private var inlineChapterOffsetByMarkerID: [UUID: Int] = [:]
     private var pendingInitialChapterTitle: String? = nil
     private var initialChapterMarkerID: UUID? = nil
     private var recordedTimings: [WordTimingSample] = []
@@ -348,6 +349,7 @@ nonisolated struct TakeTimelineRecorder: Sendable {
         lastSpokenWordCursor = 0
         currentPassIndex = 0
         emittedInlineChapterOffsets.removeAll(keepingCapacity: true)
+        inlineChapterOffsetByMarkerID.removeAll(keepingCapacity: true)
         pendingInitialChapterTitle = Self.normalizedChapterTitle(initialChapterTitle)
         initialChapterMarkerID = nil
         isOBSAnchored = false
@@ -445,6 +447,7 @@ nonisolated struct TakeTimelineRecorder: Sendable {
                     passIndex: sample.passIndex
                 )
             }
+            var droppedMarkerIDs: [UUID] = []
             recordedMarkers = recordedMarkers.compactMap { marker in
                 guard marker.kind != .goodTakeStart else { return nil }
                 if let pinnedInitialID, marker.id == pinnedInitialID {
@@ -457,7 +460,10 @@ nonisolated struct TakeTimelineRecorder: Sendable {
                     )
                 }
                 let shifted = marker.timestampSeconds + shift
-                guard shifted >= 0 else { return nil }
+                guard shifted >= 0 else {
+                    droppedMarkerIDs.append(marker.id)
+                    return nil
+                }
                 return TakeMarker(
                     id: marker.id,
                     kind: marker.kind,
@@ -465,6 +471,11 @@ nonisolated struct TakeTimelineRecorder: Sendable {
                     label: marker.label,
                     wordIndex: marker.wordIndex
                 )
+            }
+            for droppedID in droppedMarkerIDs {
+                if let offset = inlineChapterOffsetByMarkerID.removeValue(forKey: droppedID) {
+                    emittedInlineChapterOffsets.remove(offset)
+                }
             }
         }
 
@@ -487,13 +498,27 @@ nonisolated struct TakeTimelineRecorder: Sendable {
         at timestamp: TimeInterval
     ) {
         let safePage = max(0, index)
-        let elapsed = startedAt.map { max(0, timestamp - $0) } ?? 0
         let spoken = script.words.filter { !$0.isAnnotation }
 
         self.script = script
         self.spokenWords = spoken
         self.emittedInlineChapterOffsets.removeAll(keepingCapacity: true)
+        self.inlineChapterOffsetByMarkerID.removeAll(keepingCapacity: true)
+
+        let cleanTitle = Self.normalizedChapterTitle(chapterTitle)
+        if startedAt == nil {
+            // Before any speech/anchor occurs, treat the destination page as the take's starting page
+            // so pre-speech page navigation never persists empty 0-word takes or shadows frame 0 in EDL/FCPXML.
+            currentPageIndex = safePage
+            baseOffsetByPage = [safePage: 0]
+            nextPageWordOffset = spoken.count
+            lastSpokenWordCursor = 0
+            pendingInitialChapterTitle = cleanTitle
+            return
+        }
+
         self.pendingInitialChapterTitle = nil
+        let elapsed = max(0, timestamp - (startedAt ?? timestamp))
 
         let markerWordOffset: Int
         if let existingOffset = baseOffsetByPage[safePage] {
@@ -506,7 +531,6 @@ nonisolated struct TakeTimelineRecorder: Sendable {
             markerWordOffset = assignedOffset
         }
 
-        let cleanTitle = Self.normalizedChapterTitle(chapterTitle)
         if let cleanTitle {
             recordedMarkers.append(
                 TakeMarker(
@@ -529,9 +553,7 @@ nonisolated struct TakeTimelineRecorder: Sendable {
 
         currentPageIndex = safePage
         lastSpokenWordCursor = 0
-        if startedAt != nil {
-            lastEventAt = max(lastEventAt ?? timestamp, timestamp)
-        }
+        lastEventAt = max(lastEventAt ?? timestamp, timestamp)
     }
 
     /// Compatibility overload for iOS (`PromptSessionController`) and multi-page chapter tests.
@@ -586,14 +608,14 @@ nonisolated struct TakeTimelineRecorder: Sendable {
             for heading in script.chapterHeadings {
                 if clampedOffset >= heading.characterRange.lowerBound
                     && emittedInlineChapterOffsets.insert(heading.characterRange.lowerBound).inserted {
-                    recordedMarkers.append(
-                        TakeMarker(
-                            kind: .chapter,
-                            timestampSeconds: elapsed,
-                            label: heading.title,
-                            wordIndex: pageOffset + newCursor
-                        )
+                    let marker = TakeMarker(
+                        kind: .chapter,
+                        timestampSeconds: elapsed,
+                        label: heading.title,
+                        wordIndex: pageOffset + newCursor
                     )
+                    inlineChapterOffsetByMarkerID[marker.id] = heading.characterRange.lowerBound
+                    recordedMarkers.append(marker)
                 }
             }
         }

@@ -874,6 +874,9 @@ class TextreamService: NSObject, ObservableObject {
         activeAdHocText = nil
 
         ScriptLibraryStore.shared.selectScript(script)
+        activeScriptID = script.id
+        activeScriptTitle = script.displayTitle
+        activeTargetWPM = script.targetWPM
         pages = script.pages
         pageTitles = script.pageTitles
         savedPages = script.pages

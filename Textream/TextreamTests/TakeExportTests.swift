@@ -824,18 +824,41 @@ final class TakeExportTests: XCTestCase {
         let headedRecord = headedRecorder.makeRecord(at: 603.0, scriptTitle: "Headed", targetWPM: 150)
         XCTAssertEqual(headedRecord.markers.filter { $0.kind == .chapter }.map(\.label), ["Cold Open"])
 
-        // 7. Switching page before speaking clears pending Page 1 chapter so it never leaks onto Page 2
+        // 7. Switching page before speaking treats destination page as start (0-word abort stays non-meaningful,
+        //    multi-hop pre-speech flips never shadow frame 0 in EDL/FCPXML, and forward OBS rebase keeps P3 pinned at 0s)
         let page2 = PromptScript("Second page content.")
+        let page3 = PromptScript("Third page closing lines.")
         var switchBeforeSpeak = TakeTimelineRecorder(script: script, initialPageIndex: 0, initialChapterTitle: "Stale Page 1")
-        switchBeforeSpeak.switchToPage(index: 1, script: page2, chapterTitle: "Actual Page 2", at: 700.0)
-        switchBeforeSpeak.recordProgress(characterOffset: page2.characterCount, at: 702.0)
-        let switchedRecord = switchBeforeSpeak.makeRecord(at: 703.0, scriptTitle: "Switched", targetWPM: 150)
-        XCTAssertEqual(switchedRecord.markers.filter { $0.kind == .chapter }.map(\.label), ["Actual Page 2"])
+        switchBeforeSpeak.switchToPage(index: 1, script: page2, chapterTitle: "Skipped Page 2", at: 700.0)
+        XCTAssertFalse(switchBeforeSpeak.hasMeaningfulContent)
+        switchBeforeSpeak.switchToPage(index: 2, script: page3, chapterTitle: "Actual Page 3", at: 701.0)
+        XCTAssertFalse(switchBeforeSpeak.hasMeaningfulContent)
+        switchBeforeSpeak.recordProgress(characterOffset: page3.characterCount, at: 702.0)
+        // Forward OBS rebase after speaking on P3 must keep "Actual Page 3" pinned at 0s
+        switchBeforeSpeak.anchorStart(at: 702.5, label: "OBS Record Start", isOBSAnchored: true)
+        let switchedRecord = switchBeforeSpeak.makeRecord(at: 704.0, scriptTitle: "Switched", targetWPM: 150)
+        XCTAssertEqual(switchedRecord.markers.filter { $0.kind == .chapter }.map(\.label), ["Actual Page 3"])
+        XCTAssertEqual(switchedRecord.markers.first { $0.kind == .chapter }?.timestampSeconds, 0)
+        let switchedEDL = NLEMarkerExporter.exportDaVinciEDL(from: switchedRecord, frameRate: 30)
+        XCTAssertTrue(switchedEDL.contains("|C:ResolveColorBlue |M:Actual Page 3 |D:1"))
+        XCTAssertFalse(switchedEDL.contains("Skipped Page 2"))
+
+        // 8. Forward rebase dropping a pre-OBS inline `# Heading` allows re-emitting it on re-read
+        var rebaseHeadingRecorder = TakeTimelineRecorder(script: headedScript)
+        rebaseHeadingRecorder.markStart(at: 800.0)
+        rebaseHeadingRecorder.recordProgress(characterOffset: spokenWordEnd, at: 801.0)
+        XCTAssertEqual(rebaseHeadingRecorder.makeRecord(at: 801.5, scriptTitle: "H", targetWPM: 150).markers.filter { $0.kind == .chapter }.count, 1)
+        // Forward rebase to 805.0 drops the 801.0 heading marker and clears its emitted offset
+        rebaseHeadingRecorder.anchorStart(at: 805.0, label: "OBS Record Start", isOBSAnchored: true)
+        rebaseHeadingRecorder.recordProgress(characterOffset: 0, at: 805.5, isRetake: true)
+        rebaseHeadingRecorder.recordProgress(characterOffset: spokenWordEnd, at: 806.0)
+        let reemittedRecord = rebaseHeadingRecorder.makeRecord(at: 807.0, scriptTitle: "H", targetWPM: 150)
+        XCTAssertEqual(reemittedRecord.markers.filter { $0.kind == .chapter }.map(\.label), ["Cold Open"])
     }
 
     @MainActor
     func testEDLQuantizedFramePriorityAndExternalPageTitleIsolation() {
-        // 1. EDL quantized-frame collision: .chapter at 0.004s beats .goodTakeStart at 0.000s on frame 0 @ 30fps
+        // 1. EDL & FCPXML quantized-frame collision: .chapter at 0.004s beats .goodTakeStart at 0.000s on frame 0 @ 30fps
         let collidingRecord = TakeTranscriptRecord(
             id: UUID(),
             scriptTitle: "EDL Collision",
@@ -851,6 +874,10 @@ final class TakeExportTests: XCTestCase {
         let edl = NLEMarkerExporter.exportDaVinciEDL(from: collidingRecord, frameRate: 30)
         XCTAssertTrue(edl.contains("|C:ResolveColorBlue |M:Act One |D:1"))
         XCTAssertFalse(edl.contains("OBS Record Start"))
+
+        let fcpxml = NLEMarkerExporter.exportFCPXML(from: collidingRecord, frameRate: 30)
+        XCTAssertTrue(fcpxml.contains("<chapter-marker start=\"0/30s\" duration=\"1/30s\" value=\"Act One\" posterOffset=\"0s\"/>"))
+        XCTAssertFalse(fcpxml.contains("<chapter-marker start=\"0/30s\" duration=\"1/30s\" value=\"OBS Record Start\""))
 
         // 2. External/ad-hoc launch clears overlayContent.pageTitles via updatePageInfo()
         let tempDir = FileManager.default.temporaryDirectory

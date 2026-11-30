@@ -508,7 +508,7 @@ nonisolated enum NLEMarkerExporter {
         var sanitized = flattenLineBreaksAndStripControls(text)
         // Neutralize spreadsheet formula injection (CWE-1236) on untrusted marker labels
         // while allowing plain signed numeric literals (e.g. "-3.5", "+1.5").
-        let trimmedLeading = sanitized.drop(while: { $0 == " " })
+        let trimmedLeading = sanitized.drop(while: { $0.isWhitespace })
         if let first = trimmedLeading.first, first == "=" || first == "+" || first == "-" || first == "@" {
             let candidate = String(trimmedLeading).trimmingCharacters(in: .whitespaces)
             if first == "=" || first == "@" || !isPlainNumericLiteral(candidate) {

@@ -169,7 +169,14 @@ final class PromptSessionController {
             script: builtPrompt,
             targetWPM: configuration.targetWPM
         )
-        timelineRecorder = TakeTimelineRecorder(script: builtPrompt, initialPageIndex: initialIndex)
+        let initialChapterTitle: String? = (initialIndex >= 0 && initialIndex < configuration.pageTitles.count)
+            ? configuration.pageTitles[initialIndex]
+            : nil
+        timelineRecorder = TakeTimelineRecorder(
+            script: builtPrompt,
+            initialPageIndex: initialIndex,
+            initialChapterTitle: initialChapterTitle
+        )
         showsCamera = configuration.usesCamera
         let initialScrollSpeed = min(
             PromptScrollSpeedAdjustment.maximumSpeed,
@@ -527,16 +534,19 @@ final class PromptSessionController {
     // MARK: - Pro Camera & Audio Rig Controls
 
     func setCaptureResolution(_ resolution: CaptureResolution) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         guard captureController.setResolution(resolution) else { return }
         captureRigSettings.resolution = resolution
     }
 
     func setCaptureFrameRate(_ frameRate: CaptureFrameRate) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         guard captureController.setFrameRate(frameRate) else { return }
         captureRigSettings.frameRate = frameRate
     }
 
     func selectZoomPreset(_ preset: CameraZoomPreset) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         captureController.selectZoomPreset(preset)
     }
 
@@ -553,6 +563,7 @@ final class PromptSessionController {
     }
 
     func selectAudioInput(uid: String?) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         guard captureController.selectAudioInput(uid: uid) else { return }
         captureRigSettings.preferredAudioInputUID = uid
     }
@@ -768,7 +779,11 @@ final class PromptSessionController {
         }
 
         if started {
-            timelineRecorder.reset(script: prompt, initialPageIndex: currentPageIndex)
+            timelineRecorder.reset(
+                script: prompt,
+                initialPageIndex: currentPageIndex,
+                initialChapterTitle: currentPageTitle
+            )
             if effectiveCharacterCount == 0 {
                 pacingEngine.reset(script: prompt, targetWPM: configuration.targetWPM)
                 lastPacedCharacterOffset = 0
@@ -788,7 +803,11 @@ final class PromptSessionController {
         timerWordProgress = 0
         if resetPacingAndTimeline {
             pacingEngine.reset(script: prompt, targetWPM: configuration.targetWPM)
-            timelineRecorder.reset(script: prompt, initialPageIndex: currentPageIndex)
+            timelineRecorder.reset(
+                script: prompt,
+                initialPageIndex: currentPageIndex,
+                initialChapterTitle: currentPageTitle
+            )
             lastPacedCharacterOffset = 0
             manualRetakeCount = 0
             paceSnapshot = nil

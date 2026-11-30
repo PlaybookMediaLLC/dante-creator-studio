@@ -191,6 +191,7 @@ struct CreatorFeaturesTests {
         #expect(controller.currentPageIndex == 0)
         #expect(controller.currentPageTitle == "Hook")
         #expect(controller.nextPageTitle == "Body")
+        #expect(!controller.hasRecordedTimeline)
         controller.shutdown()
     }
 

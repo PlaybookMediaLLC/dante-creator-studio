@@ -124,7 +124,8 @@ struct PromptSessionView: View {
                 : (isTabletopFold ? (stageSize.height + geometry.safeAreaInsets.top) : stageSize.height)
             let baseLeadingSafe = max(16, geometry.safeAreaInsets.leading + 12)
             // On a foldable in Book posture, the trailing edge of the stage touches the inner hinge, not the outer bezel.
-            let baseTrailingSafe = isBookFold ? 16 : max(16, geometry.safeAreaInsets.trailing + 12)
+            let verticalZoomPillClearance: CGFloat = (showsZoomPills && isCompactLandscape && showsSessionControls && !isBookFold) ? 62 : 0
+            let baseTrailingSafe = (isBookFold ? 16 : max(16, geometry.safeAreaInsets.trailing + 12)) + verticalZoomPillClearance
             let horizontalInsets = ReadingErgonomicsLayout.horizontalInsets(
                 containerWidth: fullViewportWidth,
                 baseLeading: baseLeadingSafe,
@@ -154,6 +155,7 @@ struct PromptSessionView: View {
             let guideAnchorY = isFlippedY
                 ? max(0, fullViewportHeight - rawAnchorY)
                 : rawAnchorY
+            let stageTextOpacity: Double = controller.isPreRollActive ? 0.28 : (isFocusModeActive ? 0.22 : 1.0)
 
             ZStack {
                 ZStack {
@@ -197,6 +199,7 @@ struct PromptSessionView: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .ignoresSafeArea()
+                        .opacity(stageTextOpacity)
                         .zIndex(0.35)
                     }
 
@@ -248,7 +251,7 @@ struct PromptSessionView: View {
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
-                    .opacity(controller.isPreRollActive ? 0.28 : (isFocusModeActive ? 0.22 : 1.0))
+                    .opacity(stageTextOpacity)
                     .allowsHitTesting(!controller.isPreRollActive && !controller.isLaunchingRecording && !isFocusModeActive)
                     .scaleEffect(
                         x: isMirrorActive ? displaySettings.mirrorAxis.scaleX : 1,
@@ -274,6 +277,7 @@ struct PromptSessionView: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .ignoresSafeArea()
+                        .opacity(stageTextOpacity)
                         .zIndex(0.75)
                     }
 
@@ -794,12 +798,15 @@ struct PromptSessionView: View {
                                 activeInput: controller.captureController.activeAudioInput,
                                 showsMicName: telemetryWidth >= 360,
                                 onTap: {
+                                    guard !isPreRollOrLaunching else { return }
                                     if controller.captureController.audioMeterStore.snapshot.isClippingLatched {
                                         controller.resetAudioMeterClipLatch()
                                     }
                                     openCameraRigSettings()
                                 }
                             )
+                            .disabled(isPreRollOrLaunching)
+                            .opacity(isPreRollOrLaunching ? 0.45 : 1)
                         }
 
                         if let snapshot = controller.paceSnapshot, snapshot.rollingWPM > 0 {
@@ -861,6 +868,8 @@ struct PromptSessionView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(isPreRollOrLaunching)
+        .opacity(isPreRollOrLaunching ? 0.45 : 1)
         .accessibilityLabel(
             "Video format: \(controller.captureController.activeResolution.label) at \(controller.captureController.activeFrameRate.rawValue) frames per second"
         )
@@ -871,6 +880,7 @@ struct PromptSessionView: View {
     private var focusLockStatusPill: some View {
         let isLocked = controller.captureController.focusExposureState.isLocked
         return Button {
+            guard !isPreRollOrLaunching else { return }
             if isLocked {
                 controller.toggleFocusExposureLock()
                 announceVoiceOver("Focus and exposure unlocked")
@@ -922,6 +932,8 @@ struct PromptSessionView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(isPreRollOrLaunching)
+        .opacity(isPreRollOrLaunching ? 0.45 : 1)
         .accessibilityLabel(isLocked ? "Auto exposure and focus locked" : "Camera focus mode")
         .accessibilityValue(isLocked ? "Locked" : (isCameraFocusTouchMode ? "Active" : "Automatic"))
         .accessibilityHint(
@@ -1057,6 +1069,8 @@ struct PromptSessionView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(isPreRollOrLaunching)
+        .opacity(isPreRollOrLaunching ? 0.45 : 1)
         .accessibilityFocused($isCameraRigButtonFocused)
         .accessibilityLabel(controller.showsCamera ? "Camera and audio rig settings" : "Audio rig settings")
         .accessibilityValue(isShowingCameraRigSettings ? "Open" : "Closed")
@@ -1067,7 +1081,9 @@ struct PromptSessionView: View {
     private func zoomQuickPills(axis: Axis) -> some View {
         let presets = controller.captureController.availableZoomPresets
         let active = controller.captureController.activeZoomPreset
-        let isDisabled = controller.captureController.isSwitchingCamera || controller.captureController.isConfiguringFormat
+        let isDisabled = isPreRollOrLaunching
+            || controller.captureController.isSwitchingCamera
+            || controller.captureController.isConfiguringFormat
 
         let content = ForEach(presets) { preset in
             let isSelected = active == preset
@@ -1238,7 +1254,7 @@ struct PromptSessionView: View {
                 isShowingMirrorSettings.toggle()
             }
         } label: {
-            Image(systemName: "slider.horizontal.3")
+            Image(systemName: "textformat.size")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
@@ -1512,6 +1528,7 @@ struct PromptSessionView: View {
     }
 
     private func openCameraRigSettings() {
+        guard !isPreRollOrLaunching else { return }
         withAnimation(accessibilityReduceMotion ? nil : .snappy) {
             isCameraFocusTouchMode = false
             isShowingMirrorSettings = false
@@ -1810,7 +1827,7 @@ private struct MirrorSessionSettingsPanel: View {
         HStack(spacing: 10) {
             Label(
                 isReadMode ? "Mirror & display" : "Display ergonomics",
-                systemImage: isReadMode ? "arrow.left.and.right" : "slider.horizontal.3"
+                systemImage: isReadMode ? "arrow.left.and.right" : "textformat.size"
             )
             .font(.headline)
 
