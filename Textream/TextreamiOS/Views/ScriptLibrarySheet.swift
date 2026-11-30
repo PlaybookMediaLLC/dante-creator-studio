@@ -21,7 +21,9 @@ private enum IOSLibrarySegment: String, CaseIterable, Identifiable {
 struct ScriptLibrarySheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var model: AppModel
+    var onOpenStudioRemote: (() -> Void)? = nil
     @State private var searchQuery = ""
     @State private var segment: IOSLibrarySegment = .all
     @State private var presetFilter: CreatorPresetID? = nil
@@ -65,11 +67,15 @@ struct ScriptLibrarySheet: View {
 
                 ScrollView {
                     VStack(spacing: 0) {
+                        syncStatusStrip
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 10)
                         wpmEstimatorCard
                         scriptListSections
                         templatesGridSection
                     }
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
             .background(palette.canvasBackground.ignoresSafeArea())
             .searchable(text: $searchQuery, prompt: "Search scripts")
@@ -438,6 +444,97 @@ struct ScriptLibrarySheet: View {
             }
             .padding(.bottom, 8)
         }
+    }
+
+    private var syncStatusStrip: some View {
+        let summary = model.syncSummary
+        let isSyncing = model.isSyncingLAN || model.syncStatus == .syncing
+
+        let statusContent = HStack(spacing: 10) {
+            if isSyncing {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: summary.icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(
+                        summary.isError
+                            ? palette.statusDanger
+                            : (summary.isActive ? palette.statusSuccess : palette.textSecondary)
+                    )
+                    .accessibilityHidden(true)
+            }
+
+            Text(summary.shortLabel)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        let actionButtons = HStack(spacing: 8) {
+            if !model.isLANSyncReady && model.lanSyncEnabled && onOpenStudioRemote != nil {
+                Button {
+                    onOpenStudioRemote?()
+                    dismiss()
+                } label: {
+                    Text("Pair Mac")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accentText)
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                Task {
+                    await model.syncScripts()
+                }
+            } label: {
+                Text("Sync")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isSyncing)
+            .accessibilityLabel("Sync scripts now")
+            .accessibilityIdentifier("librarySyncNowButton")
+        }
+
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    statusContent
+                    actionButtons
+                }
+            } else {
+                HStack(spacing: 10) {
+                    statusContent
+                    Spacer(minLength: 6)
+                    actionButtons
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(summary.accessibilityLabel)
     }
 
     private var wpmEstimatorCard: some View {

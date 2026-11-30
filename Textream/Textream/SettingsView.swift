@@ -468,7 +468,6 @@ struct SettingsView: View {
     @State var overlayScreens: [NSScreen] = []
     @State var localIP: String = "localhost"
     @State var directorLocalIP: String = "localhost"
-    @State var directorPairingCode: String = ""
     @State var browserRestartNonce: Int = 0
     @State var browserPortDraft: String = ""
     @State var directorPortDraft: String = ""
@@ -511,7 +510,8 @@ struct SettingsView: View {
 
     var isPrompterActive: Bool {
         let recognizer = service.overlayController.speechRecognizer
-        return service.overlayController.isShowing
+        return service.isPrompterActive
+            || service.overlayController.isShowing
             || service.directorIsReading
             || recognizer.isListening
             || recognizer.isStarting
@@ -629,7 +629,6 @@ struct SettingsView: View {
                     updateController.resetPreferencesToDefaults()
                     #endif
                     syncNetworkDraftsFromSettings()
-                    directorPairingCode = ""
                 }
             }
         } message: {
@@ -645,7 +644,6 @@ struct SettingsView: View {
             let detectedIP = BrowserServer.localIPAddress() ?? "localhost"
             localIP = detectedIP
             directorLocalIP = detectedIP
-            directorPairingCode = service.directorServer.pairingCode
             syncNetworkDraftsFromSettings()
             modelStore.refresh()
             ensureLocalModelSelection()
@@ -683,6 +681,9 @@ struct SettingsView: View {
         .onChange(of: service.directorIsReading) { _, _ in
             syncPreviewVisibility()
         }
+        .onChange(of: service.isPrompterActive) { _, _ in
+            syncPreviewVisibility()
+        }
         .onChange(of: settings.appAppearance) { _, newAppearance in
             previewController.updateAppearance(newAppearance)
         }
@@ -692,12 +693,9 @@ struct SettingsView: View {
                 ensureLocalModelSelection()
             }
         }
-        .onChange(of: settings.directorModeEnabled) { _, enabled in
-            directorPairingCode = enabled ? service.directorServer.pairingCode : ""
-        }
         .onChange(of: settings.iCloudSyncEnabled) { _, enabled in
             if enabled {
-                Task { await library.syncWithCloud() }
+                Task { await library.startCloudSyncOnLaunch() }
             }
         }
         .onChange(of: settings.followCursorWhenUndocked) { _, follow in
@@ -1015,7 +1013,7 @@ struct SettingsView: View {
         switch tab {
         case .browser where settings.browserServerEnabled:
             return (palette.statusSuccess, "Active")
-        case .director where settings.directorModeEnabled:
+        case .director where settings.directorModeEnabled || settings.lanScriptSyncEnabled:
             return (palette.statusSuccess, "Active")
         case .obs where settings.obsWebSocketEnabled:
             return service.obsClient.state.isConnected
@@ -1310,7 +1308,13 @@ struct SettingsView: View {
 
                 SettingsRow(
                     title: "iCloud Script Sync",
-                    subtitle: "Automatically sync scripts and pages across Mac, iPhone, and iPad via iCloud.",
+                    subtitle: {
+                        #if APP_STORE
+                        return "Automatically sync scripts and pages across Mac, iPhone, and iPad via iCloud."
+                        #else
+                        return "Requires the Mac App Store edition. Direct DMG users can use Local Wi-Fi Script Sync below."
+                        #endif
+                    }(),
                     palette: palette
                 ) {
                     HStack(spacing: 10) {
@@ -1332,6 +1336,68 @@ struct SettingsView: View {
                             .labelsHidden()
                             .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
                             .accessibilityLabel("iCloud Script Sync")
+                    }
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Local Wi-Fi Script Sync (Bonjour)",
+                    subtitle: "Sync scripts directly with Dante on iPhone & iPad on trusted local Wi-Fi (unencrypted LAN ws://) without iCloud.",
+                    palette: palette
+                ) {
+                    HStack(spacing: 10) {
+                        if settings.lanScriptSyncEnabled {
+                            SettingsStatusPill(
+                                label: service.isDirectorLocalNetworkDenied
+                                    ? "Permission Denied"
+                                    : (service.isDirectorBridgeRunning ? "Listening" : (service.directorBindError != nil ? "Error" : "Starting")),
+                                color: service.isDirectorLocalNetworkDenied || service.directorBindError != nil
+                                    ? palette.statusDanger
+                                    : (service.isDirectorBridgeRunning ? palette.statusSuccess : palette.statusWarning),
+                                palette: palette
+                            )
+                        }
+                        Toggle("", isOn: $settings.lanScriptSyncEnabled)
+                            .labelsHidden()
+                            .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
+                            .accessibilityLabel("Local Wi-Fi Script Sync")
+                    }
+                }
+
+                if settings.lanScriptSyncEnabled, let bindError = service.directorBindError {
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsRow(
+                        title: service.isDirectorLocalNetworkDenied ? "Local Network access required" : "Wi-Fi Sync listener error",
+                        subtitle: service.isDirectorLocalNetworkDenied
+                            ? "Allow Dante for Creators in System Settings → Privacy & Security → Local Network, then toggle back on."
+                            : bindError,
+                        icon: "exclamationmark.triangle.fill",
+                        iconColor: palette.statusDanger,
+                        palette: palette
+                    ) {
+                        EmptyView()
+                    }
+                }
+
+                if settings.lanScriptSyncEnabled && !service.directorPairingCode.isEmpty {
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsRow(
+                        title: "Studio Remote & Sync PIN",
+                        subtitle: "Enter this 6-digit PIN in Dante on iPhone or iPad to pair over local Wi-Fi.",
+                        icon: "iphone.radiowaves.left.and.right",
+                        iconColor: palette.accent,
+                        palette: palette
+                    ) {
+                        SettingsCopyablePill(
+                            value: service.directorPairingCode,
+                            accentValue: true,
+                            isSensitive: true,
+                            accessibilityContext: "Studio Remote and Sync PIN",
+                            palette: palette
+                        )
                     }
                 }
 

@@ -4,9 +4,9 @@ import { ArrowRightIcon, WreathSvg } from '../icons/Icons'
 import { BandFrame } from '../layout/BandFrame'
 
 const ENGINEERING_LAURELS = [
-  { metric: '100%', label: 'Offline local AI on Mac' },
-  { metric: 'Universal', label: 'Apple Silicon · Intel · iOS' },
-  { metric: '$0', label: 'Free forever · no paywalls' },
+  { metric: 'Offline', label: 'Optional speech models on Mac' },
+  { metric: 'Universal', label: 'Apple Silicon · Intel' },
+  { metric: '$0', label: 'Free · no paywalls' },
 ]
 
 export function ProofLaurelsSection() {
@@ -17,7 +17,7 @@ export function ProofLaurelsSection() {
         <h2>
           Native speed from script
           <br />
-          to final timeline
+          to editor markers
         </h2>
 
         <div className="laurels">

@@ -746,7 +746,7 @@ struct SettingsCopyablePill: View {
         HStack(spacing: 8) {
             Text(value)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(accentValue ? palette.accent : palette.textPrimary)
+                .foregroundStyle(accentValue ? palette.accentText : palette.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)

@@ -182,4 +182,138 @@ final class StudioIntegrationsTests: XCTestCase {
         """
         XCTAssertNil(OBSWebSocketProtocol.parseRecordStateEvent(from: Data(unrelatedEvent.utf8)))
     }
+
+    func testStudioRemoteV2EnvelopesAndFractionalSecondCodecRoundTrip() throws {
+        let scriptID = UUID()
+        let requestID = UUID().uuidString
+        let preciseDate = Date(timeIntervalSince1970: 1_750_000_000.456)
+        let encoder = StudioRemoteCodec.makeEncoder()
+        let decoder = StudioRemoteCodec.makeDecoder()
+
+        let startCmd = StudioRemoteCommand(
+            action: .startScript,
+            scriptID: scriptID,
+            pageIndex: 2,
+            requestID: requestID
+        )
+        let startData = try encoder.encode(startCmd)
+        let decodedStart = try decoder.decode(StudioRemoteCommand.self, from: startData)
+        XCTAssertEqual(decodedStart, startCmd)
+
+        let summary = StudioRemoteScriptSummary(
+            id: scriptID,
+            title: "Launch Keynote",
+            previewSnippet: "Welcome everyone to the studio.",
+            pageCount: 3,
+            spokenWordCount: 420,
+            estimatedSeconds: 174,
+            targetWPM: 145,
+            presetID: .keynoteLive,
+            isPinned: true,
+            updatedAt: preciseDate
+        )
+        let listPayload = StudioRemoteScriptListPayload(
+            activeScriptID: scriptID,
+            isSessionActive: true,
+            scripts: [summary],
+            lanSyncEnabled: true,
+            requestID: requestID
+        )
+        let listData = try encoder.encode(listPayload)
+        if case let .scriptList(decodedList) = try StudioRemoteServerMessage.decode(from: listData) {
+            XCTAssertEqual(decodedList.scripts.count, 1)
+            XCTAssertEqual(decodedList.activeScriptID, scriptID)
+            XCTAssertTrue(decodedList.isSessionActive)
+            XCTAssertTrue(decodedList.lanSyncEnabled)
+            XCTAssertEqual(decodedList.requestID, requestID)
+            XCTAssertEqual(decodedList.scripts[0].updatedAt.timeIntervalSince1970, preciseDate.timeIntervalSince1970, accuracy: 0.002)
+        } else {
+            XCTFail("Expected scriptList server message")
+        }
+
+        let syncScript = DanteScript(
+            id: scriptID,
+            title: "Synced Over LAN",
+            pages: ["Page 1", "Page 2"],
+            updatedAt: preciseDate
+        )
+        let syncPayload = StudioRemoteSyncPayload(scripts: [syncScript], lanSyncEnabled: true, requestID: requestID)
+        let syncData = try encoder.encode(syncPayload)
+        if case let .syncScriptsResult(decodedSync) = try StudioRemoteServerMessage.decode(from: syncData) {
+            XCTAssertEqual(decodedSync.requestID, requestID)
+            XCTAssertTrue(decodedSync.lanSyncEnabled)
+            XCTAssertEqual(decodedSync.scripts.count, 1)
+            XCTAssertEqual(decodedSync.scripts[0].pages, ["Page 1", "Page 2"])
+            XCTAssertEqual(decodedSync.scripts[0].updatedAt.timeIntervalSince1970, preciseDate.timeIntervalSince1970, accuracy: 0.002)
+        } else {
+            XCTFail("Expected syncScriptsResult server message")
+        }
+
+        let cmdResult = StudioRemoteCommandResult(
+            action: .restartTake,
+            ok: false,
+            error: "No active script",
+            activeScriptID: nil,
+            requestID: requestID
+        )
+        let resultData = try encoder.encode(cmdResult)
+        if case let .commandResult(decodedResult) = try StudioRemoteServerMessage.decode(from: resultData) {
+            XCTAssertEqual(decodedResult.action, StudioRemoteAction.restartTake.rawValue)
+            XCTAssertFalse(decodedResult.ok)
+            XCTAssertEqual(decodedResult.error, "No active script")
+            XCTAssertEqual(decodedResult.requestID, requestID)
+        } else {
+            XCTFail("Expected commandResult server message")
+        }
+
+        let libChanged = StudioRemoteLibraryChangedPayload(lanSyncEnabled: true)
+        let changedData = try encoder.encode(libChanged)
+        if case let .scriptLibraryChanged(decodedChanged) = try StudioRemoteServerMessage.decode(from: changedData) {
+            XCTAssertTrue(decodedChanged.lanSyncEnabled)
+        } else {
+            XCTFail("Expected scriptLibraryChanged server message")
+        }
+    }
+
+    func testStudioRemoteSecurityConstantTimeComparisonAndPayloadValidation() {
+        XCTAssertTrue(StudioRemoteSecurity.constantTimeEquals("123456", "123456"))
+        XCTAssertFalse(StudioRemoteSecurity.constantTimeEquals("123456", "123457"))
+        XCTAssertFalse(StudioRemoteSecurity.constantTimeEquals("123456", "12345"))
+        XCTAssertFalse(StudioRemoteSecurity.constantTimeEquals("", ""))
+
+        let validScript = DanteScript(title: "Valid", pages: ["Hello world"])
+        if case .failure(let error) = StudioRemotePayloadValidator.validateSyncScripts([validScript]) {
+            XCTFail("Expected valid script payload, got error: \(error)")
+        }
+
+        let tooManyPages = DanteScript(
+            title: "Oversized Pages",
+            pages: Array(repeating: "x", count: StudioBonjour.maxPagesPerScript + 1)
+        )
+        if case .success = StudioRemotePayloadValidator.validateSyncScripts([tooManyPages]) {
+            XCTFail("Expected tooManyPages validation failure")
+        }
+
+        let hugeText = String(repeating: "a", count: StudioBonjour.maxSingleScriptBytes + 10)
+        let tooLargeScript = DanteScript(title: "Huge", pages: [hugeText])
+        if case .success = StudioRemotePayloadValidator.validateSyncScripts([tooLargeScript]) {
+            XCTFail("Expected scriptTooLarge validation failure")
+        }
+    }
+
+    func testDirectorServerOriginValidationRejectsCrossOriginBrowsers() {
+        XCTAssertTrue(DirectorServer.isAllowedBrowserOrigin("http://localhost:7575", expectedHTTPPort: 7575))
+        XCTAssertTrue(DirectorServer.isAllowedBrowserOrigin("http://192.168.1.42:7575", expectedHTTPPort: 7575))
+        XCTAssertTrue(DirectorServer.isAllowedBrowserOrigin("http://10.0.0.5:7575", expectedHTTPPort: 7575))
+        XCTAssertTrue(DirectorServer.isAllowedBrowserOrigin("http://172.20.1.5:7575", expectedHTTPPort: 7575))
+        XCTAssertTrue(DirectorServer.isAllowedBrowserOrigin("http://studio-mac.local:7575", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("https://evil.example.com", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://192.168.1.42:9999", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://10.evil.com:7575", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://192.168.evil.com:7575", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://172.16.evil.com:7575", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://169.254.evil.com:7575", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://evil.local.attacker.com:7575", expectedHTTPPort: 7575))
+        XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("null", expectedHTTPPort: 7575))
+    }
 }

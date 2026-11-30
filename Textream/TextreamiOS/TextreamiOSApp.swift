@@ -1,8 +1,94 @@
+import CloudKit
+import Foundation
 import SwiftUI
+import UIKit
+
+@MainActor
+private final class BackgroundFetchGate {
+    private var didComplete = false
+    private let completionHandler: (UIBackgroundFetchResult) -> Void
+    var timeoutTask: Task<Void, Never>?
+
+    init(completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        self.completionHandler = completionHandler
+    }
+
+    func finish(_ result: UIBackgroundFetchResult) {
+        guard !didComplete else { return }
+        didComplete = true
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        completionHandler(result)
+    }
+}
+
+@MainActor
+final class IOSAppDelegate: NSObject, UIApplicationDelegate {
+    private static weak var boundAppModel: AppModel?
+
+    static func bind(model: AppModel) {
+        boundAppModel = model
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else {
+            return true
+        }
+        if CloudKitScriptSyncTransport.hasCloudKitEntitlement()
+            && CloudKitScriptSyncTransport.hasAPNSEntitlement() {
+            application.registerForRemoteNotifications()
+        }
+        return true
+    }
+
+    /// Uses the completion-handler delegate with a strict 25-second deadline so
+    /// iOS's 30-second background watchdog is never exceeded even if CloudKit stalls.
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        guard CloudKitScriptSyncTransport.isScriptSyncNotification(userInfo),
+              let model = Self.boundAppModel else {
+            completionHandler(.noData)
+            return
+        }
+
+        let gate = BackgroundFetchGate(completionHandler: completionHandler)
+        gate.timeoutTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(25))
+            guard !Task.isCancelled else { return }
+            gate.finish(.failed)
+        }
+
+        Task { @MainActor in
+            let pullResult = await model.handleRemoteCloudKitNotification()
+            switch pullResult {
+            case .newData:
+                gate.finish(.newData)
+            case .noData:
+                gate.finish(.noData)
+            case .failed:
+                gate.finish(.failed)
+            }
+        }
+    }
+}
 
 @main
 struct TextreamiOSApp: App {
-    @State private var model = AppModel()
+    @UIApplicationDelegateAdaptor(IOSAppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var model: AppModel
+
+    init() {
+        let initialModel = AppModel()
+        _model = State(initialValue: initialModel)
+        IOSAppDelegate.bind(model: initialModel)
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -19,6 +105,27 @@ struct TextreamiOSApp: App {
                 Task {
                     _ = try? await model.importDocument(from: url, options: model.defaultImportOptions)
                 }
+            }
+            .task {
+                guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else { return }
+                await model.startCloudSyncOnLaunch()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+                guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else { return }
+                Task { @MainActor in
+                    await model.handleCloudAccountChanged()
+                }
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else { return }
+            switch newPhase {
+            case .active:
+                Task { await model.handleSceneDidBecomeActive() }
+            case .background:
+                model.handleSceneDidEnterBackground()
+            default:
+                break
             }
         }
     }
@@ -47,28 +154,23 @@ struct TextreamiOSApp: App {
                 ScriptLibrarySheet(model: model)
             } else if args.contains("-DanteQuickComposerPreview") {
                 QuickComposerSheet(model: model)
+            } else if args.contains("-DanteStudioRemoteScriptsPreview") {
+                StudioRemoteView(
+                    model: model,
+                    previewHostName: "Studio MacBook Pro",
+                    previewState: Self.previewStudioRemoteState(),
+                    previewScripts: Self.previewStudioRemoteScripts(),
+                    previewInitialTab: .scripts,
+                    previewLANSyncEnabled: true
+                )
             } else if args.contains("-DanteStudioRemotePreview") {
                 StudioRemoteView(
+                    model: model,
                     previewHostName: "Studio MacBook Pro",
-                    previewState: StudioRemoteState(
-                        highlightedCharCount: 186,
-                        totalCharCount: 310,
-                        isActive: true,
-                        isDone: false,
-                        isListening: true,
-                        fontColor: "#ffffff",
-                        cueColor: "#38bdf8",
-                        lastSpokenText: "studio videos in a single take",
-                        audioLevels: [0.3, 0.7, 0.5, 0.8],
-                        pageIndex: 0,
-                        pageCount: 3,
-                        currentWPM: 152,
-                        paceDeltaSeconds: 0,
-                        elapsedSeconds: 74,
-                        retakeCount: 1,
-                        scriptTitle: "How I Shoot 4K Studio Videos",
-                        scrollSpeed: 3.0
-                    )
+                    previewState: Self.previewStudioRemoteState(),
+                    previewScripts: Self.previewStudioRemoteScripts(),
+                    previewInitialTab: .controls,
+                    previewLANSyncEnabled: true
                 )
             } else {
                 RootView(model: model)
@@ -93,6 +195,70 @@ struct TextreamiOSApp: App {
                 model.selectScript(shorts)
             }
         }
+    }
+
+    private static func previewStudioRemoteState() -> StudioRemoteState {
+        StudioRemoteState(
+            highlightedCharCount: 186,
+            totalCharCount: 310,
+            isActive: true,
+            isDone: false,
+            isListening: true,
+            fontColor: "#ffffff",
+            cueColor: "#38bdf8",
+            lastSpokenText: "studio videos in a single take",
+            audioLevels: [0.3, 0.7, 0.5, 0.8],
+            pageIndex: 0,
+            pageCount: 3,
+            currentWPM: 152,
+            paceDeltaSeconds: 0,
+            elapsedSeconds: 74,
+            retakeCount: 1,
+            scriptTitle: "How I Shoot 4K Studio Videos",
+            scrollSpeed: 3.0,
+            activeScriptID: UUID(uuidString: "11111111-1111-4111-8111-111111111111")
+        )
+    }
+
+    private static func previewStudioRemoteScripts() -> [StudioRemoteScriptSummary] {
+        [
+            StudioRemoteScriptSummary(
+                id: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
+                title: "How I Shoot 4K Studio Videos",
+                previewSnippet: "Stay locked on the lens while Dante tracks your natural voice across three camera angles.",
+                pageCount: 3,
+                spokenWordCount: 412,
+                estimatedSeconds: 165,
+                targetWPM: 150,
+                presetID: .youtubeStudio,
+                isPinned: true,
+                updatedAt: Date()
+            ),
+            StudioRemoteScriptSummary(
+                id: UUID(uuidString: "22222222-2222-4222-8222-222222222222")!,
+                title: "60-Second Lighting Breakdown",
+                previewSnippet: "One key light, one hair rim, and a subtle studio backdrop — here is the exact layout.",
+                pageCount: 1,
+                spokenWordCount: 148,
+                estimatedSeconds: 54,
+                targetWPM: 165,
+                presetID: .shortsReels,
+                isPinned: true,
+                updatedAt: Date().addingTimeInterval(-3600)
+            ),
+            StudioRemoteScriptSummary(
+                id: UUID(uuidString: "33333333-3333-4333-8333-333333333333")!,
+                title: "Q3 Product Launch Keynote",
+                previewSnippet: "Good morning everyone. Today we are unveiling the fastest creator studio workflow we have ever built.",
+                pageCount: 5,
+                spokenWordCount: 890,
+                estimatedSeconds: 396,
+                targetWPM: 135,
+                presetID: .keynoteLive,
+                isPinned: false,
+                updatedAt: Date().addingTimeInterval(-14_400)
+            )
+        ]
     }
     #endif
 

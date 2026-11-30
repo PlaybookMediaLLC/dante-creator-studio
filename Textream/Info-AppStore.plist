@@ -182,5 +182,9 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_dante-director._tcp</string>
+	</array>
 </dict>
 </plist>

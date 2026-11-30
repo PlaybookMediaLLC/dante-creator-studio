@@ -223,6 +223,12 @@ class SpeechRecognizer {
         )
         recognizedCharCount = matcher.recognizedCharacterCount
         lastMatchEvent = .unchanged
+        lastSpokenText = ""
+        audioLevels = Array(repeating: 0, count: 30)
+        shouldDismiss = false
+        shouldAdvancePage = false
+        spokenAnchorPrefix = ""
+        lastJumpAt = .distantPast
         retakeCount = 0
         retryCount = 0
         error = nil

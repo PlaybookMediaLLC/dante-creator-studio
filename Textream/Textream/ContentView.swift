@@ -52,7 +52,8 @@ struct ContentView: View {
     @State private var isTemplatesSectionExpanded = true
     @State private var hoveredScriptID: UUID? = nil
 
-    @State private var isRunning = false
+    private var isRunning: Bool { service.isPrompterActive }
+    @State private var pendingRemoteReload = false
     @State private var dictation = DictationManager()
     @State private var dictationHighlightRange: NSRange? = nil
     @State private var dictationCaretPosition: Int? = nil
@@ -452,8 +453,28 @@ struct ContentView: View {
                 guard !showSettings, !showOnboarding else { return }
                 createNewScript()
             }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                isRunning = service.overlayController.isShowing
+            .onChange(of: library.remoteReloadRevision) { _, _ in
+                guard service.currentFileURL == nil else { return }
+                if service.isPrompterActive || isRecording {
+                    pendingRemoteReload = true
+                } else {
+                    applyRemoteReloadIfNeeded()
+                }
+            }
+            .onChange(of: service.isPrompterActive) { _, active in
+                if !active && !isRecording && pendingRemoteReload {
+                    applyRemoteReloadIfNeeded()
+                }
+            }
+            .onChange(of: isRecording) { _, recording in
+                if !recording && !service.isPrompterActive && pendingRemoteReload {
+                    applyRemoteReloadIfNeeded()
+                }
+            }
+            .onChange(of: service.currentFileURL) { _, fileURL in
+                if fileURL != nil {
+                    pendingRemoteReload = false
+                }
             }
             .onChange(of: service.currentPageText, initial: true) { _, text in
                 scheduleLanguageDetection(for: text)
@@ -473,12 +494,24 @@ struct ContentView: View {
                 scheduleLanguageDetection(for: service.currentPageText)
             }
             .onDisappear {
+                service.onBeforeRemoteScriptLaunch = nil
                 languageDetectionTask?.cancel()
                 if isRecording {
                     stopRecording()
                 }
             }
             .onAppear(perform: handleOnAppear)
+    }
+
+    private func applyRemoteReloadIfNeeded() {
+        pendingRemoteReload = false
+        guard service.currentFileURL == nil,
+              let active = library.activeScript else { return }
+        service.pages = active.pages
+        service.savedPages = active.pages
+        if service.currentPageIndex >= active.pages.count {
+            service.currentPageIndex = max(0, active.pages.count - 1)
+        }
     }
 
     private func handleOnAppear() {
@@ -490,6 +523,12 @@ struct ContentView: View {
                 loadScriptIntoEditor(updated, preservePageIndex: true)
             }
         }
+        service.onBeforeRemoteScriptLaunch = { [self] in
+            if isRecording {
+                dictation.stop()
+                clearDictationCallbacks()
+            }
+        }
         if service.currentFileURL == nil,
            service.pages.count == 1 && service.pages[0].isEmpty,
            let active = library.activeScript {
@@ -497,9 +536,6 @@ struct ContentView: View {
             service.pageTitles = active.pageTitles
             service.savedPages = active.pages
             service.currentPageIndex = 0
-        }
-        if service.overlayController.isShowing {
-            isRunning = true
         }
         if TextreamService.shared.launchedExternally {
             DispatchQueue.main.async {
@@ -2500,7 +2536,17 @@ struct ContentView: View {
     // MARK: - Director Mode Overlay
 
     private var directorOverlay: some View {
-        VStack(spacing: 18) {
+        let statusMessage: String = {
+            if service.directorIsReading {
+                return "Reading from director…"
+            } else if service.isPrompterActive {
+                return "Running “\(service.activeScriptTitle)” via Studio Remote…"
+            } else {
+                return "Waiting for director or iOS Studio Remote…"
+            }
+        }()
+
+        return VStack(spacing: 18) {
             Spacer()
 
             ZStack {
@@ -2520,7 +2566,7 @@ struct ContentView: View {
                 Text("Director Mode")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                Text(service.directorIsReading ? "Reading from director…" : "Waiting for director to send script…")
+                Text(statusMessage)
                     .font(.system(size: 13))
                     .foregroundStyle(palette.textSecondary)
             }
@@ -2553,6 +2599,22 @@ struct ContentView: View {
                             .foregroundStyle(palette.textSecondary)
                     }
                     .buttonStyle(.plain)
+                    .help("Copy Director URL")
+                }
+            }
+
+            if !service.directorPairingCode.isEmpty {
+                HStack(spacing: 10) {
+                    Label("Studio Remote PIN", systemImage: "iphone.radiowaves.left.and.right")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                    SettingsCopyablePill(
+                        value: service.directorPairingCode,
+                        accentValue: true,
+                        isSensitive: true,
+                        accessibilityContext: "6-digit Studio Remote PIN",
+                        palette: palette
+                    )
                 }
             }
 
@@ -2727,6 +2789,7 @@ struct ContentView: View {
     }
 
     private func loadScriptIntoEditor(_ script: DanteScript, preservePageIndex: Bool = false) {
+        pendingRemoteReload = false
         service.pages = script.pages
         service.pageTitles = script.pageTitles
         service.savedPages = script.pages
@@ -2773,7 +2836,6 @@ struct ContentView: View {
         isTextFocused = false
         settings.hasCompletedFirstSession = true
         service.onOverlayDismissed = { [self] in
-            isRunning = false
             service.readPages.removeAll()
             NSApp.activate(ignoringOtherApps: true)
             NSApp.windows.first?.makeKeyAndOrderFront(nil)
@@ -2786,7 +2848,6 @@ struct ContentView: View {
             }
         }
         service.readCurrentPage()
-        isRunning = true
     }
 
     // MARK: - Folders & Drag-and-Drop Helpers
@@ -3011,7 +3072,6 @@ struct ContentView: View {
     private func stop() {
         service.overlayController.dismiss()
         service.readPages.removeAll()
-        isRunning = false
     }
 }
 

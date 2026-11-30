@@ -8,11 +8,24 @@
 
 import Foundation
 
-enum StudioBonjour {
+nonisolated enum StudioBonjour {
     static let serviceType = "_dante-director._tcp"
+    static let protocolVersion = "2"
+    static let txtVersionKey = "v"
+    static let txtScriptsKey = "scripts"
+    static let txtLANSyncKey = "sync"
+
+    static let maxPreAuthFrameBytes = 4 * 1024
+    static let maxWebSocketMessageBytes = 8 * 1024 * 1024
+    static let maxSyncBatchBytes = 6 * 1024 * 1024
+    static let maxSyncScriptCount = 500
+    static let maxPagesPerScript = 200
+    static let maxTitleBytes = 512
+    static let maxSingleScriptBytes = 512 * 1024
+    static let maxFutureClockSkewSeconds: TimeInterval = 300
 }
 
-enum StudioRemoteAction: String, Codable, CaseIterable, Sendable {
+nonisolated enum StudioRemoteAction: String, Codable, CaseIterable, Sendable {
     case auth
     case setText
     case updateText
@@ -25,29 +38,45 @@ enum StudioRemoteAction: String, Codable, CaseIterable, Sendable {
     case previousPage
     case adjustSpeed
     case dropMarker
+    case listScripts
+    case startScript
+    case restartTake
+    case syncScripts
 }
 
 /// Wire command sent from Web Director or native iOS Studio Remote to macOS.
 /// Backward-compatible with legacy DirectorCommand JSON payloads.
-struct StudioRemoteCommand: Codable, Equatable, Sendable {
+nonisolated struct StudioRemoteCommand: Codable, Equatable, Sendable {
     let type: String
     let text: String?
     let readCharCount: Int?
     let delta: Double?
     let label: String?
+    let scriptID: UUID?
+    let pageIndex: Int?
+    let scripts: [DanteScript]?
+    let requestID: String?
 
     init(
         type: String,
         text: String? = nil,
         readCharCount: Int? = nil,
         delta: Double? = nil,
-        label: String? = nil
+        label: String? = nil,
+        scriptID: UUID? = nil,
+        pageIndex: Int? = nil,
+        scripts: [DanteScript]? = nil,
+        requestID: String? = nil
     ) {
         self.type = type
         self.text = text
         self.readCharCount = readCharCount
         self.delta = delta
         self.label = label
+        self.scriptID = scriptID
+        self.pageIndex = pageIndex
+        self.scripts = scripts
+        self.requestID = requestID
     }
 
     init(
@@ -55,14 +84,22 @@ struct StudioRemoteCommand: Codable, Equatable, Sendable {
         text: String? = nil,
         readCharCount: Int? = nil,
         delta: Double? = nil,
-        label: String? = nil
+        label: String? = nil,
+        scriptID: UUID? = nil,
+        pageIndex: Int? = nil,
+        scripts: [DanteScript]? = nil,
+        requestID: String? = nil
     ) {
         self.init(
             type: action.rawValue,
             text: text,
             readCharCount: readCharCount,
             delta: delta,
-            label: label
+            label: label,
+            scriptID: scriptID,
+            pageIndex: pageIndex,
+            scripts: scripts,
+            requestID: requestID
         )
     }
 
@@ -72,8 +109,8 @@ struct StudioRemoteCommand: Codable, Equatable, Sendable {
 }
 
 /// Live teleprompter telemetry broadcast from macOS to Web Director and native iOS Studio Remote.
-/// Optional studio fields decode gracefully from legacy payloads.
-struct StudioRemoteState: Codable, Equatable, Sendable {
+/// Optional studio fields decode gracefully from legacy payloads and never repeat script words.
+nonisolated struct StudioRemoteState: Codable, Equatable, Sendable {
     let highlightedCharCount: Int
     let totalCharCount: Int
     let isActive: Bool
@@ -95,6 +132,7 @@ struct StudioRemoteState: Codable, Equatable, Sendable {
     let scrollSpeed: Double?
     /// UTF-16 character offset in the raw (unparsed) script text for Web Director's live read boundary.
     let directorRawCharCount: Int?
+    let activeScriptID: UUID?
 
     init(
         highlightedCharCount: Int,
@@ -114,7 +152,8 @@ struct StudioRemoteState: Codable, Equatable, Sendable {
         retakeCount: Int? = nil,
         scriptTitle: String? = nil,
         scrollSpeed: Double? = nil,
-        directorRawCharCount: Int? = nil
+        directorRawCharCount: Int? = nil,
+        activeScriptID: UUID? = nil
     ) {
         self.highlightedCharCount = highlightedCharCount
         self.totalCharCount = totalCharCount
@@ -134,11 +173,347 @@ struct StudioRemoteState: Codable, Equatable, Sendable {
         self.scriptTitle = scriptTitle
         self.scrollSpeed = scrollSpeed
         self.directorRawCharCount = directorRawCharCount
+        self.activeScriptID = activeScriptID
     }
 
     var progress: Double {
         guard totalCharCount > 0 else { return 0 }
         return min(1.0, max(0.0, Double(highlightedCharCount) / Double(totalCharCount)))
+    }
+}
+
+// MARK: - Studio Remote v2 Server Envelopes
+
+nonisolated enum StudioRemoteMessageType: String, Codable, Equatable, Sendable {
+    case state
+    case scriptList
+    case syncScriptsResult
+    case commandResult
+    case scriptLibraryChanged
+}
+
+/// Compact metadata summary sent to iOS Studio Remote for browsing and launching Mac scripts
+/// without shipping full script bodies over every refresh.
+nonisolated struct StudioRemoteScriptSummary: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    let title: String
+    let previewSnippet: String
+    let pageCount: Int
+    let spokenWordCount: Int
+    let estimatedSeconds: Int
+    let targetWPM: Int
+    let presetID: CreatorPresetID?
+    let isPinned: Bool
+    let updatedAt: Date
+
+    init(
+        id: UUID,
+        title: String,
+        previewSnippet: String,
+        pageCount: Int,
+        spokenWordCount: Int,
+        estimatedSeconds: Int,
+        targetWPM: Int,
+        presetID: CreatorPresetID?,
+        isPinned: Bool,
+        updatedAt: Date
+    ) {
+        self.id = id
+        self.title = title
+        self.previewSnippet = previewSnippet
+        self.pageCount = max(1, pageCount)
+        self.spokenWordCount = max(0, spokenWordCount)
+        self.estimatedSeconds = max(0, estimatedSeconds)
+        self.targetWPM = min(max(targetWPM, 90), 240)
+        self.presetID = presetID
+        self.isPinned = isPinned
+        self.updatedAt = updatedAt
+    }
+
+    var formattedDuration: String {
+        let clamped = max(0, estimatedSeconds)
+        let hours = clamped / 3600
+        let minutes = (clamped % 3600) / 60
+        let remainder = clamped % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, remainder)
+        }
+        return String(format: "%d:%02d", minutes, remainder)
+    }
+}
+
+extension StudioRemoteScriptSummary {
+    @MainActor
+    init(script: DanteScript) {
+        let metrics = script.metrics
+        self.init(
+            id: script.id,
+            title: script.displayTitle,
+            previewSnippet: script.previewSnippet,
+            pageCount: script.pages.count,
+            spokenWordCount: metrics.spokenWordCount,
+            estimatedSeconds: metrics.estimatedSeconds,
+            targetWPM: script.targetWPM,
+            presetID: script.presetID,
+            isPinned: script.isPinned,
+            updatedAt: script.updatedAt
+        )
+    }
+}
+
+nonisolated struct StudioRemoteScriptListPayload: Codable, Equatable, Sendable {
+    let messageType: StudioRemoteMessageType
+    let activeScriptID: UUID?
+    let isSessionActive: Bool
+    let scripts: [StudioRemoteScriptSummary]
+    let lanSyncEnabled: Bool
+    let requestID: String?
+
+    init(
+        activeScriptID: UUID?,
+        isSessionActive: Bool,
+        scripts: [StudioRemoteScriptSummary],
+        lanSyncEnabled: Bool,
+        requestID: String? = nil
+    ) {
+        self.messageType = .scriptList
+        self.activeScriptID = activeScriptID
+        self.isSessionActive = isSessionActive
+        self.scripts = scripts
+        self.lanSyncEnabled = lanSyncEnabled
+        self.requestID = requestID
+    }
+}
+
+nonisolated struct StudioRemoteSyncPayload: Codable, Equatable, Sendable {
+    let messageType: StudioRemoteMessageType
+    let scripts: [DanteScript]
+    let serverTimestamp: Date
+    let lanSyncEnabled: Bool
+    let requestID: String?
+
+    init(
+        scripts: [DanteScript],
+        serverTimestamp: Date = Date(),
+        lanSyncEnabled: Bool,
+        requestID: String? = nil
+    ) {
+        self.messageType = .syncScriptsResult
+        self.scripts = scripts
+        self.serverTimestamp = serverTimestamp
+        self.lanSyncEnabled = lanSyncEnabled
+        self.requestID = requestID
+    }
+}
+
+nonisolated struct StudioRemoteCommandResult: Codable, Equatable, Sendable {
+    let messageType: StudioRemoteMessageType
+    let action: String
+    let ok: Bool
+    let error: String?
+    let activeScriptID: UUID?
+    let requestID: String?
+
+    init(
+        action: String,
+        ok: Bool,
+        error: String? = nil,
+        activeScriptID: UUID? = nil,
+        requestID: String? = nil
+    ) {
+        self.messageType = .commandResult
+        self.action = action
+        self.ok = ok
+        self.error = error
+        self.activeScriptID = activeScriptID
+        self.requestID = requestID
+    }
+
+    init(
+        action: StudioRemoteAction,
+        ok: Bool,
+        error: String? = nil,
+        activeScriptID: UUID? = nil,
+        requestID: String? = nil
+    ) {
+        self.init(
+            action: action.rawValue,
+            ok: ok,
+            error: error,
+            activeScriptID: activeScriptID,
+            requestID: requestID
+        )
+    }
+
+    func withRequestID(_ requestID: String?) -> StudioRemoteCommandResult {
+        StudioRemoteCommandResult(
+            action: action,
+            ok: ok,
+            error: error,
+            activeScriptID: activeScriptID,
+            requestID: requestID ?? self.requestID
+        )
+    }
+}
+
+nonisolated struct StudioRemoteLibraryChangedPayload: Codable, Equatable, Sendable {
+    let messageType: StudioRemoteMessageType
+    let lanSyncEnabled: Bool
+    let updatedAt: Date
+
+    init(lanSyncEnabled: Bool, updatedAt: Date = Date()) {
+        self.messageType = .scriptLibraryChanged
+        self.lanSyncEnabled = lanSyncEnabled
+        self.updatedAt = updatedAt
+    }
+}
+
+nonisolated enum StudioRemoteServerMessage: Equatable, Sendable {
+    case state(StudioRemoteState)
+    case scriptList(StudioRemoteScriptListPayload)
+    case syncScriptsResult(StudioRemoteSyncPayload)
+    case commandResult(StudioRemoteCommandResult)
+    case scriptLibraryChanged(StudioRemoteLibraryChangedPayload)
+
+    private struct EnvelopeHeader: Decodable {
+        let messageType: StudioRemoteMessageType?
+    }
+
+    static func decode(from data: Data, decoder: JSONDecoder = StudioRemoteCodec.makeDecoder()) throws -> StudioRemoteServerMessage {
+        let header = try? decoder.decode(EnvelopeHeader.self, from: data)
+        switch header?.messageType {
+        case .scriptList:
+            return .scriptList(try decoder.decode(StudioRemoteScriptListPayload.self, from: data))
+        case .syncScriptsResult:
+            return .syncScriptsResult(try decoder.decode(StudioRemoteSyncPayload.self, from: data))
+        case .commandResult:
+            return .commandResult(try decoder.decode(StudioRemoteCommandResult.self, from: data))
+        case .scriptLibraryChanged:
+            return .scriptLibraryChanged(try decoder.decode(StudioRemoteLibraryChangedPayload.self, from: data))
+        case .state, .none:
+            return .state(try decoder.decode(StudioRemoteState.self, from: data))
+        }
+    }
+}
+
+// MARK: - Wire Codec, Security & Payload Validation
+
+nonisolated enum StudioRemoteCodec {
+    static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            try container.encode(date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+        }
+        return encoder
+    }
+
+    static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let string = try container.decode(String.self)
+            if let fractional = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(string) {
+                return fractional
+            }
+            if let standard = try? Date.ISO8601FormatStyle(includingFractionalSeconds: false).parse(string) {
+                return standard
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid ISO-8601 date string: \(string)"
+            )
+        }
+        return decoder
+    }
+}
+
+nonisolated enum StudioRemoteSecurity {
+    /// Constant-time UTF-8 comparison for pairing PINs and shared auth tokens.
+    static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        guard !a.isEmpty, a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<a.count {
+            diff |= a[i] ^ b[i]
+        }
+        return diff == 0
+    }
+}
+
+nonisolated enum StudioRemoteValidationError: Error, LocalizedError, Equatable, Sendable {
+    case tooManyScripts(limit: Int)
+    case titleTooLong(limit: Int)
+    case tooManyPages(limit: Int)
+    case scriptTooLarge(limit: Int)
+    case batchTooLarge(limit: Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .tooManyScripts(let limit):
+            return "Sync payload exceeds maximum of \(limit) scripts."
+        case .titleTooLong(let limit):
+            return "A script title exceeds the maximum of \(limit) bytes."
+        case .tooManyPages(let limit):
+            return "A script exceeds the maximum of \(limit) pages."
+        case .scriptTooLarge(let limit):
+            return "A script exceeds the maximum size of \(limit / 1024) KB."
+        case .batchTooLarge(let limit):
+            return "Total sync payload exceeds the maximum size of \(limit / (1024 * 1024)) MB."
+        }
+    }
+}
+
+nonisolated enum StudioRemotePayloadValidator {
+    static func validateSyncScripts(
+        _ scripts: [DanteScript],
+        now: Date = Date()
+    ) -> Result<[DanteScript], StudioRemoteValidationError> {
+        guard scripts.count <= StudioBonjour.maxSyncScriptCount else {
+            return .failure(.tooManyScripts(limit: StudioBonjour.maxSyncScriptCount))
+        }
+        let maxTimestamp = now.addingTimeInterval(StudioBonjour.maxFutureClockSkewSeconds)
+        var totalBytes = 0
+        var sanitized: [DanteScript] = []
+        sanitized.reserveCapacity(scripts.count)
+
+        for script in scripts {
+            let titleBytes = script.title.utf8.count
+            guard titleBytes <= StudioBonjour.maxTitleBytes else {
+                return .failure(.titleTooLong(limit: StudioBonjour.maxTitleBytes))
+            }
+            guard script.pages.count <= StudioBonjour.maxPagesPerScript else {
+                return .failure(.tooManyPages(limit: StudioBonjour.maxPagesPerScript))
+            }
+            let pagesBytes = script.pages.reduce(0) { $0 + $1.utf8.count }
+            let scriptBytes = titleBytes + pagesBytes
+            guard scriptBytes <= StudioBonjour.maxSingleScriptBytes else {
+                return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+            }
+            totalBytes += scriptBytes
+            guard totalBytes <= StudioBonjour.maxSyncBatchBytes else {
+                return .failure(.batchTooLarge(limit: StudioBonjour.maxSyncBatchBytes))
+            }
+
+            let clampedCreated = min(script.createdAt, maxTimestamp)
+            let clampedUpdated = min(script.updatedAt, maxTimestamp)
+            let clampedDeleted = script.deletedAt.map { min($0, maxTimestamp) }
+            sanitized.append(
+                DanteScript(
+                    id: script.id,
+                    title: script.title,
+                    pages: script.pages.isEmpty ? [""] : script.pages,
+                    presetID: script.presetID,
+                    targetWPM: script.targetWPM,
+                    isPinned: script.isPinned,
+                    createdAt: clampedCreated,
+                    updatedAt: clampedUpdated,
+                    deletedAt: clampedDeleted
+                )
+            )
+        }
+        return .success(sanitized)
     }
 }
 

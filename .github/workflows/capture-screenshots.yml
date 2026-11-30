@@ -145,19 +145,21 @@ jobs:
             shift 2
             xcrun simctl terminate "$SIM_UDID" com.playbookinteractivemediallc.app || true
             xcrun simctl ui "$SIM_UDID" appearance "$appearance"
-            xcrun simctl launch "$SIM_UDID" com.playbookinteractivemediallc.app "$@"
+            SIMCTL_CHILD_DANTE_DISABLE_CLOUDKIT=1 xcrun simctl launch "$SIM_UDID" com.playbookinteractivemediallc.app "$@"
             sleep 2.5
             xcrun simctl io "$SIM_UDID" screenshot "$OUT/$file"
           }
 
-          capture "ios-dark-home.png"     dark  -DanteThemeDark  -DanteSeedDemoScripts
-          capture "ios-light-home.png"    light -DanteThemeLight -DanteSeedDemoScripts
-          capture "ios-dark-library.png"  dark  -DanteThemeDark  -DanteSeedDemoScripts -DanteLibraryPreview
-          capture "ios-light-library.png" light -DanteThemeLight -DanteSeedDemoScripts -DanteLibraryPreview
-          capture "ios-dark-composer.png" dark  -DanteThemeDark  -DanteSeedDemoScripts -DanteQuickComposerPreview
-          capture "ios-light-composer.png" light -DanteThemeLight -DanteSeedDemoScripts -DanteQuickComposerPreview
-          capture "ios-dark-remote.png"   dark  -DanteThemeDark  -DanteStudioRemotePreview
-          capture "ios-light-remote.png"  light -DanteThemeLight -DanteStudioRemotePreview
+          capture "ios-dark-home.png"           dark  -DanteThemeDark  -DanteSeedDemoScripts
+          capture "ios-light-home.png"          light -DanteThemeLight -DanteSeedDemoScripts
+          capture "ios-dark-library.png"        dark  -DanteThemeDark  -DanteSeedDemoScripts -DanteLibraryPreview
+          capture "ios-light-library.png"       light -DanteThemeLight -DanteSeedDemoScripts -DanteLibraryPreview
+          capture "ios-dark-composer.png"       dark  -DanteThemeDark  -DanteSeedDemoScripts -DanteQuickComposerPreview
+          capture "ios-light-composer.png"      light -DanteThemeLight -DanteSeedDemoScripts -DanteQuickComposerPreview
+          capture "ios-dark-remote.png"         dark  -DanteThemeDark  -DanteStudioRemotePreview
+          capture "ios-light-remote.png"        light -DanteThemeLight -DanteStudioRemotePreview
+          capture "ios-dark-remote-scripts.png"  dark  -DanteThemeDark  -DanteStudioRemoteScriptsPreview
+          capture "ios-light-remote-scripts.png" light -DanteThemeLight -DanteStudioRemoteScriptsPreview
 
           ls -lh "$OUT"
 

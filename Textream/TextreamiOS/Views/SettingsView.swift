@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var model: AppModel
+    var onOpenStudioRemote: (() -> Void)? = nil
     @State private var locales: [Locale] = []
 
     var body: some View {
@@ -24,6 +25,65 @@ struct SettingsView: View {
                     Text("Appearance")
                 } footer: {
                     Text("Choose Light, Dark, or follow your device System appearance. Live teleprompter playback stays dark for lens contrast.")
+                }
+
+                Section {
+                    Toggle("iCloud Script Sync", isOn: $model.iCloudSyncEnabled)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsICloudSyncToggle")
+
+                    if model.iCloudSyncEnabled {
+                        LabeledContent("iCloud Status") {
+                            Label(model.syncStatus.label, systemImage: model.syncStatus.systemImage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Toggle("Local Wi-Fi Script Sync", isOn: $model.lanSyncEnabled)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsLANSyncToggle")
+
+                    if model.lanSyncEnabled {
+                        LabeledContent("Local Wi-Fi") {
+                            if let host = model.studioRemoteClient.connectedHostDisplayName {
+                                Text(model.studioRemoteClient.serverSupportsLANSync ? "Connected · \(host)" : "Off on \(host)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Pair in Studio Remote")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    Button {
+                        Task { await model.syncScripts() }
+                    } label: {
+                        HStack {
+                            Label("Sync Scripts Now", systemImage: "arrow.triangle.2.circlepath")
+                            Spacer()
+                            if model.isSyncingLAN || model.syncStatus == .syncing {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(model.isSyncingLAN || model.syncStatus == .syncing)
+                    .accessibilityIdentifier("settingsSyncNowButton")
+
+                    Button {
+                        onOpenStudioRemote?()
+                        dismiss()
+                    } label: {
+                        Label("Open Studio Remote", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .accessibilityIdentifier("settingsOpenStudioRemoteButton")
+                } header: {
+                    Text("Script Sync")
+                } footer: {
+                    Text("App Store builds receive real-time iCloud push updates automatically. Direct DMG Mac users can pair over local Wi-Fi (Bonjour) to sync without iCloud.")
                 }
 
                 Section {

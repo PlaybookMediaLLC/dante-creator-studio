@@ -252,7 +252,11 @@ enum ScriptFolderFilter: Equatable, Hashable, Sendable {
 
 // MARK: - Scripts
 
-struct DanteScript: Identifiable, Codable, Equatable, Sendable {
+nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
+    /// Deterministic seed ID for the built-in Welcome script so fresh installs on
+    /// Mac, iPhone, and iPad never synthesize duplicate pinned welcome scripts on first sync.
+    static let welcomeScriptID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
+    static let welcomeSeedEpoch = Date(timeIntervalSince1970: 0)
     var id: UUID
     var title: String
     var pages: [String]
@@ -288,7 +292,7 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         self.title = title
         self.pages = pages.isEmpty ? [""] : pages
         self.presetID = presetID
-        self.targetWPM = ScriptMetrics.clampedWPM(targetWPM)
+        self.targetWPM = min(max(targetWPM, 90), 240)
         self.isPinned = isPinned
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -401,6 +405,23 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         }
     }
 
+    /// Returns a monotonic local mutation timestamp that is guaranteed strictly newer than
+    /// `existing` even when another device's wall clock is slightly ahead.
+    nonisolated static func nextMonotonicTimestamp(after existing: Date?, now: Date = Date()) -> Date {
+        guard let existing else { return now }
+        let minimumNext = existing.addingTimeInterval(0.001)
+        return max(now, minimumNext)
+    }
+
+    /// Canonical tie-breaker key ensuring `DanteScript.merge(local: a, remote: b)` is
+    /// strictly commutative when both sides share an identical `syncTimestamp` and deletion state.
+    private nonisolated var canonicalTieBreakerKey: String {
+        let joinedPages = pages.joined(separator: "\u{1F}")
+        let joinedTags = tags.joined(separator: "\u{1F}")
+        let joinedTitles = pageTitles.joined(separator: "\u{1F}")
+        return "\(title)\u{1E}\(joinedPages)\u{1E}\(targetWPM)\u{1E}\(isPinned ? "1" : "0")\u{1E}\(presetID?.rawValue ?? "")\u{1E}\(folderID?.uuidString ?? "")\u{1E}\(joinedTags)\u{1E}\(joinedTitles)"
+    }
+
     /// Deterministically and commutatively merges local and remote script snapshots using LWW
     /// per script ID while preserving soft-delete tombstones within `tombstoneRetentionDays`.
     nonisolated static func merge(
@@ -415,8 +436,16 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         }
         for incoming in remote {
             if let existing = byID[incoming.id] {
-                if Self.shouldPrefer(incoming, over: existing) {
+                if incoming.syncTimestamp > existing.syncTimestamp {
                     byID[incoming.id] = incoming
+                } else if incoming.syncTimestamp == existing.syncTimestamp {
+                    if incoming.isDeleted != existing.isDeleted {
+                        if incoming.isDeleted {
+                            byID[incoming.id] = incoming
+                        }
+                    } else if incoming.canonicalTieBreakerKey > existing.canonicalTieBreakerKey {
+                        byID[incoming.id] = incoming
+                    }
                 }
             } else {
                 byID[incoming.id] = incoming
@@ -428,23 +457,6 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             return deletedAt >= cutoff
         }
         return ScriptLibraryPersistence.sorted(Array(retained))
-    }
-
-    private nonisolated static func shouldPrefer(_ candidate: DanteScript, over current: DanteScript) -> Bool {
-        let delta = candidate.syncTimestamp.timeIntervalSince(current.syncTimestamp)
-        if delta > syncDateToleranceSeconds { return true }
-        if delta < -syncDateToleranceSeconds { return false }
-        if candidate.isDeleted != current.isDeleted {
-            return candidate.isDeleted
-        }
-        // Commutative tie-breaker on equal timestamps
-        if candidate.title != current.title {
-            return candidate.title > current.title
-        }
-        if candidate.combinedText != current.combinedText {
-            return candidate.combinedText > current.combinedText
-        }
-        return (candidate.folderID?.uuidString ?? "") > (current.folderID?.uuidString ?? "")
     }
 
     nonisolated var combinedText: String {
@@ -485,6 +497,7 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     nonisolated static func welcomeScript(forMac: Bool) -> DanteScript {
         if forMac {
             return DanteScript(
+                id: welcomeScriptID,
                 title: "Welcome to Dante",
                 pages: [
                     """
@@ -499,10 +512,13 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
                 ],
                 presetID: .youtubeStudio,
                 targetWPM: 150,
-                isPinned: true
+                isPinned: true,
+                createdAt: welcomeSeedEpoch,
+                updatedAt: welcomeSeedEpoch
             )
         } else {
             return DanteScript(
+                id: welcomeScriptID,
                 title: "Welcome to Dante",
                 pages: [
                     """
@@ -515,7 +531,9 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
                 ],
                 presetID: .shortsReels,
                 targetWPM: 165,
-                isPinned: true
+                isPinned: true,
+                createdAt: welcomeSeedEpoch,
+                updatedAt: welcomeSeedEpoch
             )
         }
     }
@@ -626,7 +644,7 @@ enum ScriptLibraryJSONCodec {
 
 // MARK: - Persistence
 
-struct ScriptLibraryPersistence: Sendable {
+nonisolated struct ScriptLibraryPersistence: Sendable {
     let fileURL: URL
 
     nonisolated init(fileURL: URL? = nil) {
@@ -652,6 +670,14 @@ struct ScriptLibraryPersistence: Sendable {
 
     nonisolated var foldersFileExists: Bool {
         FileManager.default.fileExists(atPath: foldersFileURL.path)
+    }
+
+    nonisolated static func makeEncoder() -> JSONEncoder {
+        ScriptLibraryJSONCodec.makeEncoder()
+    }
+
+    nonisolated static func makeDecoder() -> JSONDecoder {
+        ScriptLibraryJSONCodec.makeDecoder()
     }
 
     nonisolated func load() -> [DanteScript] {
