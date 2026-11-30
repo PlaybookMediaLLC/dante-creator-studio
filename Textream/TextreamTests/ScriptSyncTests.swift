@@ -238,6 +238,30 @@ final class ScriptSyncTests: XCTestCase {
         XCTAssertEqual(result.folders.count, 1)
     }
 
+    @MainActor
+    func testSteadyStateSyncSkipsRedundantFolderPushes() async {
+        let project = DanteFolder(name: "Weekly Vlog", colorToken: .amber)
+        let script = DanteScript(title: "Episode 1", pages: ["Opening"], folderID: project.id)
+        let transport = InMemoryScriptSyncTransport(initialScripts: [script], initialFolders: [project])
+        let coordinator = ScriptSyncCoordinator(transport: transport)
+
+        let first = await coordinator.synchronize(
+            localScripts: [script],
+            localFolders: [project],
+            enabled: true
+        )
+        XCTAssertEqual(first.folders.count, 1)
+        XCTAssertEqual(transport.folderPushCallCount, 0)
+
+        let second = await coordinator.synchronize(
+            localScripts: first.scripts,
+            localFolders: first.folders,
+            enabled: true
+        )
+        XCTAssertEqual(second.folders.count, 1)
+        XCTAssertEqual(transport.folderPushCallCount, 0)
+    }
+
     func testMergeIsStrictlyCommutativeOnIdenticalTimestampTiesAndMonotonicClockAdvances() {
         let id = UUID()
         let sameDate = Date(timeIntervalSince1970: 1_750_000_000.250)

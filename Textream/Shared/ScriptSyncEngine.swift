@@ -397,6 +397,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     private static let recordType = "DanteScriptRecord"
     private static let folderRecordType = "DanteFolderRecord"
     private static let zoneChangeTokenDefaultsKey = "dante.cloudkit.zoneChangeToken.DanteScriptsZone"
+    private static let cachedFoldersDefaultsKey = "dante.cloudkit.cachedFolders.v1"
     private static let accountFingerprintDefaultsKey = "dante.cloudkit.accountFingerprint.v1"
     private static let maxBatchRecordCount = 100
     private static let maxBatchByteSize = 500 * 1024
@@ -411,12 +412,12 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     private var hasVerifiedZoneThisLaunch = false
     private var hasVerifiedSubscriptionThisLaunch = false
     private var hasVerifiedAccountThisLaunch = false
-    private var hasFetchedZoneFoldersThisLaunch = false
     private var cachedSystemFieldsByID: [UUID: Data] = [:]
-    private var cachedRemoteFoldersByID: [UUID: DanteFolder] = [:]
+    private var cachedRemoteFoldersByID: [UUID: DanteFolder]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.cachedRemoteFoldersByID = Self.loadCachedFolders(from: defaults)
     }
 
     nonisolated static func isPreviewOrTestEnvironment() -> Bool {
@@ -570,12 +571,16 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     }
 
     func fetchChanges() async throws -> ScriptZoneChangesResult {
-        let savedToken = loadSavedChangeToken()
+        // One-time upgrade hydration: if a zone token predates folder persistence,
+        // run a single full-zone fetch so pre-existing remote folders are hydrated once.
+        let needsOneTimeFolderHydration = defaults.data(forKey: Self.cachedFoldersDefaultsKey) == nil
+        let savedToken = needsOneTimeFolderHydration ? nil : loadSavedChangeToken()
         do {
             return try await fetchZoneChanges(since: savedToken)
         } catch {
             if Self.isZoneOrTokenResetError(error) {
                 clearSavedChangeToken()
+                clearCachedFolders()
                 hasVerifiedZoneThisLaunch = false
                 cachedSystemFieldsByID.removeAll()
                 return try await fetchZoneChanges(since: nil)
@@ -650,7 +655,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         if let finalToken = cursorToken {
             saveChangeToken(finalToken)
         }
-        hasFetchedZoneFoldersThisLaunch = true
+        saveCachedFolders()
 
         return ScriptZoneChangesResult(
             changedScripts: Array(scriptsByID.values),
@@ -832,9 +837,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         hasVerifiedZoneThisLaunch = false
         hasVerifiedSubscriptionThisLaunch = false
         hasVerifiedAccountThisLaunch = false
-        hasFetchedZoneFoldersThisLaunch = false
         cachedSystemFieldsByID.removeAll()
-        cachedRemoteFoldersByID.removeAll()
+        clearCachedFolders()
         if let container = containerIfEntitled() {
             await verifyAccountFingerprintIfNeeded(in: container)
         }
@@ -849,10 +853,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             if let previous, previous != digest {
                 clearSavedChangeToken()
                 cachedSystemFieldsByID.removeAll()
-                cachedRemoteFoldersByID.removeAll()
+                clearCachedFolders()
                 hasVerifiedZoneThisLaunch = false
                 hasVerifiedSubscriptionThisLaunch = false
-                hasFetchedZoneFoldersThisLaunch = false
             }
             defaults.set(digest, forKey: Self.accountFingerprintDefaultsKey)
             hasVerifiedAccountThisLaunch = true
@@ -974,9 +977,6 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
 
     func fetchAllFolders() async throws -> [DanteFolder] {
         guard containerIfEntitled() != nil else { return [] }
-        if !hasFetchedZoneFoldersThisLaunch {
-            _ = try await fetchChanges()
-        }
         return Array(cachedRemoteFoldersByID.values)
     }
 
@@ -994,17 +994,40 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             savePolicy: .changedKeys,
             atomically: false
         )
+        var didSaveAny = false
         for (_, saveOutcome) in result.saveResults {
             if case .success(let saved) = saveOutcome,
                let id = UUID(uuidString: saved.recordID.recordName) {
                 cacheSystemFields(from: saved, for: id)
                 if let savedFolder = foldersByID[id] {
                     cachedRemoteFoldersByID[id] = savedFolder
+                    didSaveAny = true
                 }
             } else if case .failure(let error) = saveOutcome {
                 throw error
             }
         }
+        if didSaveAny {
+            saveCachedFolders()
+        }
+    }
+
+    private static func loadCachedFolders(from defaults: UserDefaults) -> [UUID: DanteFolder] {
+        guard let data = defaults.data(forKey: cachedFoldersDefaultsKey) else { return [:] }
+        let folders = ScriptLibraryJSONCodec.decodeArrayLossy(DanteFolder.self, from: data)
+        return Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+    }
+
+    private func saveCachedFolders() {
+        let sorted = ScriptLibraryPersistence.sortedFolders(Array(cachedRemoteFoldersByID.values))
+        if let data = try? ScriptLibraryJSONCodec.encode(sorted) {
+            defaults.set(data, forKey: Self.cachedFoldersDefaultsKey)
+        }
+    }
+
+    private func clearCachedFolders() {
+        cachedRemoteFoldersByID.removeAll()
+        defaults.removeObject(forKey: Self.cachedFoldersDefaultsKey)
     }
 
     private func makeFolderRecord(from folder: DanteFolder) -> CKRecord {
