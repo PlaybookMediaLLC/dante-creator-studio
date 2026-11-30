@@ -311,7 +311,7 @@ final class ScriptSyncTests: XCTestCase {
     }
 
     @MainActor
-    func testScriptLibraryStoreMergeFromLANAppliesUpdatesAndBumpsRevision() {
+    func testScriptLibraryStoreMergeFromLANAppliesUpdatesAndBumpsRevision() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DanteStoreLANTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -332,12 +332,12 @@ final class ScriptSyncTests: XCTestCase {
         XCTAssertTrue(store.scripts.contains(where: { $0.id == remoteScript.id }))
 
         // Editing the currently selected active script from LAN must bump remoteReloadRevision.
-        var editedActive = store.activeScript
+        var editedActive = try XCTUnwrap(store.activeScript)
         editedActive.pages = ["Updated active page from iPhone"]
         editedActive.updatedAt = DanteScript.nextMonotonicTimestamp(after: editedActive.syncTimestamp)
         let secondMerge = store.mergeFromLAN(remoteScripts: [editedActive])
         XCTAssertTrue(secondMerge.didChange)
         XCTAssertGreaterThan(store.remoteReloadRevision, initialRevision)
-        XCTAssertEqual(store.activeScript.pages, ["Updated active page from iPhone"])
+        XCTAssertEqual(store.activeScript?.pages, ["Updated active page from iPhone"])
     }
 }
