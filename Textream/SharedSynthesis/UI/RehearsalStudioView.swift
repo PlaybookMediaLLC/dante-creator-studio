@@ -17,7 +17,6 @@ import SwiftUI
 struct RehearsalStudioView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let scriptID: UUID
     let scriptTitle: String

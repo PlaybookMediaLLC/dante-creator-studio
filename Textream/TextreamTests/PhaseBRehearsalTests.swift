@@ -115,7 +115,7 @@ final class PhaseBRehearsalTests: XCTestCase {
         XCTAssertEqual(spans?[1].endSample, 50_000)
     }
 
-    func testNarrationSegmentCacheEvictsCompleteMetaAndPCMPairsAtomically() throws {
+    func testNarrationSegmentCacheEvictsCompleteMetaAndPCMPairsAtomically() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-lru-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
         // Tiny budget allowing ~1 segment (~4 KB PCM + metadata) so second store evicts the first pair completely
@@ -124,38 +124,42 @@ final class PhaseBRehearsalTests: XCTestCase {
         let samples = [Float](repeating: 0.25, count: 1_000) // 4,000 bytes
         let meta1 = CachedSegmentAudio(
             contentKey: "seg-one",
-            voiceID: "af_heart",
-            speakingRate: 1.0,
             sampleRateHz: 24_000,
             pcmSampleCount: samples.count,
-            provider: .kokoroCoreML,
-            modelRevision: "test",
-            timingProvenance: .kokoroPredictedDuration,
-            relativeWordSpans: []
+            tokenIDs: nil,
+            predictedDurations: nil,
+            normalizedText: nil,
+            timingProvenance: .providerTokenDurations,
+            droppedLeadingSilenceSamples: 0
         )
-        cache.store(metadata: meta1, pcmSamples: samples)
-        XCTAssertNotNil(cache.load(contentKey: "seg-one"))
+        await cache.store(metadata: meta1, pcmSamples: samples)
+        let loadedOne = await cache.load(contentKey: "seg-one")
+        XCTAssertNotNil(loadedOne)
 
-        Thread.sleep(forTimeInterval: 0.05)
+        // Backdate seg-one deterministically so LRU ordering never depends on filesystem mtime granularity
+        let olderDate = Date().addingTimeInterval(-30)
+        try FileManager.default.setAttributes([.modificationDate: olderDate], ofItemAtPath: tempDir.appendingPathComponent("seg-one.f32").path)
+        try FileManager.default.setAttributes([.modificationDate: olderDate], ofItemAtPath: tempDir.appendingPathComponent("seg-one.meta.json").path)
 
         let meta2 = CachedSegmentAudio(
             contentKey: "seg-two",
-            voiceID: "af_heart",
-            speakingRate: 1.0,
             sampleRateHz: 24_000,
             pcmSampleCount: samples.count,
-            provider: .kokoroCoreML,
-            modelRevision: "test",
-            timingProvenance: .kokoroPredictedDuration,
-            relativeWordSpans: []
+            tokenIDs: nil,
+            predictedDurations: nil,
+            normalizedText: nil,
+            timingProvenance: .providerTokenDurations,
+            droppedLeadingSilenceSamples: 0
         )
-        cache.store(metadata: meta2, pcmSamples: samples)
+        await cache.store(metadata: meta2, pcmSamples: samples)
 
         // seg-one must be completely evicted (neither .f32 nor .meta.json orphan left behind)
-        XCTAssertNil(cache.load(contentKey: "seg-one"))
+        let evictedOne = await cache.load(contentKey: "seg-one")
+        XCTAssertNil(evictedOne)
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("seg-one.f32").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("seg-one.meta.json").path))
-        XCTAssertNotNil(cache.load(contentKey: "seg-two"))
+        let loadedTwo = await cache.load(contentKey: "seg-two")
+        XCTAssertNotNil(loadedTwo)
     }
 
     @MainActor
@@ -198,12 +202,16 @@ final class PhaseBRehearsalTests: XCTestCase {
             autoPlay: false
         )
         try await waitUntil { !controller.isSynthesizing && controller.timeline?.segments.first?.pageIndex == 1 }
-        let firstSpan = try XCTUnwrap(controller.timeline?.segments.first?.wordSpans.first)
-        XCTAssertEqual(firstSpan.pageIndex, 1)
-        XCTAssertEqual(page1NS.substring(with: firstSpan.rawUTF16Range), "SELECTED")
+        let firstSeg = try XCTUnwrap(controller.timeline?.segments.first)
+        XCTAssertEqual(firstSeg.pageIndex, 1)
+        XCTAssertEqual(page1NS.substring(with: firstSeg.rawUTF16Range), "SELECTED target")
 
         // Non-24kHz engine resampling maintains exact canonical 24 kHz sample count
-        let resampled = NarrationAudioPlayer.resampleSamples([Float](repeating: 0.5, count: 4_800), fromSampleRate: 48_000, toSampleRate: 24_000)
+        let resampled = NarrationAudioPlayer.resampleSamples(
+            [Float](repeating: 0.5, count: 4_800),
+            fromSampleRateHz: 48_000,
+            toSampleRateHz: 24_000
+        )
         XCTAssertEqual(resampled.count, 2_400)
 
         // Table-Read -> Teleprompter handshake completes cleanly
@@ -244,7 +252,7 @@ final class PhaseBRehearsalTests: XCTestCase {
         let demoOnly = StageCueParser.extractSpokenSlices(from: "[demo 15s]")
         XCTAssertEqual(demoOnly.count, 1)
         XCTAssertTrue(demoOnly[0].text.isEmpty)
-        XCTAssertEqual(demoOnly[0].trailingSilenceSeconds, 15.0, accuracy: 0.001)
+        XCTAssertEqual(demoOnly[0].precedingSilenceSeconds + demoOnly[0].trailingSilenceSeconds, 15.0, accuracy: 0.001)
     }
 
     func testSpeechSynthesisPlannerGoldenFixturesAndEdgeCases() throws {

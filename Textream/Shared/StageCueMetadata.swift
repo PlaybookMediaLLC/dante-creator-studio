@@ -148,17 +148,19 @@ nonisolated enum StageCueParser {
                 if depth == 0 {
                     let closeExclusive = j
                     let innerScalars = scalars[(startIdx + 1)..<(closeExclusive - 1)]
-                    var inner = ""
-                    inner.unicodeScalars.append(contentsOf: innerScalars)
-                    let trimmedInner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let loc = utf16Offsets[startIdx]
-                    let len = utf16Offsets[closeExclusive] - loc
-                    cues.append(ParsedStageCue(
-                        rawUTF16Location: loc,
-                        rawUTF16Length: len,
-                        innerText: trimmedInner,
-                        timingSemantics: classify(innerText: trimmedInner)
-                    ))
+                    if !innerScalars.isEmpty {
+                        var inner = ""
+                        inner.unicodeScalars.append(contentsOf: innerScalars)
+                        let trimmedInner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let loc = utf16Offsets[startIdx]
+                        let len = utf16Offsets[closeExclusive] - loc
+                        cues.append(ParsedStageCue(
+                            rawUTF16Location: loc,
+                            rawUTF16Length: len,
+                            innerText: trimmedInner,
+                            timingSemantics: classify(innerText: trimmedInner)
+                        ))
+                    }
                     i = closeExclusive
                     continue
                 }

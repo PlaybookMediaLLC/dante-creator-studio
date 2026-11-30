@@ -69,6 +69,16 @@ final class PhaseBiOSTests: XCTestCase {
         XCTAssertEqual(schedule.source, .userExplicitDuration)
         XCTAssertEqual(schedule.totalDurationSeconds, 12.0, accuracy: 0.05)
 
+        var dict = PronunciationDictionary(entries: [
+            PronunciationEntry(term: "Dante", asrRecognitionAliases: ["donte"], synthesisSpokenAlias: "Dahn tay")
+        ])
+        dict.upsert(PronunciationEntry(term: "Dante", asrRecognitionAliases: ["danti"]), mergeAliasesOnly: true)
+        XCTAssertEqual(dict.asrAliasMap(for: nil)["Dante"], ["donte", "danti"])
+
+        let profile = DeliveryProfile()
+        let forecast = profile.forecastDuration(spokenWordCount: 150, presetID: .youtubeStudio)
+        XCTAssertEqual(forecast.intervalMethod, .insufficientData)
+
         // PresentationNotesExtractor is now shared and compiles cleanly on iOS
         XCTAssertThrowsError(try PresentationNotesExtractor.extractPPTXNotes(fromArchiveData: Data()))
     }

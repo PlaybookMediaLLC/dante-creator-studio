@@ -378,9 +378,9 @@ final class TableReadController {
 
             if let cached = await cache.load(contentKey: contentKey) {
                 cacheHitsLastRun += 1
-                segPCM = cached.sampleRateHz == canonicalSampleRateHz
+                segPCM = cached.metadata.sampleRateHz == canonicalSampleRateHz
                     ? cached.pcmSamples
-                    : NarrationAudioPlayer.resampleSamples(cached.pcmSamples, fromSampleRateHz: cached.sampleRateHz, toSampleRateHz: canonicalSampleRateHz)
+                    : NarrationAudioPlayer.resampleSamples(cached.pcmSamples, fromSampleRateHz: cached.metadata.sampleRateHz, toSampleRateHz: canonicalSampleRateHz)
                 tokenIDs = cached.metadata.tokenIDs
                 predDurations = cached.metadata.predictedDurations
                 normText = cached.metadata.normalizedText

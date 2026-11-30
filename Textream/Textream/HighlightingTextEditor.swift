@@ -161,6 +161,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
+            appliedPlaybackRange = nil
             parent.text = textView.string
             guard !textView.hasMarkedText() else {
                 needsHighlightingAfterMarkedText = true

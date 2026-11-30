@@ -392,7 +392,7 @@ final class RehearsalCoordinator {
         self.currentMetrics = nil
         self.statusBanner = nil
 
-        _ = try? routingCoordinator.setMode(.turnBasedRehearsal)
+        routingCoordinator.setMode(.turnBasedRehearsal)
         enterCurrentPassage()
         return true
     }
@@ -623,7 +623,7 @@ final class RehearsalCoordinator {
         tableRead.stop()
         setStageCueTimerTask(nil)
         releaseLeaseIfHeld()
-        _ = try? routingCoordinator.setMode(.idle)
+        routingCoordinator.setMode(.playbackOnly)
         if state.isActiveSession {
             state = .idle
             statusBanner = reason
@@ -634,7 +634,7 @@ final class RehearsalCoordinator {
         tableRead.stop()
         setStageCueTimerTask(nil)
         releaseLeaseIfHeld()
-        _ = try? routingCoordinator.setMode(.idle)
+        routingCoordinator.setMode(.playbackOnly)
         state = .idle
     }
 

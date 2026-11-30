@@ -27,7 +27,13 @@ struct PronunciationEditorSheet: View {
     @State private var asrAliasesText: String = ""
     @State private var isProjectScoped: Bool = true
     @State private var validationError: String?
-    @State private var speakabilityReport: SpeakabilityReport = SpeakabilityReport(issues: [], unconfiguredPronunciationTerms: [])
+    @State private var speakabilityReport: SpeakabilityReport = SpeakabilityReport(
+        issues: [],
+        totalSpokenWords: 0,
+        longSentenceCount: 0,
+        unconfiguredPronunciationTerms: [],
+        elapsedMilliseconds: 0
+    )
 
     private var palette: DantePalette { DantePalette(colorScheme: colorScheme) }
 
@@ -77,27 +83,15 @@ struct PronunciationEditorSheet: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.textPrimary)
             ForEach(speakabilityReport.issues.prefix(6)) { issue in
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(issue.kind.title): \(issue.term)")
-                            .font(.caption.weight(.semibold))
-                        Text(issue.suggestion)
-                            .font(.caption2)
-                            .foregroundStyle(palette.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 10) {
+                        issueSummary(issue)
+                        Spacer()
+                        configureIssueButton(issue)
                     }
-                    Spacer()
-                    if issue.kind.offersPronunciationQuickFix {
-                        Button {
-                            term = issue.term
-                            validationError = nil
-                        } label: {
-                            Text("Configure")
-                                .font(.caption)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .padding(.horizontal, 10)
-                        }
-                        .buttonStyle(.bordered)
+                    VStack(alignment: .leading, spacing: 6) {
+                        issueSummary(issue)
+                        configureIssueButton(issue)
                     }
                 }
             }
@@ -108,6 +102,33 @@ struct PronunciationEditorSheet: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
         )
+    }
+
+    private func issueSummary(_ issue: SpeakabilityIssue) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(issue.kind.title): \(issue.term)")
+                .font(.caption.weight(.semibold))
+            Text(issue.suggestion)
+                .font(.caption2)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func configureIssueButton(_ issue: SpeakabilityIssue) -> some View {
+        if issue.kind.offersPronunciationQuickFix {
+            Button {
+                term = issue.term
+                validationError = nil
+            } label: {
+                Text("Configure")
+                    .font(.caption)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .padding(.horizontal, 10)
+            }
+            .buttonStyle(.bordered)
+        }
     }
 
     private var entryFormCard: some View {
