@@ -48,7 +48,7 @@ struct RootView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
+        let baseContent = GeometryReader { geometry in
             ZStack {
                 AppBackground()
                     .ignoresSafeArea()
@@ -112,156 +112,167 @@ struct RootView: View {
             }
             .ignoresSafeArea(.keyboard)
         }
-        .sheet(isPresented: $model.isShowingSettings, onDismiss: {
-            if openStudioRemoteAfterSheetDismiss {
-                openStudioRemoteAfterSheetDismiss = false
-                model.isShowingStudioRemote = true
+
+        let withPrimarySheets = withPrimaryPresentationModifiers(baseContent)
+        return withSpeakabilityModifiers(withPrimarySheets)
+    }
+
+    private func withPrimaryPresentationModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .sheet(isPresented: $model.isShowingSettings, onDismiss: {
+                if openStudioRemoteAfterSheetDismiss {
+                    openStudioRemoteAfterSheetDismiss = false
+                    model.isShowingStudioRemote = true
+                }
+            }) {
+                SettingsView(model: model, onOpenStudioRemote: {
+                    openStudioRemoteAfterSheetDismiss = true
+                })
             }
-        }) {
-            SettingsView(model: model, onOpenStudioRemote: {
-                openStudioRemoteAfterSheetDismiss = true
-            })
-        }
-        .sheet(isPresented: $model.isShowingLibrary, onDismiss: {
-            if openStudioRemoteAfterSheetDismiss {
-                openStudioRemoteAfterSheetDismiss = false
-                model.isShowingStudioRemote = true
+            .sheet(isPresented: $model.isShowingLibrary, onDismiss: {
+                if openStudioRemoteAfterSheetDismiss {
+                    openStudioRemoteAfterSheetDismiss = false
+                    model.isShowingStudioRemote = true
+                }
+            }) {
+                ScriptLibrarySheet(model: model, onOpenStudioRemote: {
+                    openStudioRemoteAfterSheetDismiss = true
+                })
             }
-        }) {
-            ScriptLibrarySheet(model: model, onOpenStudioRemote: {
-                openStudioRemoteAfterSheetDismiss = true
-            })
-        }
-        .sheet(isPresented: $model.isShowingQuickComposer) {
-            QuickComposerSheet(model: model)
+            .sheet(isPresented: $model.isShowingQuickComposer) {
+                QuickComposerSheet(model: model)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $model.isShowingOnboarding) {
+                CreatorOnboardingSheet(model: model)
+            }
+            .sheet(isPresented: $model.isShowingStudioRemote) {
+                StudioRemoteView(model: model)
+                    .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .fullScreenCover(isPresented: $isShowingExpandedScriptEditor) {
+                ExpandedScriptEditor(
+                    model: model,
+                    languageSuggestions: languageSuggestions
+                )
+            }
+            .fullScreenCover(isPresented: $model.isShowingSession) {
+                PromptSessionView(
+                    configuration: model.configuration(),
+                    onScrollSpeedChanged: { speed in
+                        model.scrollSpeed = speed
+                    },
+                    onDisplaySettingsChanged: { settings in
+                        model.mirrorEnabled = settings.mirrorEnabled
+                        model.mirrorAxis = settings.mirrorAxis
+                        model.readingPosition = settings.readingPosition
+                        model.fontSize = settings.fontSize
+                        model.smartTextFit = settings.smartTextFit
+                    },
+                    onCaptureSettingsChanged: { rigSettings in
+                        model.applyCaptureRigSettings(rigSettings)
+                    }
+                )
+                .preferredColorScheme(.dark)
+            }
+            .onChange(of: model.sessionMode) { _, mode in
+                if mode == .record { model.cameraEnabled = true }
+            }
+            .onChange(of: model.speechLocaleIdentifier) { _, localeIdentifier in
+                guard !isShowingExpandedScriptEditor else { return }
+                languageSuggestions.reset(
+                    text: model.script,
+                    currentLocaleIdentifier: localeIdentifier
+                )
+            }
+            .onAppear {
+                scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+                let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+                if !isRunningTests && !model.hasCompletedOnboarding {
+                    model.isShowingOnboarding = true
+                }
+            }
+    }
+
+    private func withSpeakabilityModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .sheet(isPresented: $isShowingSpeakabilitySheet, onDismiss: {
+                if openSettingsAfterSpeakabilityDismiss {
+                    openSettingsAfterSpeakabilityDismiss = false
+                    model.isShowingSettings = true
+                }
+            }) {
+                SpeakabilitySheetView(
+                    report: speakabilityReport,
+                    configuration: model.speakabilityConfiguration,
+                    hasSelection: editorHasSelection,
+                    isFormatDisabled: !canFormatScript,
+                    includePronunciationHints: $model.speakabilityIncludePronunciationHints,
+                    onSelectDiagnostic: { diagnostic in
+                        inspectedDiagnostic = diagnostic
+                        speakabilityFocusRequest = SpeakabilityFocusRequest(
+                            utf16Range: diagnostic.utf16Range,
+                            diagnosticHeadline: diagnostic.headline
+                        )
+                    },
+                    onFormat: {
+                        triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
+                    },
+                    onOpenSettings: {
+                        openSettingsAfterSpeakabilityDismiss = true
+                    }
+                )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $model.isShowingOnboarding) {
-            CreatorOnboardingSheet(model: model)
-        }
-        .sheet(isPresented: $model.isShowingStudioRemote) {
-            StudioRemoteView(model: model)
                 .preferredColorScheme(model.appAppearance.colorScheme)
-        }
-        .sheet(isPresented: $isShowingSpeakabilitySheet, onDismiss: {
-            if openSettingsAfterSpeakabilityDismiss {
-                openSettingsAfterSpeakabilityDismiss = false
-                model.isShowingSettings = true
             }
-        }) {
-            SpeakabilitySheetView(
-                report: speakabilityReport,
-                configuration: model.speakabilityConfiguration,
-                hasSelection: editorHasSelection,
-                isFormatDisabled: !canFormatScript,
-                includePronunciationHints: $model.speakabilityIncludePronunciationHints,
-                onSelectDiagnostic: { diagnostic in
-                    inspectedDiagnostic = diagnostic
-                    speakabilityFocusRequest = SpeakabilityFocusRequest(
-                        utf16Range: diagnostic.utf16Range,
-                        diagnosticHeadline: diagnostic.headline
-                    )
-                },
-                onFormat: {
-                    triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
-                },
-                onOpenSettings: {
-                    openSettingsAfterSpeakabilityDismiss = true
+            .onChange(of: model.script, initial: true) { _, script in
+                inspectedDiagnostic = nil
+                if formatUndoSummary != nil && script != lastFormattedScript {
+                    dismissFormatUndoBanner()
                 }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            .preferredColorScheme(model.appAppearance.colorScheme)
-        }
-        .fullScreenCover(isPresented: $isShowingExpandedScriptEditor) {
-            ExpandedScriptEditor(
-                model: model,
-                languageSuggestions: languageSuggestions
-            )
-        }
-        .fullScreenCover(isPresented: $model.isShowingSession) {
-            PromptSessionView(
-                configuration: model.configuration(),
-                onScrollSpeedChanged: { speed in
-                    model.scrollSpeed = speed
-                },
-                onDisplaySettingsChanged: { settings in
-                    model.mirrorEnabled = settings.mirrorEnabled
-                    model.mirrorAxis = settings.mirrorAxis
-                    model.readingPosition = settings.readingPosition
-                    model.fontSize = settings.fontSize
-                    model.smartTextFit = settings.smartTextFit
-                },
-                onCaptureSettingsChanged: { rigSettings in
-                    model.applyCaptureRigSettings(rigSettings)
+                languageSuggestions.schedule(
+                    text: script,
+                    currentLocaleIdentifier: model.speechLocaleIdentifier
+                )
+                if !isShowingExpandedScriptEditor {
+                    scheduleSpeakabilityAnalysis(for: script, immediate: false)
                 }
-            )
-            .preferredColorScheme(.dark)
-        }
-        .onChange(of: model.sessionMode) { _, mode in
-            if mode == .record { model.cameraEnabled = true }
-        }
-        .onChange(of: model.script, initial: true) { _, script in
-            inspectedDiagnostic = nil
-            if formatUndoSummary != nil && script != lastFormattedScript {
-                dismissFormatUndoBanner()
             }
-            languageSuggestions.schedule(
-                text: script,
-                currentLocaleIdentifier: model.speechLocaleIdentifier
-            )
-            if !isShowingExpandedScriptEditor {
-                scheduleSpeakabilityAnalysis(for: script, immediate: false)
-            }
-        }
-        .onChange(of: model.selectedScriptID) { _, _ in
-            inspectedDiagnostic = nil
-            dismissFormatUndoBanner()
-            speakabilityFormatRequest = nil
-            scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
-        }
-        .onChange(of: isShowingExpandedScriptEditor) { _, showing in
-            if showing {
-                speakabilityAnalysisTask?.cancel()
+            .onChange(of: model.selectedScriptID) { _, _ in
                 inspectedDiagnostic = nil
                 dismissFormatUndoBanner()
-            } else {
+                speakabilityFormatRequest = nil
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
             }
-        }
-        .onChange(of: model.speakabilityMaxWordsPerSentence) { _, _ in
-            scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
-        }
-        .onChange(of: model.speakabilityLinterEnabled) { _, enabled in
-            if !enabled {
+            .onChange(of: isShowingExpandedScriptEditor) { _, showing in
+                if showing {
+                    speakabilityAnalysisTask?.cancel()
+                    inspectedDiagnostic = nil
+                    dismissFormatUndoBanner()
+                } else {
+                    scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+                }
+            }
+            .onChange(of: model.speakabilityMaxWordsPerSentence) { _, _ in
+                scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+            }
+            .onChange(of: model.speakabilityLinterEnabled) { _, enabled in
+                if !enabled {
+                    speakabilityAnalysisTask?.cancel()
+                    speakabilityAnalysisTask = nil
+                    speakabilityReport = .empty()
+                    inspectedDiagnostic = nil
+                    isShowingSpeakabilitySheet = false
+                } else {
+                    scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+                }
+            }
+            .onDisappear {
                 speakabilityAnalysisTask?.cancel()
-                speakabilityAnalysisTask = nil
-                speakabilityReport = .empty()
-                inspectedDiagnostic = nil
-                isShowingSpeakabilitySheet = false
-            } else {
-                scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+                formatUndoTask?.cancel()
             }
-        }
-        .onChange(of: model.speechLocaleIdentifier) { _, localeIdentifier in
-            guard !isShowingExpandedScriptEditor else { return }
-            languageSuggestions.reset(
-                text: model.script,
-                currentLocaleIdentifier: localeIdentifier
-            )
-        }
-        .onDisappear {
-            speakabilityAnalysisTask?.cancel()
-            formatUndoTask?.cancel()
-        }
-        .onAppear {
-            scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
-            let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-            if !isRunningTests && !model.hasCompletedOnboarding {
-                model.isShowingOnboarding = true
-            }
-        }
     }
 
     private var header: some View {

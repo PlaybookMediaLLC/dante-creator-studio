@@ -390,30 +390,25 @@ struct ContentView: View {
     }
 
     private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
+        let withNotifications = withNotificationModifiers(content)
+        let withScriptState = withScriptStateModifiers(withNotifications)
+        return withSpeakabilityModifiers(withScriptState)
+            .onDisappear {
+                service.onBeforeRemoteScriptLaunch = nil
+                languageDetectionTask?.cancel()
+                speakabilityAnalysisTask?.cancel()
+                formatFeedbackTask?.cancel()
+                formatFeedbackTask = nil
+                service.canAutoStartPrompterFromOBS = nil
+                if isRecording {
+                    stopRecording()
+                }
+            }
+            .onAppear(perform: handleOnAppear)
+    }
+
+    private func withNotificationModifiers<Content: View>(_ content: Content) -> some View {
         content
-            .onChange(of: showSettings) { _, isShowing in
-                if isShowing {
-                    showSpeakabilityPopover = false
-                    speakabilityFormatRequest = nil
-                    if isRecording {
-                        stopRecording()
-                    }
-                }
-            }
-            .onChange(of: workspaceView) { _, _ in
-                showSpeakabilityPopover = false
-                speakabilityFormatRequest = nil
-            }
-            .onChange(of: service.isPrompterActive) { _, active in
-                if active {
-                    showTakesHistory = false
-                    showWPMPopover = false
-                    showSpeakabilityPopover = false
-                    speakabilityFormatRequest = nil
-                } else if !isRecording && pendingRemoteReload {
-                    applyRemoteReloadIfNeeded()
-                }
-            }
             .onReceive(NotificationCenter.default.publisher(for: .startPrompter)) { _ in
                 guard !showSettings, !showOnboarding, !showQuickComposer, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
                 isTextFocused = false
@@ -473,6 +468,33 @@ struct ContentView: View {
                 speakabilityFormatRequest = nil
                 createNewScript()
             }
+    }
+
+    private func withScriptStateModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .onChange(of: showSettings) { _, isShowing in
+                if isShowing {
+                    showSpeakabilityPopover = false
+                    speakabilityFormatRequest = nil
+                    if isRecording {
+                        stopRecording()
+                    }
+                }
+            }
+            .onChange(of: workspaceView) { _, _ in
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
+            }
+            .onChange(of: service.isPrompterActive) { _, active in
+                if active {
+                    showTakesHistory = false
+                    showWPMPopover = false
+                    showSpeakabilityPopover = false
+                    speakabilityFormatRequest = nil
+                } else if !isRecording && pendingRemoteReload {
+                    applyRemoteReloadIfNeeded()
+                }
+            }
             .onChange(of: library.remoteReloadRevision) { _, _ in
                 guard service.currentFileURL == nil else { return }
                 if service.isPrompterActive || isRecording {
@@ -503,6 +525,10 @@ struct ContentView: View {
                 speakabilityFormatRequest = nil
                 scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
             }
+    }
+
+    private func withSpeakabilityModifiers<Content: View>(_ content: Content) -> some View {
+        content
             .onChange(of: service.currentPageText, initial: true) { _, text in
                 scheduleLanguageDetection(for: text)
                 scheduleSpeakabilityAnalysis(for: text, immediate: false)
@@ -536,18 +562,6 @@ struct ContentView: View {
                     scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
                 }
             }
-            .onDisappear {
-                service.onBeforeRemoteScriptLaunch = nil
-                languageDetectionTask?.cancel()
-                speakabilityAnalysisTask?.cancel()
-                formatFeedbackTask?.cancel()
-                formatFeedbackTask = nil
-                service.canAutoStartPrompterFromOBS = nil
-                if isRecording {
-                    stopRecording()
-                }
-            }
-            .onAppear(perform: handleOnAppear)
     }
 
     private func applyRemoteReloadIfNeeded() {
