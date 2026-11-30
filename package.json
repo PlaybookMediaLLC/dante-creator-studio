@@ -11,6 +11,12 @@
     "web:preview": "npm --prefix web run preview",
     "web:typecheck": "npm --prefix web run typecheck",
     "web:test": "npm --prefix web run test",
-    "web:deploy": "npm --prefix web run deploy"
+    "web:deploy": "npm --prefix web run deploy",
+    "guardrails": "python3 -B tooling/guardrails/cli.py all",
+    "guardrails:fast": "python3 -B tooling/guardrails/cli.py all --fast",
+    "guardrails:static": "python3 -B tooling/guardrails/cli.py static",
+    "guardrails:perf": "npm --prefix web run build && python3 -B tooling/guardrails/cli.py web-budgets && npm --prefix web run test",
+    "guardrails:e2e": "python3 -B tooling/guardrails/cli.py e2e --with-perf",
+    "guardrails:install-hooks": "bash scripts/install-git-hooks.sh"
   }
 }

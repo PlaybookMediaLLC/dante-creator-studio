@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "description": "Versioned engineering guardrail budgets and ratcheted legacy allowlists for Dante for Creators.",
+  "swift_safety_ratchets": {
+    "unchecked_sendable": {
+      "Textream/GlobalHotkeyMonitor.swift": 1,
+      "Textream/LocalSpeechEngine.swift": 2,
+      "Textream/ModelDownloadManager.swift": 1,
+      "TextreamiOS/Capture/CaptureController.swift": 5,
+      "TextreamiOS/Capture/CaptureRigModels.swift": 1,
+      "TextreamiOS/Capture/SavedRecordingsStore.swift": 3,
+      "TextreamiOS/Models/StudioRemoteClient.swift": 1
+    },
+    "try_bang": {
+      "Textream/HighlightingTextEditor.swift": 1,
+      "TextreamiOS/Views/BracketHighlightingTextEditor.swift": 1
+    },
+    "fatal_error": {
+      "Textream/Benchmark.swift": 1,
+      "TextreamiOS/Capture/CameraPreview.swift": 1
+    },
+    "dispatch_main_sync": {}
+  },
+  "repo_hygiene": {
+    "max_tracked_file_bytes": 5242880,
+    "large_file_allowlist": []
+  },
+  "web_bundle_budgets": {
+    "client_js_total_raw_kb": 600.0,
+    "client_js_total_gzip_kb": 200.0,
+    "client_js_largest_chunk_gzip_kb": 165.0,
+    "client_css_total_raw_kb": 80.0,
+    "client_css_total_gzip_kb": 20.0,
+    "client_fonts_total_kb": 550.0,
+    "server_js_total_raw_kb": 1800.0,
+    "server_js_total_gzip_kb": 400.0,
+    "public_images_total_kb": 1500.0,
+    "public_image_single_max_kb": 200.0
+  },
+  "web_speed_budgets": {
+    "ssr_route_p95_ms": 200.0,
+    "ssr_route_max_ms": 500.0,
+    "ssr_burst_concurrency": 20,
+    "ssr_burst_p95_ms": 750.0,
+    "browser_dom_content_loaded_ms": 2000.0,
+    "browser_load_ms": 3000.0,
+    "browser_fcp_ms": 1500.0,
+    "browser_cls_max": 0.1,
+    "browser_max_dom_nodes": 2500
+  },
+  "embedded_server_speed_budgets": {
+    "browser_50k_words_render_ms": 2500.0,
+    "browser_50k_smart_fit_compute_ms": 500.0,
+    "director_state_update_p95_ms": 100.0
+  }
+}

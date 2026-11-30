@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fast pre-push guardrail gate: static safety + web typecheck + Vitest unit/query-perf.
+# If web/node_modules is not installed (e.g. Swift-only workstation), still runs full
+# static guardrails and reminds the contributor to run `npm --prefix web ci`.
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+if [ "${DANTE_SKIP_GUARDRAILS:-0}" = "1" ]; then
+  echo "[guardrails] DANTE_SKIP_GUARDRAILS=1 set; skipping pre-push hook." >&2
+  exit 0
+fi
+
+if [ -d "$REPO_ROOT/web/node_modules" ]; then
+  echo "[guardrails] Running pre-push fast guardrails suite..."
+  python3 -B tooling/guardrails/cli.py --quiet-on-pass all --fast
+else
+  echo "[guardrails] web/node_modules not installed — running static guardrails (run 'npm --prefix web ci' to enable local web checks)." >&2
+  python3 -B tooling/guardrails/cli.py --quiet-on-pass static
+fi
+echo "[guardrails] Pre-push guardrails passed."

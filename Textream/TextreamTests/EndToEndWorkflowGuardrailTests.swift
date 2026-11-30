@@ -1,0 +1,240 @@
+//
+//  EndToEndWorkflowGuardrailTests.swift
+//  TextreamTests
+//
+//  End-to-end integration guardrails verifying complete creator workflows across
+//  ScriptLibrary, ScriptSyncCoordinator, PromptMatcher, SmartTextFitEngine,
+//  TakeTimelineRecorder, TakeHistoryStore, TakeExporters, and fault-recovery paths.
+//
+
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import Textream
+
+final class EndToEndWorkflowGuardrailTests: XCTestCase {
+
+    @MainActor
+    func testFullCreatorWorkflowCreateSyncTrackRecordPersistAndExport() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteE2EWorkflow-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Create & persist scripts, then query via ScriptLibraryPersistence.filtered
+        let libraryPersistence = ScriptLibraryPersistence(
+            fileURL: tempDir.appendingPathComponent("scripts.json")
+        )
+        let scriptText = """
+        [smile] Welcome back creators. Today we test the complete Dante pipeline from script to export.
+
+        Smart Follow tracks your cadence naturally and recovers cleanly when you retake a line. [pause]
+        """
+        let mainScript = DanteScript(
+            title: "Pipeline Launch Episode",
+            pages: [scriptText],
+            presetID: .youtubeStudio,
+            targetWPM: 155,
+            isPinned: true
+        )
+        let archivedScript = DanteScript(
+            title: "Old Draft",
+            pages: ["Archived intro notes."],
+            targetWPM: 140
+        )
+        XCTAssertTrue(libraryPersistence.save([mainScript, archivedScript]))
+        let reloaded = libraryPersistence.load()
+        XCTAssertEqual(reloaded.count, 2)
+
+        let queryHits = ScriptLibraryPersistence.filtered(reloaded, query: "complete dante pipeline")
+        XCTAssertEqual(queryHits.map(\.id), [mainScript.id])
+
+        // 2. Two-device sync via InMemoryScriptSyncTransport (Mac -> Cloud -> iOS -> conflict -> Mac)
+        let cloud = InMemoryScriptSyncTransport()
+        let macSync = ScriptSyncCoordinator(transport: cloud)
+        let iosSync = ScriptSyncCoordinator(transport: cloud)
+
+        let afterMacPush = await macSync.synchronize(localScripts: reloaded, enabled: true)
+        XCTAssertEqual(afterMacPush.count, 2)
+
+        var iosMerged = await iosSync.synchronize(localScripts: [], enabled: true)
+        XCTAssertEqual(iosMerged.count, 2)
+
+        // Simulate soft-deleting Old Draft on iOS
+        if let idx = iosMerged.firstIndex(where: { $0.id == archivedScript.id }) {
+            let deleteTime = DanteScript.nextMonotonicTimestamp(after: iosMerged[idx].syncTimestamp)
+            iosMerged[idx].deletedAt = deleteTime
+            iosMerged[idx].updatedAt = deleteTime
+        }
+        _ = await iosSync.synchronize(localScripts: iosMerged, enabled: true)
+
+        let macAfterPull = await macSync.synchronize(localScripts: afterMacPush, enabled: true)
+        let visibleOnMac = macAfterPull.filter { !$0.isDeleted }
+        XCTAssertEqual(visibleOnMac.map(\.id), [mainScript.id])
+
+        // 3. Smart Text Fit layout resolution never alters script text
+        var fitConfig = SmartTextFitConfiguration.defaultForMac()
+        fitConfig.isEnabled = true
+        fitConfig.autoFit = true
+        let fitResult = SmartTextFitEngine.resolve(
+            script: mainScript.combinedText,
+            baseFontSize: 28,
+            viewport: CGSize(width: 640, height: 220),
+            configuration: fitConfig,
+            bounds: .macOverlay
+        )
+        XCTAssertGreaterThanOrEqual(fitResult.fontSize, SmartTextFitReadabilityBounds.macOverlay.minFontSize)
+        XCTAssertGreaterThan(fitResult.textColumnWidth, 0)
+
+        // 4. Live PromptMatcher speech tracking + TakeTimelineRecorder recording
+        let promptScript = PromptScript(mainScript.combinedText)
+        var matcher = PromptMatcher(source: promptScript, smartRetakeEnabled: true)
+        var recorder = TakeTimelineRecorder(script: promptScript)
+        recorder.markStart(at: 100.0)
+
+        let spokenWords = promptScript.words.filter { !$0.isAnnotation }
+        var transcript = ""
+        var clock = 100.4
+        for word in spokenWords {
+            transcript += transcript.isEmpty ? word.text : " \(word.text)"
+            let event = matcher.matchWithEvent(transcript: transcript)
+            let isRetake = event.isRetake
+            recorder.recordProgress(
+                characterOffset: matcher.recognizedCharacterCount,
+                at: clock,
+                isRetake: isRetake
+            )
+            clock += 0.38
+        }
+        recorder.addManualMarker(label: "Clean B-roll cut", at: clock - 1.0)
+        XCTAssertGreaterThan(matcher.recognizedCharacterCount, promptScript.characterCount / 2)
+
+        let record = recorder.makeRecord(
+            at: clock + 0.5,
+            scriptTitle: mainScript.displayTitle,
+            targetWPM: mainScript.targetWPM
+        )
+        let summary = TakeSummary(
+            durationSeconds: record.durationSeconds,
+            averageWPM: 152,
+            targetWPM: mainScript.targetWPM,
+            spokenWordsCompleted: spokenWords.count,
+            totalSpokenWords: spokenWords.count,
+            completionRatio: 1.0,
+            retakeCount: 0,
+            longestPauseSeconds: 0.4
+        )
+
+        // 5. Persist take to TakeHistoryStore + attach OBS output filename + verify indexed lookup
+        let historyPersistence = TakeHistoryPersistence(baseDirectoryURL: tempDir)
+        let historyStore = TakeHistoryStore(persistence: historyPersistence, pruneOrphansOnLaunch: false)
+        let savedEntry = historyStore.saveTake(
+            record: record,
+            summary: summary,
+            scriptID: mainScript.id,
+            obsAnchored: true
+        )
+        XCTAssertNotNil(savedEntry)
+        historyStore.attachOBSOutputFilename("2026-11-30_studio_take1.mov", to: record.id)
+
+        XCTAssertEqual(historyStore.takeCount(forScriptID: mainScript.id), 1)
+        XCTAssertEqual(historyStore.takeNumber(for: record.id), 1)
+
+        let loadedRecord = try XCTUnwrap(historyStore.loadRecord(for: record.id))
+        XCTAssertEqual(loadedRecord.obsOutputFilename, "2026-11-30_studio_take1.mov")
+
+        // 6. Export captions and NLE markers from the persisted take record
+        let srt = CaptionExporter.exportSRT(from: loadedRecord)
+        let vtt = CaptionExporter.exportVTT(from: loadedRecord)
+        let fcpxml = NLEMarkerExporter.exportFCPXML(from: loadedRecord, frameRate: 30)
+        let edl = NLEMarkerExporter.exportDaVinciEDL(from: loadedRecord, frameRate: 30)
+        let csv = NLEMarkerExporter.exportPremiereCSV(from: loadedRecord, frameRate: 30)
+
+        XCTAssertTrue(srt.contains("Welcome"))
+        XCTAssertTrue(vtt.hasPrefix("WEBVTT\n\n"))
+        XCTAssertTrue(fcpxml.contains("Clean B-roll cut"))
+        XCTAssertTrue(edl.contains("Clean B-roll cut"))
+        XCTAssertTrue(csv.contains("Clean B-roll cut"))
+    }
+
+    @MainActor
+    func testTakeHistoryFaultRecoveryCorruptIndexLossyEntriesAndFutureSchemaGuard() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteFaultRecovery-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let persistence = TakeHistoryPersistence(baseDirectoryURL: tempDir)
+        let indexDir = persistence.indexFileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: indexDir, withIntermediateDirectories: true)
+
+        // Case 1: Completely corrupted JSON is backed up and fails gracefully without crashing.
+        try Data("{corrupt-json".utf8).write(to: persistence.indexFileURL)
+        XCTAssertEqual(persistence.loadIndexResult(), .corrupted)
+        let filesAfterCorrupt = try FileManager.default.contentsOfDirectory(atPath: indexDir.path)
+        XCTAssertTrue(filesAfterCorrupt.contains { $0.hasPrefix("index.corrupt-") })
+
+        // Case 2: Future schema version enters read-only protection and refuses destructive overwrites.
+        let futurePayload = #"{"version": 999, "entries": []}"#
+        try Data(futurePayload.utf8).write(to: persistence.indexFileURL)
+        let futureStore = TakeHistoryStore(persistence: persistence, pruneOrphansOnLaunch: false)
+        XCTAssertTrue(futureStore.isReadOnlyFutureVersion)
+
+        let dummyRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Blocked Write",
+            createdAt: Date(),
+            durationSeconds: 5.0,
+            targetWPM: 150,
+            wordTimings: [],
+            markers: []
+        )
+        let dummySummary = TakeSummary(
+            durationSeconds: 5.0,
+            averageWPM: 150,
+            targetWPM: 150,
+            spokenWordsCompleted: 10,
+            totalSpokenWords: 10,
+            completionRatio: 1.0,
+            retakeCount: 0,
+            longestPauseSeconds: 0.2
+        )
+        XCTAssertNil(
+            futureStore.saveTake(
+                record: dummyRecord,
+                summary: dummySummary,
+                scriptID: nil,
+                obsAnchored: false
+            )
+        )
+        let stillOnDisk = try String(contentsOf: persistence.indexFileURL, encoding: .utf8)
+        XCTAssertTrue(stillOnDisk.contains("999"))
+
+        // Case 3: Lossy per-entry decoding preserves valid takes when a sibling entry is corrupted.
+        let validID = UUID()
+        let validTake = PersistedTakeEntry(
+            id: validID,
+            scriptID: nil,
+            scriptTitle: "Surviving Good Take",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_000),
+            summary: dummySummary,
+            wordTimingCount: 10,
+            markerCount: 1,
+            obsAnchored: false,
+            obsOutputFilename: nil
+        )
+        XCTAssertTrue(persistence.saveIndex([validTake]))
+        let savedJSON = try String(contentsOf: persistence.indexFileURL, encoding: .utf8)
+        // Inject a malformed sibling entry into the `entries` JSON array.
+        let injected = savedJSON.replacingOccurrences(
+            of: "\"entries\":[",
+            with: "\"entries\":[{\"id\":\"not-a-uuid\",\"broken\":true},"
+        )
+        XCTAssertNotEqual(injected, savedJSON)
+        try Data(injected.utf8).write(to: persistence.indexFileURL)
+
+        let lossyResult = persistence.loadIndexResult()
+        guard case .loaded(let recoveredEntries) = lossyResult else {
+            return XCTFail("Expected .loaded with surviving valid take, got \(lossyResult)")
+        }
+        XCTAssertEqual(recoveredEntries.map(\.id), [validID])
+    }
+}
