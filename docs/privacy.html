@@ -271,6 +271,19 @@
       </section>
 
       <section>
+        <h2>On-Device Speech Synthesis &amp; Rehearsal Data (macOS, iPhone &amp; iPad)</h2>
+        <div class="copy">
+          <p>Dante for Creators supports optional 100% on-device neural speech synthesis (FluidAudio Kokoro Core ML) alongside built-in Apple System Speech fallback for table-read playback, rehearsal practice, and local voiceover creation.</p>
+          <ul>
+            <li>Dante includes curated Apache-2.0 stock voices only and never performs voice cloning or uploads your script text or audio to external synthesis servers.</li>
+            <li>Optional Kokoro Core ML model packs are downloaded on demand over HTTPS from pinned public Hugging Face commits, verified via SHA-256, stored inside <code>Application Support/Dante for Creators/SynthesisModels/</code>, excluded from Time Machine and iCloud backups, and run strictly offline once installed.</li>
+            <li>Rehearsal sessions, generated audio caches, and delivery profiles remain strictly on your device (never mixed into published video exports) and can be cleared separately or purged completely at any time via <strong>Settings → Speech Synthesis → Delete All Speech Synthesis &amp; Rehearsal Data</strong>.</li>
+            <li>Optional private spoken producer cues over Director Mode are disabled by default, require a 6-digit pairing PIN and isolated wired headphone output, and never leave your local network.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section>
         <h2>iPhone and iPad camera recordings &amp; Photos</h2>
         <div class="copy">
           <p>Dante requests camera access only when you enable the camera preview or start Record mode. Read mode can run with the camera turned off.</p>

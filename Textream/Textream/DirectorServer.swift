@@ -13,13 +13,27 @@ import Network
 typealias DirectorState = StudioRemoteState
 typealias DirectorCommand = StudioRemoteCommand
 
+enum DirectorAuthTier: Equatable, Sendable {
+    /// Authenticated via HTML-embedded browser token (cannot trigger spoken producer cues).
+    case browserToken
+    /// Authenticated via 6-digit Studio Pairing PIN (authorized for `.speakProducerCue` when opted in).
+    case pairingPIN
+}
+
 // MARK: - Director Server
 
 class DirectorServer {
+    static let maxWebSocketFrameBytes = 64 * 1024
+    static let maxFailedAuthAttemptsBeforeLockout = 5
+    static let cueRateLimitIntervalSeconds: TimeInterval = 5.0
+
     private var httpListener: NWListener?
     private var wsListener: NWListener?
     private var wsConnections: [NWConnection] = []
-    private var authenticatedConnections: Set<ObjectIdentifier> = []
+    private var authenticatedConnectionTiers: [ObjectIdentifier: DirectorAuthTier] = [:]
+    private var failedAuthAttempts: Int = 0
+    private var lastGlobalCueAcceptedAt: Date = .distantPast
+    private var lastConnectionCueAcceptedAt: [ObjectIdentifier: Date] = [:]
     private var broadcastTimer: Timer?
 
     // Connection limit to prevent resource exhaustion (CWE-400)
@@ -51,6 +65,7 @@ class DirectorServer {
     var onPreviousPage: (() -> Void)?
     var onAdjustSpeed: ((Double) -> Void)?
     var onDropMarker: ((String?) -> Void)?
+    var onSpeakProducerCue: ((String) -> Void)?
 
     var httpPort: UInt16 { NotchSettings.shared.directorServerPort }
     var wsPort: UInt16 { httpPort + 1 }
@@ -63,6 +78,7 @@ class DirectorServer {
         stop()
         authToken = Self.generateToken()
         pairingCode = Self.generatePairingCode()
+        failedAuthAttempts = 0
         startHTTPListener()
         startWSListener()
     }
@@ -78,7 +94,8 @@ class DirectorServer {
 
         for conn in wsConnections { conn.cancel() }
         wsConnections.removeAll()
-        authenticatedConnections.removeAll()
+        authenticatedConnectionTiers.removeAll()
+        lastConnectionCueAcceptedAt.removeAll()
         contentActive = false
     }
 
@@ -156,6 +173,7 @@ class DirectorServer {
         guard let port = NWEndpoint.Port(rawValue: wsPort) else { return }
         let params = NWParameters.tcp
         let wsOptions = NWProtocolWebSocket.Options()
+        wsOptions.maximumMessageSize = Self.maxWebSocketFrameBytes
         params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
         do {
@@ -190,7 +208,7 @@ class DirectorServer {
         let connId = ObjectIdentifier(conn)
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             guard let self else { return }
-            if !self.authenticatedConnections.contains(connId) {
+            if self.authenticatedConnectionTiers[connId] == nil {
                 conn.cancel()
             }
         }
@@ -199,7 +217,8 @@ class DirectorServer {
             switch state {
             case .failed, .cancelled:
                 self?.wsConnections.removeAll { $0 === conn }
-                self?.authenticatedConnections.remove(ObjectIdentifier(conn))
+                self?.authenticatedConnectionTiers.removeValue(forKey: ObjectIdentifier(conn))
+                self?.lastConnectionCueAcceptedAt.removeValue(forKey: ObjectIdentifier(conn))
             default: break
             }
         }
@@ -209,26 +228,90 @@ class DirectorServer {
         conn.receiveMessage { [weak self] data, _, _, error in
             if error != nil { conn.cancel(); return }
             if let data {
+                guard data.count <= Self.maxWebSocketFrameBytes else {
+                    conn.cancel()
+                    return
+                }
                 self?.handleIncomingMessage(data, from: conn)
             }
             self?.receiveWSMessage(conn)
         }
     }
 
+    /// Evaluates an authentication credential in constant time (`#101a`).
+    static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        guard !a.isEmpty, a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<a.count {
+            diff |= a[i] ^ b[i]
+        }
+        return diff == 0
+    }
+
+    /// Evaluates whether a `.speakProducerCue` payload is authorized and rate-limit compliant.
+    /// Extracted as a pure testable helper for `#101a` security verification.
+    func evaluateProducerCueRequest(
+        tier: DirectorAuthTier?,
+        rawText: String?,
+        optInEnabled: Bool,
+        connectionID: ObjectIdentifier,
+        now: Date = Date()
+    ) -> String? {
+        guard optInEnabled else { return nil }
+        guard tier == .pairingPIN else { return nil }
+        guard let sanitized = StudioProducerCueSanitizer.sanitize(rawText) else { return nil }
+        guard now.timeIntervalSince(lastGlobalCueAcceptedAt) >= Self.cueRateLimitIntervalSeconds else {
+            return nil
+        }
+        if let lastConnAt = lastConnectionCueAcceptedAt[connectionID],
+           now.timeIntervalSince(lastConnAt) < Self.cueRateLimitIntervalSeconds {
+            return nil
+        }
+        lastGlobalCueAcceptedAt = now
+        lastConnectionCueAcceptedAt[connectionID] = now
+        return sanitized
+    }
+
+    /// Records a failed auth attempt; rotates the 6-digit pairing PIN automatically on lockout (`#101a`).
+    @discardableResult
+    func recordFailedAuthAttemptAndCheckRotation() -> Bool {
+        failedAuthAttempts += 1
+        if failedAuthAttempts >= Self.maxFailedAuthAttemptsBeforeLockout {
+            failedAuthAttempts = 0
+            pairingCode = Self.generatePairingCode()
+            return true
+        }
+        return false
+    }
+
     private func handleIncomingMessage(_ data: Data, from conn: NWConnection) {
+        guard data.count <= Self.maxWebSocketFrameBytes else {
+            conn.cancel()
+            return
+        }
         guard let command = try? JSONDecoder().decode(DirectorCommand.self, from: data) else { return }
         let connId = ObjectIdentifier(conn)
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
 
-            // First message must be authentication (full token or 6-digit Studio pairing PIN)
-            if !self.authenticatedConnections.contains(connId) {
+            // First message must be authentication (full token -> browserToken tier, or 6-digit PIN -> pairingPIN tier)
+            guard let tier = self.authenticatedConnectionTiers[connId] else {
                 let candidate = command.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if command.action == .auth,
-                   !candidate.isEmpty,
-                   (candidate == self.authToken || candidate == self.pairingCode) {
-                    self.authenticatedConnections.insert(connId)
+                if command.action == .auth, !candidate.isEmpty {
+                    if Self.constantTimeEquals(candidate, self.pairingCode) {
+                        self.failedAuthAttempts = 0
+                        self.authenticatedConnectionTiers[connId] = .pairingPIN
+                    } else if Self.constantTimeEquals(candidate, self.authToken) {
+                        self.failedAuthAttempts = 0
+                        self.authenticatedConnectionTiers[connId] = .browserToken
+                    } else {
+                        _ = self.recordFailedAuthAttemptAndCheckRotation()
+                        conn.cancel()
+                        return
+                    }
                     self.lastBroadcastState = nil
                     if self.contentActive {
                         self.broadcastCurrentState()
@@ -236,6 +319,7 @@ class DirectorServer {
                         self.broadcastInactive()
                     }
                 } else {
+                    _ = self.recordFailedAuthAttemptAndCheckRotation()
                     conn.cancel()
                 }
                 return
@@ -270,6 +354,15 @@ class DirectorServer {
                 }
             case .dropMarker:
                 self.onDropMarker?(command.label)
+            case .speakProducerCue:
+                if let sanitized = self.evaluateProducerCueRequest(
+                    tier: tier,
+                    rawText: command.text,
+                    optInEnabled: NotchSettings.shared.allowDirectorSpokenCues,
+                    connectionID: connId
+                ) {
+                    self.onSpeakProducerCue?(sanitized)
+                }
             case .auth, .none:
                 break
             }
@@ -350,7 +443,7 @@ class DirectorServer {
         if let last = lastBroadcastState, last == data { return }
         lastBroadcastState = data
 
-        let connections = wsConnections.filter { authenticatedConnections.contains(ObjectIdentifier($0)) }
+        let connections = wsConnections.filter { authenticatedConnectionTiers[ObjectIdentifier($0)] != nil }
         guard !connections.isEmpty else { return }
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let ctx = NWConnection.ContentContext(identifier: "ws", metadata: [meta])

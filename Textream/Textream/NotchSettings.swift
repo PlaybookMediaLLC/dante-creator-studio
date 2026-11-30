@@ -643,6 +643,22 @@ class NotchSettings {
         didSet { defaults.set(obsAutoStopTeleprompter, forKey: "dante.mac.obsAutoStopTeleprompter") }
     }
 
+    var synthesisVoiceID: String {
+        didSet { defaults.set(synthesisVoiceID, forKey: "dante.mac.synthesisVoiceID") }
+    }
+
+    var synthesisSpeakingRate: Double {
+        didSet { defaults.set(synthesisSpeakingRate, forKey: "dante.mac.synthesisSpeakingRate") }
+    }
+
+    var allowDirectorSpokenCues: Bool {
+        didSet { defaults.set(allowDirectorSpokenCues, forKey: "dante.mac.allowDirectorSpokenCues") }
+    }
+
+    var screenCaptureCueDisclosureAccepted: Bool {
+        didSet { defaults.set(screenCaptureCueDisclosureAccepted, forKey: "dante.mac.screenCaptureCueDisclosureAccepted") }
+    }
+
     var font: NSFont {
         fontFamilyPreset.font(size: teleprompterFontSize)
     }
@@ -772,6 +788,11 @@ class NotchSettings {
         self.obsPassword = defaults.string(forKey: "dante.mac.obsPassword") ?? ""
         self.obsAutoStartTeleprompter = defaults.object(forKey: "dante.mac.obsAutoStartTeleprompter") as? Bool ?? true
         self.obsAutoStopTeleprompter = defaults.object(forKey: "dante.mac.obsAutoStopTeleprompter") as? Bool ?? true
+        self.synthesisVoiceID = defaults.string(forKey: "dante.mac.synthesisVoiceID") ?? "af_heart"
+        let savedSynthRate = defaults.double(forKey: "dante.mac.synthesisSpeakingRate")
+        self.synthesisSpeakingRate = savedSynthRate > 0 ? min(1.5, max(0.75, savedSynthRate)) : 1.0
+        self.allowDirectorSpokenCues = defaults.bool(forKey: "dante.mac.allowDirectorSpokenCues")
+        self.screenCaptureCueDisclosureAccepted = defaults.bool(forKey: "dante.mac.screenCaptureCueDisclosureAccepted")
     }
 
     /// Restores every user-configurable preference to its factory default.
@@ -827,5 +848,9 @@ class NotchSettings {
         obsPassword = ""
         obsAutoStartTeleprompter = true
         obsAutoStopTeleprompter = true
+        synthesisVoiceID = "af_heart"
+        synthesisSpeakingRate = 1.0
+        allowDirectorSpokenCues = false
+        screenCaptureCueDisclosureAccepted = false
     }
 }

@@ -500,6 +500,16 @@ class TextreamService: NSObject, ObservableObject {
         directorServer.onDropMarker = { [weak self] label in
             self?.overlayController.triggerDropMarker(label: label ?? "Studio Marker")
         }
+        directorServer.onSpeakProducerCue = { cueText in
+            Task { @MainActor in
+                AudioRoutingCoordinator.shared.livePrivateCuesOptIn = NotchSettings.shared.allowDirectorSpokenCues
+                AudioRoutingCoordinator.shared.screenCaptureDisclosureAccepted = NotchSettings.shared.screenCaptureCueDisclosureAccepted
+                AudioRoutingCoordinator.shared.onEmergencyAudioHalt = { reason in
+                    RecordingCueScheduler.shared.haltImmediately(reason: reason)
+                }
+                RecordingCueScheduler.shared.enqueueProducerCue(cueText)
+            }
+        }
     }
 
     // MARK: - OBS Studio WebSocket v5
@@ -676,14 +686,17 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     // URL scheme handler: dante://read?text=Hello%20World
+    // Security invariant (#101a): deep links may ONLY open the visual teleprompter (`read`);
+    // they are strictly forbidden from triggering TTS playback or Director spoken cues.
     func handleURL(_ url: URL) {
         guard url.scheme?.lowercased() == DanteAppLinks.urlScheme else { return }
+        let host = (url.host ?? "").lowercased()
+        let path = url.path.lowercased()
+        guard host == "read" || path == "/read" else { return }
 
-        if url.host == "read" || url.path == "/read" {
-            if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-               let textParam = components.queryItems?.first(where: { $0.name == "text" })?.value {
-                readText(textParam)
-            }
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let textParam = components.queryItems?.first(where: { $0.name == "text" })?.value {
+            readText(textParam)
         }
     }
 }

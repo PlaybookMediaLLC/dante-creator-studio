@@ -1164,9 +1164,10 @@ struct SettingsView: View {
         case .appearance:   appearanceTab
         case .teleprompter: teleprompterTab
         case .reading:      readingTab
-        case .guidance:     guidanceTab
-        case .models:       modelsTab
-        case .external:     externalTab
+        case .guidance:        guidanceTab
+        case .models:          modelsTab
+        case .speechSynthesis: SpeechSynthesisSettingsView(settings: settings, palette: palette)
+        case .external:        externalTab
         case .browser:      browserTab
         case .director:     directorTab
         case .obs:          obsTab

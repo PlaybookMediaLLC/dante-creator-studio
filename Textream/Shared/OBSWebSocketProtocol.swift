@@ -32,6 +32,42 @@ enum OBSConnectionState: Equatable, Sendable {
     }
 }
 
+enum OBSRecordingState: Equatable, Sendable {
+    case idle
+    case active(recording: Bool, streaming: Bool)
+    case unknownDisconnected
+
+    var isLiveOrUnknown: Bool {
+        switch self {
+        case .idle:
+            return false
+        case .active(let recording, let streaming):
+            return recording || streaming
+        case .unknownDisconnected:
+            return true
+        }
+    }
+}
+
+struct OBSInputDescriptor: Equatable, Sendable {
+    let inputName: String
+    let inputKind: String
+    let isMuted: Bool
+
+    /// Known macOS / OBS desktop audio capture input kinds that can capture system audio
+    /// without any virtual loopback device installed.
+    static let desktopAudioCaptureKinds: Set<String> = [
+        "sck_audio_capture",
+        "mac_screen_capture",
+        "coreaudio_output_capture",
+        "screen_capture",
+    ]
+
+    var isUnmutedDesktopAudioCapture: Bool {
+        !isMuted && Self.desktopAudioCaptureKinds.contains(inputKind.lowercased())
+    }
+}
+
 enum OBSRecordOutputState: String, Equatable, Sendable {
     case starting = "OBS_WEBSOCKET_OUTPUT_STARTING"
     case started  = "OBS_WEBSOCKET_OUTPUT_STARTED"
@@ -48,9 +84,15 @@ struct OBSHelloInfo: Equatable, Sendable {
 }
 
 enum OBSWebSocketProtocol {
+    /// OBS WebSocket v5 EventSubscription bitmask for `Inputs` (`1 << 3 = 8`).
+    static let inputsEventSubscription = 8
+
     /// OBS WebSocket v5 EventSubscription bitmask for `Outputs` (`1 << 6 = 64`),
-    /// which delivers `RecordStateChanged` events with minimal noise.
+    /// which delivers `RecordStateChanged` and `StreamStateChanged` events.
     static let outputsEventSubscription = 64
+
+    /// Combined `Outputs | Inputs` subscription (`72`) for live capture safety monitoring (`#101a`).
+    static let outputsAndInputsEventSubscription = outputsEventSubscription | inputsEventSubscription
 
     /// Computes the OBS WebSocket v5 authentication string:
     /// 1. secret = Base64(SHA256(password + salt))
@@ -112,6 +154,29 @@ enum OBSWebSocketProtocol {
         return try? JSONSerialization.data(withJSONObject: message, options: [.sortedKeys])
     }
 
+    static func makeGetInputListPayload(requestId: String = "dante-get-inputs") -> Data? {
+        let message: [String: Any] = [
+            "op": 6,
+            "d": [
+                "requestType": "GetInputList",
+                "requestId": requestId,
+            ]
+        ]
+        return try? JSONSerialization.data(withJSONObject: message, options: [.sortedKeys])
+    }
+
+    static func makeGetInputMutePayload(inputName: String, requestId: String) -> Data? {
+        let message: [String: Any] = [
+            "op": 6,
+            "d": [
+                "requestType": "GetInputMute",
+                "requestId": requestId,
+                "requestData": ["inputName": inputName]
+            ]
+        ]
+        return try? JSONSerialization.data(withJSONObject: message, options: [.sortedKeys])
+    }
+
     static func parseRecordStateEvent(from data: Data) -> OBSRecordOutputState? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["op"] as? Int) == 5,
@@ -122,5 +187,62 @@ enum OBSWebSocketProtocol {
             return nil
         }
         return OBSRecordOutputState(rawValue: stateString)
+    }
+
+    static func parseStreamStateEvent(from data: Data) -> Bool? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (object["op"] as? Int) == 5,
+              let d = object["d"] as? [String: Any],
+              (d["eventType"] as? String) == "StreamStateChanged",
+              let eventData = d["eventData"] as? [String: Any],
+              let outputActive = eventData["outputActive"] as? Bool else {
+            return nil
+        }
+        return outputActive
+    }
+
+    static func parseInputMuteStateChangedEvent(from data: Data) -> (inputName: String, isMuted: Bool)? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (object["op"] as? Int) == 5,
+              let d = object["d"] as? [String: Any],
+              (d["eventType"] as? String) == "InputMuteStateChanged",
+              let eventData = d["eventData"] as? [String: Any],
+              let inputName = eventData["inputName"] as? String,
+              let isMuted = eventData["inputMuted"] as? Bool else {
+            return nil
+        }
+        return (inputName, isMuted)
+    }
+
+    static func parseGetInputListResponse(from data: Data) -> [OBSInputDescriptor]? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (object["op"] as? Int) == 7,
+              let d = object["d"] as? [String: Any],
+              (d["requestType"] as? String) == "GetInputList",
+              let responseData = d["responseData"] as? [String: Any],
+              let rawInputs = responseData["inputs"] as? [[String: Any]] else {
+            return nil
+        }
+        return rawInputs.compactMap { item in
+            guard let name = item["inputName"] as? String,
+                  let kind = item["inputKind"] as? String else {
+                return nil
+            }
+            let muted = (item["inputMuted"] as? Bool) ?? false
+            return OBSInputDescriptor(inputName: name, inputKind: kind, isMuted: muted)
+        }
+    }
+
+    static func parseGetInputMuteResponse(from data: Data) -> (requestId: String, isMuted: Bool)? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (object["op"] as? Int) == 7,
+              let d = object["d"] as? [String: Any],
+              (d["requestType"] as? String) == "GetInputMute",
+              let requestId = d["requestId"] as? String,
+              let responseData = d["responseData"] as? [String: Any],
+              let isMuted = responseData["inputMuted"] as? Bool else {
+            return nil
+        }
+        return (requestId, isMuted)
     }
 }

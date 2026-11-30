@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import DanteSynthesisKit
 import Foundation
 import Observation
 import Speech
@@ -32,6 +33,7 @@ final class SpeechFollower {
     @ObservationIgnored private var shouldFollow = false
     @ObservationIgnored private var spokenAnchorPrefix = ""
     @ObservationIgnored private var lastJumpAt = Date.distantPast
+    @ObservationIgnored private var liveASRLease: SpeechResourceLease?
 
     @ObservationIgnored nonisolated private let requestLock = NSLock()
     @ObservationIgnored nonisolated(unsafe) private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -63,6 +65,11 @@ final class SpeechFollower {
 
     func start() {
         guard !source.text.isEmpty else { return }
+        if mode != .classic, !AudioRoutingCoordinator.shared.isMicCaptureAllowed {
+            isStarting = false
+            isListening = false
+            return
+        }
         shouldFollow = true
         errorMessage = nil
         voiceActivityDetector.reset()
@@ -74,9 +81,11 @@ final class SpeechFollower {
             isStarting = false
             isListening = false
         case .voiceActivated:
+            acquireLiveASRLeaseIfNeeded()
             isStarting = false
             isListening = true
         case .wordTracking:
+            acquireLiveASRLeaseIfNeeded()
             beginRecognition()
         }
     }
@@ -88,12 +97,31 @@ final class SpeechFollower {
         isSpeaking = false
         voiceActivityDetector.reset()
         cleanupRecognition()
+        releaseLiveASRLease()
     }
 
     func resume() {
         guard !source.text.isEmpty else { return }
+        if mode != .classic, !AudioRoutingCoordinator.shared.isMicCaptureAllowed {
+            return
+        }
         recognizedCharacterCount = matcher.restartFromCurrentProgress()
         start()
+    }
+
+    private func acquireLiveASRLeaseIfNeeded() {
+        guard liveASRLease == nil else { return }
+        liveASRLease = SpeechResourceArbiter.shared.acquireLease(
+            priority: .liveASR,
+            label: "ios-speech-follower"
+        )
+    }
+
+    private func releaseLiveASRLease() {
+        if let lease = liveASRLease {
+            liveASRLease = nil
+            SpeechResourceArbiter.shared.releaseLease(lease)
+        }
     }
 
     func stop(resetProgress: Bool = false) {
@@ -160,6 +188,7 @@ final class SpeechFollower {
     }
 
     nonisolated func consumeAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
+        guard AudioInputGate.shared.isOpen else { return }
         requestLock.lock()
         recognitionRequest?.appendAudioSampleBuffer(sampleBuffer)
         requestLock.unlock()

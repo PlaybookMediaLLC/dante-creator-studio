@@ -1,0 +1,162 @@
+{
+  "schemaVersion": 1,
+  "catalogVersion": "2026.11.0-en-v3",
+  "fluidAudioFork": {
+    "repository": "PlaybookMediaLLC/FluidAudio",
+    "revision": "a522d9ad9a4f2222a7a9a172873840e122c5d6e8",
+    "upstreamRepository": "FluidInference/FluidAudio",
+    "upstreamBaseRevision": "c62c3b20ad3933af90d6b6e1fa96344ce0fb82fb",
+    "excludedCopyleftTargets": ["LuxTtsG2pResources"]
+  },
+  "kokoroAneV3Pins": {
+    "repository": "FluidInference/kokoro-82m-coreml",
+    "revision": "8707eee7982d47e7d8010b20af482dff78ef3ca4",
+    "baseRevision": "006395f65025af251858b1ab0a7178a6a1e73f9f",
+    "vocoderFloat32Revision": "89102029b6d998c48a76a613805905a9704f1055",
+    "englishManifestSHA256": "8c832ff9daa04c638ec32e39a3edf795612a63e13ff102181e69a918a2551367",
+    "englishVocabSHA256": "8d65b0188b77eafc60751dac42bbac7ab5f5685074af44db91d1877b42dc1d7c",
+    "englishVocabBytes": 1416
+  },
+  "routeProfiles": [
+    {
+      "id": "en-v3-gpu",
+      "displayName": "Kokoro English v3 (ANE + GPU)",
+      "localeIdentifier": "en-US",
+      "computeRoute": "aneTailGpu",
+      "foldedGenerator": false,
+      "vocoderPrecision": "automatic",
+      "estimatedDownloadBytes": 445644800,
+      "estimatedCompiledBytes": 891289600,
+      "supportedPlatforms": ["macos-15-26-arm64"],
+      "description": "Apple Neural Engine + Metal GPU iSTFT route for macOS 15–26 Apple Silicon."
+    },
+    {
+      "id": "en-v3-cpu-base",
+      "displayName": "Kokoro English v3 (ANE + CPU Base)",
+      "localeIdentifier": "en-US",
+      "computeRoute": "aneTailCpu",
+      "foldedGenerator": false,
+      "vocoderPrecision": "automatic",
+      "estimatedDownloadBytes": 156237824,
+      "estimatedCompiledBytes": 312475648,
+      "supportedPlatforms": ["macos-27-arm64", "macos-low-ram-arm64", "ios-27-validated-arm64"],
+      "description": "Metal-free ANE + CPU base chain for macOS 27+, low-RAM Macs alongside large ASR models, and future soak-verified iOS builds."
+    }
+  ],
+  "packs": [
+    {
+      "id": "kokoro-en-v3-gpu-core",
+      "kind": "coreModel",
+      "routeProfileID": "en-v3-gpu",
+      "localeIdentifier": "en-US",
+      "displayName": "Kokoro English Core Pack (ANE + GPU)",
+      "summary": "Core ML Kokoro v3 weights, static buckets, fp32 Vocoder v2, and default voice af_heart.",
+      "repository": "FluidInference/kokoro-82m-coreml",
+      "revision": "8707eee7982d47e7d8010b20af482dff78ef3ca4",
+      "estimatedDownloadBytes": 445644800,
+      "licenses": [
+        { "component": "FluidAudio SDK", "spdx": "Apache-2.0" },
+        { "component": "Kokoro-82M Weights", "spdx": "Apache-2.0" },
+        { "component": "NemoTextProcessing (text-processing-rs)", "spdx": "Apache-2.0" },
+        { "component": "FastClusterWrapper", "spdx": "BSD-2-Clause" },
+        { "component": "Kokoro Vocab Tokenizer", "spdx": "Apache-2.0" }
+      ],
+      "requiredFiles": [
+        {
+          "relativePath": "manifest.json",
+          "remotePath": "ANE-v3/manifest.json",
+          "revision": "8707eee7982d47e7d8010b20af482dff78ef3ca4",
+          "sha256": "8c832ff9daa04c638ec32e39a3edf795612a63e13ff102181e69a918a2551367",
+          "bytes": 0
+        },
+        {
+          "relativePath": "vocab.json",
+          "remotePath": "ANE/vocab.json",
+          "revision": "006395f65025af251858b1ab0a7178a6a1e73f9f",
+          "sha256": "8d65b0188b77eafc60751dac42bbac7ab5f5685074af44db91d1877b42dc1d7c",
+          "bytes": 1416
+        }
+      ]
+    },
+    {
+      "id": "kokoro-en-v3-cpu-core",
+      "kind": "coreModel",
+      "routeProfileID": "en-v3-cpu-base",
+      "localeIdentifier": "en-US",
+      "displayName": "Kokoro English Core Pack (Compact ANE + CPU)",
+      "summary": "Metal-free Core ML Kokoro v3 base chain, fp32 Vocoder v2, and default voice af_heart.",
+      "repository": "FluidInference/kokoro-82m-coreml",
+      "revision": "8707eee7982d47e7d8010b20af482dff78ef3ca4",
+      "estimatedDownloadBytes": 156237824,
+      "licenses": [
+        { "component": "FluidAudio SDK", "spdx": "Apache-2.0" },
+        { "component": "Kokoro-82M Weights", "spdx": "Apache-2.0" },
+        { "component": "NemoTextProcessing (text-processing-rs)", "spdx": "Apache-2.0" },
+        { "component": "FastClusterWrapper", "spdx": "BSD-2-Clause" },
+        { "component": "Kokoro Vocab Tokenizer", "spdx": "Apache-2.0" }
+      ],
+      "requiredFiles": [
+        {
+          "relativePath": "manifest.json",
+          "remotePath": "ANE-v3/manifest.json",
+          "revision": "8707eee7982d47e7d8010b20af482dff78ef3ca4",
+          "sha256": "8c832ff9daa04c638ec32e39a3edf795612a63e13ff102181e69a918a2551367",
+          "bytes": 0
+        },
+        {
+          "relativePath": "vocab.json",
+          "remotePath": "ANE/vocab.json",
+          "revision": "006395f65025af251858b1ab0a7178a6a1e73f9f",
+          "sha256": "8d65b0188b77eafc60751dac42bbac7ab5f5685074af44db91d1877b42dc1d7c",
+          "bytes": 1416
+        }
+      ]
+    },
+    {
+      "id": "kokoro-en-us-g2p",
+      "kind": "g2pLexicon",
+      "routeProfileID": "en-v3-gpu",
+      "localeIdentifier": "en-US",
+      "displayName": "English Misaki Lexicon & BART G2P Pack",
+      "summary": "Offline English grapheme-to-phoneme models and Misaki pronunciation lexicon cache.",
+      "repository": "FluidInference/kokoro-82m-coreml",
+      "revision": "006395f65025af251858b1ab0a7178a6a1e73f9f",
+      "estimatedDownloadBytes": 29360128,
+      "licenses": [
+        { "component": "Misaki English Lexicon", "spdx": "Apache-2.0" },
+        { "component": "BART G2P Core ML", "spdx": "Apache-2.0" }
+      ],
+      "requiredFiles": []
+    }
+  ],
+  "englishVoices": [
+    { "id": "af_heart", "displayName": "Heart", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "female", "isBundledWithCore": true },
+    { "id": "af_alloy", "displayName": "Alloy", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "female", "isBundledWithCore": false },
+    { "id": "af_aoede", "displayName": "Aoede", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "female", "isBundledWithCore": false },
+    { "id": "af_bella", "displayName": "Bella", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "female", "isBundledWithCore": false },
+    { "id": "af_jessica", "displayName": "Jessica", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "female", "isBundledWithCore": false },
+    { "id": "af_kore", "displayName": "Kore", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "female", "isBundledWithCore": false },
+    { "id": "af_nicole", "displayName": "Nicole", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "female", "isBundledWithCore": false },
+    { "id": "af_nova", "displayName": "Nova", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "female", "isBundledWithCore": false },
+    { "id": "af_river", "displayName": "River", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "female", "isBundledWithCore": false },
+    { "id": "af_sarah", "displayName": "Sarah", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "female", "isBundledWithCore": false },
+    { "id": "af_sky", "displayName": "Sky", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "female", "isBundledWithCore": false },
+    { "id": "am_adam", "displayName": "Adam", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "male", "isBundledWithCore": false },
+    { "id": "am_echo", "displayName": "Echo", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "male", "isBundledWithCore": false },
+    { "id": "am_eric", "displayName": "Eric", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "male", "isBundledWithCore": false },
+    { "id": "am_fenrir", "displayName": "Fenrir", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "male", "isBundledWithCore": false },
+    { "id": "am_liam", "displayName": "Liam", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "male", "isBundledWithCore": false },
+    { "id": "am_michael", "displayName": "Michael", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "male", "isBundledWithCore": false },
+    { "id": "am_onyx", "displayName": "Onyx", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "male", "isBundledWithCore": false },
+    { "id": "am_puck", "displayName": "Puck", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "male", "isBundledWithCore": false },
+    { "id": "am_santa", "displayName": "Santa", "accentLabel": "US English", "g2pDisclaimer": null, "gender": "male", "isBundledWithCore": false },
+    { "id": "bf_alice", "displayName": "Alice", "accentLabel": "British Timbre (US G2P)", "g2pDisclaimer": "Uses US English G2P pronunciation with a British vocal timbre.", "gender": "female", "isBundledWithCore": false },
+    { "id": "bf_emma", "displayName": "Emma", "accentLabel": "British Timbre (US G2P)", "g2pDisclaimer": "Uses US English G2P pronunciation with a British vocal timbre.", "gender": "female", "isBundledWithCore": false },
+    { "id": "bf_isabella", "displayName": "Isabella", "accentLabel": "British Timbre (US G2P)", "g2pDisclaimer": "Uses US English G2P pronunciation with a British vocal timbre.", "gender": "female", "isBundledWithCore": false },
+    { "id": "bf_lily", "displayName": "Lily", "accentLabel": "British Timbre (US G2P)", "g2pDisclaimer": "Uses US English G2P pronunciation with a British vocal timbre.", "gender": "female", "isBundledWithCore": false },
+    { "id": "bm_daniel", "displayName": "Daniel", "accentLabel": "British Timbre (US G2P)", "g2pDisclaimer": "Uses US English G2P pronunciation with a British vocal timbre.", "gender": "male", "isBundledWithCore": false },
+    { "id": "bm_fable", "displayName": "Fable", "accentLabel": "British Timbre (US G2P)", "g2pDisclaimer": "Uses US English G2P pronunciation with a British vocal timbre.", "gender": "male", "isBundledWithCore": false },
+    { "id": "bm_george", "displayName": "George", "accentLabel": "British Timbre (US G2P)", "g2pDisclaimer": "Uses US English G2P pronunciation with a British vocal timbre.", "gender": "male", "isBundledWithCore": false },
+    { "id": "bm_lewis", "displayName": "Lewis", "accentLabel": "British Timbre (US G2P)", "g2pDisclaimer": "Uses US English G2P pronunciation with a British vocal timbre.", "gender": "male", "isBundledWithCore": false }
+  ]
+}

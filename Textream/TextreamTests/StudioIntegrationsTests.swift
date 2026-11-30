@@ -182,4 +182,219 @@ final class StudioIntegrationsTests: XCTestCase {
         """
         XCTAssertNil(OBSWebSocketProtocol.parseRecordStateEvent(from: Data(unrelatedEvent.utf8)))
     }
+
+    // MARK: - Pillar 06 (#101a) Audio Isolation, OBS Inputs & Director PIN-Tier Security Tests
+
+    func testOBSDesktopAudioCaptureDetectionAndThreeStateRecording() throws {
+        XCTAssertEqual(OBSWebSocketProtocol.outputsAndInputsEventSubscription, 72)
+
+        let identify = try XCTUnwrap(
+            OBSWebSocketProtocol.makeIdentifyPayload(
+                rpcVersion: 1,
+                authentication: nil,
+                eventSubscriptions: OBSWebSocketProtocol.outputsAndInputsEventSubscription
+            )
+        )
+        let identifyObj = try XCTUnwrap(JSONSerialization.jsonObject(with: identify) as? [String: Any])
+        let d = try XCTUnwrap(identifyObj["d"] as? [String: Any])
+        XCTAssertEqual(d["eventSubscriptions"] as? Int, 72)
+
+        let inputListJSON = """
+        {
+          "op": 7,
+          "d": {
+            "requestType": "GetInputList",
+            "requestId": "dante-get-inputs",
+            "responseData": {
+              "inputs": [
+                {"inputName": "Mac Audio", "inputKind": "sck_audio_capture", "inputMuted": false},
+                {"inputName": "USB Mic", "inputKind": "coreaudio_input_capture", "inputMuted": false}
+              ]
+            }
+          }
+        }
+        """
+        let inputs = try XCTUnwrap(OBSWebSocketProtocol.parseGetInputListResponse(from: Data(inputListJSON.utf8)))
+        XCTAssertEqual(inputs.count, 2)
+        XCTAssertTrue(inputs[0].isUnmutedDesktopAudioCapture)
+        XCTAssertFalse(inputs[1].isUnmutedDesktopAudioCapture)
+
+        XCTAssertFalse(OBSRecordingState.idle.isLiveOrUnknown)
+        XCTAssertTrue(OBSRecordingState.active(recording: true, streaming: false).isLiveOrUnknown)
+        XCTAssertTrue(OBSRecordingState.unknownDisconnected.isLiveOrUnknown)
+    }
+
+    func testStudioProducerCueSanitizerBlocksInjectionOversizeAndBidiOverrides() {
+        XCTAssertEqual(StudioProducerCueSanitizer.sanitize("Slow down slightly"), "Slow down slightly")
+        XCTAssertEqual(
+            StudioProducerCueSanitizer.sanitize("Look <break time=\"5s\"/> at [pause 3s] camera"),
+            "Look at camera"
+        )
+        // Strip bidi override characters (U+202E RLO) and control characters
+        let bidiPayload = "Smile \u{202E}now\u{202C}\u{0007}"
+        XCTAssertEqual(StudioProducerCueSanitizer.sanitize(bidiPayload), "Smile now")
+        // Reject payload > 200 UTF-8 bytes
+        let oversized = String(repeating: "a", count: 201)
+        XCTAssertNil(StudioProducerCueSanitizer.sanitize(oversized))
+        // Empty after stripping tags returns nil
+        XCTAssertNil(StudioProducerCueSanitizer.sanitize("<speak>[pause 2s]</speak>"))
+    }
+
+    func testDirectorServerEnforcesPINTierAuthRateLimitAndLockoutRotation() {
+        let server = DirectorServer()
+        XCTAssertTrue(DirectorServer.constantTimeEquals("123456", "123456"))
+        XCTAssertFalse(DirectorServer.constantTimeEquals("123456", "123457"))
+        XCTAssertFalse(DirectorServer.constantTimeEquals("", ""))
+
+        let connToken = NSObject()
+        let connID = ObjectIdentifier(connToken)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+
+        // Default OFF opt-in rejects even pairingPIN
+        XCTAssertNil(server.evaluateProducerCueRequest(
+            tier: .pairingPIN,
+            rawText: "Pause for applause",
+            optInEnabled: false,
+            connectionID: connID,
+            now: t0
+        ))
+
+        // Browser HTML token tier can NEVER trigger spoken cues even when opted in
+        XCTAssertNil(server.evaluateProducerCueRequest(
+            tier: .browserToken,
+            rawText: "Pause for applause",
+            optInEnabled: true,
+            connectionID: connID,
+            now: t0
+        ))
+
+        // Pairing PIN tier succeeds and enforces 1 cue / 5 s rate limit
+        XCTAssertEqual(
+            server.evaluateProducerCueRequest(
+                tier: .pairingPIN,
+                rawText: "Pause for applause",
+                optInEnabled: true,
+                connectionID: connID,
+                now: t0
+            ),
+            "Pause for applause"
+        )
+        XCTAssertNil(server.evaluateProducerCueRequest(
+            tier: .pairingPIN,
+            rawText: "Second cue too fast",
+            optInEnabled: true,
+            connectionID: connID,
+            now: t0.addingTimeInterval(2.0)
+        ))
+        XCTAssertEqual(
+            server.evaluateProducerCueRequest(
+                tier: .pairingPIN,
+                rawText: "Allowed after 5 seconds",
+                optInEnabled: true,
+                connectionID: connID,
+                now: t0.addingTimeInterval(5.1)
+            ),
+            "Allowed after 5 seconds"
+        )
+
+        // 5 failed auth attempts trigger automatic pairing PIN rotation
+        for attempt in 1...4 {
+            XCTAssertFalse(server.recordFailedAuthAttemptAndCheckRotation(), "Attempt \(attempt) should not rotate yet")
+        }
+        XCTAssertTrue(server.recordFailedAuthAttemptAndCheckRotation(), "5th failed attempt must rotate pairing PIN")
+        XCTAssertEqual(server.pairingCode.count, 6)
+    }
+
+    func testAudioRoutePolicyFailClosedRulesAcrossMacOSAndIOS() {
+        let defaultWired = OutputRouteDescriptor(
+            identifier: "built-in-hp",
+            name: "External Headphones",
+            portKind: .wiredHeadphones,
+            isDefaultSystemOutput: true,
+            isJackConnected: true
+        )
+        let secondaryWired = OutputRouteDescriptor(
+            identifier: "usb-dac-hp",
+            name: "Studio Headphones",
+            portKind: .wiredHeadphones,
+            isDefaultSystemOutput: false,
+            isJackConnected: true
+        )
+        let blackHole = OutputRouteDescriptor(
+            identifier: "bh2",
+            name: "BlackHole 2ch",
+            portKind: .wiredHeadphones,
+            isDefaultSystemOutput: false,
+            isJackConnected: true
+        )
+        let bluetooth = OutputRouteDescriptor(
+            identifier: "airpods",
+            name: "AirPods Pro",
+            portKind: .bluetoothA2DP,
+            isDefaultSystemOutput: false,
+            isJackConnected: true
+        )
+
+        // macOS default system output is rejected even if wired headphones
+        XCTAssertFalse(AudioRoutePolicy.evaluateLivePrivateCueRoute(
+            route: defaultWired,
+            isMacOS: true,
+            livePrivateCuesOptIn: true,
+            screenCaptureDisclosureAccepted: true,
+            usbLoopbackVerified: true
+        ).isAllowed)
+
+        // macOS secondary wired headphone passes only with opt-in + disclosure + clean OBS
+        XCTAssertTrue(AudioRoutePolicy.evaluateLivePrivateCueRoute(
+            route: secondaryWired,
+            isMacOS: true,
+            livePrivateCuesOptIn: true,
+            screenCaptureDisclosureAccepted: true,
+            usbLoopbackVerified: false
+        ).isAllowed)
+
+        // OBS unmuted desktop audio or unexpected disconnect blocks macOS live cues
+        XCTAssertFalse(AudioRoutePolicy.evaluateLivePrivateCueRoute(
+            route: secondaryWired,
+            isMacOS: true,
+            livePrivateCuesOptIn: true,
+            screenCaptureDisclosureAccepted: true,
+            usbLoopbackVerified: false,
+            obsRecordingState: .active(recording: true, streaming: false),
+            obsHasUnmutedDesktopAudioCapture: true
+        ).isAllowed)
+        XCTAssertFalse(AudioRoutePolicy.evaluateLivePrivateCueRoute(
+            route: secondaryWired,
+            isMacOS: true,
+            livePrivateCuesOptIn: true,
+            screenCaptureDisclosureAccepted: true,
+            usbLoopbackVerified: false,
+            obsRecordingState: .unknownDisconnected
+        ).isAllowed)
+
+        // Virtual loopback drivers and Bluetooth are always rejected
+        XCTAssertFalse(AudioRoutePolicy.evaluateLivePrivateCueRoute(
+            route: blackHole,
+            isMacOS: true,
+            livePrivateCuesOptIn: true,
+            screenCaptureDisclosureAccepted: true,
+            usbLoopbackVerified: true
+        ).isAllowed)
+        XCTAssertFalse(AudioRoutePolicy.evaluateLivePrivateCueRoute(
+            route: bluetooth,
+            isMacOS: false,
+            livePrivateCuesOptIn: true,
+            screenCaptureDisclosureAccepted: true,
+            usbLoopbackVerified: true
+        ).isAllowed)
+
+        // iOS wired headphones allowed when opted in
+        XCTAssertTrue(AudioRoutePolicy.evaluateLivePrivateCueRoute(
+            route: defaultWired,
+            isMacOS: false,
+            livePrivateCuesOptIn: true,
+            screenCaptureDisclosureAccepted: false,
+            usbLoopbackVerified: false
+        ).isAllowed)
+    }
 }

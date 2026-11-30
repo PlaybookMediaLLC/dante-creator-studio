@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import DanteSynthesisKit
 import Foundation
 import Observation
 import Photos
@@ -26,6 +27,13 @@ final class AudioLevelCoalescer: @unchecked Sendable {
             lastPublicationTime = timestamp
             defer { maximumLevel = 0 }
             return maximumLevel
+        }
+    }
+
+    nonisolated func reset() {
+        lock.withLock {
+            maximumLevel = 0
+            lastPublicationTime = -TimeInterval.infinity
         }
     }
 }
@@ -91,6 +99,18 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
                 isActive: recordingState.preventsIdleSleep,
                 owner: recordingIdleTimerOwner
             )
+            AudioRoutingCoordinator.shared.setCaptureRecordingActive(recordingState.preventsIdleSleep)
+            if recordingState.preventsIdleSleep {
+                if recordingResourceLease == nil {
+                    recordingResourceLease = SpeechResourceArbiter.shared.acquireLease(
+                        priority: .recording,
+                        label: "ios-camera-recording"
+                    )
+                }
+            } else if let lease = recordingResourceLease {
+                recordingResourceLease = nil
+                SpeechResourceArbiter.shared.releaseLease(lease)
+            }
         }
     }
     private(set) var cameraPosition: AVCaptureDevice.Position = .front
@@ -146,6 +166,7 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
     @ObservationIgnored private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private let idleTimerCoordinator = PromptSessionIdleTimerCoordinator.shared
     @ObservationIgnored private let recordingIdleTimerOwner = UUID()
+    @ObservationIgnored private var recordingResourceLease: SpeechResourceLease?
 
     override init() {
         super.init()
@@ -399,6 +420,11 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         from connection: AVCaptureConnection
     ) {
         guard output === audioDataOutput else { return }
+        let gateSnapshot = AudioInputGate.shared.snapshot()
+        guard gateSnapshot.isOpen else {
+            audioLevelCoalescer.reset()
+            return
+        }
         speechFollower?.consumeAudioSampleBuffer(sampleBuffer)
 
         let level = AudioSampleLevelMeter.normalizedRMS(from: sampleBuffer) ?? {
@@ -408,7 +434,10 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         }()
         let now = ProcessInfo.processInfo.systemUptime
         guard let publishedLevel = audioLevelCoalescer.levelToPublish(level, at: now) else { return }
+        let expectedGeneration = gateSnapshot.generation
         Task { @MainActor [weak self] in
+            let currentGate = AudioInputGate.shared.snapshot()
+            guard currentGate.isOpen, currentGate.generation == expectedGeneration else { return }
             self?.speechFollower?.processAudioLevel(publishedLevel, at: now)
         }
     }

@@ -18,6 +18,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
     // Voice & AI
     case guidance
     case models
+    case speechSynthesis
     // Studio
     case external
     case browser
@@ -32,18 +33,19 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var label: String {
         switch self {
-        case .general:      return "General"
-        case .appearance:   return "Appearance"
-        case .teleprompter: return "Teleprompter"
-        case .reading:      return "Reading"
-        case .guidance:     return "Guidance"
-        case .models:       return "Speech Models"
-        case .external:     return "External Display"
-        case .browser:      return "Remote"
-        case .director:     return "Director"
-        case .obs:          return "OBS Studio"
-        case .shortcuts:    return "Shortcuts & Hardware"
-        case .about:        return "About & Reset"
+        case .general:         return "General"
+        case .appearance:      return "Appearance"
+        case .teleprompter:    return "Teleprompter"
+        case .reading:         return "Reading"
+        case .guidance:        return "Guidance"
+        case .models:          return "Speech Models"
+        case .speechSynthesis: return "Speech Synthesis"
+        case .external:        return "External Display"
+        case .browser:         return "Remote"
+        case .director:        return "Director"
+        case .obs:             return "OBS Studio"
+        case .shortcuts:       return "Shortcuts & Hardware"
+        case .about:           return "About & Reset"
         }
     }
 
@@ -61,6 +63,8 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
             return "Voice tracking modes, speech recognition engine, microphone input, and scroll speed."
         case .models:
             return "Download and manage 100% on-device speech models for private offline tracking."
+        case .speechSynthesis:
+            return "On-device Kokoro neural voices, offline model packs, Apple fallback, and private live cue isolation."
         case .external:
             return "Drive a dedicated teleprompter or beamsplitter-mirrored feed on an external display."
         case .browser:
@@ -78,18 +82,19 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var icon: String {
         switch self {
-        case .general:      return "gearshape"
-        case .appearance:   return "circle.lefthalf.filled"
-        case .teleprompter: return "macwindow"
-        case .reading:      return "book"
-        case .guidance:     return "waveform"
-        case .models:       return "cpu"
-        case .external:     return "rectangle.on.rectangle"
-        case .browser:      return "antenna.radiowaves.left.and.right"
-        case .director:     return "megaphone"
-        case .obs:          return "record.circle"
-        case .shortcuts:    return "keyboard"
-        case .about:        return "info.circle"
+        case .general:         return "gearshape"
+        case .appearance:      return "circle.lefthalf.filled"
+        case .teleprompter:    return "macwindow"
+        case .reading:         return "book"
+        case .guidance:        return "waveform"
+        case .models:          return "cpu"
+        case .speechSynthesis: return "waveform.and.person.filled"
+        case .external:        return "rectangle.on.rectangle"
+        case .browser:         return "antenna.radiowaves.left.and.right"
+        case .director:        return "megaphone"
+        case .obs:             return "record.circle"
+        case .shortcuts:       return "keyboard"
+        case .about:           return "info.circle"
         }
     }
 
@@ -97,7 +102,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         switch self {
         case .general, .appearance, .teleprompter, .reading:
             return .core
-        case .guidance, .models:
+        case .guidance, .models, .speechSynthesis:
             return .voiceAndAI
         case .external, .browser, .director:
             return .studio
@@ -481,6 +486,26 @@ enum SettingsSearchIndex {
             subtitle: "Download, import, switch, or delete local GGUF speech models from Hugging Face.",
             keywords: ["models", "gguf", "hugging face", "download", "whisper", "nemotron", "canary", "parakeet", "qwen", "apple silicon", "ram"],
             icon: "cpu"
+        ),
+
+        // Speech Synthesis
+        SettingsSearchItem(
+            id: "synthesis.voices",
+            tab: .speechSynthesis,
+            section: "On-device speech synthesis",
+            title: "Kokoro Neural Voices & Offline Packs",
+            subtitle: "Choose on-device Kokoro stock voices, manage verified offline packs, or use Apple System Speech fallback.",
+            keywords: ["tts", "synthesis", "kokoro", "fluidaudio", "voice", "table read", "rehearsal", "voiceover", "offline", "cache"],
+            icon: "waveform.and.person.filled"
+        ),
+        SettingsSearchItem(
+            id: "synthesis.isolation",
+            tab: .speechSynthesis,
+            section: "Live recording audio isolation",
+            title: "Private Live Cues & Director Audio Isolation",
+            subtitle: "Opt in to PIN-authenticated Director spoken cues on isolated wired headphone outputs.",
+            keywords: ["isolation", "director", "cue", "earpiece", "headphones", "obs", "screencapturekit", "private"],
+            icon: "shield.lefthalf.filled"
         ),
 
         // External Display

@@ -9,6 +9,7 @@ import Foundation
 import Speech
 import AVFoundation
 import AppKit
+import DanteSynthesisKit
 
 @Observable
 class DictationManager {
@@ -46,11 +47,22 @@ class DictationManager {
 
     private var finalizationTimeout: DispatchWorkItem?
     private var sessionGeneration: Int = 0
+    private var liveASRLease: SpeechResourceLease?
 
     func start(engine: SpeechEngine) {
         guard !isRecording, !isStarting, !isFinalizing else { return }
+        guard AudioRoutingCoordinator.shared.isMicCaptureAllowed else {
+            error = "Microphone capture is paused while speech synthesis playback is active."
+            return
+        }
         cleanup()
         releaseLocalModel()
+        if liveASRLease == nil {
+            liveASRLease = SpeechResourceArbiter.shared.acquireLease(
+                priority: .liveASR,
+                label: "macos-dictation"
+            )
+        }
         self.engine = engine
         localEngineInfo = nil
         transcript = DictationTranscript()
@@ -76,6 +88,10 @@ class DictationManager {
         cleanup()
         isFinalizing = false
         releaseLocalModel()
+        if let lease = liveASRLease {
+            liveASRLease = nil
+            SpeechResourceArbiter.shared.releaseLease(lease)
+        }
     }
 
     /// Stop the microphone immediately, but keep callbacks alive until queued speech is finalized.
@@ -347,6 +363,8 @@ class DictationManager {
             bufferSize: speechCaptureBufferSize(for: tapFormat),
             format: tapFormat
         ) { [weak self] buffer, _ in
+            let gateSnapshot = AudioInputGate.shared.snapshot()
+            guard gateSnapshot.isOpen else { return }
             self?.appendBuffer(buffer)
 
             framesSinceWaveformUpdate &+= buffer.frameLength
@@ -362,7 +380,10 @@ class DictationManager {
             let rms = sqrt(sum / Float(max(frameLength, 1)))
             let level = CGFloat(min(rms * 5, 1.0))
 
+            let expectedGateGeneration = gateSnapshot.generation
             DispatchQueue.main.async {
+                let currentGate = AudioInputGate.shared.snapshot()
+                guard currentGate.isOpen, currentGate.generation == expectedGateGeneration else { return }
                 self?.audioLevels.append(level)
                 if (self?.audioLevels.count ?? 0) > 40 {
                     self?.audioLevels.removeFirst()

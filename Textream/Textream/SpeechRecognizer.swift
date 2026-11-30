@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import DanteSynthesisKit
 import Foundation
 import Speech
 import AVFoundation
@@ -146,6 +147,7 @@ class SpeechRecognizer {
     private var localAudioConverter: AVAudioConverter?
     private var localConverterInputFormat: AVAudioFormat?
     private var localConverterOutputFormat: AVAudioFormat?
+    private var liveASRLease: SpeechResourceLease?
     /// Transcript prefix to ignore when matching — set on jumps so the task
     /// can keep running instead of being restarted (a restart loses the words
     /// the user re-speaks right after the jump). Stored as the prefix string,
@@ -214,6 +216,14 @@ class SpeechRecognizer {
         // and stale taps are removed before the async auth callback fires.
         cleanupRecognition()
 
+        #if !BENCHMARK
+        guard AudioRoutingCoordinator.shared.isMicCaptureAllowed else {
+            isListening = false
+            isStarting = false
+            return
+        }
+        #endif
+
         let prompt = PromptScript(text)
         let collapsed = prompt.text
         sourceText = collapsed
@@ -231,6 +241,12 @@ class SpeechRecognizer {
         shouldListen = true
         isListening = false
         isStarting = true
+        if liveASRLease == nil {
+            liveASRLease = SpeechResourceArbiter.shared.acquireLease(
+                priority: .liveASR,
+                label: "macos-speech-recognizer"
+            )
+        }
         #if BENCHMARK
         if Bench.stopListeningAfterShow {
             // Overlay open with recognition paused: nothing listening, no mic.
@@ -372,6 +388,14 @@ class SpeechRecognizer {
         permissionSettingsURL = settingsURL
         cleanupRecognition()
         releaseLocalModel()
+        releaseLiveASRLease()
+    }
+
+    private func releaseLiveASRLease() {
+        if let lease = liveASRLease {
+            liveASRLease = nil
+            SpeechResourceArbiter.shared.releaseLease(lease)
+        }
     }
 
     /// Frees the local model's RAM once a reading session has truly ended.
@@ -389,6 +413,7 @@ class SpeechRecognizer {
         isListening = false
         isStarting = false
         cleanupRecognition()
+        releaseLiveASRLease()
     }
 
     func forceStop() {
@@ -401,10 +426,14 @@ class SpeechRecognizer {
         retryCount = maxRetries
         cleanupRecognition()
         releaseLocalModel()
+        releaseLiveASRLease()
     }
 
     func resume() {
         guard !sourceText.isEmpty else { return }
+        #if !BENCHMARK
+        guard AudioRoutingCoordinator.shared.isMicCaptureAllowed else { return }
+        #endif
         cleanupRecognition()
         retryCount = 0
         recognizedCharCount = matcher.jump(to: recognizedCharCount)
@@ -414,6 +443,12 @@ class SpeechRecognizer {
         shouldListen = true
         isListening = false
         isStarting = true
+        if liveASRLease == nil {
+            liveASRLease = SpeechResourceArbiter.shared.acquireLease(
+                priority: .liveASR,
+                label: "macos-speech-recognizer"
+            )
+        }
         requestMicrophoneAccessAndBegin(for: sessionGeneration)
     }
 
@@ -452,16 +487,25 @@ class SpeechRecognizer {
     }
 
     /// Ends the active local engine session without unloading the model.
+    /// Guards local engine state under `requestLock` to prevent data races with the audio tap (`#101a`).
     private func stopLocalEngineSession() {
-        guard currentLocalEngineIsActive else { return }
-        currentLocalEngineIsActive = false
-        if let localEngineSessionID {
-            LocalSpeechEngine.shared.cancel(sessionID: localEngineSessionID)
+        requestLock.lock()
+        guard currentLocalEngineIsActive else {
+            requestLock.unlock()
+            return
         }
+        currentLocalEngineIsActive = false
+        let sessionIDToCancel = localEngineSessionID
         localEngineSessionID = nil
+        localAudioConverter?.reset()
         localAudioConverter = nil
         localConverterInputFormat = nil
         localConverterOutputFormat = nil
+        requestLock.unlock()
+
+        if let sessionIDToCancel {
+            LocalSpeechEngine.shared.cancel(sessionID: sessionIDToCancel)
+        }
     }
 
     /// Coalesces all delayed beginRecognition() calls into a single pending work item.
@@ -654,6 +698,11 @@ class SpeechRecognizer {
             bufferSize: speechCaptureBufferSize(for: tapFormat),
             format: tapFormat
         ) { [weak self] buffer, _ in
+            let gateSnapshot = AudioInputGate.shared.snapshot()
+            guard gateSnapshot.isOpen else {
+                self?.resetLocalConverterOnGateClose()
+                return
+            }
             self?.appendBufferToRequest(buffer)
 
             framesSinceWaveformUpdate &+= buffer.frameLength
@@ -669,7 +718,10 @@ class SpeechRecognizer {
             let rms = sqrt(sum / Float(max(frameLength, 1)))
             let level = CGFloat(min(rms * 5, 1.0))
 
+            let expectedGateGeneration = gateSnapshot.generation
             DispatchQueue.main.async {
+                let currentGate = AudioInputGate.shared.snapshot()
+                guard currentGate.isOpen, currentGate.generation == expectedGateGeneration else { return }
                 guard let self,
                       self.shouldListen,
                       self.sessionGeneration == expectedSessionGeneration else { return }
@@ -784,6 +836,7 @@ class SpeechRecognizer {
     // MARK: - Thread-safe buffer appending
 
     private func recordAudioLevel(_ level: CGFloat) {
+        guard AudioInputGate.shared.isOpen else { return }
         audioLevels.append(level)
         if audioLevels.count > 30 {
             audioLevels.removeFirst()
@@ -797,14 +850,22 @@ class SpeechRecognizer {
         }
     }
 
+    private func resetLocalConverterOnGateClose() {
+        requestLock.lock()
+        localAudioConverter?.reset()
+        requestLock.unlock()
+    }
+
     private func appendBufferToRequest(_ buffer: AVAudioPCMBuffer) {
-        if currentLocalEngineIsActive {
-            feedLocalEngine(buffer)
+        requestLock.lock()
+        let isLocal = currentLocalEngineIsActive
+        if !isLocal {
+            recognitionRequest?.append(buffer)
+            requestLock.unlock()
             return
         }
-        requestLock.lock()
-        recognitionRequest?.append(buffer)
         requestLock.unlock()
+        feedLocalEngine(buffer)
     }
 
     // MARK: - Local engine
@@ -816,7 +877,6 @@ class SpeechRecognizer {
             return
         }
         let engine = LocalSpeechEngine.shared
-        currentLocalEngineIsActive = true
 
         let generation = sessionGeneration
         let language = Self.localLanguageHint(
@@ -825,7 +885,7 @@ class SpeechRecognizer {
         )
         let prompt = localInitialPrompt()
 
-        localEngineSessionID = engine.start(
+        let startedSessionID = engine.start(
             language: language,
             initialPrompt: prompt,
             wordTimestamps: false,
@@ -835,7 +895,7 @@ class SpeechRecognizer {
                 guard let self,
                       self.shouldListen,
                       self.sessionGeneration == generation,
-                      self.localEngineSessionID == engineSessionID,
+                      self.currentLocalSessionIDMatches(engineSessionID),
                       !self.sourceText.isEmpty else { return }
                 if isNewWindow {
                     // Rolling window rolled over: re-anchor matching at the current
@@ -850,25 +910,42 @@ class SpeechRecognizer {
                 guard let self,
                       self.shouldListen,
                       self.sessionGeneration == generation,
-                      self.localEngineSessionID == engineSessionID else { return }
+                      self.currentLocalSessionIDMatches(engineSessionID) else { return }
                 self.failListening(message)
             },
             onFinished: { [weak self] engineSessionID in
                 guard let self,
                       self.shouldListen,
                       self.sessionGeneration == generation,
-                      self.localEngineSessionID == engineSessionID else { return }
+                      self.currentLocalSessionIDMatches(engineSessionID) else { return }
                 self.failListening("Another speech session took over. Start listening again to resume.")
             }
         )
+
+        requestLock.lock()
+        localEngineSessionID = startedSessionID
+        currentLocalEngineIsActive = true
+        requestLock.unlock()
+    }
+
+    private func currentLocalSessionIDMatches(_ engineSessionID: Int) -> Bool {
+        requestLock.lock()
+        let matches = (localEngineSessionID == engineSessionID)
+        requestLock.unlock()
+        return matches
     }
 
     /// Converts the hardware-rate tap buffers to the 16 kHz mono float32 the
     /// local engine expects, then hands them over without blocking the tap.
     private func feedLocalEngine(_ buffer: AVAudioPCMBuffer) {
         guard buffer.frameLength > 0 else { return }
-        let engine = LocalSpeechEngine.shared
         let inputFormat = buffer.format
+
+        requestLock.lock()
+        guard currentLocalEngineIsActive, let activeSessionID = localEngineSessionID else {
+            requestLock.unlock()
+            return
+        }
 
         if localAudioConverter == nil
             || localConverterInputFormat?.sampleRate != inputFormat.sampleRate
@@ -878,18 +955,27 @@ class SpeechRecognizer {
                 sampleRate: 16_000,
                 channels: 1,
                 interleaved: false
-            ), let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else { return }
+            ), let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
+                requestLock.unlock()
+                return
+            }
             localConverterOutputFormat = outputFormat
             localConverterInputFormat = inputFormat
             localAudioConverter = converter
         }
 
         guard let converter = localAudioConverter,
-              let outputFormat = localConverterOutputFormat else { return }
+              let outputFormat = localConverterOutputFormat else {
+            requestLock.unlock()
+            return
+        }
 
         let ratio = outputFormat.sampleRate / inputFormat.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
-        guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else { return }
+        guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
+            requestLock.unlock()
+            return
+        }
 
         var conversionError: NSError?
         var suppliedInput = false
@@ -905,12 +991,14 @@ class SpeechRecognizer {
 
         guard conversionError == nil,
               output.frameLength > 0,
-              let channel = output.floatChannelData?[0] else { return }
-        guard let localEngineSessionID else { return }
-        engine.feed(
-            Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength))),
-            sessionID: localEngineSessionID
-        )
+              let channel = output.floatChannelData?[0] else {
+            requestLock.unlock()
+            return
+        }
+        let samples = Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
+        requestLock.unlock()
+
+        LocalSpeechEngine.shared.feed(samples, sessionID: activeSessionID)
     }
 
     private func localInitialPrompt() -> String? {

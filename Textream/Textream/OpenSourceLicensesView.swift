@@ -4,6 +4,7 @@
 //
 
 import AppKit
+import DanteSynthesisKit
 import Foundation
 import SwiftUI
 
@@ -11,7 +12,9 @@ struct OpenSourceLicensesView: View {
     @Environment(\.dismiss) private var dismiss
     private let entries = OpenSourceLicenseCatalog.entries(
         includeLocalSpeechModels: true,
-        includeSparkle: AppUpdateController.isSupportedByBuild
+        includeSparkle: AppUpdateController.isSupportedByBuild,
+        includeSpeechSynthesis: true,
+        synthesisLicenseText: SynthesisModelCatalog.bundledLicenseText
     )
     @State private var selectedID: String = "textream"
 

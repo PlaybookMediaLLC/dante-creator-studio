@@ -66,7 +66,8 @@ No accounts. No subscriptions. No ads or analytics. Your scripts and recordings 
 >
 > **2. macOS App Sandbox Entitlement Justifications**
 > - `com.apple.security.network.server`: Powers opt-in LAN-only **Remote Connection** (default port 7373) and **Director Mode** (default port 7575) so creators can view or control scripts from a tablet or producer’s browser on the same local Wi-Fi network. Disabled by default.
-> - `com.apple.security.network.client`: Used solely when the user explicitly chooses to download optional open-weight GGUF speech recognition model data files (non-executable weights verified via SHA-256) from public Hugging Face repositories for offline transcription.
+> - `com.apple.security.network.client`: Used solely when the user explicitly chooses to download optional open-weight speech recognition (GGUF) or speech synthesis (Kokoro Core ML) non-executable model data files (verified via SHA-256, Guideline 2.5.2 compliant) from public Hugging Face repositories for 100% offline processing.
+> - **On-Device Speech Synthesis (Guideline 2.5.2 & Storage):** Dante for Creators ships zero bundled neural model weights and zero voice-cloning capabilities (curated Apache-2.0 stock voices only; GPL-3.0 `LuxTtsG2pResources`/eSpeak excluded). Optional Kokoro packs are stored exclusively under `Application Support/Dante for Creators/SynthesisModels/` with `isExcludedFromBackup = true` and `completeUntilFirstUserAuthentication` on iOS, with explicit Apple System Speech fallback on Intel Macs and non-allowlisted devices.
 > - `com.apple.security.device.audio-input`: Microphone capture for Smart Follow (Word Tracking), Voice-Activated scrolling, and dictation.
 > - `com.apple.security.files.user-selected.read-write`: Standard NSOpenPanel / NSSavePanel access to open/save `.dante` scripts and import `.pptx` presenter notes.
 >

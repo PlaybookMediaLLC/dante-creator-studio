@@ -10,6 +10,9 @@
 		A20000000000000000000003 /* TranscribeCpp in Frameworks */ = {isa = PBXBuildFile; productRef = A20000000000000000000002 /* TranscribeCpp */; };
 		C10000000000000000000003 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = C10000000000000000000002 /* Sparkle */; };
 		C20000000000000000000003 /* TranscribeCpp in Frameworks */ = {isa = PBXBuildFile; productRef = C20000000000000000000002 /* TranscribeCpp */; };
+		D60000000000000000000003 /* DanteSynthesisKit in Frameworks */ = {isa = PBXBuildFile; productRef = D60000000000000000000002 /* DanteSynthesisKit */; };
+		D60000000000000000000005 /* DanteSynthesisKit in Frameworks */ = {isa = PBXBuildFile; productRef = D60000000000000000000004 /* DanteSynthesisKit */; };
+		D60000000000000000000007 /* DanteSynthesisKit in Frameworks */ = {isa = PBXBuildFile; productRef = D60000000000000000000006 /* DanteSynthesisKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -61,6 +64,11 @@
 			path = Shared;
 			sourceTree = "<group>";
 		};
+		D60000000000000000000008 /* SharedSynthesis */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SharedSynthesis;
+			sourceTree = "<group>";
+		};
 		A10000000000000000000004 /* TextreamiOSTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = TextreamiOSTests;
@@ -85,6 +93,7 @@
 			files = (
 				A20000000000000000000003 /* TranscribeCpp in Frameworks */,
 				C10000000000000000000003 /* Sparkle in Frameworks */,
+				D60000000000000000000003 /* DanteSynthesisKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -92,6 +101,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D60000000000000000000007 /* DanteSynthesisKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -121,6 +131,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C20000000000000000000003 /* TranscribeCpp in Frameworks */,
+				D60000000000000000000005 /* DanteSynthesisKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -133,6 +144,7 @@
 				446966B62F37E47300AF141F /* Textream */,
 				A10000000000000000000003 /* TextreamiOS */,
 				A10000000000000000000020 /* Shared */,
+				D60000000000000000000008 /* SharedSynthesis */,
 				A10000000000000000000004 /* TextreamiOSTests */,
 				B30000000000000000000003 /* TextreamTests */,
 				B30000000000000000000004 /* TextreamUITests */,
@@ -171,11 +183,13 @@
 			fileSystemSynchronizedGroups = (
 				446966B62F37E47300AF141F /* Textream */,
 				A10000000000000000000020 /* Shared */,
+				D60000000000000000000008 /* SharedSynthesis */,
 			);
 			name = Textream;
 			packageProductDependencies = (
 				A20000000000000000000002 /* TranscribeCpp */,
 				C10000000000000000000002 /* Sparkle */,
+				D60000000000000000000002 /* DanteSynthesisKit */,
 			);
 			productName = Dante;
 			productReference = 446966B42F37E47300AF141F /* Dante.app */;
@@ -196,10 +210,12 @@
 			fileSystemSynchronizedGroups = (
 				446966B62F37E47300AF141F /* Textream */,
 				A10000000000000000000020 /* Shared */,
+				D60000000000000000000008 /* SharedSynthesis */,
 			);
 			name = TextreamAppStore;
 			packageProductDependencies = (
 				C20000000000000000000002 /* TranscribeCpp */,
+				D60000000000000000000004 /* DanteSynthesisKit */,
 			);
 			productName = Dante;
 			productReference = C20000000000000000000001 /* Dante.app */;
@@ -220,9 +236,11 @@
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000003 /* TextreamiOS */,
 				A10000000000000000000020 /* Shared */,
+				D60000000000000000000008 /* SharedSynthesis */,
 			);
 			name = TextreamiOS;
 			packageProductDependencies = (
+				D60000000000000000000006 /* DanteSynthesisKit */,
 			);
 			productName = Dante;
 			productReference = A10000000000000000000001 /* Dante.app */;
@@ -341,6 +359,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				A20000000000000000000001 /* XCLocalSwiftPackageReference "Vendor/TranscribeCpp" */,
+				D60000000000000000000001 /* XCLocalSwiftPackageReference "Vendor/DanteSynthesisKit" */,
 				C10000000000000000000001 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -1312,6 +1331,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Vendor/TranscribeCpp;
 		};
+		D60000000000000000000001 /* XCLocalSwiftPackageReference "Vendor/DanteSynthesisKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Vendor/DanteSynthesisKit;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -1338,6 +1361,18 @@
 		C20000000000000000000002 /* TranscribeCpp */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = TranscribeCpp;
+		};
+		D60000000000000000000002 /* DanteSynthesisKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DanteSynthesisKit;
+		};
+		D60000000000000000000004 /* DanteSynthesisKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DanteSynthesisKit;
+		};
+		D60000000000000000000006 /* DanteSynthesisKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DanteSynthesisKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
