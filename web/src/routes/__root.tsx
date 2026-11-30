@@ -118,15 +118,17 @@ function RootDocument() {
         <HeadContent />
       </head>
       <body>
-        <a href="#top" className="skip-link">
-          Skip to main content
-        </a>
         <DownloadContext.Provider value={ctx}>
-          <SiteHeader />
-          <main id="top">
-            <Outlet />
-          </main>
-          <SiteFooter />
+          <div className="page-shell" inert={isOpen}>
+            <a href="#top" className="skip-link">
+              Skip to main content
+            </a>
+            <SiteHeader />
+            <main id="top">
+              <Outlet />
+            </main>
+            <SiteFooter />
+          </div>
           <DownloadModal />
         </DownloadContext.Provider>
         <Scripts />

@@ -1,17 +1,31 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { SITE } from '../../data/site'
-import { AppleIcon, DownloadIcon } from '../icons/Icons'
+import { DownloadIcon, ExternalLinkIcon } from '../icons/Icons'
 import { useDownloadModal } from './DownloadContext'
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+export function isIosDevice(
+  userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  platform = typeof navigator !== 'undefined' ? navigator.platform : '',
+  maxTouchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0,
+): boolean {
+  if (/iPhone|iPad|iPod/i.test(userAgent)) return true
+  return platform === 'MacIntel' && maxTouchPoints > 1
+}
+
 export function DownloadModal() {
   const { isOpen, closeDownload, release } = useDownloadModal()
+  const [onIos, setOnIos] = useState(false)
   const cardRef = useRef<HTMLDivElement>(null)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    setOnIos(isIosDevice())
+  }, [])
 
   useEffect(() => {
     if (!isOpen) return
@@ -87,13 +101,15 @@ export function DownloadModal() {
           account, watermark, or subscription required.
         </p>
 
+        {onIos && (
+          <p className="dl-ios-note" role="status">
+            <strong>Viewing on iPhone or iPad?</strong> Dante for Mac is free on
+            macOS; the iPhone &amp; iPad app is coming soon to the App Store.
+          </p>
+        )}
+
         <div className="dl-actions">
-          <a
-            className="btn dark wide"
-            href={release.dmgUrl}
-            target="_blank"
-            rel="noreferrer"
-          >
+          <a className="btn dark wide" href={release.dmgUrl}>
             <DownloadIcon />
             <span>Download v{release.version} for Mac (.dmg)</span>
           </a>
@@ -103,7 +119,7 @@ export function DownloadModal() {
             target="_blank"
             rel="noreferrer"
           >
-            <AppleIcon />
+            <ExternalLinkIcon />
             <span>View release notes &amp; checksums on GitHub</span>
           </a>
         </div>

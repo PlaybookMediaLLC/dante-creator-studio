@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EveryCreatorSection } from '../src/components/features/EveryCreatorSection'
 import { LiveStudioWindow } from '../src/components/hero/LiveStudioWindow'
 import { DownloadContext } from '../src/components/layout/DownloadContext'
-import { DownloadModal } from '../src/components/layout/DownloadModal'
+import { DownloadModal, isIosDevice } from '../src/components/layout/DownloadModal'
 import { TrustSection } from '../src/components/sections/TrustSection'
 import {
   CHANGELOG_RELEASES,
@@ -329,6 +329,23 @@ describe('Interactive UI & accessibility behaviors', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'Download Dante for Mac' })).toBeTruthy()
     expect(screen.getByText('macOS 15 Sequoia or later')).toBeTruthy()
 
+    // Direct .dmg download must not open a blank tab; GitHub release notes link still opens in a new tab.
+    const dmgLink = screen.getByRole('link', { name: /Download v[\d.]+ for Mac \(\.dmg\)/i })
+    expect(dmgLink.getAttribute('target')).toBeNull()
+    const notesLink = screen.getByRole('link', { name: /View release notes/i })
+    expect(notesLink.getAttribute('target')).toBe('_blank')
+
+    // Shift+Tab from the first focusable element (Close button) wraps to the last focusable link.
+    const closeBtn = screen.getByRole('button', { name: 'Close download dialog' })
+    const supportLink = screen.getByRole('link', { name: SITE.supportEmail })
+    expect(document.activeElement).toBe(closeBtn)
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(supportLink)
+
+    // Tab from the last focusable link wraps back to the Close button.
+    fireEvent.keyDown(window, { key: 'Tab' })
+    expect(document.activeElement).toBe(closeBtn)
+
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(closeDownload).toHaveBeenCalledTimes(1)
 
@@ -346,5 +363,46 @@ describe('Interactive UI & accessibility behaviors', () => {
     )
     expect(document.activeElement).toBe(trigger)
     trigger.remove()
+  })
+
+  it('detects iPhone/iPad visitors and shows macOS-only guidance in DownloadModal', () => {
+    expect(isIosDevice('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 'iPhone', 5)).toBe(true)
+    expect(isIosDevice('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'MacIntel', 5)).toBe(true)
+    expect(isIosDevice('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'MacIntel', 0)).toBe(false)
+
+    const uaSpy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+    )
+    try {
+      render(
+        <DownloadContext.Provider
+          value={{
+            release: FALLBACK_RELEASE,
+            isOpen: true,
+            openDownload: vi.fn(),
+            closeDownload: vi.fn(),
+          }}
+        >
+          <DownloadModal />
+        </DownloadContext.Provider>,
+      )
+      expect(screen.getByText(/Viewing on iPhone or iPad\?/i)).toBeTruthy()
+      expect(screen.getByText(/Dante for Mac is free on macOS/i)).toBeTruthy()
+    } finally {
+      uaSpy.mockRestore()
+    }
+  })
+
+  it('keeps DanteAppLinks.swift pointed at live creators.usedante.app routes', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const swift = readFileSync(
+      join(__dirname, '..', '..', 'Textream', 'Shared', 'DanteAppLinks.swift'),
+      'utf8',
+    )
+    expect(swift).toContain('https://creators.usedante.app/')
+    expect(swift).toContain('https://creators.usedante.app/privacy')
+    expect(swift).toContain('https://creators.usedante.app/support')
+    expect(swift).not.toContain('playbookmediallc.github.io/textream')
   })
 })

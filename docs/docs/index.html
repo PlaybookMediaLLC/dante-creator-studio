@@ -1,107 +1,22 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="color-scheme" content="dark light">
-  <title>Documentation — Dante for Creators</title>
-  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
-  <meta name="description" content="Complete user guide for Dante for Creators on macOS, iPhone, and iPad.">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Creator Guide — Dante for Creators</title>
+  <meta http-equiv="refresh" content="0; url=https://creators.usedante.app/docs">
+  <link rel="canonical" href="https://creators.usedante.app/docs">
   <style>
-    *, *::before, *::after { box-sizing: border-box; }
-    :root {
-      --bg: #121213; --surface: #1a1a1b; --text: #f4f4f5; --muted: #9a9aa0;
-      --quiet: #64646a; --line: rgba(255, 255, 255, 0.08);
-      --accent: #456af6; --accent-ink: #6d8cff; --body-copy: #c4c4ca;
-    }
-    @media (prefers-color-scheme: light) {
-      :root {
-        --bg: #ffffff; --surface: #f7f7f9; --text: #111113; --muted: #5c5c64;
-        --quiet: #8e8e96; --line: rgba(0, 0, 0, 0.08);
-        --accent: #3b5fef; --accent-ink: #3b5fef; --body-copy: #3f3f46;
-      }
-    }
-    body {
-      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", sans-serif;
-      color: var(--text); background: var(--bg); line-height: 1.65;
-    }
-    a { color: var(--accent-ink); }
-    .shell { width: min(100% - 40px, 880px); margin: 0 auto; }
-    nav { display: flex; justify-content: space-between; align-items: center; padding: 20px 0; border-bottom: 1px solid var(--line); }
-    .brand { display: inline-flex; align-items: center; gap: 11px; color: var(--text); font-weight: 700; text-decoration: none; }
-    .brand-mark { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 9px; background: #0a0a0a; overflow: hidden; }
-    .brand-mark svg { width: 22px; height: 22px; display: block; }
-    .nav-links { display: flex; gap: 18px; }
-    .nav-links a { color: var(--muted); font-size: 14px; text-decoration: none; }
-    header { padding: 72px 0 40px; }
-    h1 { margin: 0 0 14px; font-size: clamp(36px, 6vw, 54px); letter-spacing: -0.04em; }
-    .lede { margin: 0; color: var(--muted); font-size: 18px; }
-    section { padding: 30px 0; border-top: 1px solid var(--line); }
-    h2 { margin: 0 0 12px; font-size: 20px; }
-    p, li { color: var(--body-copy); }
-    code { padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font-family: "SFMono-Regular", Consolas, monospace; font-size: 0.88em; }
-    footer { display: flex; justify-content: space-between; padding: 30px 0 44px; border-top: 1px solid var(--line); color: var(--quiet); font-size: 13px; }
-    footer a { color: var(--muted); text-decoration: none; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 48px 24px; color: #1d1d1f; background: #fbfbfa; }
+    main { max-width: 520px; margin: 0 auto; line-height: 1.6; }
+    a { color: #0066cc; }
   </style>
+  <script>window.location.replace("https://creators.usedante.app/docs");</script>
 </head>
 <body>
-  <div class="shell">
-    <nav aria-label="Primary navigation">
-      <a class="brand" href="../">
-        <span class="brand-mark" aria-hidden="true"><svg viewBox="100 100 440 440" fill="none" xmlns="http://www.w3.org/2000/svg"><g fill="#FFFFFF"><path d="M266 140H440V312H266A86 86 0 0 1 266 140Z"/><path d="M200 328H374A86 86 0 0 1 374 500H200Z"/></g></svg></span>
-        Dante for Creators
-      </a>
-      <div class="nav-links">
-        <a href="../privacy.html">Privacy</a>
-        <a href="../support.html">Support</a>
-      </div>
-    </nav>
-
-    <header>
-      <h1>Creator Guide</h1>
-      <p class="lede">Everything you need to run Dante for Creators on Mac, iPhone, and iPad.</p>
-    </header>
-
-    <main>
-      <section>
-        <h2>Creator Script Library &amp; Read-Time Estimator</h2>
-        <p>Create, pin, search, duplicate, and organize multi-page scripts directly in the sidebar on Mac or the Script Library sheet on iPhone and iPad. Dante counts spoken words (automatically ignoring <code>[stage cues]</code>) and calculates estimated read duration at your chosen speaking pace (90–240 WPM).</p>
-      </section>
-
-      <section>
-        <h2>Creator Format Presets</h2>
-        <ul>
-          <li><strong>YouTube Studio (150 WPM):</strong> Word Tracking, near-camera framing, large legible text, screen awake.</li>
-          <li><strong>Shorts / Reels / TikTok (165 WPM):</strong> 60-second duration indicator, bright stage cues, Record mode ready on iOS.</li>
-          <li><strong>Podcast / Interview (140 WPM):</strong> Ad-lib resilient Smart Follow, paragraph dividers, elapsed timer, hidden from screen share.</li>
-          <li><strong>Keynote / Live Stream (135 WPM):</strong> Pinned below the MacBook notch, auto next page, screen awake, hidden from screen share.</li>
-        </ul>
-      </section>
-
-      <section>
-        <h2>Smart Follow &amp; Local AI Models (macOS)</h2>
-        <p>In <strong>Settings → Guidance</strong>, pick <strong>Apple Speech</strong> for instant setup or <strong>Local Model</strong> on Apple Silicon Macs for 100% offline transcription. Recommended models include <strong>Nemotron 3.5 ASR Streaming 0.6B</strong> (live streaming), <strong>Qwen3-ASR 1.7B</strong> (strong accents &amp; 30 languages), and <strong>Canary 180M Flash</strong> (lowest memory).</p>
-      </section>
-
-      <section>
-        <h2>Files, PowerPoint Import &amp; Automation (macOS)</h2>
-        <ul>
-          <li>Save and share standalone scripts as <code>.dante</code> files via <strong>File → Save As…</strong>.</li>
-          <li>Drop any <code>.pptx</code> deck onto the editor to extract slide presenter notes into pages.</li>
-          <li>Launch directly from automation tools using <code>dante://read?text=Hello%20Creators</code> or macOS Services (<strong>Read in Dante for Creators</strong>).</li>
-        </ul>
-      </section>
-
-      <section>
-        <h2>Remote Connection &amp; Director Mode</h2>
-        <p>Enable <strong>Remote</strong> (default port <code>7373</code>) to mirror your prompter to an iPad, phone, or TV browser on the same Wi-Fi network, or enable <strong>Director</strong> (default port <code>7575</code>) so a producer can push and live-edit scripts in real time.</p>
-      </section>
-    </main>
-
-    <footer>
-      <p>© 2026 Playbook Interactive Media LLC</p>
-      <p><a href="../">Home</a> · <a href="../privacy.html">Privacy</a> · <a href="../support.html">Support</a></p>
-    </footer>
-  </div>
+  <main>
+    <h1>Creator Guide has moved</h1>
+    <p>Redirecting to <a href="https://creators.usedante.app/docs">https://creators.usedante.app/docs</a>.</p>
+  </main>
 </body>
 </html>

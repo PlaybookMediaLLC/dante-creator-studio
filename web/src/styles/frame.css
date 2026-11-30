@@ -435,6 +435,22 @@
   line-height: 1.5;
 }
 
+.dl-ios-note {
+  margin: 0 0 18px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--ink-2);
+  text-align: left;
+}
+
+.dl-ios-note strong {
+  color: var(--ink);
+}
+
 .dl-actions {
   display: flex;
   flex-direction: column;

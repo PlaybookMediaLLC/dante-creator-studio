@@ -14,8 +14,8 @@ enum DanteAppLinks {
     static let fileExtension = "dante"
     static let urlScheme = "dante"
 
-    static let websiteURL = URL(string: "https://playbookmediallc.github.io/textream/")!
-    static let privacyURL = URL(string: "https://playbookmediallc.github.io/textream/privacy.html")!
-    static let supportURL = URL(string: "https://playbookmediallc.github.io/textream/support.html")!
+    static let websiteURL = URL(string: "https://creators.usedante.app/")!
+    static let privacyURL = URL(string: "https://creators.usedante.app/privacy")!
+    static let supportURL = URL(string: "https://creators.usedante.app/support")!
     static let appStoreURL = URL(string: "https://apps.apple.com/developer/playbook-interactive-media-llc")!
 }
