@@ -1,7 +1,7 @@
 import Foundation
 
 extension Unicode.Scalar {
-    var isPromptCJK: Bool {
+    nonisolated var isPromptCJK: Bool {
         let value = value
         return (value >= 0x4E00 && value <= 0x9FFF)
             || (value >= 0x3400 && value <= 0x4DBF)
@@ -12,7 +12,7 @@ extension Unicode.Scalar {
     }
 }
 
-func splitPromptTextIntoWords(_ text: String) -> [String] {
+nonisolated func splitPromptTextIntoWords(_ text: String) -> [String] {
     let tokens = text.replacingOccurrences(of: "\n", with: " ")
         .split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
         .map(String.init)

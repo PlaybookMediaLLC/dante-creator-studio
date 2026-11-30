@@ -432,6 +432,7 @@ struct SettingsView: View {
     @Bindable var settings: NotchSettings
     @ObservedObject var service = TextreamService.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
 
     let isEmbeddedInWindow: Bool
@@ -1916,6 +1917,310 @@ struct SettingsView: View {
                     isOn: $settings.showLastSpokenWords,
                     palette: palette
                 )
+            }
+
+            SettingsSection(
+                title: "Smart Text Fit & camera framing",
+                subtitle: "Intelligently optimize line spacing, paragraph spacing, width, and font size (last resort) so your script stays inside the camera's optimal eye-contact zone.",
+                palette: palette
+            ) {
+                VStack(alignment: .leading, spacing: 14) {
+                    SmartTextFitLivePreviewCard(
+                        scriptText: service.currentPageText,
+                        configuration: settings.smartTextFitConfig,
+                        baseFontSize: settings.teleprompterFontSize,
+                        textColor: settings.fontColorPreset.color,
+                        mirrored: settings.externalDisplayMode == .mirror,
+                        paletteOverride: palette
+                    )
+
+                    // One-tap Fit Text, Compress, Expand, Reset controls + Font Size Indicator
+                    let previewSample = service.currentPageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? SmartTextFitLivePreviewCard.defaultSampleScript
+                        : service.currentPageText
+                    let refOrientation = SmartTextFitPreviewOrientation.landscape
+                    let refViewport = settings.smartTextFitLensPreset == .laptopNotch
+                        ? CGSize(width: settings.notchWidth, height: settings.textAreaHeight)
+                        : refOrientation.referenceViewport(for: settings.smartTextFitLensPreset)
+                    let refBounds = refOrientation.referenceBounds(for: settings.smartTextFitLensPreset)
+                    let refBaseFont = refOrientation.referenceBaseFont(
+                        for: settings.smartTextFitLensPreset,
+                        configuredBaseFont: settings.teleprompterFontSize
+                    )
+                    let liveFitResult = SmartTextFitCache.resolve(
+                        script: previewSample,
+                        baseFontSize: refBaseFont,
+                        viewport: refViewport,
+                        configuration: settings.smartTextFitConfig,
+                        bounds: refBounds
+                    )
+                    let layoutAnim: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.2)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            withAnimation(layoutAnim) {
+                                let tokens = SmartTextFitEngine.tokenizeForLayout(previewSample)
+                                settings.applySmartFitForViewport(
+                                    words: tokens.words,
+                                    paragraphBreakIndices: tokens.paragraphBreakIndices,
+                                    baseFontSize: refBaseFont,
+                                    viewport: refViewport,
+                                    bounds: refBounds
+                                )
+                            }
+                        } label: {
+                            Label("Fit Text", systemImage: "sparkles")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(palette.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Fit Text to camera viewing area")
+
+                        Button {
+                            withAnimation(layoutAnim) {
+                                settings.stepCompressSmartTextFit()
+                            }
+                        } label: {
+                            Label("Compress", systemImage: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Compress text footprint")
+
+                        Button {
+                            withAnimation(layoutAnim) {
+                                settings.stepExpandSmartTextFit()
+                            }
+                        } label: {
+                            Label("Expand", systemImage: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Expand text footprint")
+
+                        Spacer(minLength: 8)
+
+                        Text("\(Int(liveFitResult.fontSize.rounded())) pt")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(palette.accentText)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(palette.accentSubtle, in: Capsule())
+                            .accessibilityLabel("Font size \(Int(liveFitResult.fontSize.rounded())) points")
+
+                        Button {
+                            withAnimation(layoutAnim) {
+                                settings.resetSmartTextFit()
+                            }
+                        } label: {
+                            Label("Reset", systemImage: "arrow.counterclockwise")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Reset Smart Text Fit formatting")
+                    }
+
+                    // Continuous compression <-> expansion slider
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text("Compression / Expansion")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                            Spacer()
+                            Text(liveFitResult.adjustmentPercentLabel)
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { settings.smartTextFitAutoFit ? liveFitResult.effectiveAdjustment : settings.smartTextFitAdjustment },
+                                set: { val in
+                                    settings.smartTextFitEnabled = true
+                                    settings.smartTextFitAutoFit = false
+                                    settings.smartTextFitAdjustment = val
+                                }
+                            ),
+                            in: SmartTextFitConfiguration.minAdjustment...SmartTextFitConfiguration.maxAdjustment
+                        )
+                        .tint(palette.accent)
+                        .accessibilityLabel("Text compression and expansion")
+                        .accessibilityValue(liveFitResult.adjustmentPercentLabel)
+                    }
+                }
+                .padding(16)
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsToggleRow(
+                    title: "Enable Smart Text Fit",
+                    subtitle: "Constrain script layout inside the camera viewing area during live teleprompter sessions.",
+                    icon: "viewfinder",
+                    isOn: $settings.smartTextFitEnabled,
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsToggleRow(
+                    title: "Automatic fitting",
+                    subtitle: "Automatically adapt layout whenever your script, overlay size, or display orientation changes.",
+                    icon: "sparkles",
+                    isOn: Binding(
+                        get: { settings.smartTextFitAutoFit },
+                        set: { enabled in
+                            if enabled { settings.smartTextFitEnabled = true }
+                            settings.smartTextFitAutoFit = enabled
+                        }
+                    ),
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsToggleRow(
+                    title: "Show viewing-area boundary guide",
+                    subtitle: "Display an unobtrusive viewfinder outline marking the camera's optimal eye-contact zone.",
+                    icon: "rectangle.dashed",
+                    isOn: $settings.smartTextFitShowGuide,
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Camera / teleprompter setup",
+                    subtitle: settings.smartTextFitLensPreset.eyeContactGuidance,
+                    icon: settings.smartTextFitLensPreset.systemImage,
+                    palette: palette
+                ) {
+                    Picker(
+                        "Camera setup",
+                        selection: Binding(
+                            get: { settings.smartTextFitLensPreset },
+                            set: { preset in
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                                    settings.smartTextFitEnabled = true
+                                    settings.applySmartTextFitPreset(preset)
+                                }
+                            }
+                        )
+                    ) {
+                        ForEach(CameraLensPreset.allCases) { preset in
+                            Text(preset.label).tag(preset)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                    .accessibilityLabel("Camera or teleprompter setup")
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                VStack(spacing: 12) {
+                    HStack(spacing: 12) {
+                        Text("Horizontal safe zone")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 140, alignment: .leading)
+                        Slider(
+                            value: Binding(
+                                get: { settings.smartTextFitSafeZoneWidth },
+                                set: { val in
+                                    settings.smartTextFitEnabled = true
+                                    settings.smartTextFitLensPreset = .custom
+                                    settings.smartTextFitSafeZoneWidth = val
+                                }
+                            ),
+                            in: CameraSafeZone.minWidthRatio...CameraSafeZone.maxWidthRatio
+                        )
+                        .tint(palette.accent)
+                        .accessibilityLabel("Horizontal safe zone")
+                        .accessibilityValue("\(Int((settings.smartTextFitSafeZoneWidth * 100).rounded())) percent")
+                        Text("\(Int((settings.smartTextFitSafeZoneWidth * 100).rounded()))%")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 40, alignment: .trailing)
+                    }
+
+                    HStack(spacing: 12) {
+                        Text("Vertical safe zone")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 140, alignment: .leading)
+                        Slider(
+                            value: Binding(
+                                get: { settings.smartTextFitSafeZoneHeight },
+                                set: { val in
+                                    settings.smartTextFitEnabled = true
+                                    settings.smartTextFitLensPreset = .custom
+                                    settings.smartTextFitSafeZoneHeight = val
+                                }
+                            ),
+                            in: CameraSafeZone.minHeightRatio...CameraSafeZone.maxHeightRatio
+                        )
+                        .tint(palette.accent)
+                        .accessibilityLabel("Vertical safe zone")
+                        .accessibilityValue("\(Int((settings.smartTextFitSafeZoneHeight * 100).rounded())) percent")
+                        Text("\(Int((settings.smartTextFitSafeZoneHeight * 100).rounded()))%")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 40, alignment: .trailing)
+                    }
+
+                    HStack(spacing: 12) {
+                        Text("Lens vertical offset")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 140, alignment: .leading)
+                        Slider(
+                            value: Binding(
+                                get: { settings.smartTextFitSafeZoneVerticalOffset },
+                                set: { val in
+                                    settings.smartTextFitEnabled = true
+                                    settings.smartTextFitLensPreset = .custom
+                                    settings.smartTextFitSafeZoneVerticalOffset = val
+                                }
+                            ),
+                            in: CameraSafeZone.minVerticalOffsetRatio...CameraSafeZone.maxVerticalOffsetRatio
+                        )
+                        .tint(palette.accent)
+                        .accessibilityLabel("Lens vertical offset")
+                        .accessibilityValue("\(Int((settings.smartTextFitSafeZoneVerticalOffset * 100).rounded())) percent")
+                        Text("\(Int((settings.smartTextFitSafeZoneVerticalOffset * 100).rounded()))%")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 40, alignment: .trailing)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
             }
 
             SettingsSection(title: "Smart coaching & recovery", palette: palette) {
