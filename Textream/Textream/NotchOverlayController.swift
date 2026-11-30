@@ -2448,10 +2448,6 @@ struct NotchOverlayView: View {
                             paragraphBreakBeforeWordIndices: (settings.showParagraphDividers || fitResult != nil)
                                 ? content.paragraphBreakBeforeWordIndices
                                 : [],
-                            showParagraphDividerDots: settings.showParagraphDividers,
-                            lineSpacingOverride: fitResult?.extraLineSpacing,
-                            paragraphSpacingOverride: fitResult?.paragraphSpacing,
-                            centeredLines: fitResult != nil && settings.smartTextFitCenterText,
                             promptScript: content.promptScript,
                             contentRevision: content.contentRevision,
                             lineSpacingMultiplier: settings.lineSpacingMultiplier,
@@ -2461,7 +2457,11 @@ struct NotchOverlayView: View {
                             eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
                             emphasizedFont: settings.emphasizedFont(for: resolvedFont),
                             emphasisColor: settings.resolvedEmphasisColor(isDarkSurface: true),
-                            isDarkSurface: true
+                            isDarkSurface: true,
+                            showParagraphDividerDots: settings.showParagraphDividers,
+                            lineSpacingOverride: fitResult?.extraLineSpacing,
+                            paragraphSpacingOverride: fitResult?.paragraphSpacing,
+                            centeredLines: fitResult != nil && settings.smartTextFitCenterText
                         )
                         .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
                         .opacity(content.isPreRollActive ? 0.28 : 1.0)
@@ -3537,10 +3537,6 @@ struct FloatingOverlayView: View {
                             paragraphBreakBeforeWordIndices: (settings.showParagraphDividers || fitResult != nil)
                                 ? content.paragraphBreakBeforeWordIndices
                                 : [],
-                            showParagraphDividerDots: settings.showParagraphDividers,
-                            lineSpacingOverride: fitResult?.extraLineSpacing,
-                            paragraphSpacingOverride: fitResult?.paragraphSpacing,
-                            centeredLines: fitResult != nil && settings.smartTextFitCenterText,
                             promptScript: content.promptScript,
                             contentRevision: content.contentRevision,
                             lineSpacingMultiplier: settings.lineSpacingMultiplier,
@@ -3553,7 +3549,11 @@ struct FloatingOverlayView: View {
                                 isDarkSurface: palette.isDark,
                                 isTranslucentSurface: settings.floatingGlassEffect
                             ),
-                            isDarkSurface: palette.isDark
+                            isDarkSurface: palette.isDark,
+                            showParagraphDividerDots: settings.showParagraphDividers,
+                            lineSpacingOverride: fitResult?.extraLineSpacing,
+                            paragraphSpacingOverride: fitResult?.paragraphSpacing,
+                            centeredLines: fitResult != nil && settings.smartTextFitCenterText
                         )
                         .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
                         .opacity(content.isPreRollActive ? 0.28 : 1.0)

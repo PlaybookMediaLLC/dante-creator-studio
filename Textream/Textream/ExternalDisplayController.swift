@@ -621,10 +621,6 @@ struct ExternalDisplayView: View {
                             paragraphBreakBeforeWordIndices: (settings.showParagraphDividers || fitResult != nil)
                                 ? content.paragraphBreakBeforeWordIndices
                                 : [],
-                            showParagraphDividerDots: settings.showParagraphDividers,
-                            lineSpacingOverride: fitResult?.extraLineSpacing,
-                            paragraphSpacingOverride: fitResult?.paragraphSpacing,
-                            centeredLines: fitResult != nil && settings.smartTextFitCenterText,
                             promptScript: content.promptScript,
                             contentRevision: content.contentRevision,
                             lineSpacingMultiplier: settings.lineSpacingMultiplier,
@@ -634,7 +630,11 @@ struct ExternalDisplayView: View {
                             eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
                             emphasizedFont: settings.emphasizedFont(for: effectiveFont),
                             emphasisColor: settings.resolvedEmphasisColor(isDarkSurface: true),
-                            isDarkSurface: true
+                            isDarkSurface: true,
+                            showParagraphDividerDots: settings.showParagraphDividers,
+                            lineSpacingOverride: fitResult?.extraLineSpacing,
+                            paragraphSpacingOverride: fitResult?.paragraphSpacing,
+                            centeredLines: fitResult != nil && settings.smartTextFitCenterText
                         )
                         .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
                         .opacity(isPreRollActive ? 0.28 : 1.0)
