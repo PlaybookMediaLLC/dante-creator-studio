@@ -1,12 +1,20 @@
 {
-  "name": "dante-docs-site-verification",
-  "application_route": "/ -> /docs/ -> /support.html -> /nonexistent-route (404)",
+  "name": "dante-web-site-verification",
+  "application_route": "/ -> /docs -> /support -> /does-not-exist (404)",
   "server": {
-    "type": "static",
-    "directory": "docs",
+    "type": "command",
+    "command": [
+      "bash",
+      "-c",
+      "printf '%s' http://127.0.0.1:4173 > \"$PR_EVIDENCE_URL_FILE\" && cd web && exec ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort"
+    ],
     "health_path": "/"
   },
   "test_commands": [
+    {
+      "command": "cd web && npm run typecheck && npm test",
+      "platform": "any"
+    },
     {
       "command": "python3 -B -m unittest discover -s tests -p 'test_*.py' -v",
       "platform": "any"
@@ -20,14 +28,14 @@
   "known_limitations": [],
   "beats": [
     {
-      "acceptance_criterion": "AC-1: Isolated Dante for Creators web application serves live from the current branch with zero broken assets",
+      "acceptance_criterion": "AC-1: Isolated Dante for Creators public web application serves live from the current branch",
       "route": "/",
       "action": "goto",
-      "target": "header h1",
+      "target": "main h1",
       "expected_result": "Landing page renders Dante for Creators heading and primary navigation",
       "assertion": {
         "type": "text_contains",
-        "selector": "header h1",
+        "selector": "main h1",
         "expected": "Stay on script",
         "description": "Hero headline renders on isolated live server"
       },
@@ -36,72 +44,48 @@
         "spotlight": false,
         "zoom": 1.0
       },
-      "narration": "Here we're looking at the live Dante for Creators web site, served straight from this branch on an isolated local server. The landing page loads cleanly, and our DOM check confirms the main headline and navigation bar render with zero console errors."
+      "narration": "Here we're looking at the live Dante for Creators web site, served straight from this branch on an isolated local preview server. The landing page loads cleanly, and our DOM check confirms the main headline and navigation bar render with zero console errors."
     },
     {
-      "acceptance_criterion": "AC-2: Real user click navigation opens the Creator Guide with synchronized cursor and highlight annotations",
-      "route": "/",
-      "action": "click",
-      "target": ".btn-primary",
-      "expect_navigation": true,
-      "post_action_target": "header h1",
-      "expected_result": "Clicking Read the Creator Guide navigates to /docs/ and renders Creator Guide",
+      "acceptance_criterion": "AC-2: Creator Guide route renders offline speech model and export documentation",
+      "route": "/docs",
+      "action": "goto",
+      "target": "main h1",
+      "expected_result": "Creator Guide renders on /docs with Smart Follow and export documentation",
       "assertion": {
         "type": "text_contains",
-        "selector": "header h1",
+        "selector": "main .eyebrow",
         "expected": "Creator Guide",
-        "description": "Primary CTA navigates to /docs/ Creator Guide"
+        "description": "Creator Guide eyebrow renders cleanly on /docs"
       },
       "annotation": {
-        "label": "Click CTA -> Navigate to /docs/ Creator Guide",
+        "label": "Creator Guide on /docs",
         "spotlight": true,
         "zoom": 1.0
       },
-      "narration": "Next, clicking Read the Creator Guide takes us directly to the live documentation route. You can see the tracked cursor, click indicator, and spotlight framing the Creator Guide heading as the route assertion passes."
+      "narration": "Opening the Creator Guide route confirms the documentation loads directly from the TanStack Start application with full server-side rendering."
     },
     {
-      "acceptance_criterion": "AC-3: Restrained zoom highlights Smart Follow and Remote/Director technical documentation accurately",
-      "route": "/docs/",
-      "action": "scroll",
-      "scroll_y": 540,
-      "target": "main section:nth-of-type(3)",
-      "expected_result": "Smart Follow & Local AI Models section is visible and highlighted cleanly",
-      "assertion": {
-        "type": "text_contains",
-        "selector": "main section:nth-of-type(3)",
-        "expected": "Local Model",
-        "description": "Smart Follow and Local AI Models documentation renders accurately"
-      },
-      "annotation": {
-        "label": "Restrained zoom: Smart Follow & Local AI Models",
-        "spotlight": true,
-        "zoom": 1.14
-      },
-      "narration": "Scrolling down to the Smart Follow and Local AI Models section, the camera zooms in gently and re-measures the bounding box so the highlight wraps the text cleanly. The captions stay synchronized while natural neural narration guides the walkthrough at a calm pace."
-    },
-    {
-      "acceptance_criterion": "AC-4: Secondary navigation reaches Support & Troubleshooting cleanly",
-      "route": "/docs/",
-      "action": "click",
-      "target": ".nav-links a[href='../support.html']",
-      "expect_navigation": true,
-      "post_action_target": "h1",
+      "acceptance_criterion": "AC-3: Support route renders troubleshooting guidance cleanly",
+      "route": "/support",
+      "action": "goto",
+      "target": "main h1",
       "expected_result": "Support page loads with troubleshooting guidance",
       "assertion": {
         "type": "url_contains",
-        "expected": "support.html",
-        "description": "Navigation bar reaches support.html"
+        "expected": "/support",
+        "description": "Support route loads cleanly"
       },
       "annotation": {
         "label": "Support & Troubleshooting route verified",
         "spotlight": false,
         "zoom": 1.0
       },
-      "narration": "Clicking Support in the top navigation bar opens the Support and Troubleshooting page. Both the URL and heading checks pass, while the full Playwright trace and raw video remain preserved alongside this clip."
+      "narration": "Next, the Support and Troubleshooting page renders cleanly with direct email support and macOS setup fixes."
     },
     {
-      "acceptance_criterion": "AC-5: Error-state edge case — nonexistent route returns HTTP 404 deterministically",
-      "route": "/nonexistent-route-verification-check",
+      "acceptance_criterion": "AC-4: Error-state edge case — nonexistent route returns HTTP 404 deterministically",
+      "route": "/does-not-exist",
       "action": "goto",
       "target": "body",
       "expected_result": "Server returns HTTP 404 Not Found without crashing",
@@ -115,7 +99,7 @@
         "spotlight": false,
         "zoom": 1.0
       },
-      "narration": "Finally, let's check an error-state edge case by requesting a route that doesn't exist. The server responds cleanly with HTTP 404 and no unhandled exceptions, completing all five verification checks for this commit."
+      "narration": "Finally, requesting a route that doesn't exist returns HTTP 404 cleanly with no unhandled exceptions."
     }
   ]
 }

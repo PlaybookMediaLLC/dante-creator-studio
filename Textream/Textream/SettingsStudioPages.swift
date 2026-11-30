@@ -451,15 +451,16 @@ extension SettingsView {
         let browserIsRunning = service.browserServer.isRunning
         let remoteURL = "http://\(localIP):\(settings.browserServerPort)"
         let parsedPort = SettingsNetworkValidator.parseLANPort(browserPortDraft)
+        let directorBridgeActive = settings.directorModeEnabled || settings.lanScriptSyncEnabled
         let hasCollision = parsedPort.map {
-            settings.directorModeEnabled && SettingsNetworkValidator.lanPortsCollide($0, settings.directorServerPort)
+            directorBridgeActive && SettingsNetworkValidator.lanPortsCollide($0, settings.directorServerPort)
         } ?? false
         let portValidationMessage: String? = {
             if parsedPort == nil {
                 return "Enter a port between 1024 and 65534."
             }
             if hasCollision {
-                return "Port collides with Director (\(settings.directorServerPort)–\(settings.directorServerPort + 1))."
+                return "Port collides with Director / Wi-Fi Sync (\(settings.directorServerPort)–\(settings.directorServerPort + 1))."
             }
             return nil
         }()
@@ -563,9 +564,9 @@ extension SettingsView {
 
     var directorTab: some View {
         let directorURL = "http://\(directorLocalIP):\(settings.directorServerPort)"
-        let activePIN = directorPairingCode.isEmpty
-            ? service.directorServer.pairingCode
-            : directorPairingCode
+        let activePIN = service.directorPairingCode
+        let directorBridgeActive = settings.directorModeEnabled || settings.lanScriptSyncEnabled
+        let directorFullyActive = service.directorServer.isHTTPRunning && service.directorServer.isWebSocketRunning
         let obsState = service.obsClient.state
         let parsedPort = SettingsNetworkValidator.parseLANPort(directorPortDraft)
         let hasCollision = parsedPort.map {
@@ -599,10 +600,10 @@ extension SettingsView {
                     HStack(spacing: 12) {
                         SettingsStatusPill(
                             label: settings.directorModeEnabled
-                                ? (service.directorServer.isRunning ? "Active" : "Starting")
+                                ? (directorFullyActive ? "Active" : (service.directorBindError != nil ? "Error" : "Starting"))
                                 : "Off",
                             color: settings.directorModeEnabled
-                                ? (service.directorServer.isRunning ? palette.statusSuccess : palette.statusWarning)
+                                ? (directorFullyActive ? palette.statusSuccess : (service.directorBindError != nil ? palette.statusDanger : palette.statusWarning))
                                 : palette.textTertiary,
                             palette: palette
                         )
@@ -610,6 +611,49 @@ extension SettingsView {
                             .labelsHidden()
                             .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
                             .accessibilityLabel("Enable Director Mode")
+                    }
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Allow Wi-Fi Script Sync Bridge",
+                    subtitle: "Sync scripts over local Wi-Fi (Bonjour) with PIN-paired Dante iOS devices without locking the Mac editor.",
+                    icon: "wifi",
+                    iconColor: settings.lanScriptSyncEnabled ? palette.accent : palette.textSecondary,
+                    palette: palette
+                ) {
+                    HStack(spacing: 12) {
+                        if settings.lanScriptSyncEnabled {
+                            SettingsStatusPill(
+                                label: service.isDirectorLocalNetworkDenied
+                                    ? "Permission Denied"
+                                    : (service.isDirectorBridgeRunning ? "Listening" : (service.directorBindError != nil ? "Error" : "Starting")),
+                                color: service.isDirectorLocalNetworkDenied || service.directorBindError != nil
+                                    ? palette.statusDanger
+                                    : (service.isDirectorBridgeRunning ? palette.statusSuccess : palette.statusWarning),
+                                palette: palette
+                            )
+                        }
+                        Toggle("", isOn: $settings.lanScriptSyncEnabled)
+                            .labelsHidden()
+                            .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
+                            .accessibilityLabel("Allow Wi-Fi Script Sync Bridge")
+                    }
+                }
+
+                if let bindError = service.directorBindError, directorBridgeActive {
+                    SettingsRowDivider(palette: palette)
+                    SettingsRow(
+                        title: service.isDirectorLocalNetworkDenied ? "Local Network access required" : "Network listener error",
+                        subtitle: service.isDirectorLocalNetworkDenied
+                            ? "Allow Dante for Creators in System Settings → Privacy & Security → Local Network, then toggle back on."
+                            : bindError,
+                        icon: "exclamationmark.triangle.fill",
+                        iconColor: palette.statusDanger,
+                        palette: palette
+                    ) {
+                        EmptyView()
                     }
                 }
 
@@ -629,27 +673,29 @@ extension SettingsView {
                             palette: palette
                         )
                     }
+                }
 
-                    if !activePIN.isEmpty {
-                        SettingsRowDivider(palette: palette)
+                if directorBridgeActive && !activePIN.isEmpty {
+                    SettingsRowDivider(palette: palette)
 
-                        SettingsRow(
-                            title: "iOS Studio Remote PIN",
-                            subtitle: "Discovered automatically via Bonjour on the same Wi-Fi network.",
-                            icon: "iphone.radiowaves.left.and.right",
-                            iconColor: palette.accent,
+                    SettingsRow(
+                        title: "iOS Studio Remote PIN",
+                        subtitle: "Discovered automatically via Bonjour on trusted local Wi-Fi (unencrypted LAN ws://).",
+                        icon: "iphone.radiowaves.left.and.right",
+                        iconColor: palette.accent,
+                        palette: palette
+                    ) {
+                        SettingsCopyablePill(
+                            value: activePIN,
+                            accentValue: true,
+                            isSensitive: true,
+                            accessibilityContext: "iOS Studio Remote PIN",
                             palette: palette
-                        ) {
-                            SettingsCopyablePill(
-                                value: activePIN,
-                                accentValue: true,
-                                isSensitive: true,
-                                accessibilityContext: "iOS Studio Remote PIN",
-                                palette: palette
-                            )
-                        }
+                        )
                     }
+                }
 
+                if settings.directorModeEnabled {
                     SettingsRowDivider(palette: palette)
 
                     qrCodeSectionRow(
@@ -660,10 +706,12 @@ extension SettingsView {
                 }
             }
 
-            if settings.directorModeEnabled {
+            if directorBridgeActive {
                 SettingsSection(
                     title: "Network port",
-                    subtitle: "Uses port \(settings.directorServerPort) (HTTP) and \(settings.directorServerPort + 1) (WebSocket).",
+                    subtitle: settings.directorModeEnabled
+                        ? "Uses port \(settings.directorServerPort) (HTTP) and \(settings.directorServerPort + 1) (WebSocket)."
+                        : "Studio Remote & Wi-Fi Sync bridge uses port \(settings.directorServerPort + 1) (WebSocket).",
                     palette: palette
                 ) {
                     SettingsRow(
@@ -722,15 +770,61 @@ extension SettingsView {
 
                 SettingsRow(
                     title: "Clickers, foot pedals & controllers",
-                    subtitle: "Presenter clickers, USB/Bluetooth foot pedals, and gamepads work automatically.",
+                    subtitle: "Presenter clickers, USB/Bluetooth foot pedals (F13–F19), and gamepads.",
                     icon: "gamecontroller",
+                    iconColor: globalHotkeyStatusColor,
                     palette: palette
                 ) {
-                    SettingsActionButton("View Bindings", palette: palette) {
-                        selectedTab = .shortcuts
+                    HStack(spacing: 10) {
+                        SettingsStatusPill(
+                            label: globalHotkeyCompactStatusLabel,
+                            color: globalHotkeyStatusColor,
+                            palette: palette
+                        )
+                        SettingsActionButton("View Bindings", palette: palette) {
+                            selectedTab = .shortcuts
+                        }
                     }
                 }
+
+                if settings.globalHotkeysEnabled && !accessibilityMonitor.canMonitorGlobally {
+                    SettingsRowDivider(palette: palette)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Local hotkeys are active. Grant macOS background input permission so clickers, foot pedals, Spacebar, ←, and M keep working while OBS, Keynote, or Zoom is focused.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(spacing: 8) {
+                            SettingsActionButton(
+                                "Grant Access…",
+                                icon: "hand.raised",
+                                isProminent: true,
+                                palette: palette
+                            ) {
+                                accessibilityMonitor.requestAccess()
+                            }
+                            .accessibilityLabel("Grant macOS background input permission")
+
+                            SettingsActionButton(
+                                "Open System Settings",
+                                icon: "gearshape",
+                                palette: palette
+                            ) {
+                                accessibilityMonitor.openSystemSettings()
+                            }
+                            .accessibilityLabel("Open macOS Privacy settings")
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
+        }
+        .onAppear {
+            accessibilityMonitor.refresh()
         }
     }
 
@@ -762,19 +856,32 @@ extension SettingsView {
             )
 
             SettingsSection(title: "WebSocket connection", palette: palette) {
+                let isOBSRecording = obsState.isConnected && service.obsClient.isOBSRecording
+                let statusPillLabel = isOBSRecording ? "Recording" : obsState.label
+                let statusPillColor = isOBSRecording ? palette.statusDanger : obsStateColor(obsState)
+                let connectionSubtitle: String = {
+                    if let reqErr = service.obsClient.lastRequestError, !reqErr.isEmpty {
+                        return reqErr
+                    }
+                    return "Enable Tools → WebSocket Server Settings inside OBS Studio (v28+)."
+                }()
+
                 SettingsRow(
                     title: "Connect to OBS WebSocket",
-                    subtitle: "Enable Tools → WebSocket Server Settings inside OBS Studio (v28+).",
+                    subtitle: connectionSubtitle,
                     icon: "record.circle",
-                    iconColor: obsState.isConnected ? palette.statusSuccess : palette.textSecondary,
+                    iconColor: isOBSRecording
+                        ? palette.statusDanger
+                        : (obsState.isConnected ? palette.statusSuccess : palette.textSecondary),
                     palette: palette
                 ) {
                     HStack(spacing: 12) {
                         SettingsStatusPill(
-                            label: obsState.label,
-                            color: obsStateColor(obsState),
+                            label: statusPillLabel,
+                            color: statusPillColor,
                             palette: palette
                         )
+                        .help(isOBSRecording ? "\(obsState.label) — Recording active" : obsState.label)
                         Toggle("", isOn: $settings.obsWebSocketEnabled)
                             .labelsHidden()
                             .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
@@ -843,9 +950,37 @@ extension SettingsView {
             if settings.obsWebSocketEnabled {
                 SettingsSection(
                     title: "Recording automation",
-                    subtitle: "Control how Dante responds when OBS recording state changes.",
+                    subtitle: "Keep OBS recording and Dante captions/markers anchored to 00:00:00:00.",
                     palette: palette
                 ) {
+                    SettingsToggleRow(
+                        title: "Trigger OBS recording when starting prompter",
+                        subtitle: "Send StartRecord to OBS and anchor take captions/markers to the confirmed Record Start event.",
+                        icon: "record.circle.fill",
+                        iconColor: palette.statusDanger,
+                        isOn: $settings.obsTriggerRecordingOnStart,
+                        palette: palette
+                    )
+
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsToggleRow(
+                        title: "Stop OBS recording when prompter stops",
+                        subtitle: "Send StopRecord when you dismiss a take that Dante started in OBS.",
+                        icon: "stop.circle",
+                        isOn: $settings.obsStopRecordingOnStop,
+                        palette: palette
+                    )
+                    .disabled(!settings.obsTriggerRecordingOnStart)
+                    .opacity(settings.obsTriggerRecordingOnStart ? 1 : 0.45)
+                    .accessibilityHint(
+                        settings.obsTriggerRecordingOnStart
+                            ? ""
+                            : "Enable Trigger OBS recording when starting prompter first"
+                    )
+
+                    SettingsRowDivider(palette: palette)
+
                     SettingsToggleRow(
                         title: "Auto-start teleprompter on OBS Record Start",
                         subtitle: "Launch the active script immediately when OBS begins recording.",
@@ -871,13 +1006,124 @@ extension SettingsView {
 
     // MARK: - Shortcuts & Hardware Page
 
+    var globalHotkeyCompactStatusLabel: String {
+        guard settings.globalHotkeysEnabled else { return "Local Only" }
+        return accessibilityMonitor.canMonitorGlobally ? "Global Active" : "Local Only"
+    }
+
+    var globalHotkeyPermissionBadgeLabel: String {
+        guard settings.globalHotkeysEnabled else { return "Local Only" }
+        return accessibilityMonitor.canMonitorGlobally ? "Granted" : "Permission Needed"
+    }
+
+    var globalHotkeyStatusColor: Color {
+        guard settings.globalHotkeysEnabled else { return palette.textTertiary }
+        return accessibilityMonitor.canMonitorGlobally ? palette.statusSuccess : palette.statusWarning
+    }
+
     var shortcutsTab: some View {
-        VStack(alignment: .leading, spacing: 26) {
+        let isTrusted = accessibilityMonitor.canMonitorGlobally
+        let permissionTitle = accessibilityMonitor.isSandboxed
+            ? "macOS Input Monitoring permission"
+            : "macOS Accessibility permission"
+        let permissionSubtitle: String = {
+            if !settings.globalHotkeysEnabled {
+                return "Global background key monitoring is off. Hotkeys still work when Dante is focused, and Bluetooth game controllers work in the background."
+            }
+            if isTrusted {
+                return "Active — presenter clickers, USB/Bluetooth foot pedals (F13–F19), Spacebar, ←, and M keep working while OBS, Keynote, Zoom, or Loom is focused."
+            }
+            return "Falling back to local-only hotkeys until macOS background input permission is granted."
+        }()
+
+        return VStack(alignment: .leading, spacing: 26) {
             SettingsPageHeader(
                 title: SettingsTab.shortcuts.label,
                 subtitle: SettingsTab.shortcuts.subtitle,
                 palette: palette
             )
+
+            SettingsSection(
+                title: "Global hotkeys & background hardware",
+                subtitle: "Observe presenter clickers, foot pedals (F13–F19), and studio keys while OBS, Keynote, Zoom, or Loom remains foreground.",
+                palette: palette
+            ) {
+                SettingsToggleRow(
+                    title: "Enable global hotkeys & clickers",
+                    subtitle: "Keep clickers, USB/Bluetooth foot pedals, Spacebar, ←, and M active while another app has focus. Typed text is never read or logged.",
+                    icon: "keyboard",
+                    iconColor: globalHotkeyStatusColor,
+                    isOn: $settings.globalHotkeysEnabled,
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: permissionTitle,
+                    subtitle: permissionSubtitle,
+                    icon: isTrusted ? "checkmark.shield" : "hand.raised",
+                    iconColor: globalHotkeyStatusColor,
+                    palette: palette
+                ) {
+                    SettingsStatusPill(
+                        label: globalHotkeyPermissionBadgeLabel,
+                        color: globalHotkeyStatusColor,
+                        palette: palette
+                    )
+                }
+                .accessibilityElement(children: .combine)
+
+                if settings.globalHotkeysEnabled && !isTrusted {
+                    SettingsRowDivider(palette: palette)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Because Dante's teleprompter stays non-activating so OBS, Keynote, and Zoom remain focused, macOS requires background input access to observe hardware clickers and foot pedals while another app is active. Only virtual key codes are checked during live sessions, and Secure Event Input (password fields) is always respected.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(spacing: 8) {
+                            SettingsActionButton(
+                                "Grant Access…",
+                                icon: "hand.raised",
+                                isProminent: true,
+                                palette: palette
+                            ) {
+                                accessibilityMonitor.requestAccess()
+                            }
+                            .accessibilityLabel("Grant macOS background input permission")
+
+                            SettingsActionButton(
+                                "Open System Settings",
+                                icon: "gearshape",
+                                palette: palette
+                            ) {
+                                accessibilityMonitor.openSystemSettings()
+                            }
+                            .accessibilityLabel("Open macOS Privacy settings")
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Studio compatibility tip")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text("Global hotkeys are observe-only: the active app also receives shared keys (for example, Space in Keynote/Zoom or . in Keynote). Typing inside foreground text fields automatically suppresses Space/M/arrows while keeping F13–F19 foot pedals active. For Logitech Spotlight or AirTurn pedals, use keyboard/HID mode (PgUp/PgDn, Arrows, or F13–F19).")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             SettingsSection(
                 title: "Clickers, foot pedals & game controllers",
@@ -886,7 +1132,7 @@ extension SettingsView {
             ) {
                 shortcutBindingRow(
                     title: "Play or pause",
-                    subtitle: "Toggle scrolling and voice tracking mid-take.",
+                    subtitle: "Toggle scrolling and voice tracking mid-take (also skips an active pre-roll countdown).",
                     icon: "playpause",
                     keys: ["Space", ".", "F13", "Btn A"]
                 )
@@ -928,7 +1174,7 @@ extension SettingsView {
                 SettingsRowDivider(palette: palette)
                 shortcutBindingRow(
                     title: "Stop live teleprompter",
-                    subtitle: "Dismiss the active overlay and return to the studio workspace.",
+                    subtitle: "Local only — dismiss the active overlay when Dante is focused so pressing Esc in OBS or Keynote never ends a take.",
                     icon: "escape",
                     keys: ["Esc"]
                 )
@@ -947,6 +1193,13 @@ extension SettingsView {
                     subtitle: "Begin reading the current script page immediately.",
                     icon: "play.fill",
                     keys: ["⌘↩"]
+                )
+                SettingsRowDivider(palette: palette)
+                shortcutBindingRow(
+                    title: "Takes History",
+                    subtitle: "Browse saved takes and export captions or NLE markers.",
+                    icon: "clock.arrow.circlepath",
+                    keys: ["⌘⇧T"]
                 )
                 SettingsRowDivider(palette: palette)
                 shortcutBindingRow(
@@ -970,6 +1223,9 @@ extension SettingsView {
                     keys: ["⌘,"]
                 )
             }
+        }
+        .onAppear {
+            accessibilityMonitor.refresh()
         }
     }
 
@@ -1292,7 +1548,8 @@ extension SettingsView {
 
     private func commitBrowserPortAndRestart() {
         guard let port = SettingsNetworkValidator.parseLANPort(browserPortDraft) else { return }
-        if settings.directorModeEnabled && SettingsNetworkValidator.lanPortsCollide(port, settings.directorServerPort) {
+        if (settings.directorModeEnabled || settings.lanScriptSyncEnabled)
+            && SettingsNetworkValidator.lanPortsCollide(port, settings.directorServerPort) {
             return
         }
         settings.browserServerPort = port
@@ -1319,11 +1576,8 @@ extension SettingsView {
         service.directorServer.stop()
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(120))
-            if settings.directorModeEnabled {
-                service.directorServer.start()
-            }
+            service.updateDirectorServer()
             directorLocalIP = BrowserServer.localIPAddress() ?? "localhost"
-            directorPairingCode = service.directorServer.pairingCode
         }
     }
 

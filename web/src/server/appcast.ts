@@ -2,7 +2,8 @@ import { SITE } from '../data/site'
 
 const GITHUB_REPO_PREFIXES = [
   `/${SITE.githubRepo}/`,
-  '/PlaybookMediaLLC/dante-creator-studio/',
+  // Older appcast items still point at the pre-rename repository path.
+  '/PlaybookMediaLLC/textream/',
 ]
 
 const ALLOWED_APPCAST_HOSTS = new Set([

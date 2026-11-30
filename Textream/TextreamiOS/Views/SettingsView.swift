@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var model: AppModel
+    var onOpenStudioRemote: (() -> Void)? = nil
     @State private var locales: [Locale] = []
 
     var body: some View {
@@ -23,6 +24,65 @@ struct SettingsView: View {
                     Text("Appearance")
                 } footer: {
                     Text("Choose Light, Dark, or follow your device System appearance. Live teleprompter playback stays dark for lens contrast.")
+                }
+
+                Section {
+                    Toggle("iCloud Script Sync", isOn: $model.iCloudSyncEnabled)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsICloudSyncToggle")
+
+                    if model.iCloudSyncEnabled {
+                        LabeledContent("iCloud Status") {
+                            Label(model.syncStatus.label, systemImage: model.syncStatus.systemImage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Toggle("Local Wi-Fi Script Sync", isOn: $model.lanSyncEnabled)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsLANSyncToggle")
+
+                    if model.lanSyncEnabled {
+                        LabeledContent("Local Wi-Fi") {
+                            if let host = model.studioRemoteClient.connectedHostDisplayName {
+                                Text(model.studioRemoteClient.serverSupportsLANSync ? "Connected · \(host)" : "Off on \(host)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Pair in Studio Remote")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    Button {
+                        Task { await model.syncScripts() }
+                    } label: {
+                        HStack {
+                            Label("Sync Scripts Now", systemImage: "arrow.triangle.2.circlepath")
+                            Spacer()
+                            if model.isSyncingLAN || model.syncStatus == .syncing {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(model.isSyncingLAN || model.syncStatus == .syncing)
+                    .accessibilityIdentifier("settingsSyncNowButton")
+
+                    Button {
+                        onOpenStudioRemote?()
+                        dismiss()
+                    } label: {
+                        Label("Open Studio Remote", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .accessibilityIdentifier("settingsOpenStudioRemoteButton")
+                } header: {
+                    Text("Script Sync")
+                } footer: {
+                    Text("App Store builds receive real-time iCloud push updates automatically. Direct DMG Mac users can pair over local Wi-Fi (Bonjour) to sync without iCloud.")
                 }
 
                 Section {
@@ -63,6 +123,28 @@ struct SettingsView: View {
                     Text("Near Camera keeps the active line just below the camera and controls for better eye contact. Center keeps it in the middle of the screen.")
                 }
 
+                Section {
+                    Picker("Countdown", selection: $model.preRollCountdown) {
+                        ForEach(PreRollCountdownDuration.allCases) { duration in
+                            Text(duration.label)
+                                .accessibilityLabel(duration.accessibilityLabel)
+                                .tag(duration)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settingsPreRollPicker")
+
+                    if model.preRollCountdown.isEnabled {
+                        Toggle("Audio cue", isOn: $model.preRollAudioCueEnabled)
+                            .tint(Color.accentColor)
+                            .accessibilityIdentifier("settingsPreRollAudioCueToggle")
+                    }
+                } header: {
+                    Text("Pre-roll countdown")
+                } footer: {
+                    Text("Counts down before Read playback or camera recording begins. Optional audio cues play gentle beats and stop a full second before recording starts so nothing bleeds into your clip.")
+                }
+
                 Section("Font") {
                     Picker("Family", selection: $model.fontFamily) {
                         ForEach(PromptFontFamily.allCases) { family in
@@ -91,6 +173,43 @@ struct SettingsView: View {
                             Text(brightness.label).tag(brightness)
                         }
                     }
+                }
+
+                Section {
+                    Picker("Resolution", selection: $model.captureResolution) {
+                        ForEach(CaptureResolution.allCases) { resolution in
+                            Text(resolution.label).tag(resolution)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settingsCaptureResolutionPicker")
+
+                    Picker("Frame rate", selection: $model.captureFrameRate) {
+                        ForEach(CaptureFrameRate.allCases) { fps in
+                            Text(fps.label).tag(fps)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settingsCaptureFrameRatePicker")
+
+                    Toggle("9:16 social safe zones", isOn: $model.showSocialSafeZones)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsSocialSafeZonesToggle")
+
+                    Toggle("Rule of thirds grid", isOn: $model.showRuleOfThirdsGrid)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsRuleOfThirdsToggle")
+
+                    if model.preferredAudioInputUID != nil {
+                        Button("Reset Microphone to Automatic") {
+                            model.preferredAudioInputUID = nil
+                        }
+                        .accessibilityIdentifier("settingsResetAudioInputButton")
+                    }
+                } header: {
+                    Text("Camera & Audio Rig")
+                } footer: {
+                    Text("Unsupported formats automatically step down per lens without changing your saved preference. Framing guides appear in preview only and are never recorded into video.")
                 }
 
                 Section("Camera overlay") {
@@ -345,13 +464,17 @@ private struct ColorPresetPicker: View {
                         Circle()
                             .fill(preset.color)
                             .frame(width: 28, height: 28)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+                            )
                         if selection == preset {
                             Circle()
-                                .stroke(.white, lineWidth: 2)
+                                .stroke(Color.primary, lineWidth: 2)
                                 .frame(width: 36, height: 36)
                         }
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(preset.label)

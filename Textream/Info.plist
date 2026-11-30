@@ -6,6 +6,8 @@
 	<string>.</string>
 	<key>CFBundleName</key>
 	<string>Dante for Creators</string>
+	<key>NSInputMonitoringUsageDescription</key>
+	<string>Dante for Creators uses optional background input monitoring only during active teleprompter sessions so presenter clickers, USB foot pedals (F13–F19), and studio hotkeys continue working while OBS, Keynote, or Zoom is focused. Typed text is never read or logged.</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -71,6 +73,10 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_dante-director._tcp</string>
+	</array>
 	<key>SUFeedURL</key>
 	<string>https://creators.usedante.app/appcast.xml</string>
 	<key>SUPublicEDKey</key>
@@ -85,5 +91,10 @@
 	<integer>86400</integer>
 	<key>SUEnableSystemProfiling</key>
 	<false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 </dict>
 </plist>

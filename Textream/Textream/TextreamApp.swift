@@ -9,12 +9,16 @@ import DanteSynthesisKit
 import SwiftUI
 import OSLog
 import TranscribeCpp
+#if canImport(CloudKit)
+import CloudKit
+#endif
 
 extension Notification.Name {
     static let openSettings = Notification.Name("openSettings")
     static let openAbout = Notification.Name("openAbout")
     static let openOnboarding = Notification.Name("openOnboarding")
     static let openQuickComposer = Notification.Name("openQuickComposer")
+    static let openTakesHistory = Notification.Name("openTakesHistory")
     static let newScript = Notification.Name("newScript")
     static let startPrompter = Notification.Name("startPrompter")
 }
@@ -24,6 +28,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         subsystem: Bundle.main.bundleIdentifier ?? DanteAppLinks.bundleIdentifier,
         category: "AppLifecycle"
     )
+    private var accountChangedObserver: NSObjectProtocol?
+    private var becomeActiveObserver: NSObjectProtocol?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -74,7 +80,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         TextreamService.shared.updateBrowserServer()
         benchLog("launch.step", ["name": "browserServer"])
 
-        // Start director server if enabled
+        // Start director server / LAN Bonjour sync bridge if enabled
         TextreamService.shared.updateDirectorServer()
         benchLog("launch.step", ["name": "directorServer"])
 
@@ -92,6 +98,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ? nil
             : NotchSettings.shared.selectedSecondaryCueDeviceUID
         _ = RecordingCueScheduler.shared
+
+        configureCloudKitPushSyncIfEligible()
 
         // Set window delegate to intercept close, disable tabs, and make titlebar seamless
         DispatchQueue.main.async {
@@ -112,6 +120,57 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidResignActive(_ notification: Notification) {
         AudioRoutingCoordinator.shared.handleAppSceneInactiveOrBackgrounded()
+    }
+
+    private func configureCloudKitPushSyncIfEligible() {
+        #if APP_STORE && !BENCHMARK && canImport(CloudKit)
+        guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else { return }
+        if CloudKitScriptSyncTransport.hasCloudKitEntitlement() && CloudKitScriptSyncTransport.hasAPNSEntitlement() {
+            NSApplication.shared.registerForRemoteNotifications()
+        }
+        accountChangedObserver = NotificationCenter.default.addObserver(
+            forName: .CKAccountChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                if CloudKitScriptSyncTransport.hasCloudKitEntitlement() && CloudKitScriptSyncTransport.hasAPNSEntitlement() {
+                    NSApplication.shared.registerForRemoteNotifications()
+                }
+                await ScriptLibraryStore.shared.handleCloudAccountChanged()
+                self?.lifecycleLogger.info("Re-evaluated iCloud script sync after account change")
+            }
+        }
+        becomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                await ScriptLibraryStore.shared.syncIfStale(minInterval: 30)
+            }
+        }
+        Task { @MainActor in
+            await ScriptLibraryStore.shared.startCloudSyncOnLaunch()
+        }
+        #endif
+    }
+
+    func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        lifecycleLogger.info("Registered macOS app for CloudKit silent push notifications")
+    }
+
+    func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        lifecycleLogger.warning("CloudKit push notification registration unavailable: \(error.localizedDescription, privacy: .public)")
+    }
+
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        #if canImport(CloudKit)
+        guard CloudKitScriptSyncTransport.isScriptSyncNotification(userInfo) else { return }
+        Task { @MainActor in
+            await ScriptLibraryStore.shared.handleRemoteCloudKitNotification()
+        }
+        #endif
     }
 
     private func removeUnwantedMenus() {
@@ -156,6 +215,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        TextreamService.shared.overlayController.finalizeBeforeTermination()
+        TakeHistoryStore.shared.flushBackgroundIO()
+        TextreamService.shared.obsClient.disconnect()
+        TextreamService.shared.overlayController.teardownMonitorsForTermination()
         // Release the local model while the process is still fully alive: the
         // native Metal backend asserts if its device tears down during static
         // destruction while a model is still loaded (upstream ggml constraint).
@@ -192,12 +255,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 NSApp.activate(ignoringOtherApps: true)
             } else if TextreamService.allowedVisualReadText(from: url) != nil {
                 let wasExternal = TextreamService.shared.launchedExternally
-                TextreamService.shared.launchedExternally = true
-                if !wasExternal {
+                if TextreamService.shared.handleURL(url), !wasExternal {
                     NSApp.setActivationPolicy(.accessory)
                 }
-                TextreamService.shared.hideMainWindow()
-                TextreamService.shared.handleURL(url)
             }
         }
     }
@@ -207,6 +267,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 struct TextreamApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var settings = NotchSettings.shared
+    @State private var takeHistory = TakeHistoryStore.shared
+    @ObservedObject private var service = TextreamService.shared
     #if !APP_STORE
     @State private var updateController = AppUpdateController.shared
     #endif
@@ -219,7 +281,7 @@ struct TextreamApp: App {
                     if url.pathExtension.lowercased() == DanteAppLinks.fileExtension {
                         TextreamService.shared.openFileAtURL(url)
                     } else {
-                        TextreamService.shared.handleURL(url)
+                        _ = TextreamService.shared.handleURL(url)
                     }
                 }
         }
@@ -280,14 +342,33 @@ struct TextreamApp: App {
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
 
+                Button("Takes History…") {
+                    NotificationCenter.default.post(name: .openTakesHistory, object: nil)
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+
                 Menu("Export Last Take") {
+                    let activeRecord = service.lastTakeRecord
+                    let latestEntry = takeHistory.latestExportableEntry
+                    let hasCaptions: Bool = {
+                        if let activeRecord { return !activeRecord.wordTimings.isEmpty }
+                        return latestEntry?.hasCaptions ?? false
+                    }()
+                    let hasMarkers: Bool = {
+                        if let activeRecord { return !activeRecord.markers.isEmpty }
+                        return latestEntry?.hasMarkers ?? false
+                    }()
+
                     ForEach(TakeExportFormat.allCases) { format in
+                        let isCaptionFormat = (format == .srt || format == .vtt)
+                        let formatDisabled = isCaptionFormat ? !hasCaptions : !hasMarkers
                         Button(format.label) {
-                            TextreamService.shared.exportLastTake(format: format)
+                            service.exportLastTake(format: format)
                         }
+                        .disabled(formatDisabled)
                     }
                 }
-                .disabled(TextreamService.shared.lastTakeRecord == nil)
+                .disabled(service.lastTakeRecord == nil && takeHistory.latestExportableEntry == nil)
 
                 Divider()
 

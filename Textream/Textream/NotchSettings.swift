@@ -523,7 +523,10 @@ class NotchSettings {
         didSet {
             defaults.set(keepScreenAwake, forKey: "keepScreenAwake")
             if notifyServices {
-                TextreamService.shared.updateKeepAwakeActivity(enabled: keepScreenAwake)
+                let enabled = keepScreenAwake
+                Task { @MainActor in
+                    TextreamService.shared.updateKeepAwakeActivity(enabled: enabled)
+                }
             }
         }
     }
@@ -560,7 +563,9 @@ class NotchSettings {
         didSet {
             defaults.set(browserServerEnabled, forKey: "browserServerEnabled")
             if notifyServices {
-                TextreamService.shared.updateBrowserServer()
+                Task { @MainActor in
+                    TextreamService.shared.updateBrowserServer()
+                }
             }
         }
     }
@@ -573,7 +578,9 @@ class NotchSettings {
         didSet {
             defaults.set(directorModeEnabled, forKey: "directorModeEnabled")
             if notifyServices {
-                TextreamService.shared.updateDirectorServer()
+                Task { @MainActor in
+                    TextreamService.shared.updateDirectorServer()
+                }
             }
         }
     }
@@ -614,11 +621,24 @@ class NotchSettings {
         didSet { defaults.set(iCloudSyncEnabled, forKey: "dante.mac.iCloudSyncEnabled") }
     }
 
+    var lanScriptSyncEnabled: Bool {
+        didSet {
+            defaults.set(lanScriptSyncEnabled, forKey: "dante.mac.lanScriptSyncEnabled")
+            if notifyServices {
+                Task { @MainActor in
+                    TextreamService.shared.updateDirectorServer()
+                }
+            }
+        }
+    }
+
     var obsWebSocketEnabled: Bool {
         didSet {
             defaults.set(obsWebSocketEnabled, forKey: "dante.mac.obsWebSocketEnabled")
             if notifyServices {
-                TextreamService.shared.updateOBSConnection()
+                Task { @MainActor in
+                    TextreamService.shared.updateOBSConnection()
+                }
             }
         }
     }
@@ -689,6 +709,50 @@ class NotchSettings {
         }
     }
 
+    var obsTriggerRecordingOnStart: Bool {
+        didSet { defaults.set(obsTriggerRecordingOnStart, forKey: "dante.mac.obsTriggerRecordingOnStart") }
+    }
+
+    var obsStopRecordingOnStop: Bool {
+        didSet { defaults.set(obsStopRecordingOnStop, forKey: "dante.mac.obsStopRecordingOnStop") }
+    }
+
+    var takeExportFrameRate: Int {
+        didSet {
+            let normalized = TakeExportFormat.normalizedFrameRate(takeExportFrameRate)
+            if normalized != takeExportFrameRate {
+                takeExportFrameRate = normalized
+            }
+            defaults.set(normalized, forKey: "dante.mac.takeExportFrameRate")
+        }
+    }
+
+    static var defaultGlobalHotkeysEnabled: Bool {
+        #if APP_STORE
+        return false
+        #else
+        return true
+        #endif
+    }
+
+    var globalHotkeysEnabled: Bool {
+        didSet {
+            defaults.set(globalHotkeysEnabled, forKey: "dante.mac.globalHotkeysEnabled")
+            if notifyServices {
+                Task { @MainActor in
+                    TextreamService.shared.overlayController.refreshKeyMonitor()
+                }
+            }
+        }
+    }
+
+    var preRollCountdown: PreRollCountdownDuration {
+        didSet { defaults.set(preRollCountdown.rawValue, forKey: "dante.mac.preRollCountdown") }
+    }
+
+    var preRollAudioCueEnabled: Bool {
+        didSet { defaults.set(preRollAudioCueEnabled, forKey: "dante.mac.preRollAudioCueEnabled") }
+    }
     var font: NSFont {
         fontFamilyPreset.font(size: teleprompterFontSize)
     }
@@ -811,6 +875,7 @@ class NotchSettings {
         self.smartRetakeEnabled = defaults.object(forKey: "dante.mac.smartRetakeEnabled") as? Bool ?? true
         self.showPacingCoach = defaults.object(forKey: "dante.mac.showPacingCoach") as? Bool ?? true
         self.iCloudSyncEnabled = defaults.object(forKey: "dante.mac.iCloudSyncEnabled") as? Bool ?? true
+        self.lanScriptSyncEnabled = defaults.bool(forKey: "dante.mac.lanScriptSyncEnabled")
         self.obsWebSocketEnabled = defaults.bool(forKey: "dante.mac.obsWebSocketEnabled")
         self.obsHost = defaults.string(forKey: "dante.mac.obsHost") ?? "127.0.0.1"
         let savedOBSPort = defaults.integer(forKey: "dante.mac.obsPort")
@@ -825,6 +890,20 @@ class NotchSettings {
         self.screenCaptureCueDisclosureAccepted = defaults.bool(forKey: "dante.mac.screenCaptureCueDisclosureAccepted")
         self.selectedSecondaryCueDeviceUID = defaults.string(forKey: "dante.mac.selectedSecondaryCueDeviceUID") ?? ""
         self.usbLoopbackVerified = defaults.bool(forKey: "dante.mac.usbLoopbackVerified")
+        self.obsTriggerRecordingOnStart = defaults.object(forKey: "dante.mac.obsTriggerRecordingOnStart") as? Bool ?? false
+        self.obsStopRecordingOnStop = defaults.object(forKey: "dante.mac.obsStopRecordingOnStop") as? Bool ?? true
+        if defaults.object(forKey: "dante.mac.takeExportFrameRate") != nil {
+            self.takeExportFrameRate = TakeExportFormat.normalizedFrameRate(defaults.integer(forKey: "dante.mac.takeExportFrameRate"))
+        } else {
+            self.takeExportFrameRate = 30
+        }
+        self.globalHotkeysEnabled = defaults.object(forKey: "dante.mac.globalHotkeysEnabled") as? Bool ?? Self.defaultGlobalHotkeysEnabled
+        if defaults.object(forKey: "dante.mac.preRollCountdown") != nil {
+            self.preRollCountdown = PreRollCountdownDuration(seconds: defaults.integer(forKey: "dante.mac.preRollCountdown"))
+        } else {
+            self.preRollCountdown = .off
+        }
+        self.preRollAudioCueEnabled = defaults.object(forKey: "dante.mac.preRollAudioCueEnabled") as? Bool ?? false
     }
 
     /// Restores every user-configurable preference to its factory default.
@@ -874,6 +953,7 @@ class NotchSettings {
         smartRetakeEnabled = true
         showPacingCoach = true
         iCloudSyncEnabled = true
+        lanScriptSyncEnabled = false
         obsWebSocketEnabled = false
         obsHost = "127.0.0.1"
         obsPort = 4455
@@ -886,5 +966,11 @@ class NotchSettings {
         screenCaptureCueDisclosureAccepted = false
         selectedSecondaryCueDeviceUID = ""
         usbLoopbackVerified = false
+        obsTriggerRecordingOnStart = false
+        obsStopRecordingOnStop = true
+        takeExportFrameRate = 30
+        globalHotkeysEnabled = Self.defaultGlobalHotkeysEnabled
+        preRollCountdown = .off
+        preRollAudioCueEnabled = false
     }
 }

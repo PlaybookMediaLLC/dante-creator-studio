@@ -292,6 +292,9 @@ struct PromptSessionConfiguration: Equatable {
     let speechLocaleIdentifier: String
     var targetWPM: Int = ScriptMetrics.defaultWPM
     var scriptTitle: String = "Untitled Take"
+    var preRollDuration: PreRollCountdownDuration = .off
+    var preRollAudioCueEnabled: Bool = true
+    var captureRigSettings: CaptureRigSettings = CaptureRigSettings()
 
     var usesCamera: Bool { cameraEnabled || sessionMode == .record }
     var requiresAudioCapture: Bool { followMode.requiresMicrophone || sessionMode == .record }
@@ -299,6 +302,10 @@ struct PromptSessionConfiguration: Equatable {
     /// Classic recording still captures microphone audio in the movie, but it
     /// does not need per-buffer speech or level processing.
     var audioAnalysisEnabled: Bool { followMode.requiresMicrophone }
+    /// Live dBFS peak & clipping metering runs whenever audio capture is active
+    /// (Record mode, or Read mode with Word Tracking / Voice-Activated mics),
+    /// while Read + Classic mode leaves the microphone untouched.
+    var audioMeteringEnabled: Bool { requiresAudioCapture }
 }
 
 struct PromptDisplaySettings: Equatable {

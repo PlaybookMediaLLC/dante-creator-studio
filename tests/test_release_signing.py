@@ -299,5 +299,79 @@ class ReleaseSigningTests(unittest.TestCase):
         self.assertFalse(any(e[0] == "codesign" for e in events))
 
 
+class EntitlementAndManifestTests(unittest.TestCase):
+    def _load_plist(self, relative_path: str) -> dict:
+        import plistlib
+
+        path = ROOT / relative_path
+        self.assertTrue(path.exists(), f"Missing expected plist: {relative_path}")
+        with path.open("rb") as fh:
+            return plistlib.load(fh)
+
+    def test_app_store_and_ios_entitlements_include_cloudkit_and_apns(self):
+        mac_appstore = self._load_plist("Textream/Textream/Textream-AppStore.entitlements")
+        self.assertTrue(mac_appstore.get("com.apple.security.app-sandbox"))
+        self.assertIn("CloudKit", mac_appstore.get("com.apple.developer.icloud-services", []))
+        self.assertIn(
+            "iCloud.com.playbookinteractivemediallc.app",
+            mac_appstore.get("com.apple.developer.icloud-container-identifiers", []),
+        )
+        self.assertEqual(mac_appstore.get("com.apple.developer.aps-environment"), "development")
+
+        ios_entitlements = self._load_plist("Textream/TextreamiOS/TextreamiOS.entitlements")
+        self.assertIn("CloudKit", ios_entitlements.get("com.apple.developer.icloud-services", []))
+        self.assertIn(
+            "iCloud.com.playbookinteractivemediallc.app",
+            ios_entitlements.get("com.apple.developer.icloud-container-identifiers", []),
+        )
+        self.assertEqual(ios_entitlements.get("aps-environment"), "development")
+
+    def test_direct_dmg_entitlements_stay_isolated_from_cloudkit_and_apns(self):
+        for rel in (
+            "Textream/Textream/Textream.entitlements",
+            "Textream/Textream/Textream-DeveloperID.entitlements",
+        ):
+            ent = self._load_plist(rel)
+            self.assertNotIn("com.apple.developer.icloud-services", ent)
+            self.assertNotIn("com.apple.developer.icloud-container-identifiers", ent)
+            self.assertNotIn("com.apple.developer.aps-environment", ent)
+            self.assertNotIn("aps-environment", ent)
+
+    def test_info_plists_declare_bonjour_service_and_remote_notification_background_mode(self):
+        ios_info = self._load_plist("Textream/TextreamiOS-Info.plist")
+        self.assertIn("_dante-director._tcp", ios_info.get("NSBonjourServices", []))
+        self.assertIn("remote-notification", ios_info.get("UIBackgroundModes", []))
+        self.assertIn("script sync", ios_info.get("NSLocalNetworkUsageDescription", "").lower())
+
+        mac_direct = self._load_plist("Textream/Info.plist")
+        self.assertIn("_dante-director._tcp", mac_direct.get("NSBonjourServices", []))
+        self.assertIn("SUFeedURL", mac_direct)
+
+        mac_appstore = self._load_plist("Textream/Info-AppStore.plist")
+        self.assertIn("_dante-director._tcp", mac_appstore.get("NSBonjourServices", []))
+        sparkle_keys = [k for k in mac_appstore if k.startswith("SU")]
+        self.assertEqual(sparkle_keys, [], f"App Store Info.plist must not contain Sparkle keys: {sparkle_keys}")
+
+    def test_pbxproj_assigns_ios_entitlements_to_debug_and_updates_local_network_usage(self):
+        pbxproj = (ROOT / "Textream/Textream.xcodeproj/project.pbxproj").read_text()
+        # TextreamiOS Debug, Release, and AppStore configs all reference TextreamiOS.entitlements
+        self.assertGreaterEqual(
+            pbxproj.count("CODE_SIGN_ENTITLEMENTS = TextreamiOS/TextreamiOS.entitlements;"),
+            3,
+        )
+        self.assertGreaterEqual(
+            pbxproj.count("and sync scripts over your local network."),
+            6,
+        )
+
+    def test_privacy_manifests_remain_valid_plists(self):
+        for rel in (
+            "Textream/Textream/PrivacyInfo.xcprivacy",
+            "Textream/TextreamiOS/PrivacyInfo.xcprivacy",
+        ):
+            manifest = self._load_plist(rel)
+            self.assertIsInstance(manifest, dict)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,7 @@ struct RootView: View {
     @State private var floatingActionOverlayHeight = RootFloatingActionLayout.fallbackOverlayHeight
     @State private var isShowingExpandedScriptEditor = false
     @State private var isInlineScriptEditorFocused = false
+    @State private var openStudioRemoteAfterSheetDismiss = false
     @State private var languageSuggestions = SpeechLanguageSuggestionCoordinator()
     @State private var foldLayout: PromptFoldLayout?
 
@@ -80,11 +81,25 @@ struct RootView: View {
             }
             .ignoresSafeArea(.keyboard)
         }
-        .sheet(isPresented: $model.isShowingSettings) {
-            SettingsView(model: model)
+        .sheet(isPresented: $model.isShowingSettings, onDismiss: {
+            if openStudioRemoteAfterSheetDismiss {
+                openStudioRemoteAfterSheetDismiss = false
+                model.isShowingStudioRemote = true
+            }
+        }) {
+            SettingsView(model: model, onOpenStudioRemote: {
+                openStudioRemoteAfterSheetDismiss = true
+            })
         }
-        .sheet(isPresented: $model.isShowingLibrary) {
-            ScriptLibrarySheet(model: model)
+        .sheet(isPresented: $model.isShowingLibrary, onDismiss: {
+            if openStudioRemoteAfterSheetDismiss {
+                openStudioRemoteAfterSheetDismiss = false
+                model.isShowingStudioRemote = true
+            }
+        }) {
+            ScriptLibrarySheet(model: model, onOpenStudioRemote: {
+                openStudioRemoteAfterSheetDismiss = true
+            })
         }
         .sheet(isPresented: $model.isShowingQuickComposer) {
             QuickComposerSheet(model: model)
@@ -95,7 +110,7 @@ struct RootView: View {
             CreatorOnboardingSheet(model: model)
         }
         .sheet(isPresented: $model.isShowingStudioRemote) {
-            StudioRemoteView()
+            StudioRemoteView(model: model)
                 .preferredColorScheme(model.appAppearance.colorScheme)
         }
         .fullScreenCover(isPresented: $isShowingExpandedScriptEditor) {
@@ -115,6 +130,9 @@ struct RootView: View {
                     model.mirrorAxis = settings.mirrorAxis
                     model.readingPosition = settings.readingPosition
                     model.fontSize = settings.fontSize
+                },
+                onCaptureSettingsChanged: { rigSettings in
+                    model.applyCaptureRigSettings(rigSettings)
                 }
             )
             .preferredColorScheme(.dark)
@@ -197,22 +215,38 @@ struct RootView: View {
     }
 
     private var studioRemoteButton: some View {
-        Button {
+        let isConnected = model.studioRemoteClient.isAuthenticated
+        let hostName = model.studioRemoteClient.connectedHostDisplayName
+
+        return Button {
             isInlineScriptEditorFocused = false
             model.isShowingStudioRemote = true
         } label: {
-            Image(systemName: "antenna.radiowaves.left.and.right")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(palette.accent)
-                .frame(width: 34, height: 34)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "antenna.radiowaves.left.and.right")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isConnected ? palette.statusSuccess : palette.accentText)
+                    .frame(width: 34, height: 34)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(isConnected ? palette.statusSuccess.opacity(0.6) : palette.borderSubtle, lineWidth: 1)
+                    )
+
+                if isConnected {
+                    Circle()
+                        .fill(palette.statusSuccess)
+                        .frame(width: 8, height: 8)
+                        .overlay(Circle().strokeBorder(palette.canvasBackground, lineWidth: 1.5))
+                        .offset(x: 2, y: -2)
+                }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Mac Studio Remote")
+        .accessibilityValue(isConnected ? "Connected to \(hostName ?? "Mac")" : "Not connected")
         .accessibilityIdentifier("studioRemoteButton")
     }
 
@@ -345,12 +379,20 @@ struct RootView: View {
                     Text(metrics.summaryLabel)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(palette.textSecondary)
-                    if let targetSeconds = model.activePreset?.targetDurationSeconds,
-                       metrics.spokenWordCount > 0 {
-                        let fits = metrics.estimatedSeconds <= targetSeconds
-                        Text(fits ? "Fits \(targetSeconds)s" : "+\(metrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s")
-                            .font(.caption2.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(fits ? palette.statusSuccess : palette.statusWarning)
+                    HStack(spacing: 6) {
+                        if let pageCount = model.activeScript?.pages.count, pageCount > 1 {
+                            Text("Page 1 of \(pageCount)")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(palette.accentText)
+                                .accessibilityLabel("Editing page 1 of \(pageCount). Additional pages from Mac are preserved.")
+                        }
+                        if let targetSeconds = model.activePreset?.targetDurationSeconds,
+                           metrics.spokenWordCount > 0 {
+                            let fits = metrics.estimatedSeconds <= targetSeconds
+                            Text(fits ? "Fits \(targetSeconds)s" : "+\(metrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(fits ? palette.statusSuccess : palette.statusWarning)
+                        }
                     }
                 }
 
@@ -510,6 +552,24 @@ struct RootView: View {
             .disabled(model.sessionMode == .record)
             .tint(palette.accent)
             .accessibilityIdentifier("cameraToggle")
+
+            Rectangle().fill(palette.borderSubtle).frame(height: 1)
+
+            HStack(spacing: 12) {
+                Text("PRE-ROLL")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(palette.textTertiary)
+
+                Picker("Pre-roll countdown", selection: $model.preRollCountdown) {
+                    ForEach(PreRollCountdownDuration.allCases) { duration in
+                        Text(duration.label)
+                            .accessibilityLabel(duration.accessibilityLabel)
+                            .tag(duration)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("rootPreRollPicker")
+            }
 
             if model.sessionMode == .read {
                 Rectangle().fill(palette.borderSubtle).frame(height: 1)
@@ -691,6 +751,8 @@ private struct ExpandedScriptEditor: View {
     @Bindable var model: AppModel
     let languageSuggestions: SpeechLanguageSuggestionCoordinator
     @State private var draft: String
+    @State private var initialScriptSnapshot: String
+    @State private var hasLocalEdits = false
     @State private var isEditorFocused = false
 
     private var palette: DantePalette {
@@ -701,6 +763,7 @@ private struct ExpandedScriptEditor: View {
         self.model = model
         self.languageSuggestions = languageSuggestions
         _draft = State(initialValue: model.script)
+        _initialScriptSnapshot = State(initialValue: model.script)
     }
 
     var body: some View {
@@ -768,11 +831,20 @@ private struct ExpandedScriptEditor: View {
             await Task.yield()
             isEditorFocused = true
         }
-        .onChange(of: draft, initial: true) { _, text in
+        .onChange(of: draft, initial: true) { oldValue, text in
+            if text != initialScriptSnapshot && oldValue != text {
+                hasLocalEdits = true
+            }
             languageSuggestions.schedule(
                 text: text,
                 currentLocaleIdentifier: model.speechLocaleIdentifier
             )
+        }
+        .onChange(of: model.script) { _, updatedScript in
+            if !hasLocalEdits {
+                initialScriptSnapshot = updatedScript
+                draft = updatedScript
+            }
         }
         .onChange(of: model.speechLocaleIdentifier) { _, localeIdentifier in
             languageSuggestions.reset(
@@ -784,7 +856,7 @@ private struct ExpandedScriptEditor: View {
     }
 
     private func commitDraft() {
-        guard model.script != draft else { return }
+        guard hasLocalEdits, model.script != draft else { return }
         model.script = draft
     }
 

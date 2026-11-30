@@ -110,8 +110,8 @@ h3 {
   z-index: 100;
   padding: 8px 16px;
   border-radius: 999px;
-  background: #121212;
-  color: #ffffff;
+  background: var(--btn-dark-bg);
+  color: var(--btn-dark-fg);
   font: 500 14px/1 var(--sans);
   text-decoration: none;
 }
@@ -148,12 +148,12 @@ h3 {
 }
 
 .btn.dark {
-  background: #121212;
-  color: #ffffff;
+  background: var(--btn-dark-bg);
+  color: var(--btn-dark-fg);
 }
 
 .btn.dark:hover {
-  background: #2b2b2b;
+  background: var(--btn-dark-hover);
 }
 
 .btn.light {
@@ -164,8 +164,8 @@ h3 {
 }
 
 .btn.light:hover {
-  background: #f6f5f3;
-  border-color: #dcd9d3;
+  background: var(--btn-light-hover);
+  border-color: var(--line-hover);
 }
 
 .btn.wide {
@@ -181,4 +181,8 @@ h3 {
 
 .cta .cta-ios {
   display: none;
+}
+
+[hidden] {
+  display: none !important;
 }

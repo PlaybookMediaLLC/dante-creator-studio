@@ -25,23 +25,23 @@ const TRUST_ITEMS: TrustItem[] = [
     label: 'Signed & notarized by Apple',
     title: 'Developer ID signed & Apple notarized',
     caption:
-      'Every macOS release is signed with a Developer ID certificate, notarized by Apple, stapled, and verified via Gatekeeper before shipping.',
+      'Every macOS release is signed with a Developer ID certificate, built with the Hardened Runtime, notarized by Apple, and stapled before shipping.',
     icon: 'shield',
   },
   {
     key: 'offline',
-    label: '100% on-device audio & scripts',
-    title: 'Zero cloud audio uploads',
+    label: 'Scripts stay on your Mac',
+    title: 'No accounts, no telemetry',
     caption:
-      'Scripts live locally in the App Sandbox and optional GGUF AI speech models run directly on Apple Silicon — no account, no telemetry, no remote server.',
+      'Scripts are stored locally, and optional offline speech models keep microphone audio on your Mac. Dante has no account system, analytics, or script server.',
     icon: 'cpu',
   },
   {
     key: 'screenshare',
     label: 'Hidden from screen shares by default',
-    title: 'Invisible to Zoom, OBS & Loom',
+    title: 'Left out of screen capture',
     caption:
-      'Dante configures its overlay with macOS NSWindow.SharingType.none so viewers and recordings never see your script.',
+      'Dante excludes its overlay window from macOS screen capture, so viewers and recordings see your desktop without the script. Always do a quick test with your capture setup.',
     icon: 'eye',
   },
   {
@@ -49,15 +49,15 @@ const TRUST_ITEMS: TrustItem[] = [
     label: 'Local Wi-Fi remote & director sync',
     title: 'Direct local-network pairing',
     caption:
-      'Connect an iPhone, iPad, or producer browser over your studio Wi-Fi via Bonjour — script deltas never leave your local network.',
+      'Open Remote Connection or Director Mode from any phone, tablet, or producer browser on your studio Wi-Fi — script text stays on your local network.',
     icon: 'wifi',
   },
   {
     key: 'native',
     label: 'Native SwiftUI on Apple Silicon',
-    title: 'Instant native responsiveness',
+    title: 'Native responsiveness',
     caption:
-      'Built from scratch in SwiftUI and Metal with zero Electron wrapper, keeping CPU overhead low while you record 4K video.',
+      'Built natively in SwiftUI with no Electron wrapper. Offline speech models use Metal acceleration on Apple Silicon.',
     icon: 'bolt',
   },
 ]
@@ -86,8 +86,6 @@ export function TrustSection() {
     lan: null,
     native: null,
   })
-  const current = TRUST_ITEMS.find((i) => i.key === active) ?? TRUST_ITEMS[0]!
-
   const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
     let nextIdx = idx
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight')
@@ -108,109 +106,111 @@ export function TrustSection() {
     <BandFrame id="trust">
       <div className="cols">
         <div className="art">
-          <div
-            id={`trust-panel-${current.key}`}
-            role="tabpanel"
-            aria-labelledby={`trust-tab-${current.key}`}
-            className="tpane"
-            key={current.key}
-          >
-            {current.key === 'notarized' && (
-              <div className="gatekeeper-dlg" aria-hidden="true">
-                <img
-                  src="/apple-touch-icon.png"
-                  alt=""
-                  width={52}
-                  height={52}
-                />
-                <h4>“Dante” is verified by Apple</h4>
-                <p>
-                  Developer ID signed, Apple notarized, and checked for
-                  malicious software with Hardened Runtime &amp; App Sandbox
-                  enabled.
-                </p>
-                <div className="gk-btns">
-                  <span>Cancel</span>
-                  <span className="primary">Open</span>
-                </div>
-              </div>
-            )}
-
-            {current.key === 'offline' && (
-              <div className="xl-win" aria-hidden="true">
-                <div className="xl-top">
-                  <span>App Sandbox · Local Processing</span>
-                  <span className="xl-tag">0 KB Sent</span>
-                </div>
-                <div className="xl-list">
-                  <div className="xl-row on">
-                    <span>Microphone Audio Stream</span>
-                    <strong>On-Device</strong>
-                  </div>
-                  <div className="xl-row">
-                    <span>Script Library Storage</span>
-                    <span>Local / Private iCloud</span>
-                  </div>
-                  <div className="xl-row">
-                    <span>Developer Analytics Servers</span>
-                    <span>None</span>
+          {TRUST_ITEMS.map((pane) => (
+            <div
+              key={pane.key}
+              id={`trust-panel-${pane.key}`}
+              role="tabpanel"
+              aria-labelledby={`trust-tab-${pane.key}`}
+              hidden={pane.key !== active}
+              className="tpane"
+            >
+              {pane.key === 'notarized' && (
+                <div className="gatekeeper-dlg" aria-hidden="true">
+                  <img
+                    src="/images/dante-icon-108.webp"
+                    alt=""
+                    width={52}
+                    height={52}
+                  />
+                  <h4>“Dante” is verified by Apple</h4>
+                  <p>
+                    Developer ID signed, built with the Hardened Runtime, and
+                    notarized by Apple after a check for malicious software.
+                  </p>
+                  <div className="gk-btns">
+                    <span>Cancel</span>
+                    <span className="primary">Open</span>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {current.key === 'screenshare' && (
-              <div className="shield-stage" aria-hidden="true">
-                <div className="shield-badge">
-                  <EyeOffIcon />
-                  <span>NSWindow.SharingType.none</span>
+              {pane.key === 'offline' && (
+                <div className="xl-win" aria-hidden="true">
+                  <div className="xl-top">
+                    <span>Local processing</span>
+                    <span className="xl-tag">No telemetry</span>
+                  </div>
+                  <div className="xl-list">
+                    <div className="xl-row on">
+                      <span>Audio with offline model</span>
+                      <strong>On your Mac</strong>
+                    </div>
+                    <div className="xl-row">
+                      <span>Script Library Storage</span>
+                      <span>Local</span>
+                    </div>
+                    <div className="xl-row">
+                      <span>Developer Analytics Servers</span>
+                      <span>None</span>
+                    </div>
+                  </div>
                 </div>
-                <p style={{ margin: '14px 0 0', fontSize: 13, color: '#555' }}>
-                  Zoom · OBS Studio · Loom · QuickTime · ScreenCaptureKit all
-                  receive your clean screen without the teleprompter window.
-                </p>
-              </div>
-            )}
+              )}
 
-            {current.key === 'lan' && (
-              <div className="qr-card" aria-hidden="true">
-                <div className="qr-grid">
-                  {Array.from({ length: 25 }).map((_, idx) => (
-                    <i
-                      key={idx}
-                      className={
-                        [3, 7, 11, 13, 17, 21].includes(idx) ? 'off' : ''
-                      }
-                    />
-                  ))}
+              {pane.key === 'screenshare' && (
+                <div className="shield-stage" aria-hidden="true">
+                  <div className="shield-badge">
+                    <EyeOffIcon />
+                    <span>Hidden from screen capture</span>
+                  </div>
+                  <p style={{ margin: '14px 0 0', fontSize: 13, color: 'var(--muted)' }}>
+                    Dante asks macOS to exclude the teleprompter window from screen
+                    capture. Capture tools vary, so do a quick test recording first.
+                  </p>
                 </div>
-                <strong style={{ display: 'block', fontSize: 14 }}>
-                  Local Wi-Fi Director Mode
-                </strong>
-                <span style={{ fontSize: 12, color: '#63605b' }}>
-                  Pair iPhone or browser directly on your LAN — no cloud relay
-                </span>
-              </div>
-            )}
+              )}
 
-            {current.key === 'native' && (
-              <div className="speed-gauge" aria-hidden="true">
-                <svg viewBox="0 0 170 170">
-                  <circle className="track" cx="85" cy="85" r="74" />
-                  <circle className="arc" cx="85" cy="85" r="74" />
-                </svg>
-                <div className="speed-read">
-                  <b>100%</b>
-                  <small>Native SwiftUI</small>
+              {pane.key === 'lan' && (
+                <div className="qr-card" aria-hidden="true">
+                  <div className="qr-grid">
+                    {Array.from({ length: 25 }).map((_, idx) => (
+                      <i
+                        key={idx}
+                        className={
+                          [3, 7, 11, 13, 17, 21].includes(idx) ? 'off' : ''
+                        }
+                      />
+                    ))}
+                  </div>
+                  <strong style={{ display: 'block', fontSize: 14 }}>
+                    Local Wi-Fi Director Mode
+                  </strong>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                    Open in any browser on your LAN — no cloud relay
+                  </span>
                 </div>
-              </div>
-            )}
+              )}
 
-            <div className="tpane-caption">
-              <p className="tpane-title">{current.title}</p>
-              <p>{current.caption}</p>
+              {pane.key === 'native' && (
+                <div className="speed-gauge" aria-hidden="true">
+                  <svg viewBox="0 0 170 170">
+                    <circle className="track" cx="85" cy="85" r="74" />
+                    <circle className="arc" cx="85" cy="85" r="74" />
+                  </svg>
+                  <div className="speed-read">
+                    <b>100%</b>
+                    <small>Native SwiftUI</small>
+                  </div>
+                </div>
+              )}
+
+              <div className="tpane-caption">
+                <p className="tpane-title">{pane.title}</p>
+                <p>{pane.caption}</p>
+              </div>
             </div>
-          </div>
+          ))}
         </div>
 
         <div className="pad">
@@ -221,9 +221,8 @@ export function TrustSection() {
             Full stop.
           </h2>
           <p className="lede">
-            Your scripts, microphone audio, and camera recordings stay on your
-            own hardware. There is no account to create and no cloud server in
-            the middle.
+            Your scripts and settings stay on your own hardware. There is no
+            account to create and no Dante server in the middle.
           </p>
 
           <ul

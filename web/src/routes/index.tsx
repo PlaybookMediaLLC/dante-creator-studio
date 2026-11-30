@@ -1,3 +1,4 @@
+import demosCssUrl from '../styles/demos.css?url'
 import { createFileRoute } from '@tanstack/react-router'
 import { EveryCreatorSection } from '../components/features/EveryCreatorSection'
 import { FeaturesBento } from '../components/features/FeaturesBento'
@@ -10,6 +11,7 @@ import { PillarsRow } from '../components/sections/PillarsRow'
 import { ProofLaurelsSection } from '../components/sections/ProofLaurelsSection'
 import { TrustSection } from '../components/sections/TrustSection'
 import { FAQ_ITEMS } from '../data/features'
+import { safeJsonLd } from '../data/seo'
 import { SITE } from '../data/site'
 
 const FAQ_SCHEMA = {
@@ -28,6 +30,7 @@ const FAQ_SCHEMA = {
 export const Route = createFileRoute('/')({
   head: () => ({
     meta: [
+      { title: `${SITE.name} — Free Voice-Tracking Teleprompter for Mac` },
       {
         property: 'og:title',
         content: `${SITE.name} — Stay on script. Never lose eye contact.`,
@@ -35,14 +38,14 @@ export const Route = createFileRoute('/')({
       { property: 'og:description', content: SITE.description },
       { property: 'og:url', content: SITE.origin },
     ],
-    links: [{ rel: 'canonical', href: SITE.origin }],
+    links: [
+      { rel: 'canonical', href: SITE.origin },
+      { rel: 'stylesheet', href: demosCssUrl },
+    ],
     scripts: [
       {
         type: 'application/ld+json',
-        children: JSON.stringify(FAQ_SCHEMA)
-          .replace(/</g, '\\u003c')
-          .replace(/>/g, '\\u003e')
-          .replace(/&/g, '\\u0026'),
+        children: safeJsonLd(FAQ_SCHEMA),
       },
     ],
   }),
