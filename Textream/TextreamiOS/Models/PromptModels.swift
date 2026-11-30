@@ -310,6 +310,8 @@ struct PromptSessionConfiguration: Equatable {
     var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
     var eyeLineIndicatorStyle: EyeLineIndicatorStyle = .off
     var emphasisColorPreset: EmphasisColorPreset = .auto
+    var preRollDuration: PreRollCountdownDuration = .off
+    var preRollAudioCueEnabled: Bool = true
 
     var resolvedPages: [String] {
         pages.isEmpty ? [script] : pages

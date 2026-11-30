@@ -36,6 +36,44 @@ struct BrowserState: Codable {
     let lastSpokenText: String
     var emphasizedWordIndices: [Int]? = nil
     var ergonomics: BrowserErgonomics? = nil
+    var preRollRemaining: Int? = nil
+    var preRollTotal: Int? = nil
+
+    init(
+        words: [String]?,
+        highlightedCharCount: Int,
+        totalCharCount: Int,
+        audioLevels: [Double],
+        isListening: Bool,
+        isDone: Bool,
+        fontColor: String,
+        cueColor: String,
+        hasNextPage: Bool,
+        isActive: Bool,
+        highlightWords: Bool,
+        lastSpokenText: String,
+        emphasizedWordIndices: [Int]? = nil,
+        ergonomics: BrowserErgonomics? = nil,
+        preRollRemaining: Int? = nil,
+        preRollTotal: Int? = nil
+    ) {
+        self.words = words
+        self.highlightedCharCount = highlightedCharCount
+        self.totalCharCount = totalCharCount
+        self.audioLevels = audioLevels
+        self.isListening = isListening
+        self.isDone = isDone
+        self.fontColor = fontColor
+        self.cueColor = cueColor
+        self.hasNextPage = hasNextPage
+        self.isActive = isActive
+        self.highlightWords = highlightWords
+        self.lastSpokenText = lastSpokenText
+        self.emphasizedWordIndices = emphasizedWordIndices
+        self.ergonomics = ergonomics
+        self.preRollRemaining = preRollRemaining
+        self.preRollTotal = preRollTotal
+    }
 }
 
 // MARK: - Browser Server
@@ -57,6 +95,7 @@ class BrowserServer {
     private var totalCharCount: Int = 0
     private var hasNextPage: Bool = false
     private weak var speechRecognizer: SpeechRecognizer?
+    private weak var overlayContent: OverlayContent?
     private var timerWordProgress: Double = 0
     private var contentActive: Bool = false
 
@@ -84,6 +123,7 @@ class BrowserServer {
 
         for conn in wsConnections { conn.cancel() }
         wsConnections.removeAll()
+        overlayContent = nil
         contentActive = false
         lastSentErgonomics = nil
     }
@@ -95,9 +135,11 @@ class BrowserServer {
         words: [String],
         totalCharCount: Int,
         hasNextPage: Bool,
-        emphasizedWordIndices: [Int] = []
+        emphasizedWordIndices: [Int] = [],
+        overlayContent: OverlayContent? = nil
     ) {
         self.speechRecognizer = speechRecognizer
+        self.overlayContent = overlayContent
         self.words = words
         self.emphasizedWordIndices = emphasizedWordIndices
         self.totalCharCount = totalCharCount
@@ -130,6 +172,7 @@ class BrowserServer {
 
     func hideContent() {
         contentActive = false
+        overlayContent = nil
         broadcastTimer?.invalidate()
         broadcastTimer = nil
         broadcastInactive()
@@ -231,8 +274,36 @@ class BrowserServer {
         }
     }
 
+    /// Pure timer-progression helper so pre-roll and classic-pause gating can be unit-tested directly.
+    static func nextTimerWordProgress(
+        current: Double,
+        mode: ListeningMode,
+        scrollSpeed: Double,
+        tickInterval: Double = 0.1,
+        scrollDone: Bool,
+        isPreRollActive: Bool,
+        isClassicPaused: Bool,
+        isListening: Bool,
+        isSpeaking: Bool
+    ) -> Double {
+        guard !scrollDone, !isPreRollActive else { return current }
+        switch mode {
+        case .wordTracking:
+            return current
+        case .classic:
+            return isClassicPaused ? current : current + scrollSpeed * tickInterval
+        case .silencePaused:
+            return (isListening && isSpeaking) ? current + scrollSpeed * tickInterval : current
+        }
+    }
+
     private func broadcastCurrentState() {
         guard contentActive, !wsConnections.isEmpty else { return }
+
+        let isPreRollActive = overlayContent?.isPreRollActive ?? false
+        let isClassicPaused = overlayContent?.isClassicPaused ?? false
+        let preRollRemaining = isPreRollActive ? overlayContent?.preRollRemaining : nil
+        let preRollTotal = isPreRollActive ? overlayContent?.preRollTotal : nil
 
         let charCount: Int
         let mode = NotchSettings.shared.listeningMode
@@ -240,16 +311,18 @@ class BrowserServer {
         let scrollDone = totalCharCount > 0 && charOffsetForWordProgress(timerWordProgress) >= totalCharCount
         switch mode {
         case .wordTracking:
-            charCount = speechRecognizer?.recognizedCharCount ?? 0
-        case .classic:
-            if !scrollDone {
-                timerWordProgress += NotchSettings.shared.scrollSpeed * 0.1
-            }
-            charCount = charOffsetForWordProgress(timerWordProgress)
-        case .silencePaused:
-            if !scrollDone && speechRecognizer?.isListening == true && (speechRecognizer?.isSpeaking ?? false) {
-                timerWordProgress += NotchSettings.shared.scrollSpeed * 0.1
-            }
+            charCount = isPreRollActive ? 0 : (speechRecognizer?.recognizedCharCount ?? 0)
+        case .classic, .silencePaused:
+            timerWordProgress = Self.nextTimerWordProgress(
+                current: timerWordProgress,
+                mode: mode,
+                scrollSpeed: NotchSettings.shared.scrollSpeed,
+                scrollDone: scrollDone,
+                isPreRollActive: isPreRollActive,
+                isClassicPaused: isClassicPaused,
+                isListening: speechRecognizer?.isListening ?? false,
+                isSpeaking: speechRecognizer?.isSpeaking ?? false
+            )
             charCount = charOffsetForWordProgress(timerWordProgress)
         }
 
@@ -257,7 +330,7 @@ class BrowserServer {
         let rawDone = totalCharCount > 0 && effective >= totalCharCount
         // In classic/silence-paused modes on the last page, suppress Done so the
         // browser keeps showing the prompter text (speaker may still be talking).
-        let isDone = rawDone && (mode == .wordTracking || hasNextPage)
+        let isDone = !isPreRollActive && rawDone && (mode == .wordTracking || hasNextPage)
 
         let highlightWords = mode == .wordTracking
 
@@ -277,17 +350,19 @@ class BrowserServer {
             words: nil,
             highlightedCharCount: effective,
             totalCharCount: totalCharCount,
-            audioLevels: (speechRecognizer?.audioLevels ?? []).map { Double($0) },
-            isListening: speechRecognizer?.isListening ?? false,
+            audioLevels: isPreRollActive ? [] : (speechRecognizer?.audioLevels ?? []).map { Double($0) },
+            isListening: !isPreRollActive && (speechRecognizer?.isListening ?? false),
             isDone: isDone,
             fontColor: settings.fontColorPreset.cssColor,
             cueColor: settings.cueColorPreset.cssColor,
             hasNextPage: hasNextPage,
             isActive: true,
             highlightWords: highlightWords,
-            lastSpokenText: speechRecognizer?.lastSpokenText ?? "",
+            lastSpokenText: isPreRollActive ? "" : (speechRecognizer?.lastSpokenText ?? ""),
             emphasizedWordIndices: nil,
-            ergonomics: ergonomicsChanged ? currentErgonomics : nil
+            ergonomics: ergonomicsChanged ? currentErgonomics : nil,
+            preRollRemaining: preRollRemaining,
+            preRollTotal: preRollTotal
         )
         broadcast(state, currentErgonomics: currentErgonomics)
     }
@@ -406,10 +481,22 @@ class BrowserServer {
         @keyframes pulse{0%,100%{opacity:.6}50%{opacity:1}}
 
         /* Main */
-        #main{display:none;flex-direction:column;height:100%}
+        #main{display:none;flex-direction:column;height:100%;position:relative}
+        #main.preroll-active #prompter-wrap{opacity:.28;transition:opacity .2s ease}
+        @media(prefers-reduced-motion:reduce){
+          #prompter-wrap,#main.preroll-active #prompter-wrap{transition:none}
+        }
+        #preroll{display:none;position:absolute;inset:0;z-index:5;pointer-events:none;
+          flex-direction:column;align-items:center;justify-content:center;gap:14px;
+          background:rgba(0,0,0,.42);backdrop-filter:blur(6px)}
+        #preroll.show{display:flex}
+        #preroll .eyebrow{font-size:16px;font-weight:700;letter-spacing:.22em;
+          text-transform:uppercase;color:rgba(255,255,255,.72)}
+        #preroll .num{font-size:clamp(84px,16vw,180px);font-weight:800;line-height:1;
+          font-variant-numeric:tabular-nums;color:#facc15}
 
         /* Prompter with fade mask */
-        #prompter-wrap{flex:1;position:relative;overflow:hidden}
+        #prompter-wrap{flex:1;position:relative;overflow:hidden;transition:opacity .2s ease}
         #prompter-wrap::before,#prompter-wrap::after{
           content:'';position:absolute;left:0;right:0;z-index:2;pointer-events:none}
         #prompter-wrap::before{top:0;height:8%;
@@ -502,6 +589,10 @@ class BrowserServer {
         <div id="main">
           <div id="prompter-wrap">
             <div id="prompter"><div id="text-container"></div></div>
+          </div>
+          <div id="preroll" role="status" aria-live="polite">
+            <div class="eyebrow">GET READY</div>
+            <div class="num" id="preroll-num">3</div>
           </div>
           <div id="bar">
             <div id="waveform"></div>
@@ -598,13 +689,28 @@ class BrowserServer {
         function render(s){
           const wEl=document.getElementById('waiting'),
                 mEl=document.getElementById('main'),
-                dEl=document.getElementById('done');
+                dEl=document.getElementById('done'),
+                prEl=document.getElementById('preroll'),
+                prNum=document.getElementById('preroll-num');
 
           if(!s.isActive){wEl.style.display='flex';mEl.style.display='none';
-            dEl.style.display='none';return}
+            dEl.style.display='none';prEl.classList.remove('show');
+            mEl.classList.remove('preroll-active');return}
           if(s.isDone){wEl.style.display='none';mEl.style.display='none';
-            dEl.style.display='flex';return}
+            dEl.style.display='flex';prEl.classList.remove('show');
+            mEl.classList.remove('preroll-active');return}
           wEl.style.display='none';mEl.style.display='flex';dEl.style.display='none';
+
+          const preRoll=typeof s.preRollRemaining==='number'&&s.preRollRemaining>0?s.preRollRemaining:0;
+          if(preRoll>0){
+            const nextStr=String(preRoll);
+            if(prNum.textContent!==nextStr)prNum.textContent=nextStr;
+            prEl.classList.add('show');
+            mEl.classList.add('preroll-active');
+          } else {
+            prEl.classList.remove('show');
+            mEl.classList.remove('preroll-active');
+          }
 
           const c=document.getElementById('text-container'),
                 pEl=document.getElementById('prompter'),

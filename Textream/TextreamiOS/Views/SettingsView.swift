@@ -193,6 +193,28 @@ struct SettingsView: View {
                     Text("Tighter margins reduce horizontal eye scan near the lens. Wrap phrases in **bold** to make key words stand out while reading.")
                 }
 
+                Section {
+                    Picker("Countdown", selection: $model.preRollCountdown) {
+                        ForEach(PreRollCountdownDuration.allCases) { duration in
+                            Text(duration.label)
+                                .accessibilityLabel(duration.accessibilityLabel)
+                                .tag(duration)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settingsPreRollPicker")
+
+                    if model.preRollCountdown.isEnabled {
+                        Toggle("Audio cue", isOn: $model.preRollAudioCueEnabled)
+                            .tint(Color.accentColor)
+                            .accessibilityIdentifier("settingsPreRollAudioCueToggle")
+                    }
+                } header: {
+                    Text("Pre-roll countdown")
+                } footer: {
+                    Text("Counts down before Read playback or camera recording begins. Optional audio cues play gentle beats and stop a full second before recording starts so nothing bleeds into your clip.")
+                }
+
                 Section("Font") {
                     Picker("Family", selection: $model.fontFamily) {
                         ForEach(PromptFontFamily.allCases) { family in

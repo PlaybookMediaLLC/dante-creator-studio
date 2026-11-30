@@ -128,6 +128,7 @@ struct OuterDisplayPromptView: View {
                         isDyslexiaFont: configuration.fontFamily == .dyslexia,
                         lineSpacingMultiplier: settings.lineSpacingMultiplier
                     )
+                    .opacity(controller.isPreRollActive ? 0.25 : 1)
                     .mask {
                         LinearGradient(
                             stops: [
@@ -155,6 +156,45 @@ struct OuterDisplayPromptView: View {
                             rendersBar: false,
                             rendersArrows: true
                         )
+                    }
+
+                    if controller.isPreRollActive {
+                        let minSide = min(stageGeo.size.width, stageGeo.size.height)
+                        let ringSize = min(132, max(64, minSide * 0.42))
+                        let progress = controller.preRollState.progress
+
+                        VStack(spacing: 10) {
+                            Text("GET READY")
+                                .font(.caption.weight(.bold))
+                                .tracking(1.4)
+                                .foregroundStyle(.white.opacity(0.75))
+
+                            ZStack {
+                                Circle()
+                                    .stroke(.white.opacity(0.2), lineWidth: 5)
+                                Circle()
+                                    .trim(from: 0, to: progress)
+                                    .stroke(
+                                        Color.accentColor,
+                                        style: StrokeStyle(lineWidth: 5, lineCap: .round)
+                                    )
+                                    .rotationEffect(.degrees(-90))
+                                Text("\(controller.preRollRemaining)")
+                                    .font(.system(size: max(30, ringSize * 0.48), weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: ringSize, height: ringSize)
+                        }
+                        .padding(20)
+                        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .stroke(.white.opacity(0.18), lineWidth: 1)
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("outerDisplayPreRollBadge")
                     }
                 }
             }

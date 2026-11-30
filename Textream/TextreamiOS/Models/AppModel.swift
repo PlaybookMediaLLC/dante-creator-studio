@@ -42,6 +42,8 @@ final class AppModel {
         static let emphasisColorPreset = "ios.emphasisColorPreset"
         static let splitMarkdownOnHeadings = "ios.splitMarkdownOnHeadings"
         static let markdownHeadingSplitLevel = "ios.markdownHeadingSplitLevel"
+        static let preRollCountdown = "ios.preRollCountdown"
+        static let preRollAudioCueEnabled = "ios.preRollAudioCueEnabled"
         static let lanSyncEnabled = "ios.lanSyncEnabled"
     }
 
@@ -118,6 +120,12 @@ final class AppModel {
                 scheduleLANSync(delayMilliseconds: 150)
             }
         }
+    }
+    var preRollCountdown: PreRollCountdownDuration {
+        didSet { defaults.set(preRollCountdown.rawValue, forKey: Key.preRollCountdown) }
+    }
+    var preRollAudioCueEnabled: Bool {
+        didSet { defaults.set(preRollAudioCueEnabled, forKey: Key.preRollAudioCueEnabled) }
     }
     var hasCompletedOnboarding: Bool {
         didSet { defaults.set(hasCompletedOnboarding, forKey: Key.hasCompletedOnboarding) }
@@ -240,6 +248,10 @@ final class AppModel {
         appAppearance = AppAppearance(rawValue: defaults.string(forKey: Key.appAppearance) ?? "") ?? .system
         iCloudSyncEnabled = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
         lanSyncEnabled = defaults.object(forKey: Key.lanSyncEnabled) as? Bool ?? true
+        preRollCountdown = PreRollCountdownDuration(
+            seconds: defaults.integer(forKey: Key.preRollCountdown)
+        )
+        preRollAudioCueEnabled = defaults.object(forKey: Key.preRollAudioCueEnabled) as? Bool ?? true
         hasCompletedOnboarding = defaults.bool(forKey: Key.hasCompletedOnboarding)
 
         if defaults.object(forKey: Key.readingMarginPercent) != nil {
@@ -1169,7 +1181,9 @@ final class AppModel {
             readingMarginPercent: readingMarginPercent,
             lineSpacingMultiplier: lineSpacingMultiplier,
             eyeLineIndicatorStyle: eyeLineIndicatorStyle,
-            emphasisColorPreset: emphasisColorPreset
+            emphasisColorPreset: emphasisColorPreset,
+            preRollDuration: preRollCountdown,
+            preRollAudioCueEnabled: preRollAudioCueEnabled
         )
     }
 

@@ -19,6 +19,7 @@ struct PromptSessionView: View {
     @State private var showsSessionControls = true
     @State private var isOuterDisplayAvailable = false
     @State private var showsRetakeBadge = false
+    @AccessibilityFocusState private var isPreRollFocused: Bool
     @AppStorage("ios.showsScriptOnOuterDisplay") private var showsScriptOnOuterDisplay = true
     private let onScrollSpeedChanged: (Double) -> Void
     private let onDisplaySettingsChanged: (PromptDisplaySettings) -> Void
@@ -135,7 +136,7 @@ struct PromptSessionView: View {
                         cueReadOpacity: controller.configuration.cueBrightness.readOpacity,
                         wordTracking: controller.configuration.followMode == .wordTracking,
                         continuousWordProgress: controller.continuousWordProgress,
-                        allowsHorizontalSpeedAdjustment: controller.canAdjustScrollSpeed,
+                        allowsHorizontalSpeedAdjustment: controller.canAdjustScrollSpeed && !controller.isPreRollActive,
                         readingPosition: displaySettings.readingPosition,
                         topOverlayClearance: textTopClearance,
                         // Controls on the far side of a fold never cover the text.
@@ -170,12 +171,14 @@ struct PromptSessionView: View {
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
+                    .opacity(controller.isPreRollActive ? 0.28 : 1)
+                    .allowsHitTesting(!controller.isPreRollActive && !controller.isLaunchingRecording)
                     .scaleEffect(
                         x: isMirrorActive ? displaySettings.mirrorAxis.scaleX : 1,
                         y: isMirrorActive ? displaySettings.mirrorAxis.scaleY : 1
                     )
                     .mask(verticalFade)
-                    .accessibilityHidden(isShowingMirrorSettings)
+                    .accessibilityHidden(isShowingMirrorSettings || controller.isPreRollActive)
                     .accessibilityIdentifier("promptText")
                     .zIndex(1)
 
@@ -235,6 +238,33 @@ struct PromptSessionView: View {
                     .transition(.opacity)
                     .accessibilityHidden(isShowingMirrorSettings)
                     .zIndex(3)
+                }
+
+                if controller.isPreRollActive {
+                    IOSPreRollOverlayView(
+                        remaining: controller.preRollRemaining,
+                        total: controller.preRollTotal,
+                        isRecordMode: controller.configuration.sessionMode == .record,
+                        isMirrorActive: isMirrorActive,
+                        mirrorAxis: displaySettings.mirrorAxis,
+                        showsControls: !(isMirrorActive && !showsSessionControls),
+                        reduceMotion: accessibilityReduceMotion,
+                        onSkip: { controller.skipPreRoll() },
+                        onCancel: { controller.cancelPreRoll() }
+                    )
+                    .padding(.top, max(0, closeControlMaxY) + 8)
+                    .padding(
+                        .bottom,
+                        (foldLayout == nil && showsSessionControls)
+                            ? bottomControlOverlayHeight + 8
+                            : 8
+                    )
+                    .padding(.horizontal, 16)
+                    .frame(width: foldLayout?.stage.width, height: foldLayout?.stage.height)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .accessibilityFocused($isPreRollFocused)
+                    .accessibilityHidden(isShowingMirrorSettings)
+                    .zIndex(3.5)
                 }
 
                 if isShowingMirrorSettings {
@@ -438,6 +468,16 @@ struct PromptSessionView: View {
                 }
             }
         }
+        .onChange(of: controller.isPreRollActive) { _, isActive in
+            if isActive {
+                Task { @MainActor in
+                    await Task.yield()
+                    if controller.isPreRollActive {
+                        isPreRollFocused = true
+                    }
+                }
+            }
+        }
         .onChange(of: controller.retakeBannerRevision) { _, revision in
             guard revision > 0 else { return }
             withAnimation(.easeOut(duration: 0.16)) {
@@ -517,6 +557,10 @@ struct PromptSessionView: View {
         }
     }
 
+    private var isPreRollOrLaunching: Bool {
+        controller.isPreRollActive || controller.isLaunchingRecording
+    }
+
     private func mirrorSettingsButton(isMirrorActive: Bool) -> some View {
         Button {
             withAnimation(.snappy) { isShowingMirrorSettings.toggle() }
@@ -539,6 +583,8 @@ struct PromptSessionView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(isPreRollOrLaunching)
+        .opacity(isPreRollOrLaunching ? 0.45 : 1)
         .accessibilityLabel("Mirror settings")
         .accessibilityValue(isMirrorActive ? "Mirror active" : "Mirror inactive")
         .accessibilityIdentifier("mirrorSessionSettingsButton")
@@ -568,6 +614,8 @@ struct PromptSessionView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(isPreRollOrLaunching)
+        .opacity(isPreRollOrLaunching ? 0.45 : 1)
         .accessibilityLabel("Script on outer display")
         .accessibilityValue(showsScriptOnOuterDisplay ? "On" : "Off")
         .accessibilityAddTraits(.isToggle)
@@ -695,6 +743,24 @@ struct PromptSessionView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 34, alignment: .trailing)
 
+                if controller.configuration.sessionMode == .record,
+                   controller.effectiveCharacterCount > 0,
+                   !controller.captureController.isRecording,
+                   !isPreRollOrLaunching {
+                    Button {
+                        controller.restartScriptToTop()
+                    } label: {
+                        Image(systemName: "backward.end.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 26, height: 26)
+                            .background(.white.opacity(0.12), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Restart script from top")
+                    .accessibilityIdentifier("restartRecordScriptButton")
+                }
+
                 Button {
                     controller.rewindSentence()
                 } label: {
@@ -705,6 +771,8 @@ struct PromptSessionView: View {
                         .background(.white.opacity(0.12), in: Circle())
                 }
                 .buttonStyle(.plain)
+                .disabled(isPreRollOrLaunching)
+                .opacity(isPreRollOrLaunching ? 0.4 : 1)
                 .accessibilityLabel("Rewind sentence")
                 .accessibilityIdentifier("rewindSentenceButton")
             }
@@ -781,20 +849,21 @@ struct PromptSessionView: View {
                                 .frame(width: 42, height: 42)
                         }
                         .buttonStyle(.glass)
+                        .disabled(isPreRollOrLaunching)
                         .accessibilityLabel(controller.showsCamera ? "Hide camera" : "Show camera")
                         .accessibilityIdentifier("sessionCameraToggle")
 
                         Button {
                             controller.toggleReadPause()
                         } label: {
-                            Image(systemName: controller.isPromptRunning ? "pause.fill" : "play.fill")
+                            Image(systemName: controller.isPreRollActive ? "play.fill" : (controller.isPromptRunning ? "pause.fill" : "play.fill"))
                                 .font(.system(size: 22, weight: .bold))
                                 .frame(width: 58, height: 52)
                         }
                         .buttonStyle(.glassProminent)
                         .tint(Color.accentColor)
                         .disabled(!controller.canStartPrompt || controller.isFinished)
-                        .accessibilityLabel(controller.isPromptRunning ? "Pause" : "Play")
+                        .accessibilityLabel(controller.isPreRollActive ? "Start now" : (controller.isPromptRunning ? "Pause" : "Play"))
                         .accessibilityIdentifier("playPauseButton")
 
                         Button {
@@ -804,6 +873,7 @@ struct PromptSessionView: View {
                                 .frame(width: 42, height: 42)
                         }
                         .buttonStyle(.glass)
+                        .disabled(isPreRollOrLaunching)
                         .accessibilityLabel("Restart script")
                         .accessibilityIdentifier("restartScriptButton")
                     }
@@ -829,10 +899,7 @@ struct PromptSessionView: View {
                 preferredSideOffset,
                 max(0, controlsGeometry.size.width / 2 - sideControlSize / 2)
             )
-            let canSwitchCamera = controller.showsCamera
-                && controller.captureController.isCameraAvailable
-                && controller.captureController.recordingState == .idle
-                && !controller.captureController.isSwitchingCamera
+            let canSwitchCamera = controller.canSwitchCamera
 
             ZStack {
                 savedRecordingsButton(dropOffset: sideOffset)
@@ -841,6 +908,9 @@ struct PromptSessionView: View {
                 RecordButton(
                     recordingState: controller.captureController.recordingState,
                     canStartRecording: controller.canRecord,
+                    isCountingDown: controller.isPreRollActive,
+                    countdownRemaining: controller.preRollRemaining,
+                    isLaunchingRecording: controller.isLaunchingRecording,
                     reduceMotion: accessibilityReduceMotion,
                     action: { Task { await controller.toggleRecording() } }
                 )
@@ -869,6 +939,7 @@ struct PromptSessionView: View {
 
     @ViewBuilder
     private func savedRecordingsButton(dropOffset: CGFloat) -> some View {
+        let isGalleryDisabled = controller.captureController.recordingState != .idle || isPreRollOrLaunching
         if let savedRecording = controller.captureController.lastSavedRecording,
            controller.captureController.savedRecordingsStore.recordedAssetIdentifiers.contains(
                savedRecording.assetIdentifier
@@ -879,14 +950,14 @@ struct PromptSessionView: View {
                 SavedRecordingThumbnail(image: savedRecording.thumbnail)
             }
             .buttonStyle(.plain)
-            .disabled(controller.captureController.recordingState != .idle)
+            .disabled(isGalleryDisabled)
             .offset(
                 x: isSavedRecordingPlaced ? 0 : dropOffset,
                 y: isSavedRecordingPlaced ? 0 : -24
             )
             .scaleEffect(isSavedRecordingPlaced ? 1 : 0.28)
             .rotationEffect(.degrees(isSavedRecordingPlaced ? 0 : 14))
-            .opacity(isSavedRecordingPlaced ? 1 : 0.15)
+            .opacity(isSavedRecordingPlaced ? (isGalleryDisabled ? 0.45 : 1) : 0.15)
             .allowsHitTesting(isSavedRecordingPlaced)
             .accessibilityLabel("Show Dante recordings")
             .accessibilityHint("Opens videos saved by Dante for Creators in Photos")
@@ -898,7 +969,8 @@ struct PromptSessionView: View {
                 SavedRecordingsLibraryIcon()
             }
             .buttonStyle(.plain)
-            .disabled(controller.captureController.recordingState != .idle)
+            .disabled(isGalleryDisabled)
+            .opacity(isGalleryDisabled ? 0.45 : 1)
             .accessibilityLabel("Show Dante recordings")
             .accessibilityHint("Opens videos saved by Dante for Creators in Photos")
             .accessibilityIdentifier("savedRecordingsButton")
@@ -1336,10 +1408,43 @@ struct RecordControlPresentation: Equatable {
     let showsStopShape: Bool
     let showsActivity: Bool
     let isEnabled: Bool
+    let isCountingDown: Bool
+    let countdownRemaining: Int
     let accessibilityLabel: String
     let accessibilityValue: String
 
-    init(recordingState: CaptureRecordingState, canStartRecording: Bool) {
+    init(
+        recordingState: CaptureRecordingState,
+        canStartRecording: Bool,
+        isCountingDown: Bool = false,
+        countdownRemaining: Int = 0,
+        isLaunchingRecording: Bool = false
+    ) {
+        if isCountingDown {
+            showsStopShape = false
+            showsActivity = false
+            isEnabled = true
+            self.isCountingDown = true
+            self.countdownRemaining = countdownRemaining
+            accessibilityLabel = "Cancel countdown"
+            accessibilityValue = "Starting in \(countdownRemaining) \(countdownRemaining == 1 ? "second" : "seconds")"
+            return
+        }
+
+        if isLaunchingRecording && recordingState == .idle {
+            showsStopShape = false
+            showsActivity = true
+            isEnabled = false
+            self.isCountingDown = false
+            self.countdownRemaining = 0
+            accessibilityLabel = "Preparing recording"
+            accessibilityValue = "Preparing recording"
+            return
+        }
+
+        self.isCountingDown = false
+        self.countdownRemaining = 0
+
         switch recordingState {
         case .idle:
             showsStopShape = false
@@ -1378,13 +1483,19 @@ struct RecordControlPresentation: Equatable {
 private struct RecordButton: View {
     let recordingState: CaptureRecordingState
     let canStartRecording: Bool
+    var isCountingDown: Bool = false
+    var countdownRemaining: Int = 0
+    var isLaunchingRecording: Bool = false
     let reduceMotion: Bool
     let action: () -> Void
 
     private var presentation: RecordControlPresentation {
         RecordControlPresentation(
             recordingState: recordingState,
-            canStartRecording: canStartRecording
+            canStartRecording: canStartRecording,
+            isCountingDown: isCountingDown,
+            countdownRemaining: countdownRemaining,
+            isLaunchingRecording: isLaunchingRecording
         )
     }
 
@@ -1399,16 +1510,33 @@ private struct RecordButton: View {
                     .stroke(.white.opacity(presentation.isEnabled ? 0.95 : 0.42), lineWidth: 4)
                     .frame(width: 76, height: 76)
 
-                RoundedRectangle(
-                    cornerRadius: presentation.showsStopShape ? 7 : 30,
-                    style: .continuous
-                )
-                .fill(.red)
-                .frame(
-                    width: presentation.showsStopShape ? 30 : 60,
-                    height: presentation.showsStopShape ? 30 : 60
-                )
-                .animation(stateAnimation, value: presentation.showsStopShape)
+                if presentation.isCountingDown {
+                    Circle()
+                        .fill(.red.opacity(0.28))
+                        .frame(width: 60, height: 60)
+
+                    VStack(spacing: 1) {
+                        Text("\(presentation.countdownRemaining)")
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                        Text("CANCEL")
+                            .font(.system(size: 8, weight: .bold))
+                            .tracking(0.6)
+                            .foregroundStyle(.white.opacity(0.82))
+                    }
+                } else {
+                    RoundedRectangle(
+                        cornerRadius: presentation.showsStopShape ? 7 : 30,
+                        style: .continuous
+                    )
+                    .fill(.red)
+                    .frame(
+                        width: presentation.showsStopShape ? 30 : 60,
+                        height: presentation.showsStopShape ? 30 : 60
+                    )
+                    .animation(stateAnimation, value: presentation.showsStopShape)
+                }
 
                 if presentation.showsActivity {
                     ProgressView()
@@ -1423,12 +1551,200 @@ private struct RecordButton: View {
             }
             .frame(width: 84, height: 84)
             .animation(stateAnimation, value: presentation.showsActivity)
+            .animation(stateAnimation, value: presentation.isCountingDown)
         }
         .buttonStyle(.plain)
         .disabled(!presentation.isEnabled)
         .accessibilityLabel(presentation.accessibilityLabel)
         .accessibilityValue(presentation.accessibilityValue)
         .accessibilityIdentifier("recordButton")
+    }
+}
+
+private struct IOSPreRollOverlayView: View {
+    let remaining: Int
+    let total: Int
+    let isRecordMode: Bool
+    let isMirrorActive: Bool
+    let mirrorAxis: PromptMirrorAxis
+    let showsControls: Bool
+    let reduceMotion: Bool
+    let onSkip: () -> Void
+    let onCancel: () -> Void
+
+    private var progress: Double {
+        guard total > 0 else { return 0 }
+        return min(1, max(0, Double(remaining) / Double(total)))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let height = geo.size.height
+            let minSide = min(geo.size.width, height)
+            let compactThreshold: CGFloat = showsControls ? 224 : 168
+
+            Group {
+                if height < compactThreshold {
+                    compactHorizontalCard
+                } else {
+                    standardVerticalCard(minSide: minSide)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Starting in \(remaining) \(remaining == 1 ? "second" : "seconds")")
+        .accessibilityIdentifier("iosPreRollOverlay")
+        .onAppear {
+            announceRemaining(remaining)
+        }
+        .onChange(of: remaining) { _, newValue in
+            announceRemaining(newValue)
+        }
+    }
+
+    private func announceRemaining(_ value: Int) {
+        // Announce positive countdown beats only; stay silent at t=0 so VoiceOver
+        // never bleeds into the start of a Record take.
+        guard value > 0 else { return }
+        AccessibilityNotification.Announcement("\(value)").post()
+    }
+
+    private var compactHorizontalCard: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                countdownRing(diameter: 44, lineWidth: 3.5, fontSize: 22)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("GET READY")
+                        .font(.caption2.weight(.bold))
+                        .tracking(1.1)
+                        .foregroundStyle(.white.opacity(0.76))
+                        .lineLimit(1)
+                    Text(isRecordMode ? "Recording soon" : "Starting in \(remaining)s")
+                        .font(.footnote.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .accessibilityLabel(
+                            isRecordMode
+                                ? "Recording in \(remaining) \(remaining == 1 ? "second" : "seconds")"
+                                : "Starting in \(remaining) \(remaining == 1 ? "second" : "seconds")"
+                        )
+                }
+            }
+            .scaleEffect(
+                x: isMirrorActive ? mirrorAxis.scaleX : 1,
+                y: isMirrorActive ? mirrorAxis.scaleY : 1
+            )
+
+            if showsControls {
+                actionControls
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.black.opacity(0.42), in: Capsule())
+        .glassEffect(.regular.tint(.black.opacity(0.32)), in: .capsule)
+        .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+    }
+
+    private func standardVerticalCard(minSide: CGFloat) -> some View {
+        let ringDiameter = min(132, max(84, minSide * 0.36))
+        let numeralSize = max(40, ringDiameter * 0.48)
+
+        return VStack(spacing: 14) {
+            VStack(spacing: 12) {
+                Text("GET READY")
+                    .font(.caption.weight(.bold))
+                    .tracking(1.6)
+                    .foregroundStyle(.white.opacity(0.76))
+
+                countdownRing(
+                    diameter: ringDiameter,
+                    lineWidth: 5,
+                    fontSize: numeralSize
+                )
+            }
+            .scaleEffect(
+                x: isMirrorActive ? mirrorAxis.scaleX : 1,
+                y: isMirrorActive ? mirrorAxis.scaleY : 1
+            )
+
+            if showsControls {
+                actionControls
+            }
+        }
+        .padding(.horizontal, 26)
+        .padding(.vertical, 22)
+        .background(.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .glassEffect(.regular.tint(.black.opacity(0.34)), in: .rect(cornerRadius: 24))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(.white.opacity(0.16), lineWidth: 1)
+        )
+    }
+
+    private var actionControls: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                if !isRecordMode {
+                    Button("Start Now", action: onSkip)
+                        .buttonStyle(.glassProminent)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("skipPreRollButton")
+                } else {
+                    Button("Record Now", action: onSkip)
+                        .buttonStyle(.glassProminent)
+                        .tint(.red)
+                        .accessibilityIdentifier("skipPreRollButton")
+                }
+
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("cancelPreRollButton")
+            }
+
+            HStack(spacing: 8) {
+                Button("Skip", action: onSkip)
+                    .buttonStyle(.glassProminent)
+                    .tint(isRecordMode ? .red : Color.accentColor)
+                    .accessibilityIdentifier("skipPreRollButton")
+
+                Button(action: onCancel) {
+                    Image(systemName: "xmark")
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.glass)
+                .accessibilityLabel("Cancel countdown")
+                .accessibilityIdentifier("cancelPreRollButton")
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+    }
+
+    private func countdownRing(diameter: CGFloat, lineWidth: CGFloat, fontSize: CGFloat) -> some View {
+        ZStack {
+            Circle()
+                .stroke(.white.opacity(0.22), lineWidth: lineWidth)
+
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(
+                    isRecordMode ? Color.red : Color.accentColor,
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: remaining)
+
+            Text("\(remaining)")
+                .font(.system(size: fontSize, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: remaining)
+        }
+        .frame(width: diameter, height: diameter)
     }
 }
 

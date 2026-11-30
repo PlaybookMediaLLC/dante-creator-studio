@@ -670,6 +670,24 @@ struct RootView: View {
             .tint(palette.accent)
             .accessibilityIdentifier("cameraToggle")
 
+            Rectangle().fill(palette.borderSubtle).frame(height: 1)
+
+            HStack(spacing: 12) {
+                Text("PRE-ROLL")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(palette.textTertiary)
+
+                Picker("Pre-roll countdown", selection: $model.preRollCountdown) {
+                    ForEach(PreRollCountdownDuration.allCases) { duration in
+                        Text(duration.label)
+                            .accessibilityLabel(duration.accessibilityLabel)
+                            .tag(duration)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("rootPreRollPicker")
+            }
+
             if model.sessionMode == .read {
                 Rectangle().fill(palette.borderSubtle).frame(height: 1)
 

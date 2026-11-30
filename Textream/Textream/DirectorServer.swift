@@ -180,6 +180,7 @@ class DirectorServer {
         partialFrameBuffers.removeAll()
         failedAuthByIP.removeAll()
         cumulativeFailedPINCount = 0
+        overlayContent = nil
 
         authToken = ""
         pairingCode = ""
@@ -264,6 +265,7 @@ class DirectorServer {
 
     func hideContent() {
         contentActive = false
+        overlayContent = nil
         broadcastTimer?.invalidate()
         broadcastTimer = nil
         lastBroadcastState = nil
@@ -1129,6 +1131,7 @@ class DirectorServer {
         let isDone = totalCharCount > 0 && effective >= totalCharCount
 
         let rawUTF16Boundary = parsedMarkup.utf16RawOffset(forPlainCharOffset: effective)
+        let preRoll = (overlayContent?.preRollRemaining ?? 0) > 0 ? overlayContent?.preRollRemaining : nil
 
         return DirectorState(
             highlightedCharCount: effective,
@@ -1151,6 +1154,7 @@ class DirectorServer {
                 : TextreamService.shared.activeScriptTitle,
             scrollSpeed: NotchSettings.shared.scrollSpeed,
             directorRawCharCount: rawUTF16Boundary,
+            preRollRemaining: preRoll,
             activeScriptID: TextreamService.shared.activeScriptID
         )
     }
@@ -1372,9 +1376,13 @@ class DirectorServer {
 
           document.getElementById('status-dot').className='active';
 
-          // Update progress
-          const pct=s.totalCharCount>0?Math.round(s.highlightedCharCount/s.totalCharCount*100):0;
-          document.getElementById('progress-text').textContent=pct+'%';
+          // Update progress or pre-roll countdown
+          if(s.preRollRemaining&&s.preRollRemaining>0){
+            document.getElementById('progress-text').textContent='Starting in '+s.preRollRemaining+'…';
+          }else{
+            const pct=s.totalCharCount>0?Math.round(s.highlightedCharCount/s.totalCharCount*100):0;
+            document.getElementById('progress-text').textContent=pct+'%';
+          }
 
           // Update read boundary (use UTF-16 raw offset when **bold** or # headings are present)
           const rawReadPos=s.directorRawCharCount!=null?s.directorRawCharCount:s.highlightedCharCount;
