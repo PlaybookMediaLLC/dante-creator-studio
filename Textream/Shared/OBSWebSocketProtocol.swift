@@ -435,7 +435,8 @@ enum OBSWebSocketProtocol {
     }
 
     static func parseStreamStateEvent(from data: Data) -> Bool? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard data.count <= maxIncomingFrameBytes,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["op"] as? Int) == 5,
               let d = object["d"] as? [String: Any],
               (d["eventType"] as? String) == "StreamStateChanged",
@@ -447,7 +448,8 @@ enum OBSWebSocketProtocol {
     }
 
     static func parseInputMuteStateChangedEvent(from data: Data) -> (inputName: String, isMuted: Bool)? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard data.count <= maxIncomingFrameBytes,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["op"] as? Int) == 5,
               let d = object["d"] as? [String: Any],
               (d["eventType"] as? String) == "InputMuteStateChanged",
@@ -460,7 +462,8 @@ enum OBSWebSocketProtocol {
     }
 
     static func parseInputCreatedEvent(from data: Data) -> OBSInputDescriptor? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard data.count <= maxIncomingFrameBytes,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["op"] as? Int) == 5,
               let d = object["d"] as? [String: Any],
               (d["eventType"] as? String) == "InputCreated",
@@ -474,7 +477,8 @@ enum OBSWebSocketProtocol {
     }
 
     static func parseInputRemovedEvent(from data: Data) -> String? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard data.count <= maxIncomingFrameBytes,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["op"] as? Int) == 5,
               let d = object["d"] as? [String: Any],
               (d["eventType"] as? String) == "InputRemoved",
@@ -486,7 +490,8 @@ enum OBSWebSocketProtocol {
     }
 
     static func parseInputNameChangedEvent(from data: Data) -> (oldName: String, newName: String)? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard data.count <= maxIncomingFrameBytes,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["op"] as? Int) == 5,
               let d = object["d"] as? [String: Any],
               (d["eventType"] as? String) == "InputNameChanged",
@@ -499,7 +504,8 @@ enum OBSWebSocketProtocol {
     }
 
     static func parseGetInputListResponse(from data: Data) -> [OBSInputDescriptor]? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard data.count <= maxIncomingFrameBytes,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["op"] as? Int) == 7,
               let d = object["d"] as? [String: Any],
               (d["requestType"] as? String) == "GetInputList",
@@ -518,7 +524,8 @@ enum OBSWebSocketProtocol {
     }
 
     static func parseGetInputMuteResponse(from data: Data) -> (requestId: String, isMuted: Bool)? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard data.count <= maxIncomingFrameBytes,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["op"] as? Int) == 7,
               let d = object["d"] as? [String: Any],
               (d["requestType"] as? String) == "GetInputMute",
@@ -531,7 +538,8 @@ enum OBSWebSocketProtocol {
     }
 
     static func parseGetRecordStatusResponse(from data: Data) -> Bool? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard data.count <= maxIncomingFrameBytes,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["op"] as? Int) == 7,
               let d = object["d"] as? [String: Any],
               (d["requestType"] as? String) == "GetRecordStatus",
@@ -543,7 +551,8 @@ enum OBSWebSocketProtocol {
     }
 
     static func parseGetStreamStatusResponse(from data: Data) -> Bool? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard data.count <= maxIncomingFrameBytes,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (object["op"] as? Int) == 7,
               let d = object["d"] as? [String: Any],
               (d["requestType"] as? String) == "GetStreamStatus",

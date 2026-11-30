@@ -566,6 +566,7 @@ class DirectorServer {
             failedAuthAttempts = 0
             pairingCode = Self.generatePairingCode()
             pinLockoutUntil = now.addingTimeInterval(Self.pinLockoutDurationSeconds)
+            onStateChange?()
             return true
         }
         return false
@@ -602,9 +603,15 @@ class DirectorServer {
                 return
             }
 
-            let frameLimit = self.authenticatedClients[connId] != nil
-                ? StudioBonjour.maxWebSocketMessageBytes
-                : StudioBonjour.maxPreAuthFrameBytes
+            let frameLimit: Int
+            switch self.authenticatedClients[connId] {
+            case .studioRemotePIN:
+                frameLimit = StudioBonjour.maxWebSocketMessageBytes
+            case .webDirector:
+                frameLimit = Self.maxWebSocketFrameBytes
+            case .none:
+                frameLimit = StudioBonjour.maxPreAuthFrameBytes
+            }
 
             if let data, !data.isEmpty {
                 if !isComplete {
@@ -696,8 +703,10 @@ class DirectorServer {
             return
         }
 
-        if StudioRemoteSecurity.constantTimeEquals(candidate, pairingCode) {
+        if !isPINLockedOut(at: now),
+           StudioRemoteSecurity.constantTimeEquals(candidate, pairingCode) {
             failedAuthByIP.removeValue(forKey: remoteIP)
+            failedAuthAttempts = 0
             authenticatedClients[connId] = .studioRemotePIN
             lastBroadcastState = nil
             sendCurrentState(to: conn)
@@ -707,10 +716,15 @@ class DirectorServer {
         if httpIncluded,
            !authToken.isEmpty,
            StudioRemoteSecurity.constantTimeEquals(candidate, authToken) {
-            // Do NOT clear failedAuthByIP here — web token is LAN-readable and must not reset PIN backoff.
+            // Do NOT clear failedAuthByIP or failedAuthAttempts here — web token is LAN-readable and must not reset PIN backoff.
             authenticatedClients[connId] = .webDirector
             lastBroadcastState = nil
             sendCurrentState(to: conn)
+            return
+        }
+
+        if isPINLockedOut(at: now) {
+            rejectAuthAndClose(conn, error: "Too many PIN attempts. Try again in a moment.")
             return
         }
 
@@ -745,11 +759,14 @@ class DirectorServer {
         }
         failedAuthByIP[ip] = state
 
+        let rotatedByLockout = recordFailedAuthAttemptAndCheckRotation(now: now)
         cumulativeFailedPINCount += 1
-        if cumulativeFailedPINCount >= maxCumulativePINFailuresBeforeRotate {
+        if !rotatedByLockout, cumulativeFailedPINCount >= maxCumulativePINFailuresBeforeRotate {
             cumulativeFailedPINCount = 0
             pairingCode = Self.generatePairingCode()
             onStateChange?()
+        } else if rotatedByLockout {
+            cumulativeFailedPINCount = 0
         }
     }
 

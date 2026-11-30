@@ -232,6 +232,12 @@ final class SettingsModernizationTests: XCTestCase {
         settings.obsPassword = "studio-test-secret"
         settings.obsAutoStartTeleprompter = false
         settings.obsAutoStopTeleprompter = false
+        settings.synthesisVoiceID = "af_bella"
+        settings.synthesisSpeakingRate = 1.25
+        settings.allowDirectorSpokenCues = true
+        settings.screenCaptureCueDisclosureAccepted = true
+        settings.selectedSecondaryCueDeviceUID = "usb-dac-test-uid"
+        settings.usbLoopbackVerified = true
         settings.globalHotkeysEnabled = !NotchSettings.defaultGlobalHotkeysEnabled
         settings.preRollCountdown = .fiveSeconds
         settings.preRollAudioCueEnabled = true
