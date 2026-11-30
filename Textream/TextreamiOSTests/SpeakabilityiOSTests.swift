@@ -137,8 +137,8 @@ struct SpeakabilityiOSTests {
 
         // Truncated (>200k) script keeps underlines via sourceUTF16Length.
         let huge = String(
-            repeating: "This single sentence intentionally runs well past twenty-two words without any pause so truncated documents still highlight cleanly. ",
-            count: 1_700
+            repeating: "Keep one calm beat after another while we walk through a long unbroken camera draft that keeps going past twenty two words with no break at all. ",
+            count: 1_500
         )
         let hugeReport = SpeakabilityAnalyzer.analyze(huge)
         #expect(hugeReport.isTruncated)
@@ -151,8 +151,9 @@ struct SpeakabilityiOSTests {
             highlightsEnabled: true,
             increaseContrast: false
         )
-        let firstLoc = hugeReport.diagnostics[0].utf16Range.location
-        #expect(hugeAttributed.attribute(.underlineStyle, at: firstLoc, effectiveRange: nil) as? Int == NSUnderlineStyle.single.rawValue)
+        let firstDiag = hugeReport.diagnostics[0]
+        let expectedStyle = BracketCueTextStyling.underlineStyleRawValue(for: firstDiag.kind, increaseContrast: false)
+        #expect(hugeAttributed.attribute(.underlineStyle, at: firstDiag.utf16Range.location, effectiveRange: nil) as? Int == expectedStyle)
     }
 
     // MARK: - Hosted UIWindow Format, Unconditional Undo, Selection & Strict Tap Hit-Testing

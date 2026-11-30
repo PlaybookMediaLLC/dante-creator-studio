@@ -94,15 +94,16 @@ final class SpeakabilityTests: XCTestCase {
             "AC-1 Release gate failed: Cocoa-bridged 5,000-word median was \(bridgedMedianMs) ms (budget < 5.0 ms)"
         )
         #else
-        // Debug (-Onone) CI VMs lack Release optimizations; assert tight linear scaling and fast execution.
+        // Debug (-Onone + LLVM coverage instrumentation) CI VMs lack Release optimizations;
+        // assert fast execution and linear O(N) scaling while Release enforces < 5.0 ms.
         XCTAssertLessThan(
             nativeMedianMs,
-            25.0,
+            60.0,
             "Debug native 5,000-word median unexpectedly slow: \(nativeMedianMs) ms"
         )
         XCTAssertLessThan(
             bridgedMedianMs,
-            30.0,
+            75.0,
             "Debug Cocoa-bridged 5,000-word median unexpectedly slow: \(bridgedMedianMs) ms"
         )
         #endif
@@ -314,7 +315,7 @@ final class SpeakabilityTests: XCTestCase {
         let config = SpeakabilityConfiguration(includePronunciationHints: true)
         let script = """
         Our kit costs $1,200.50 with -$50 off, or $1 today, reaching $4.5M and $1.05M at 42.5% growth for 1,000,000 creators.
-        Keep 4K 8K 100m 60fps 24/7 16:9 1st A/B w/o Q&A 2026 v1.12.0 [show $1,200] and $1,200 [pause] untouched.
+        Keep 4K 8K 100m 60fps 24/7 16:9 1st A/B w/o Q&A 2026 v1.12.0 today [show $1,200] and $1,200 [pause] untouched.
         """
         let formatted = SpokenLineFormatter.format(script, configuration: config)
         XCTAssertTrue(formatted.didChange)
@@ -623,8 +624,8 @@ final class SpeakabilityTests: XCTestCase {
 
             // Truncated (>200k) script must still render Layer-2 underlines + tooltip using sourceUTF16Length.
             let huge = String(
-                repeating: "This single sentence intentionally runs well past twenty-two words without any pause so truncated documents still highlight cleanly. ",
-                count: 1_700
+                repeating: "Keep one calm beat after another while we walk through a long unbroken camera draft that keeps going past twenty two words with no break at all. ",
+                count: 1_500
             )
             let hugeReport = SpeakabilityAnalyzer.analyze(huge)
             XCTAssertTrue(hugeReport.isTruncated)
@@ -634,10 +635,15 @@ final class SpeakabilityTests: XCTestCase {
             coordinator.parent.speakabilitySourceUTF16Length = hugeReport.sourceUTF16Length
             coordinator.applyDiagnosticUnderlines(on: textView, colorScheme: .dark, increaseContrast: false)
 
-            let firstDiagLoc = hugeReport.diagnostics[0].utf16Range.location
+            let firstDiag = hugeReport.diagnostics[0]
+            let firstDiagLoc = firstDiag.utf16Range.location
+            let expectedStyle = HighlightingTextEditor.Coordinator.underlineStyleRawValue(
+                for: firstDiag.kind,
+                increaseContrast: false
+            )
             XCTAssertEqual(
                 layoutManager.temporaryAttribute(.underlineStyle, atCharacterIndex: firstDiagLoc, effectiveRange: nil) as? Int,
-                NSUnderlineStyle.single.rawValue
+                expectedStyle
             )
             XCTAssertFalse(coordinator.tooltipText(atCharacterIndex: firstDiagLoc, in: textView).isEmpty)
         }

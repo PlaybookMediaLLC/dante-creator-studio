@@ -1321,6 +1321,63 @@ nonisolated enum SpeakabilityAnalyzer {
         case tierBInitialism
     }
 
+    private static func packedKey(_ word: StaticString) -> UInt64 {
+        let len = UInt64(word.utf8CodeUnitCount)
+        return (len << 56) | packASCII(word)
+    }
+
+    private static let multiDotTierAKeys: Set<UInt64> = [
+        packedKey("eg"), packedKey("ie")
+    ]
+
+    private static let multiDotTierBFinalKeys: Set<UInt64> = [
+        packedKey("am"), packedKey("pm"), packedKey("phd")
+    ]
+
+    private static let multiDotTierBInitialismKeys: Set<UInt64> = [
+        packedKey("us"), packedKey("uk"), packedKey("ai"), packedKey("usa")
+    ]
+
+    private static let tierAAbbreviationKeys: Set<UInt64> = [
+        packedKey("v"),
+        packedKey("dr"), packedKey("mr"), packedKey("ms"),
+        packedKey("st"), packedKey("mt"), packedKey("ft"),
+        packedKey("no"), packedKey("ch"), packedKey("vs"),
+        packedKey("pp"), packedKey("ed"), packedKey("al"),
+        packedKey("rd"), packedKey("lt"),
+        packedKey("mrs"), packedKey("rev"), packedKey("sen"),
+        packedKey("rep"), packedKey("gov"), packedKey("gen"),
+        packedKey("col"), packedKey("sgt"), packedKey("fig"),
+        packedKey("vol"), packedKey("sec"), packedKey("est"),
+        packedKey("ave"), packedKey("jan"), packedKey("feb"),
+        packedKey("mar"), packedKey("apr"), packedKey("jun"),
+        packedKey("jul"), packedKey("aug"), packedKey("sep"),
+        packedKey("oct"), packedKey("nov"), packedKey("dec"),
+        packedKey("prof"), packedKey("capt"), packedKey("dept"),
+        packedKey("blvd"), packedKey("sept"),
+        packedKey("approx")
+    ]
+
+    private static let tierBAbbreviationKeys: Set<UInt64> = [
+        packedKey("co"), packedKey("jr"), packedKey("sr"),
+        packedKey("etc"), packedKey("inc"), packedKey("ltd"),
+        packedKey("llc"), packedKey("corp")
+    ]
+
+    private static let sentenceStarterKeys: Set<UInt64> = [
+        packedKey("i"),
+        packedKey("we"), packedKey("it"), packedKey("in"),
+        packedKey("on"), packedKey("so"), packedKey("if"),
+        packedKey("the"), packedKey("you"), packedKey("now"),
+        packedKey("for"), packedKey("and"), packedKey("but"),
+        packedKey("let"), packedKey("our"),
+        packedKey("this"), packedKey("that"), packedKey("next"),
+        packedKey("here"), packedKey("when"), packedKey("then"),
+        packedKey("today"), packedKey("there"), packedKey("after"),
+        packedKey("before"),
+        packedKey("however")
+    ]
+
     private static func classifyAbbreviation(_ tok: RawToken, buf: UnsafeBufferPointer<UInt8>) -> AbbreviationClass {
         // Multi-dot initialisms like e.g., i.e., u.s., u.k., u.s.a., ph.d., a.m., p.m., a.i.
         let s = Int(tok.utf8Start)
@@ -1328,17 +1385,11 @@ nonisolated enum SpeakabilityAnalyzer {
         var dotCount = 0
         for p in s..<e where buf[p] == 0x2E { dotCount += 1 }
         if dotCount >= 2 {
-            // Check exact multi-dot abbreviation patterns
-            if (tok.letterCount == 2 && (tok.packedASCII8 == packASCII("eg") || tok.packedASCII8 == packASCII("ie"))) {
-                return .tierAPreNominal
-            }
-            if (tok.letterCount == 2 && (tok.packedASCII8 == packASCII("am") || tok.packedASCII8 == packASCII("pm")))
-                || (tok.letterCount == 3 && tok.packedASCII8 == packASCII("phd")) {
-                return .tierBSentenceFinalCapable
-            }
-            if (tok.letterCount == 2 && (tok.packedASCII8 == packASCII("us") || tok.packedASCII8 == packASCII("uk") || tok.packedASCII8 == packASCII("ai")))
-                || (tok.letterCount == 3 && tok.packedASCII8 == packASCII("usa")) {
-                return .tierBInitialism
+            if tok.letterCount <= 3 {
+                let key = (UInt64(tok.letterCount) << 56) | tok.packedASCII8
+                if multiDotTierAKeys.contains(key) { return .tierAPreNominal }
+                if multiDotTierBFinalKeys.contains(key) { return .tierBSentenceFinalCapable }
+                if multiDotTierBInitialismKeys.contains(key) { return .tierBInitialism }
             }
             // URLs / versions ending in dot (`v1.12.0.` or `usedante.app.`) ARE terminal!
             return .none
@@ -1349,56 +1400,17 @@ nonisolated enum SpeakabilityAnalyzer {
             return .tierAPreNominal
         }
 
-        switch (tok.letterCount, tok.packedASCII8) {
-        // Tier A: pre-nominal titles & references
-        case (1, packASCII("v")),
-             (2, packASCII("dr")), (2, packASCII("mr")), (2, packASCII("ms")),
-             (2, packASCII("st")), (2, packASCII("mt")), (2, packASCII("ft")),
-             (2, packASCII("no")), (2, packASCII("ch")), (2, packASCII("vs")),
-             (2, packASCII("pp")), (2, packASCII("ed")), (2, packASCII("al")),
-             (2, packASCII("rd")), (2, packASCII("lt")),
-             (3, packASCII("mrs")), (3, packASCII("rev")), (3, packASCII("sen")),
-             (3, packASCII("rep")), (3, packASCII("gov")), (3, packASCII("gen")),
-             (3, packASCII("col")), (3, packASCII("sgt")), (3, packASCII("fig")),
-             (3, packASCII("vol")), (3, packASCII("sec")), (3, packASCII("est")),
-             (3, packASCII("ave")), (3, packASCII("jan")), (3, packASCII("feb")),
-             (3, packASCII("mar")), (3, packASCII("apr")), (3, packASCII("jun")),
-             (3, packASCII("jul")), (3, packASCII("aug")), (3, packASCII("sep")),
-             (3, packASCII("oct")), (3, packASCII("nov")), (3, packASCII("dec")),
-             (4, packASCII("prof")), (4, packASCII("capt")), (4, packASCII("dept")),
-             (4, packASCII("blvd")), (4, packASCII("sept")),
-             (6, packASCII("approx")):
-            return .tierAPreNominal
-
-        // Tier B: sentence-final-capable abbreviations
-        case (2, packASCII("co")), (2, packASCII("jr")), (2, packASCII("sr")),
-             (3, packASCII("etc")), (3, packASCII("inc")), (3, packASCII("ltd")),
-             (3, packASCII("llc")),
-             (4, packASCII("corp")):
-            return .tierBSentenceFinalCapable
-
-        default:
-            return .none
-        }
+        guard tok.letterCount >= 1 && tok.letterCount <= 6 else { return .none }
+        let key = (UInt64(tok.letterCount) << 56) | tok.packedASCII8
+        if tierAAbbreviationKeys.contains(key) { return .tierAPreNominal }
+        if tierBAbbreviationKeys.contains(key) { return .tierBSentenceFinalCapable }
+        return .none
     }
 
     private static func isCommonSentenceStarter(_ tok: RawToken) -> Bool {
-        switch (tok.letterCount, tok.packedASCII8) {
-        case (1, packASCII("i")),
-             (2, packASCII("we")), (2, packASCII("it")), (2, packASCII("in")),
-             (2, packASCII("on")), (2, packASCII("so")), (2, packASCII("if")),
-             (3, packASCII("the")), (3, packASCII("you")), (3, packASCII("now")),
-             (3, packASCII("for")), (3, packASCII("and")), (3, packASCII("but")),
-             (3, packASCII("let")), (3, packASCII("our")),
-             (4, packASCII("this")), (4, packASCII("that")), (4, packASCII("next")),
-             (4, packASCII("here")), (4, packASCII("when")), (4, packASCII("then")),
-             (5, packASCII("today")), (5, packASCII("there")), (5, packASCII("after")),
-             (6, packASCII("before")),
-             (7, packASCII("however")):
-            return true
-        default:
-            return false
-        }
+        guard tok.letterCount >= 1 && tok.letterCount <= 7 else { return false }
+        let key = (UInt64(tok.letterCount) << 56) | tok.packedASCII8
+        return sentenceStarterKeys.contains(key)
     }
 
     // MARK: Breath-Trap Split Suggestion Helper
@@ -1623,20 +1635,20 @@ nonisolated enum SpeakabilityAnalyzer {
         }
     }
 
+    private static let confusablePairs: [(UInt8, UInt8, String)] = [
+        (OnsetFamily.s.rawValue, OnsetFamily.sh.rawValue, "s/sh"),
+        (OnsetFamily.s.rawValue, OnsetFamily.th.rawValue, "s/th"),
+        (OnsetFamily.sh.rawValue, OnsetFamily.ch.rawValue, "sh/ch"),
+        (OnsetFamily.f.rawValue, OnsetFamily.th.rawValue, "f/th"),
+        (OnsetFamily.r.rawValue, OnsetFamily.l.rawValue, "r/l")
+    ]
+
     private static func checkConfusablePairWindow(
         tokens: ContiguousArray<RawToken>,
         latinIndices: [Int],
         start: Int,
         end: Int
     ) -> (Int, Int, String)? {
-        let pairs: [(UInt8, UInt8, String)] = [
-            (OnsetFamily.s.rawValue, OnsetFamily.sh.rawValue, "s/sh"),
-            (OnsetFamily.s.rawValue, OnsetFamily.th.rawValue, "s/th"),
-            (OnsetFamily.sh.rawValue, OnsetFamily.ch.rawValue, "sh/ch"),
-            (OnsetFamily.f.rawValue, OnsetFamily.th.rawValue, "f/th"),
-            (OnsetFamily.r.rawValue, OnsetFamily.l.rawValue, "r/l")
-        ]
-
         // Immediate adjacent internal s↔sh/ch sibilant shift check (e.g., "sells seashells")
         for p in start..<end {
             let a = tokens[latinIndices[p]]
@@ -1659,7 +1671,7 @@ nonisolated enum SpeakabilityAnalyzer {
             }
         }
 
-        for (famA, famB, label) in pairs {
+        for (famA, famB, label) in confusablePairs {
             var countA = 0
             var countB = 0
             var firstHit = -1
@@ -1752,133 +1764,128 @@ nonisolated enum SpeakabilityAnalyzer {
             UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0),
             UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0)
         )
-        var len = 0
-        var i = start
-        while i < end && len < 16 {
-            let b = buf[i]
-            // Strip possessive 's at end of word (`sheik's` -> `sheik`)
-            if (b == 0x27) || (b == 0xE2 && i + 2 < end && buf[i + 1] == 0x80 && buf[i + 2] == 0x99) {
-                let nextIdx = b == 0x27 ? i + 1 : i + 3
-                if nextIdx < end && (buf[nextIdx] | 0x20) == 0x73 {
-                    // Check if end of letters
-                    var afterS = nextIdx + 1
-                    var moreLetters = false
-                    while afterS < end {
-                        let ab = buf[afterS]
-                        if (ab >= 0x41 && ab <= 0x5A) || (ab >= 0x61 && ab <= 0x7A) {
-                            moreLetters = true
-                            break
+        return withUnsafeMutableBytes(of: &letters) { raw in
+            var len = 0
+            var i = start
+            while i < end && len < 16 {
+                let b = buf[i]
+                // Strip possessive 's at end of word (`sheik's` -> `sheik`)
+                if (b == 0x27) || (b == 0xE2 && i + 2 < end && buf[i + 1] == 0x80 && buf[i + 2] == 0x99) {
+                    let nextIdx = b == 0x27 ? i + 1 : i + 3
+                    if nextIdx < end && (buf[nextIdx] | 0x20) == 0x73 {
+                        var afterS = nextIdx + 1
+                        var moreLetters = false
+                        while afterS < end {
+                            let ab = buf[afterS]
+                            if (ab >= 0x41 && ab <= 0x5A) || (ab >= 0x61 && ab <= 0x7A) {
+                                moreLetters = true
+                                break
+                            }
+                            afterS += 1
                         }
-                        afterS += 1
+                        if !moreLetters { break }
                     }
-                    if !moreLetters { break }
+                }
+                if (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) {
+                    raw[len] = b | 0x20
+                    len += 1
+                }
+                i += 1
+            }
+            guard len >= 2 else {
+                return LatinPhonetics(onset: 0, family: 0, flags: PhoneticFlag.isStopWord)
+            }
+
+            var flags: UInt8 = 0
+            if isTongueTwisterStopWord(letterCount: letterCount, packedASCII8: packedASCII8) {
+                flags |= PhoneticFlag.isStopWord
+            }
+
+            let c0 = raw[0]
+            let c1 = raw[1]
+            let c2: UInt8 = len >= 3 ? raw[2] : 0
+
+            // Onset + family classification
+            var onset: UInt8 = 0
+            var family: UInt8 = 0
+
+            // 3-letter heavy clusters
+            if len >= 3 {
+                if c0 == 0x73 && c1 == 0x74 && c2 == 0x72 { onset = 40; family = OnsetFamily.s.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // str
+                else if c0 == 0x73 && c1 == 0x63 && c2 == 0x72 { onset = 41; family = OnsetFamily.s.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // scr
+                else if c0 == 0x73 && c1 == 0x70 && c2 == 0x72 { onset = 42; family = OnsetFamily.s.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // spr
+                else if c0 == 0x73 && c1 == 0x70 && c2 == 0x6C { onset = 43; family = OnsetFamily.s.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // spl
+                else if c0 == 0x74 && c1 == 0x68 && c2 == 0x72 { onset = 44; family = OnsetFamily.th.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // thr
+                else if c0 == 0x73 && c1 == 0x68 && c2 == 0x72 { onset = 45; family = OnsetFamily.sh.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // shr
+            }
+
+            // 2-letter digraphs & heavy clusters
+            if onset == 0 {
+                if c0 == 0x73 && c1 == 0x68 { onset = 20; family = OnsetFamily.sh.rawValue } // sh
+                else if c0 == 0x63 && c1 == 0x68 { onset = 21; family = OnsetFamily.ch.rawValue } // ch
+                else if c0 == 0x74 && c1 == 0x68 { onset = 22; family = OnsetFamily.th.rawValue } // th
+                else if c0 == 0x70 && c1 == 0x68 { onset = 5; family = OnsetFamily.f.rawValue } // ph -> f
+                else if c0 == 0x6B && c1 == 0x6E { onset = 15; family = OnsetFamily.n.rawValue } // kn -> n
+                else if c0 == 0x77 && c1 == 0x72 { onset = 6; family = OnsetFamily.r.rawValue } // wr -> r
+                else if c0 == 0x77 && c1 == 0x68 { onset = 16; family = OnsetFamily.w.rawValue } // wh -> w
+                else if c0 == 0x71 && c1 == 0x75 { onset = 23; family = OnsetFamily.k.rawValue } // qu
+                else if c0 == 0x74 && c1 == 0x72 { onset = 50; family = OnsetFamily.t.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // tr
+                else if c0 == 0x64 && c1 == 0x72 { onset = 51; family = OnsetFamily.d.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // dr
+                else if c0 == 0x63 && c1 == 0x72 { onset = 52; family = OnsetFamily.k.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // cr
+                else if c0 == 0x67 && c1 == 0x72 { onset = 53; family = OnsetFamily.g.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // gr
+                else if c0 == 0x70 && c1 == 0x72 { onset = 54; family = OnsetFamily.p.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // pr
+                else if c0 == 0x62 && c1 == 0x72 { onset = 55; family = OnsetFamily.b.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // br
+                else if c0 == 0x66 && c1 == 0x72 { onset = 56; family = OnsetFamily.f.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // fr
+                else if c0 == 0x70 && c1 == 0x6C { onset = 57; family = OnsetFamily.p.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // pl
+                else if c0 == 0x63 && c1 == 0x6C { onset = 58; family = OnsetFamily.k.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // cl
+                else if c0 == 0x67 && c1 == 0x6C { onset = 59; family = OnsetFamily.g.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // gl
+                else if c0 == 0x62 && c1 == 0x6C { onset = 60; family = OnsetFamily.b.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // bl
+                else if c0 == 0x66 && c1 == 0x6C { onset = 61; family = OnsetFamily.f.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // fl
+                // Distinct s-cluster onset IDs prevent collapsing "studio" (st-) with plain "same/setup/sound" (s-)
+                else if c0 == 0x73 && c1 == 0x74 { onset = 30; family = OnsetFamily.s.rawValue } // st
+                else if c0 == 0x73 && c1 == 0x70 { onset = 31; family = OnsetFamily.s.rawValue } // sp
+                else if c0 == 0x73 && c1 == 0x6B { onset = 32; family = OnsetFamily.s.rawValue } // sk
+                else if c0 == 0x73 && c1 == 0x6C { onset = 33; family = OnsetFamily.s.rawValue } // sl
+                else if c0 == 0x73 && c1 == 0x6D { onset = 34; family = OnsetFamily.s.rawValue } // sm
+                else if c0 == 0x73 && c1 == 0x6E { onset = 35; family = OnsetFamily.s.rawValue } // sn
+                else if c0 == 0x73 && c1 == 0x77 { onset = 36; family = OnsetFamily.s.rawValue } // sw
+            }
+
+            // Single-letter onset
+            if onset == 0 {
+                switch c0 {
+                case 0x73: onset = 1; family = OnsetFamily.s.rawValue
+                case 0x63:
+                    if c1 == 0x65 || c1 == 0x69 || c1 == 0x79 { onset = 1; family = OnsetFamily.s.rawValue }
+                    else { onset = 12; family = OnsetFamily.k.rawValue }
+                case 0x66: onset = 5; family = OnsetFamily.f.rawValue
+                case 0x72: onset = 6; family = OnsetFamily.r.rawValue
+                case 0x6C: onset = 7; family = OnsetFamily.l.rawValue
+                case 0x70: onset = 8; family = OnsetFamily.p.rawValue
+                case 0x62: onset = 9; family = OnsetFamily.b.rawValue
+                case 0x74: onset = 10; family = OnsetFamily.t.rawValue
+                case 0x64: onset = 11; family = OnsetFamily.d.rawValue
+                case 0x6B: onset = 12; family = OnsetFamily.k.rawValue
+                case 0x67: onset = 13; family = OnsetFamily.g.rawValue
+                case 0x6D: onset = 14; family = OnsetFamily.m.rawValue
+                case 0x6E: onset = 15; family = OnsetFamily.n.rawValue
+                case 0x77: onset = 16; family = OnsetFamily.w.rawValue
+                case 0x68: onset = 17; family = OnsetFamily.h.rawValue
+                case 0x6A: onset = 18; family = OnsetFamily.j.rawValue
+                case 0x76: onset = 19; family = OnsetFamily.v.rawValue
+                case 0x7A: onset = 20; family = OnsetFamily.z.rawValue
+                case 0x79: onset = 21; family = OnsetFamily.y.rawValue
+                default: break
                 }
             }
-            if (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) {
-                let lower = b | 0x20
-                withUnsafeMutableBytes(of: &letters) { raw in
-                    raw[len] = lower
-                }
-                len += 1
-            }
-            i += 1
-        }
-        guard len >= 2 else {
-            return LatinPhonetics(onset: 0, family: 0, flags: PhoneticFlag.isStopWord)
-        }
 
-        var flags: UInt8 = 0
-        if isTongueTwisterStopWord(letterCount: letterCount, packedASCII8: packedASCII8) {
-            flags |= PhoneticFlag.isStopWord
-        }
+            // Scan internal phonetic traps in O(len <= 16)
+            var hasS = false
+            var hasShCh = false
+            var liquidCount = 0
+            var lastLiquid: UInt8 = 0
+            var liquidAlternations = 0
 
-        // Read first 3 letters
-        let c0 = withUnsafeBytes(of: &letters) { $0[0] }
-        let c1 = withUnsafeBytes(of: &letters) { $0[1] }
-        let c2: UInt8 = len >= 3 ? withUnsafeBytes(of: &letters) { $0[2] } : 0
-
-        // Onset + family classification
-        var onset: UInt8 = 0
-        var family: UInt8 = 0
-
-        // 3-letter heavy clusters
-        if len >= 3 {
-            if c0 == 0x73 && c1 == 0x74 && c2 == 0x72 { onset = 40; family = OnsetFamily.s.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // str
-            else if c0 == 0x73 && c1 == 0x63 && c2 == 0x72 { onset = 41; family = OnsetFamily.s.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // scr
-            else if c0 == 0x73 && c1 == 0x70 && c2 == 0x72 { onset = 42; family = OnsetFamily.s.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // spr
-            else if c0 == 0x73 && c1 == 0x70 && c2 == 0x6C { onset = 43; family = OnsetFamily.s.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // spl
-            else if c0 == 0x74 && c1 == 0x68 && c2 == 0x72 { onset = 44; family = OnsetFamily.th.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // thr
-            else if c0 == 0x73 && c1 == 0x68 && c2 == 0x72 { onset = 45; family = OnsetFamily.sh.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // shr
-        }
-
-        // 2-letter digraphs & heavy clusters
-        if onset == 0 {
-            if c0 == 0x73 && c1 == 0x68 { onset = 20; family = OnsetFamily.sh.rawValue } // sh
-            else if c0 == 0x63 && c1 == 0x68 { onset = 21; family = OnsetFamily.ch.rawValue } // ch
-            else if c0 == 0x74 && c1 == 0x68 { onset = 22; family = OnsetFamily.th.rawValue } // th
-            else if c0 == 0x70 && c1 == 0x68 { onset = 5; family = OnsetFamily.f.rawValue } // ph -> f
-            else if c0 == 0x6B && c1 == 0x6E { onset = 15; family = OnsetFamily.n.rawValue } // kn -> n
-            else if c0 == 0x77 && c1 == 0x72 { onset = 6; family = OnsetFamily.r.rawValue } // wr -> r
-            else if c0 == 0x77 && c1 == 0x68 { onset = 16; family = OnsetFamily.w.rawValue } // wh -> w
-            else if c0 == 0x71 && c1 == 0x75 { onset = 23; family = OnsetFamily.k.rawValue } // qu
-            else if c0 == 0x74 && c1 == 0x72 { onset = 50; family = OnsetFamily.t.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // tr
-            else if c0 == 0x64 && c1 == 0x72 { onset = 51; family = OnsetFamily.d.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // dr
-            else if c0 == 0x63 && c1 == 0x72 { onset = 52; family = OnsetFamily.k.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // cr
-            else if c0 == 0x67 && c1 == 0x72 { onset = 53; family = OnsetFamily.g.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // gr
-            else if c0 == 0x70 && c1 == 0x72 { onset = 54; family = OnsetFamily.p.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // pr
-            else if c0 == 0x62 && c1 == 0x72 { onset = 55; family = OnsetFamily.b.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // br
-            else if c0 == 0x66 && c1 == 0x72 { onset = 56; family = OnsetFamily.f.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // fr
-            else if c0 == 0x70 && c1 == 0x6C { onset = 57; family = OnsetFamily.p.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // pl
-            else if c0 == 0x63 && c1 == 0x6C { onset = 58; family = OnsetFamily.k.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // cl
-            else if c0 == 0x67 && c1 == 0x6C { onset = 59; family = OnsetFamily.g.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // gl
-            else if c0 == 0x62 && c1 == 0x6C { onset = 60; family = OnsetFamily.b.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // bl
-            else if c0 == 0x66 && c1 == 0x6C { onset = 61; family = OnsetFamily.f.rawValue; flags |= PhoneticFlag.isHeavyOnsetCluster } // fl
-            // Distinct s-cluster onset IDs prevent collapsing "studio" (st-) with plain "same/setup/sound" (s-)
-            else if c0 == 0x73 && c1 == 0x74 { onset = 30; family = OnsetFamily.s.rawValue } // st
-            else if c0 == 0x73 && c1 == 0x70 { onset = 31; family = OnsetFamily.s.rawValue } // sp
-            else if c0 == 0x73 && c1 == 0x6B { onset = 32; family = OnsetFamily.s.rawValue } // sk
-            else if c0 == 0x73 && c1 == 0x6C { onset = 33; family = OnsetFamily.s.rawValue } // sl
-            else if c0 == 0x73 && c1 == 0x6D { onset = 34; family = OnsetFamily.s.rawValue } // sm
-            else if c0 == 0x73 && c1 == 0x6E { onset = 35; family = OnsetFamily.s.rawValue } // sn
-            else if c0 == 0x73 && c1 == 0x77 { onset = 36; family = OnsetFamily.s.rawValue } // sw
-        }
-
-        // Single-letter onset
-        if onset == 0 {
-            switch c0 {
-            case 0x73: onset = 1; family = OnsetFamily.s.rawValue
-            case 0x63:
-                if c1 == 0x65 || c1 == 0x69 || c1 == 0x79 { onset = 1; family = OnsetFamily.s.rawValue }
-                else { onset = 12; family = OnsetFamily.k.rawValue }
-            case 0x66: onset = 5; family = OnsetFamily.f.rawValue
-            case 0x72: onset = 6; family = OnsetFamily.r.rawValue
-            case 0x6C: onset = 7; family = OnsetFamily.l.rawValue
-            case 0x70: onset = 8; family = OnsetFamily.p.rawValue
-            case 0x62: onset = 9; family = OnsetFamily.b.rawValue
-            case 0x74: onset = 10; family = OnsetFamily.t.rawValue
-            case 0x64: onset = 11; family = OnsetFamily.d.rawValue
-            case 0x6B: onset = 12; family = OnsetFamily.k.rawValue
-            case 0x67: onset = 13; family = OnsetFamily.g.rawValue
-            case 0x6D: onset = 14; family = OnsetFamily.m.rawValue
-            case 0x6E: onset = 15; family = OnsetFamily.n.rawValue
-            case 0x77: onset = 16; family = OnsetFamily.w.rawValue
-            case 0x68: onset = 17; family = OnsetFamily.h.rawValue
-            case 0x6A: onset = 18; family = OnsetFamily.j.rawValue
-            case 0x76: onset = 19; family = OnsetFamily.v.rawValue
-            case 0x7A: onset = 20; family = OnsetFamily.z.rawValue
-            case 0x79: onset = 21; family = OnsetFamily.y.rawValue
-            default: break
-            }
-        }
-
-        // Scan internal phonetic traps in O(len <= 16)
-        var hasS = false
-        var hasShCh = false
-        var liquidCount = 0
-        var lastLiquid: UInt8 = 0
-        var liquidAlternations = 0
-
-        withUnsafeBytes(of: &letters) { raw in
             for idx in 0..<len {
                 let ch = raw[idx]
                 let next: UInt8 = idx + 1 < len ? raw[idx + 1] : 0
@@ -1911,70 +1918,77 @@ nonisolated enum SpeakabilityAnalyzer {
                     lastLiquid = ch
                 }
             }
-        }
 
-        if hasS && hasShCh {
-            flags |= PhoneticFlag.internalSibilantShift
-        }
-        // Require >= 3 liquids with both r and l (catches rural/rurally/regularly/literally, avoids world/early/already).
-        if liquidCount >= 3 && liquidAlternations >= 1 {
-            flags |= PhoneticFlag.internalLiquidTrap
-        }
+            if hasS && hasShCh {
+                flags |= PhoneticFlag.internalSibilantShift
+            }
+            // Require >= 3 liquids with both r and l (catches rural/rurally/regularly/literally, avoids world/early/already).
+            if liquidCount >= 3 && liquidAlternations >= 1 {
+                flags |= PhoneticFlag.internalLiquidTrap
+            }
 
-        return LatinPhonetics(onset: onset, family: family, flags: flags)
+            return LatinPhonetics(onset: onset, family: family, flags: flags)
+        }
     }
+
+    private static let tongueTwisterStopWordKeys: Set<UInt64> = [
+        packedKey("a"), packedKey("i"),
+        packedKey("an"), packedKey("or"), packedKey("of"),
+        packedKey("to"), packedKey("in"), packedKey("on"),
+        packedKey("at"), packedKey("by"), packedKey("is"),
+        packedKey("be"), packedKey("it"), packedKey("he"),
+        packedKey("we"), packedKey("my"), packedKey("as"),
+        packedKey("if"), packedKey("so"),
+        packedKey("the"), packedKey("and"), packedKey("for"),
+        packedKey("are"), packedKey("was"), packedKey("you"),
+        packedKey("our"), packedKey("his"), packedKey("her"),
+        packedKey("not"), packedKey("but"), packedKey("had"),
+        packedKey("has"),
+        packedKey("with"), packedKey("were"), packedKey("your"),
+        packedKey("have"), packedKey("from")
+    ]
 
     private static func isTongueTwisterStopWord(letterCount: UInt8, packedASCII8: UInt64) -> Bool {
-        switch (letterCount, packedASCII8) {
-        case (1, packASCII("a")), (1, packASCII("i")),
-             (2, packASCII("an")), (2, packASCII("or")), (2, packASCII("of")),
-             (2, packASCII("to")), (2, packASCII("in")), (2, packASCII("on")),
-             (2, packASCII("at")), (2, packASCII("by")), (2, packASCII("is")),
-             (2, packASCII("be")), (2, packASCII("it")), (2, packASCII("he")),
-             (2, packASCII("we")), (2, packASCII("my")), (2, packASCII("as")),
-             (2, packASCII("if")), (2, packASCII("so")),
-             (3, packASCII("the")), (3, packASCII("and")), (3, packASCII("for")),
-             (3, packASCII("are")), (3, packASCII("was")), (3, packASCII("you")),
-             (3, packASCII("our")), (3, packASCII("his")), (3, packASCII("her")),
-             (3, packASCII("not")), (3, packASCII("but")), (3, packASCII("had")),
-             (3, packASCII("has")),
-             (4, packASCII("with")), (4, packASCII("were")), (4, packASCII("your")),
-             (4, packASCII("have")), (4, packASCII("from")):
-            return true
-        default:
-            return false
-        }
+        guard letterCount >= 1 && letterCount <= 4 else { return false }
+        let key = (UInt64(letterCount) << 56) | packedASCII8
+        return tongueTwisterStopWordKeys.contains(key)
     }
+
+    private static let coordinatingConjunctionMap: [UInt64: String] = [
+        packedKey("so"): "so",
+        packedKey("or"): "or",
+        packedKey("and"): "and",
+        packedKey("but"): "but",
+        packedKey("yet"): "yet",
+        packedKey("when"): "when",
+        packedKey("which"): "which",
+        packedKey("while"): "while",
+        packedKey("where"): "where",
+        packedKey("because"): "because",
+        packedKey("whereas"): "whereas"
+    ]
+
+    private static let packedAlthough = packASCII("although")
 
     fileprivate static func coordinatingConjunctionLabel(_ tok: RawToken) -> String? {
-        switch (tok.letterCount, tok.packedASCII8) {
-        case (2, packASCII("so")):       return "so"
-        case (2, packASCII("or")):       return "or"
-        case (3, packASCII("and")):      return "and"
-        case (3, packASCII("but")):      return "but"
-        case (3, packASCII("yet")):      return "yet"
-        case (5, packASCII("which")):    return "which"
-        case (5, packASCII("while")):    return "while"
-        case (5, packASCII("where")):    return "where"
-        case (4, packASCII("when")):     return "when"
-        case (7, packASCII("because")):  return "because"
-        case (7, packASCII("whereas")):  return "whereas"
-        case (8, packASCII("although")): return "although"
-        default:                         return nil
+        if tok.letterCount == 8 {
+            return tok.packedASCII8 == packedAlthough ? "although" : nil
         }
+        guard tok.letterCount >= 2 && tok.letterCount <= 7 else { return nil }
+        return coordinatingConjunctionMap[(UInt64(tok.letterCount) << 56) | tok.packedASCII8]
     }
 
+    private static let nameOrCompanySuffixKeys: Set<UInt64> = [
+        packedKey("jr"), packedKey("sr"), packedKey("ii"),
+        packedKey("iv"), packedKey("md"),
+        packedKey("iii"), packedKey("phd"), packedKey("esq"),
+        packedKey("inc"), packedKey("llc"), packedKey("ltd"),
+        packedKey("corp")
+    ]
+
     fileprivate static func isNameOrCompanySuffix(_ tok: RawToken) -> Bool {
-        switch (tok.letterCount, tok.packedASCII8) {
-        case (2, packASCII("jr")), (2, packASCII("sr")), (2, packASCII("ii")),
-             (2, packASCII("iv")), (2, packASCII("md")),
-             (3, packASCII("iii")), (3, packASCII("phd")), (3, packASCII("esq")),
-             (3, packASCII("inc")), (3, packASCII("llc")), (3, packASCII("ltd")),
-             (4, packASCII("corp")):
-            return true
-        default:
-            return false
-        }
+        guard tok.letterCount >= 2 && tok.letterCount <= 4 else { return false }
+        return nameOrCompanySuffixKeys.contains((UInt64(tok.letterCount) << 56) | tok.packedASCII8)
     }
 
     private struct TrailingPunctInfo {
