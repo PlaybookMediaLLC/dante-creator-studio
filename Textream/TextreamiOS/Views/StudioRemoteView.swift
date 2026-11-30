@@ -581,12 +581,23 @@ struct StudioRemoteView: View {
         let wpm = state?.currentWPM ?? 0
         let elapsed = state?.elapsedSeconds ?? 0
         let retakes = state?.retakeCount ?? 0
-        let statusLabel: String = {
-            guard let state else { return "Standing By" }
-            if state.isDone { return "Take Finished" }
-            if state.isActive { return state.isListening ? "Live & Following" : "Paused" }
-            return "Standing By"
-        }()
+        let preRollRemaining = state?.preRollRemaining ?? 0
+        let isPreRollActive = preRollRemaining > 0
+        let statusLabel: String
+        let statusColor: Color
+        if isPreRollActive {
+            statusLabel = "Starting in \(preRollRemaining)…"
+            statusColor = palette.accentText
+        } else if state?.isDone == true {
+            statusLabel = "Take Finished"
+            statusColor = palette.textSecondary
+        } else if state?.isActive == true {
+            statusLabel = state?.isListening == true ? "Live & Following" : "Paused"
+            statusColor = state?.isListening == true ? palette.statusSuccess : palette.textSecondary
+        } else {
+            statusLabel = "Standing By"
+            statusColor = palette.textSecondary
+        }
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -597,9 +608,8 @@ struct StudioRemoteView: View {
                         .lineLimit(2)
                     Text(statusLabel)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(
-                            state?.isListening == true ? palette.statusSuccess : palette.textSecondary
-                        )
+                        .monospacedDigit()
+                        .foregroundStyle(statusColor)
                 }
                 Spacer()
                 Text("\(Int(progress * 100))%")
@@ -651,6 +661,8 @@ struct StudioRemoteView: View {
 
     private var transportDeck: some View {
         let state = effectiveRemoteState
+        let preRollRemaining = state?.preRollRemaining ?? 0
+        let isPreRollActive = preRollRemaining > 0
         let isActive = state?.isActive ?? false
         let isDone = state?.isDone ?? false
         let isListening = state?.isListening ?? false
@@ -661,6 +673,7 @@ struct StudioRemoteView: View {
         let rewindButton = remoteButton(
             title: "Rewind Sentence",
             icon: "arrow.uturn.backward",
+            isDisabled: isPreRollActive,
             accessibilityIdentifier: "studioRemoteRewindSentenceButton"
         ) {
             triggerHaptic(.light)
@@ -671,6 +684,7 @@ struct StudioRemoteView: View {
         let markerButton = remoteButton(
             title: "Drop Marker",
             icon: "flag.fill",
+            isDisabled: isPreRollActive,
             accessibilityIdentifier: "studioRemoteDropMarkerButton"
         ) {
             triggerHaptic(.light)
@@ -681,6 +695,7 @@ struct StudioRemoteView: View {
         let prevPageButton = remoteButton(
             title: "Prev Page",
             icon: "backward.end.fill",
+            isDisabled: isPreRollActive,
             accessibilityLabel: "Previous Page",
             accessibilityIdentifier: "studioRemotePrevPageButton"
         ) {
@@ -704,6 +719,7 @@ struct StudioRemoteView: View {
         let nextPageButton = remoteButton(
             title: "Next Page",
             icon: "forward.end.fill",
+            isDisabled: isPreRollActive,
             accessibilityIdentifier: "studioRemoteNextPageButton"
         ) {
             triggerHaptic(.light)
@@ -714,6 +730,7 @@ struct StudioRemoteView: View {
         let slowerButton = remoteButton(
             title: "Slower",
             icon: "minus.circle",
+            isDisabled: isPreRollActive,
             accessibilityIdentifier: "studioRemoteSlowerButton"
         ) {
             triggerHaptic(.light)
@@ -736,6 +753,7 @@ struct StudioRemoteView: View {
         let fasterButton = remoteButton(
             title: "Faster",
             icon: "plus.circle",
+            isDisabled: isPreRollActive,
             accessibilityIdentifier: "studioRemoteFasterButton"
         ) {
             triggerHaptic(.light)
@@ -759,6 +777,8 @@ struct StudioRemoteView: View {
                 )
         }
         .buttonStyle(.plain)
+        .disabled(isPreRollActive)
+        .opacity(isPreRollActive ? 0.45 : 1)
         .accessibilityIdentifier("studioRemoteRestartTakeButton")
 
         let stopButton = Button {
@@ -779,19 +799,25 @@ struct StudioRemoteView: View {
             Button {
                 triggerHaptic(.medium)
                 guard !isPreviewMode else { return }
-                if isActive && !isDone {
+                if isPreRollActive || (isActive && !isDone) {
                     client.toggleListening()
                 } else {
                     client.restartTake()
                 }
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: isActive && !isDone ? (isListening ? "pause.fill" : "play.fill") : "arrow.clockwise")
-                        .font(.title3.weight(.bold))
+                    Image(
+                        systemName: isPreRollActive
+                            ? "play.fill"
+                            : (isActive && !isDone ? (isListening ? "pause.fill" : "play.fill") : "arrow.clockwise")
+                    )
+                    .font(.title3.weight(.bold))
                     Text(
-                        isActive && !isDone
-                            ? (isListening ? "Pause Prompter" : "Resume Prompter")
-                            : "Restart Take"
+                        isPreRollActive
+                            ? "Start Now"
+                            : (isActive && !isDone
+                                ? (isListening ? "Pause Prompter" : "Resume Prompter")
+                                : "Restart Take")
                     )
                     .font(.headline)
                 }
@@ -847,6 +873,7 @@ struct StudioRemoteView: View {
     private func remoteButton(
         title: String,
         icon: String,
+        isDisabled: Bool = false,
         accessibilityLabel: String? = nil,
         accessibilityIdentifier: String,
         action: @escaping () -> Void
@@ -870,6 +897,8 @@ struct StudioRemoteView: View {
             )
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.45 : 1)
         .accessibilityLabel(accessibilityLabel ?? title)
         .accessibilityIdentifier(accessibilityIdentifier)
     }

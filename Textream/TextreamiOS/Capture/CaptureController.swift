@@ -106,6 +106,7 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
     private(set) var isAudioAnalysisEnabled = false
 
     @ObservationIgnored let savedRecordingsStore = SavedRecordingsStore()
+    @ObservationIgnored var onInterrupted: (() -> Void)?
 
     var isRecording: Bool {
         switch recordingState {
@@ -881,7 +882,11 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
                 object: session,
                 queue: nil
             ) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.isInterrupted = true }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.isInterrupted = true
+                    self.onInterrupted?()
+                }
             }
         )
         notificationTokens.append(
@@ -901,8 +906,15 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
             ) { [weak self] notification in
                 let message = (notification.userInfo?[AVCaptureSessionErrorKey] as? Error)?.localizedDescription
                     ?? "The capture session stopped unexpectedly."
-                Task { @MainActor [weak self] in self?.errorMessage = message }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.errorMessage = message
+                    self.isSessionRunning = self.session.isRunning
+                    self.onInterrupted?()
+                }
             }
         )
     }
 }
+
+extension CaptureController: PromptCaptureControlling {}

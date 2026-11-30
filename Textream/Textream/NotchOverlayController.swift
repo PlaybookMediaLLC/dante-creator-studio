@@ -14,6 +14,21 @@ import Combine
 /// screen recorder) remains the active application.
 final class PrompterPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    override init(
+        contentRect: NSRect,
+        styleMask style: NSWindow.StyleMask,
+        backing backingStoreType: NSWindow.BackingStoreType,
+        defer flag: Bool
+    ) {
+        super.init(
+            contentRect: contentRect,
+            styleMask: style,
+            backing: backingStoreType,
+            defer: flag
+        )
+        hidesOnDeactivate = false
+    }
 }
 
 @Observable
@@ -62,8 +77,27 @@ class OverlayContent {
     var isEffectivelyListening: Bool = false
     var manualMarkerRevision: Int = 0
     var lastMarkerLabel: String = "Studio Marker"
-    var externalPauseToggleRevision: Int = 0
+    var isClassicPaused: Bool = false
     var takeRestartRevision: Int = 0
+
+    // Pre-roll countdown & global hotkey status
+    var preRollRemaining: Int = 0
+    var preRollTotal: Int = 0
+    var isPreRollActive: Bool { preRollRemaining > 0 }
+    var hotkeyMonitorStatus: GlobalHotkeyMonitorStatus = .globalActive
+    var isAccessibilityBannerDismissed: Bool = false
+
+    func resetForNewSession(bannerDismissedForLaunch: Bool = false) {
+        isClassicPaused = false
+        preRollRemaining = 0
+        preRollTotal = 0
+        showPagePicker = false
+        jumpToPageIndex = nil
+        livePaceWPM = 0
+        livePaceDeltaSeconds = 0
+        liveElapsedSeconds = 0
+        isAccessibilityBannerDismissed = bannerDismissedForLaunch
+    }
 }
 
 class NotchOverlayController: NSObject {
@@ -73,27 +107,137 @@ class NotchOverlayController: NSObject {
     let speechRecognizer = SpeechRecognizer()
     let overlayContent = OverlayContent()
     private let hardwareBridge = HardwareControlBridge()
+    private var keyMonitor: StudioKeyMonitor?
+    private var preRollCoordinator: PreRollCountdownCoordinator?
+    private var preRollCuePlayer: PreRollAudioCuePlayer?
     var onComplete: (() -> Void)?
     var onNextPage: (() -> Void)?
     private var cancellables = Set<AnyCancellable>()
     private(set) var isDismissing = false
-    private var dismissWorkItem: DispatchWorkItem?
     private var presentationGeneration: Int = 0
     private var frameTracker: NotchFrameTracker?
-    private var mouseTrackingTimer: AnyCancellable?
-    private var cursorTrackingTimer: AnyCancellable?
+    nonisolated(unsafe) private var mouseTrackingTimer: AnyCancellable?
+    nonisolated(unsafe) private var cursorTrackingTimer: AnyCancellable?
     private var currentScreenID: UInt32 = 0
     private var stopButtonPanel: NSPanel?
-    private var escMonitor: Any?
-    private var keepAwakeActivity: NSObjectProtocol?
+    nonisolated(unsafe) private var keepAwakeActivity: NSObjectProtocol?
+    private var pendingTakeText: String?
+    nonisolated(unsafe) private var pendingDismissWorkItem: DispatchWorkItem?
+    private var dismissGeneration: UInt64 = 0
+    private var hasDismissedAccessibilityBannerForLaunch = false
+
+    var isDismissingSession: Bool { isDismissing }
+
+    deinit {
+        pendingDismissWorkItem?.cancel()
+        mouseTrackingTimer?.cancel()
+        cursorTrackingTimer?.cancel()
+        if let keepAwakeActivity {
+            ProcessInfo.processInfo.endActivity(keepAwakeActivity)
+        }
+    }
+
+    @MainActor
+    private func resolveKeyMonitor() -> StudioKeyMonitor {
+        if let keyMonitor { return keyMonitor }
+        let created = StudioKeyMonitor()
+        keyMonitor = created
+        return created
+    }
+
+    @MainActor
+    private func resolvePreRollCoordinator() -> PreRollCountdownCoordinator {
+        if let preRollCoordinator { return preRollCoordinator }
+        let created = PreRollCountdownCoordinator()
+        preRollCoordinator = created
+        return created
+    }
+
+    @MainActor
+    private func resolvePreRollCuePlayer() -> PreRollAudioCuePlayer {
+        if let preRollCuePlayer { return preRollCuePlayer }
+        let created = PreRollAudioCuePlayer()
+        preRollCuePlayer = created
+        return created
+    }
+
+    func teardownMonitorsForTermination() {
+        dismissGeneration &+= 1
+        pendingDismissWorkItem?.cancel()
+        pendingDismissWorkItem = nil
+        cancelPreRoll()
+        removeKeyMonitor()
+        MainActor.assumeIsolated {
+            AccessibilityPermissionMonitor.shared.stopPolling()
+        }
+        endKeepAwakeActivity()
+    }
+
+    func refreshKeyMonitor() {
+        guard isShowing, !isDismissing else { return }
+        MainActor.assumeIsolated {
+            let status = resolveKeyMonitor().refresh(globalEnabled: NotchSettings.shared.globalHotkeysEnabled)
+            overlayContent.hotkeyMonitorStatus = status
+            if status == .globalActive {
+                AccessibilityPermissionMonitor.shared.stopPolling()
+            }
+        }
+    }
+
+    func updatePendingTakeText(_ text: String) {
+        if overlayContent.isPreRollActive {
+            pendingTakeText = text
+        }
+    }
+
+    func skipPreRoll() {
+        guard overlayContent.isPreRollActive, !isDismissing else { return }
+        MainActor.assumeIsolated {
+            preRollCuePlayer?.stop()
+            preRollCoordinator?.skip()
+        }
+    }
+
+    func cancelPreRoll() {
+        MainActor.assumeIsolated {
+            preRollCoordinator?.cancel()
+            preRollCuePlayer?.stop()
+        }
+        pendingTakeText = nil
+        overlayContent.preRollRemaining = 0
+        overlayContent.preRollTotal = 0
+    }
+
+    func requestAccessibilityFromOverlay() {
+        let needsRelaunch = overlayContent.hotkeyMonitorStatus == .localOnlyNeedsRelaunch
+        if NotchSettings.shared.overlayMode == .fullscreen {
+            dismiss()
+        }
+        MainActor.assumeIsolated {
+            if needsRelaunch {
+                AccessibilityPermissionMonitor.shared.openSystemSettings()
+            } else {
+                AccessibilityPermissionMonitor.shared.requestAccess()
+            }
+        }
+    }
+
+    func dismissAccessibilityBanner() {
+        hasDismissedAccessibilityBannerForLaunch = true
+        overlayContent.isAccessibilityBannerDismissed = true
+    }
 
     func show(
         text: String,
         hasNextPage: Bool = false,
         targetWPM: Int = ScriptMetrics.defaultWPM,
         scriptTitle: String? = nil,
+        bypassPreRoll: Bool = false,
         onComplete: (() -> Void)? = nil
     ) {
+        dismissGeneration &+= 1
+        pendingDismissWorkItem?.cancel()
+        pendingDismissWorkItem = nil
         let settings = NotchSettings.shared
         let keepWarmLocalModel = settings.listeningMode == .wordTracking && settings.speechEngine == .local
         self.onComplete = onComplete
@@ -106,6 +250,9 @@ class NotchOverlayController: NSObject {
         observeDismiss()
 
         // Populate overlay content
+        overlayContent.resetForNewSession(
+            bannerDismissedForLaunch: hasDismissedAccessibilityBannerForLaunch
+        )
         let normalized = splitTextIntoWords(text)
         overlayContent.words = normalized
         overlayContent.promptScript = PromptScript(text)
@@ -114,13 +261,7 @@ class NotchOverlayController: NSObject {
         overlayContent.hasNextPage = hasNextPage
         overlayContent.targetWPM = ScriptMetrics.clampedWPM(targetWPM)
         overlayContent.scriptTitle = scriptTitle ?? TextreamService.shared.activeScriptTitle
-        overlayContent.showPagePicker = false
-        overlayContent.jumpToPageIndex = nil
-        overlayContent.livePaceWPM = 0
-        overlayContent.livePaceDeltaSeconds = 0
-        overlayContent.liveElapsedSeconds = 0
         overlayContent.liveEffectiveCharCount = 0
-        overlayContent.isEffectivelyListening = settings.listeningMode == .classic
 
         let screen: NSScreen
         switch settings.notchDisplayMode {
@@ -159,6 +300,7 @@ class NotchOverlayController: NSObject {
             showStopButton(on: screen)
         }
 
+        installKeyMonitor()
         updateKeepAwakeActivity(enabled: settings.keepScreenAwake)
 
         benchLog("overlay.show", ["mode": settings.overlayMode.rawValue, "words": normalized.count])
@@ -166,13 +308,71 @@ class NotchOverlayController: NSObject {
             speechRecognizer?.recognizedCharCount ?? 0
         }
 
+        let preRollDuration: PreRollCountdownDuration
+        #if BENCHMARK
+        preRollDuration = .off
+        #else
+        if bypassPreRoll || !settings.preRollCountdown.isEnabled || SpeechRecognizer.shouldBypassPreRoll(for: settings) {
+            preRollDuration = .off
+        } else {
+            preRollDuration = settings.preRollCountdown
+        }
+        #endif
+
+        overlayContent.isEffectivelyListening = settings.listeningMode == .classic && !preRollDuration.isEnabled
+        pendingTakeText = text
+        if preRollDuration.isEnabled {
+            speechRecognizer.preloadLocalModelIfNeeded()
+            let revealDelay: Duration
+            switch settings.overlayMode {
+            case .pinned:
+                revealDelay = .milliseconds(350)
+            case .floating:
+                revealDelay = .milliseconds(200)
+            case .fullscreen:
+                revealDelay = .zero
+            }
+
+            MainActor.assumeIsolated {
+                resolvePreRollCoordinator().start(
+                    duration: preRollDuration,
+                    initialRevealDelay: revealDelay,
+                    onStateChange: { [weak self] state in
+                        guard let self else { return }
+                        self.overlayContent.preRollRemaining = state.remainingSeconds
+                        self.overlayContent.preRollTotal = state.totalSeconds
+                    },
+                    onTick: { [weak self] remaining in
+                        guard let self, NotchSettings.shared.preRollAudioCueEnabled else { return }
+                        self.resolvePreRollCuePlayer().playBeat(remaining: remaining)
+                    },
+                    onComplete: { [weak self] _ in
+                        self?.beginActiveTake()
+                    }
+                )
+            }
+        } else {
+            beginActiveTake()
+        }
+    }
+
+    private func beginActiveTake() {
+        guard !isDismissing, !speechRecognizer.shouldDismiss, panel != nil else {
+            pendingTakeText = nil
+            return
+        }
+        guard let takeText = pendingTakeText else { return }
+        pendingTakeText = nil
+
         // Word tracking & silence-paused need the microphone; classic does not
-        if settings.listeningMode != .classic {
-            speechRecognizer.start(with: text)
+        if NotchSettings.shared.listeningMode != .classic {
+            speechRecognizer.start(with: takeText)
         }
     }
 
     func updateContent(text: String, hasNextPage: Bool) {
+        cancelPreRoll()
+
         let normalized = splitTextIntoWords(text)
 
         // Fully reset speech state for new page
@@ -198,8 +398,10 @@ class NotchOverlayController: NSObject {
     /// Cleanly restarts the current take from character 0 while keeping any loaded
     /// local GGUF speech model warm in memory.
     func restartCurrentPage(text: String, hasNextPage: Bool) {
-        dismissWorkItem?.cancel()
-        dismissWorkItem = nil
+        dismissGeneration &+= 1
+        pendingDismissWorkItem?.cancel()
+        pendingDismissWorkItem = nil
+        cancelPreRoll()
         isDismissing = false
 
         let settings = NotchSettings.shared
@@ -228,6 +430,7 @@ class NotchOverlayController: NSObject {
         overlayContent.livePaceDeltaSeconds = 0
         overlayContent.liveElapsedSeconds = 0
         overlayContent.liveEffectiveCharCount = 0
+        overlayContent.isClassicPaused = false
         overlayContent.isEffectivelyListening = settings.listeningMode == .classic
         overlayContent.takeRestartRevision &+= 1
 
@@ -335,7 +538,11 @@ class NotchOverlayController: NSObject {
             content: overlayContent,
             speechRecognizer: speechRecognizer,
             menuBarHeight: menuBarHeight,
-            frameTracker: tracker
+            frameTracker: tracker,
+            onSkipPreRoll: { [weak self] in self?.skipPreRoll() },
+            onDismiss: { [weak self] in self?.dismiss() },
+            onRequestAccessibilityAccess: { [weak self] in self?.requestAccessibilityFromOverlay() },
+            onDismissAccessibilityBanner: { [weak self] in self?.dismissAccessibilityBanner() }
         )
         let contentView = NSHostingView(rootView: overlayView)
 
@@ -367,8 +574,6 @@ class NotchOverlayController: NSObject {
         if settings.notchDisplayMode == .followMouse {
             startMouseTracking()
         }
-
-        installKeyMonitor()
     }
 
     private func showFollowCursor(settings: NotchSettings, screen: NSScreen) {
@@ -387,7 +592,11 @@ class NotchOverlayController: NSObject {
             content: overlayContent,
             speechRecognizer: speechRecognizer,
             baseHeight: panelHeight,
-            followingCursor: true
+            followingCursor: true,
+            onSkipPreRoll: { [weak self] in self?.skipPreRoll() },
+            onDismiss: { [weak self] in self?.dismiss() },
+            onRequestAccessibilityAccess: { [weak self] in self?.requestAccessibilityFromOverlay() },
+            onDismissAccessibilityBanner: { [weak self] in self?.dismissAccessibilityBanner() }
         )
         .preferredColorScheme(settings.appAppearance.colorScheme)
         let contentView = NSHostingView(rootView: floatingView)
@@ -413,7 +622,6 @@ class NotchOverlayController: NSObject {
         self.panel = panel
 
         startCursorTracking()
-        installKeyMonitor()
     }
 
     private func showFullscreen(settings: NotchSettings, screen: NSScreen) {
@@ -423,7 +631,9 @@ class NotchOverlayController: NSObject {
             content: overlayContent,
             speechRecognizer: speechRecognizer,
             mirrorAxis: nil,
-            handlesAutoNextPage: true
+            handlesAutoNextPage: true,
+            onSkipPreRoll: { [weak self] in self?.skipPreRoll() },
+            onDismiss: { [weak self] in self?.dismiss() }
         )
         let contentView = NSHostingView(rootView: fullscreenView)
 
@@ -444,8 +654,6 @@ class NotchOverlayController: NSObject {
         panel.setFrame(screenFrame, display: true)
         panel.orderFrontRegardless()
         self.panel = panel
-
-        installKeyMonitor()
     }
 
     private func showFloating(settings: NotchSettings, screenFrame: CGRect) {
@@ -458,7 +666,11 @@ class NotchOverlayController: NSObject {
         let floatingView = FloatingOverlayView(
             content: overlayContent,
             speechRecognizer: speechRecognizer,
-            baseHeight: panelHeight
+            baseHeight: panelHeight,
+            onSkipPreRoll: { [weak self] in self?.skipPreRoll() },
+            onDismiss: { [weak self] in self?.dismiss() },
+            onRequestAccessibilityAccess: { [weak self] in self?.requestAccessibilityFromOverlay() },
+            onDismissAccessibilityBanner: { [weak self] in self?.dismissAccessibilityBanner() }
         )
         .preferredColorScheme(settings.appAppearance.colorScheme)
         let contentView = NSHostingView(rootView: floatingView)
@@ -485,27 +697,41 @@ class NotchOverlayController: NSObject {
 
         panel.orderFrontRegardless()
         self.panel = panel
-
-        installKeyMonitor()
     }
 
     func dismiss() {
         guard !isDismissing else { return }
         isDismissing = true
-        dismissWorkItem?.cancel()
+        overlayContent.isClassicPaused = true
+
+        // Synchronously stop pre-roll, global/local key monitors, and speech capture
+        cancelPreRoll()
+        removeKeyMonitor()
+        MainActor.assumeIsolated {
+            AccessibilityPermissionMonitor.shared.stopPolling()
+        }
 
         // Trigger the shrink animation
         speechRecognizer.shouldDismiss = true
         speechRecognizer.forceStop()
 
-        let expectedGeneration = presentationGeneration
+        scheduleDelayedPanelTeardown()
+    }
+
+    private func scheduleDelayedPanelTeardown() {
+        dismissGeneration &+= 1
+        let expectedDismissGeneration = dismissGeneration
+        let expectedPresentationGeneration = presentationGeneration
+        pendingDismissWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
-            guard let self, self.presentationGeneration == expectedGeneration else { return }
-            self.dismissWorkItem = nil
+            guard let self,
+                  self.dismissGeneration == expectedDismissGeneration,
+                  self.presentationGeneration == expectedPresentationGeneration else { return }
+            self.pendingDismissWorkItem = nil
             self.stopMouseTracking()
             self.stopCursorTracking()
             self.removeStopButton()
-            self.removeEscMonitor()
+            self.removeKeyMonitor()
             self.cancellables.removeAll()
             self.panel?.orderOut(nil)
             self.panel = nil
@@ -515,12 +741,13 @@ class NotchOverlayController: NSObject {
             self.isDismissing = false
             self.onComplete?()
         }
-        dismissWorkItem = workItem
+        pendingDismissWorkItem = workItem
         // Wait for animation, then remove panel
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: workItem)
     }
 
     func triggerRewindSentence() {
+        guard !isDismissing, !overlayContent.isPreRollActive else { return }
         if NotchSettings.shared.listeningMode == .wordTracking {
             speechRecognizer.rewindSentence()
         } else {
@@ -529,10 +756,14 @@ class NotchOverlayController: NSObject {
     }
 
     func triggerTogglePause() {
+        guard !isDismissing else { return }
+        if overlayContent.isPreRollActive {
+            skipPreRoll()
+            return
+        }
         if NotchSettings.shared.listeningMode == .classic {
-            overlayContent.externalPauseToggleRevision &+= 1
-            TextreamService.shared.externalDisplayController.overlayContent.externalPauseToggleRevision &+= 1
-        } else if speechRecognizer.isListening {
+            overlayContent.isClassicPaused.toggle()
+        } else if speechRecognizer.isListening || speechRecognizer.isStarting {
             speechRecognizer.stop()
         } else {
             speechRecognizer.resume()
@@ -540,38 +771,53 @@ class NotchOverlayController: NSObject {
     }
 
     func triggerPause() {
+        guard !isDismissing, !overlayContent.isPreRollActive else { return }
         if NotchSettings.shared.listeningMode == .classic {
-            if overlayContent.isEffectivelyListening {
-                overlayContent.externalPauseToggleRevision &+= 1
-                TextreamService.shared.externalDisplayController.overlayContent.externalPauseToggleRevision &+= 1
-            }
-        } else if speechRecognizer.isListening {
+            overlayContent.isClassicPaused = true
+        } else if speechRecognizer.isListening || speechRecognizer.isStarting {
             speechRecognizer.stop()
         }
     }
 
     func triggerResume() {
+        guard !isDismissing else { return }
+        if overlayContent.isPreRollActive {
+            skipPreRoll()
+            return
+        }
         if NotchSettings.shared.listeningMode == .classic {
-            if !overlayContent.isEffectivelyListening {
-                overlayContent.externalPauseToggleRevision &+= 1
-                TextreamService.shared.externalDisplayController.overlayContent.externalPauseToggleRevision &+= 1
-            }
+            overlayContent.isClassicPaused = false
         } else if !speechRecognizer.isListening && !speechRecognizer.isStarting {
             speechRecognizer.resume()
         }
     }
 
     func triggerAdjustSpeed(delta: Double) {
+        guard !isDismissing, !overlayContent.isPreRollActive else { return }
         let next = min(8.0, max(0.5, (NotchSettings.shared.scrollSpeed + delta) * 2.0) / 2.0)
         NotchSettings.shared.scrollSpeed = (next * 2).rounded() / 2
     }
 
     func triggerDropMarker(label: String = "Studio Marker") {
+        guard !isDismissing, !overlayContent.isPreRollActive else { return }
         overlayContent.lastMarkerLabel = label
         overlayContent.manualMarkerRevision &+= 1
     }
 
     private func handleStudioAction(_ action: StudioKeyAction) {
+        guard !isDismissing else { return }
+        if overlayContent.isPreRollActive {
+            switch action {
+            case .togglePause:
+                skipPreRoll()
+            case .stop:
+                dismiss()
+            case .rewindSentence, .nextPage, .previousPage, .speedUp, .speedDown, .dropMarker:
+                break
+            }
+            return
+        }
+
         switch action {
         case .togglePause:
             triggerTogglePause()
@@ -597,33 +843,41 @@ class NotchOverlayController: NSObject {
     }
 
     private func installKeyMonitor() {
-        removeEscMonitor()
+        removeKeyMonitor()
         MainActor.assumeIsolated {
             hardwareBridge.onAction = { [weak self] action in
                 self?.handleStudioAction(action)
             }
             hardwareBridge.start()
+
+            let status = resolveKeyMonitor().start(
+                globalEnabled: NotchSettings.shared.globalHotkeysEnabled
+            ) { [weak self] action in
+                self?.handleStudioAction(action)
+            }
+            overlayContent.hotkeyMonitorStatus = status
         }
 
-        escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            let bindings = StudioControlBindings.load()
-            if let action = bindings.action(forKeyCode: event.keyCode) {
-                self.handleStudioAction(action)
-                return nil
+        NotificationCenter.default.publisher(for: .accessibilityTrustDidChange)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.refreshKeyMonitor()
             }
-            return event
-        }
+            .store(in: &cancellables)
     }
 
     private func forceClose(releaseLocalModel: Bool = true) {
-        dismissWorkItem?.cancel()
-        dismissWorkItem = nil
-        isDismissing = false
+        dismissGeneration &+= 1
+        pendingDismissWorkItem?.cancel()
+        pendingDismissWorkItem = nil
+        cancelPreRoll()
+        MainActor.assumeIsolated {
+            AccessibilityPermissionMonitor.shared.stopPolling()
+        }
         stopMouseTracking()
         stopCursorTracking()
         removeStopButton()
-        removeEscMonitor()
+        removeKeyMonitor()
         cancellables.removeAll()
         if releaseLocalModel {
             speechRecognizer.forceStop()
@@ -637,6 +891,7 @@ class NotchOverlayController: NSObject {
         endKeepAwakeActivity()
         speechRecognizer.shouldDismiss = false
         speechRecognizer.shouldAdvancePage = false
+        isDismissing = false
     }
 
     private func observeDismiss() {
@@ -709,8 +964,8 @@ class NotchOverlayController: NSObject {
         let x = screenFrame.midX - buttonSize / 2
         let y = menuBarBottom - buttonSize - margin
 
-        let stopView = NSHostingView(rootView: StopButtonView {
-            self.dismiss()
+        let stopView = NSHostingView(rootView: StopButtonView { [weak self] in
+            self?.dismiss()
         })
 
         let panel = PrompterPanel(
@@ -736,14 +991,11 @@ class NotchOverlayController: NSObject {
         stopButtonPanel = nil
     }
 
-    private func removeEscMonitor() {
+    private func removeKeyMonitor() {
         MainActor.assumeIsolated {
             hardwareBridge.stop()
+            keyMonitor?.stop()
         }
-        if let escMonitor {
-            NSEvent.removeMonitor(escMonitor)
-        }
-        escMonitor = nil
     }
 }
 
@@ -911,6 +1163,412 @@ struct StudioTakeSummaryView: View {
     }
 }
 
+// MARK: - Studio Pre-Roll Countdown Overlay
+
+struct StudioPreRollOverlayView: View {
+    let remaining: Int
+    let total: Int
+    let palette: DantePalette
+    var showsControls: Bool = true
+    var announcesBeats: Bool = true
+    var onSkip: (() -> Void)? = nil
+    var onCancel: (() -> Void)? = nil
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var progress: CGFloat {
+        guard total > 0 else { return 0 }
+        return min(1, max(0, CGFloat(remaining) / CGFloat(total)))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let height = geo.size.height
+            let width = geo.size.width
+
+            Group {
+                if height < 52 {
+                    ultraCompactInlinePill(availableHeight: height)
+                } else if height < 148 {
+                    compactHorizontalPill
+                } else if height < 240 {
+                    mediumVerticalCard
+                } else {
+                    largeStudioCard(availableSize: CGSize(width: width, height: height))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Starting in \(remaining) \(remaining == 1 ? "second" : "seconds")")
+        .onAppear {
+            announceRemaining(remaining)
+        }
+        .onChange(of: remaining) { _, newValue in
+            announceRemaining(newValue)
+        }
+    }
+
+    private func announceRemaining(_ value: Int) {
+        guard announcesBeats, value > 0 else { return }
+        AccessibilityNotification.Announcement("\(value)").post()
+    }
+
+    private func ultraCompactInlinePill(availableHeight: CGFloat) -> some View {
+        let ringDiameter = min(24, max(18, availableHeight - 6))
+        return HStack(spacing: 8) {
+            progressRing(diameter: ringDiameter, lineWidth: 2, fontSize: max(10, ringDiameter * 0.52))
+
+            Text("Starting in \(remaining)s")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(palette.textPrimary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .accessibilityLabel("Starting in \(remaining) \(remaining == 1 ? "second" : "seconds")")
+
+            if showsControls {
+                HStack(spacing: 5) {
+                    if let onSkip {
+                        Button("Start", action: onSkip)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(palette.accent, in: Capsule())
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Start now")
+                            .help("Skip countdown and start immediately (Space)")
+                    }
+                    if let onCancel {
+                        Button(action: onCancel) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 18, height: 18)
+                                .background(palette.surface, in: Circle())
+                                .overlay(Circle().strokeBorder(palette.borderStrong, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Cancel countdown")
+                        .help("Cancel (Esc)")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 2)
+        .background(
+            Capsule()
+                .fill(palette.elevatedSurface.opacity(0.94))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(palette.borderStrong, lineWidth: 1)
+        )
+    }
+
+    private var compactHorizontalPill: some View {
+        HStack(spacing: 10) {
+            progressRing(diameter: 32, lineWidth: 2.5, fontSize: 15)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("GET READY")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundStyle(palette.textSecondary)
+                    .tracking(0.8)
+                Text("Starting in \(remaining)s")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .monospacedDigit()
+                    .accessibilityLabel("Starting in \(remaining) \(remaining == 1 ? "second" : "seconds")")
+            }
+
+            if showsControls {
+                HStack(spacing: 6) {
+                    if let onSkip {
+                        Button("Start Now", action: onSkip)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(palette.accent, in: Capsule())
+                            .buttonStyle(.plain)
+                            .help("Skip countdown and start immediately (Space)")
+                    }
+                    if let onCancel {
+                        Button(action: onCancel) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 22, height: 22)
+                                .background(palette.surface, in: Circle())
+                                .overlay(Circle().strokeBorder(palette.borderStrong, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Cancel countdown")
+                        .help("Cancel (Esc)")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(
+            Capsule()
+                .fill(palette.elevatedSurface.opacity(0.92))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(palette.borderStrong, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.24), radius: 10, y: 3)
+    }
+
+    private var mediumVerticalCard: some View {
+        VStack(spacing: 8) {
+            Text("GET READY")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(palette.textSecondary)
+                .tracking(1.1)
+
+            progressRing(diameter: 62, lineWidth: 3.5, fontSize: 28)
+
+            if showsControls {
+                HStack(spacing: 8) {
+                    if let onSkip {
+                        Button("Start Now", action: onSkip)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(palette.accent, in: Capsule())
+                            .buttonStyle(.plain)
+                            .help("Skip countdown and start immediately (Space)")
+                    }
+                    if let onCancel {
+                        Button("Cancel", action: onCancel)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(palette.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(palette.borderStrong, lineWidth: 1))
+                            .buttonStyle(.plain)
+                            .help("Cancel (Esc)")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(palette.elevatedSurface.opacity(0.92))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(palette.borderStrong, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.28), radius: 14, y: 4)
+    }
+
+    private func largeStudioCard(availableSize: CGSize) -> some View {
+        let minSide = min(availableSize.width, availableSize.height)
+        let ringSize = min(132, max(76, minSide * 0.28))
+        let numeralSize = max(36, ringSize * 0.46)
+
+        return VStack(spacing: 14) {
+            Text("GET READY")
+                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                .foregroundStyle(palette.textSecondary)
+                .tracking(1.5)
+
+            progressRing(diameter: ringSize, lineWidth: 5, fontSize: numeralSize)
+
+            if showsControls {
+                HStack(spacing: 10) {
+                    if let onSkip {
+                        Button {
+                            onSkip()
+                        } label: {
+                            Label("Start Now", systemImage: "play.fill")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(palette.accent, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Skip countdown and start immediately (Space)")
+                    }
+                    if let onCancel {
+                        Button("Cancel", action: onCancel)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(palette.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(palette.borderStrong, lineWidth: 1))
+                            .buttonStyle(.plain)
+                            .help("Cancel (Esc)")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 26)
+        .padding(.vertical, 20)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(palette.elevatedSurface.opacity(0.92))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(palette.borderStrong, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.32), radius: 20, y: 6)
+    }
+
+    private func progressRing(diameter: CGFloat, lineWidth: CGFloat, fontSize: CGFloat) -> some View {
+        ZStack {
+            Circle()
+                .stroke(palette.borderStrong, lineWidth: lineWidth)
+
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(
+                    palette.accent,
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: remaining)
+
+            Text("\(remaining)")
+                .font(.system(size: fontSize, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(palette.textPrimary)
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: remaining)
+        }
+        .frame(width: diameter, height: diameter)
+    }
+}
+
+// MARK: - Height-Adaptive Accessibility Fallback Banner
+
+private struct StudioAccessibilityFallbackBanner: View {
+    let status: GlobalHotkeyMonitorStatus
+    let availableHeight: CGFloat
+    let palette: DantePalette
+    let onGrantAccess: () -> Void
+    let onDismiss: () -> Void
+
+    private var message: String {
+        switch status {
+        case .localOnlyNeedsRelaunch:
+            return "Relaunch Dante to activate global hotkeys"
+        default:
+            return "Background hotkeys off · Enable Access"
+        }
+    }
+
+    private var ctaTitle: String {
+        status == .localOnlyNeedsRelaunch ? "Settings" : "Grant Access"
+    }
+
+    var body: some View {
+        if availableHeight >= 96 {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.statusWarning)
+
+                Text(message)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 4)
+
+                Button(ctaTitle, action: onGrantAccess)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .buttonStyle(.plain)
+
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(palette.textTertiary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss background hotkeys notice")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(palette.elevatedSurface.opacity(0.94))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(palette.statusWarning.opacity(0.35), lineWidth: 1)
+            )
+            .padding(.horizontal, 10)
+            .padding(.bottom, 4)
+        } else if availableHeight >= 56 {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(palette.statusWarning)
+                Text(status == .localOnlyNeedsRelaunch ? "Relaunch for global keys" : "Background keys off")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Button(ctaTitle, action: onGrantAccess)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(palette.accent, in: Capsule())
+                    .buttonStyle(.plain)
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(palette.textTertiary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss background hotkeys notice")
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(palette.elevatedSurface.opacity(0.94)))
+            .overlay(Capsule().strokeBorder(palette.statusWarning.opacity(0.4), lineWidth: 1))
+            .padding(.bottom, 4)
+        } else {
+            Button(action: onGrantAccess) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.statusWarning)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(palette.elevatedSurface.opacity(0.94)))
+                    .overlay(Circle().strokeBorder(palette.statusWarning.opacity(0.45), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help(message)
+            .accessibilityLabel(message)
+            .padding(.trailing, 10)
+            .padding(.bottom, 4)
+        }
+    }
+}
+
 // MARK: - Notch Blur View (for transparency mode)
 
 struct NotchBlurView: NSViewRepresentable {
@@ -998,6 +1656,10 @@ struct NotchOverlayView: View {
     let menuBarHeight: CGFloat
     var frameTracker: NotchFrameTracker
     let startExpanded: Bool
+    var onSkipPreRoll: (() -> Void)? = nil
+    var onDismiss: (() -> Void)? = nil
+    var onRequestAccessibilityAccess: (() -> Void)? = nil
+    var onDismissAccessibilityBanner: (() -> Void)? = nil
 
     private let palette = DantePalette(colorScheme: .dark)
 
@@ -1012,7 +1674,6 @@ struct NotchOverlayView: View {
 
     // Timer-based scroll for classic & silence-paused modes
     @State private var timerWordProgress: Double = 0
-    @State private var isPaused: Bool = false
     @State private var isUserScrolling: Bool = false
 
     // Auto next page countdown
@@ -1040,13 +1701,21 @@ struct NotchOverlayView: View {
         speechRecognizer: SpeechRecognizer,
         menuBarHeight: CGFloat,
         frameTracker: NotchFrameTracker,
-        startExpanded: Bool = false
+        startExpanded: Bool = false,
+        onSkipPreRoll: (() -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil,
+        onRequestAccessibilityAccess: (() -> Void)? = nil,
+        onDismissAccessibilityBanner: (() -> Void)? = nil
     ) {
         self.content = content
         self.speechRecognizer = speechRecognizer
         self.menuBarHeight = menuBarHeight
         self.frameTracker = frameTracker
         self.startExpanded = startExpanded
+        self.onSkipPreRoll = onSkipPreRoll
+        self.onDismiss = onDismiss
+        self.onRequestAccessibilityAccess = onRequestAccessibilityAccess
+        self.onDismissAccessibilityBanner = onDismissAccessibilityBanner
         _expansion = State(initialValue: startExpanded ? 1 : 0)
         _contentVisible = State(initialValue: startExpanded)
         _pacingEngine = State(initialValue: PacingCoachEngine(
@@ -1157,6 +1826,7 @@ struct NotchOverlayView: View {
             }
             // Phase 2: Show content after container expands
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                guard !speechRecognizer.shouldDismiss else { return }
                 withAnimation(.easeOut(duration: 0.25)) {
                     contentVisible = true
                 }
@@ -1209,25 +1879,23 @@ struct NotchOverlayView: View {
             }
         }
         // Classic and voice-activated scrolling tick every 50 ms, only while they
-        // can move: word tracking and pause used to keep a 20 Hz timer running for
-        // nothing (benchmarks/PLAN.md #5). Advances by the real elapsed time.
-        .task(id: listeningMode != .wordTracking && !isPaused) {
-            guard listeningMode != .wordTracking && !isPaused else { return }
+        // can move: word tracking, pre-roll, and pause do not spin a 20 Hz timer
+        // (benchmarks/PLAN.md #5). Advances by the real elapsed time.
+        .task(id: listeningMode != .wordTracking && !content.isClassicPaused && !content.isPreRollActive) {
+            guard listeningMode != .wordTracking && !content.isClassicPaused && !content.isPreRollActive else { return }
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
                 let now = ContinuousClock.now
                 let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
                 last = now
-                guard !isDone, !isUserScrolling else { continue }
+                guard !isDone, !isUserScrolling, !content.isPreRollActive, !content.isClassicPaused else { continue }
                 let speed = NotchSettings.shared.scrollSpeed // words per second
                 switch listeningMode {
                 case .classic:
-                    if !isPaused {
-                        timerWordProgress += speed * dt
-                    }
+                    timerWordProgress += speed * dt
                 case .silencePaused:
-                    if !isPaused && speechRecognizer.isListening && speechRecognizer.isSpeaking {
+                    if speechRecognizer.isListening && speechRecognizer.isSpeaking {
                         timerWordProgress += speed * dt
                     }
                 case .wordTracking:
@@ -1256,7 +1924,7 @@ struct NotchOverlayView: View {
             lastHandledRestartRevision = newRevision
             suppressNextZeroOffsetTelemetry = true
             timerWordProgress = 0
-            isPaused = false
+            content.isClassicPaused = false
             isUserScrolling = false
             showRetakeBadge = false
             pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
@@ -1305,9 +1973,6 @@ struct NotchOverlayView: View {
                 label: content.lastMarkerLabel,
                 at: ProcessInfo.processInfo.systemUptime
             )
-        }
-        .onChange(of: content.externalPauseToggleRevision) { _, _ in
-            isPaused.toggle()
         }
         .onDisappear {
             autoDismissWorkItem?.cancel()
@@ -1385,82 +2050,146 @@ struct NotchOverlayView: View {
         .frame(width: width, height: height)
     }
 
+    private var notchEarStatusText: String {
+        if content.isPreRollActive {
+            return "\(content.preRollRemaining)s"
+        } else if speechRecognizer.isStarting {
+            return "START"
+        } else if isEffectivelyListening {
+            return "LIVE"
+        } else {
+            return "PAUSED"
+        }
+    }
+
+    private var notchEarStatusColor: Color {
+        if content.isPreRollActive || isEffectivelyListening {
+            return palette.accent
+        } else if speechRecognizer.isStarting {
+            return palette.accent.opacity(0.75)
+        } else {
+            return palette.textTertiary
+        }
+    }
+
     private var notchTopEarBar: some View {
         HStack(spacing: 6) {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(isEffectivelyListening ? palette.accent : palette.textTertiary)
+                    .fill(notchEarStatusColor)
                     .frame(width: 6, height: 6)
-                Text(isEffectivelyListening ? "LIVE" : "PAUSED")
+                Text(notchEarStatusText)
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(isEffectivelyListening ? palette.textSecondary : palette.textTertiary)
+                    .foregroundStyle((content.isPreRollActive || isEffectivelyListening) ? palette.textSecondary : palette.textTertiary)
                     .tracking(0.6)
+                    .monospacedDigit()
             }
             .padding(.leading, 10)
 
             Spacer()
 
             if NotchSettings.shared.showElapsedTime {
-                ElapsedTimeView(fontSize: 11, color: palette.textSecondary)
-                    .id(content.takeRestartRevision)
-                    .padding(.trailing, 10)
+                ElapsedTimeView(
+                    fontSize: 11,
+                    color: palette.textSecondary,
+                    isRunning: !content.isPreRollActive
+                )
+                .id(content.takeRestartRevision)
+                .padding(.trailing, 10)
             }
         }
         .frame(height: menuBarHeight)
     }
 
     private var isEffectivelyListening: Bool {
+        guard !content.isPreRollActive else { return false }
         switch listeningMode {
         case .wordTracking, .silencePaused:
             return speechRecognizer.isListening
         case .classic:
-            return !isPaused
+            return !content.isClassicPaused
         }
+    }
+
+    private var showsAccessibilityBanner: Bool {
+        !content.isPreRollActive
+            && content.hotkeyMonitorStatus.needsUserAction
+            && !content.isAccessibilityBannerDismissed
     }
 
     private var prompterView: some View {
         VStack(spacing: 0) {
-            SpeechScrollView(
-                words: words,
-                highlightedCharCount: effectiveCharCount,
-                font: NotchSettings.shared.font,
-                highlightColor: NotchSettings.shared.fontColorPreset.color,
-                cueColor: NotchSettings.shared.cueColorPreset.color,
-                cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
-                cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
-                onWordTap: { charOffset in
-                    if listeningMode == .wordTracking {
-                        speechRecognizer.jumpTo(charOffset: charOffset)
-                    } else {
-                        timerWordProgress = wordProgressForCharOffset(charOffset)
-                    }
-                },
-                onManualScroll: { scrolling, newProgress in
-                    isUserScrolling = scrolling
-                    if !scrolling {
-                        timerWordProgress = max(0, min(Double(words.count), newProgress))
-                    }
-                },
-                smoothScroll: listeningMode != .wordTracking,
-                smoothWordProgress: timerWordProgress,
-                isListening: isEffectivelyListening,
-                readingPosition: NotchSettings.shared.readingPosition,
-                paragraphBreakBeforeWordIndices: NotchSettings.shared.showParagraphDividers
-                    ? content.paragraphBreakBeforeWordIndices
-                    : []
-            )
-            .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
-            .mask {
-                VStack(spacing: 0) {
-                    Color.white
-                    LinearGradient(
-                        colors: [.white, .clear],
-                        startPoint: .top,
-                        endPoint: .bottom
+            GeometryReader { textGeo in
+                let textHeight = textGeo.size.height
+
+                ZStack(alignment: textHeight < 56 ? .bottomTrailing : .bottom) {
+                    SpeechScrollView(
+                        words: words,
+                        highlightedCharCount: effectiveCharCount,
+                        font: NotchSettings.shared.font,
+                        highlightColor: NotchSettings.shared.fontColorPreset.color,
+                        cueColor: NotchSettings.shared.cueColorPreset.color,
+                        cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
+                        cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
+                        onWordTap: { charOffset in
+                            guard !content.isPreRollActive else { return }
+                            if listeningMode == .wordTracking {
+                                speechRecognizer.jumpTo(charOffset: charOffset)
+                            } else {
+                                timerWordProgress = wordProgressForCharOffset(charOffset)
+                            }
+                        },
+                        onManualScroll: { scrolling, newProgress in
+                            guard !content.isPreRollActive else { return }
+                            isUserScrolling = scrolling
+                            if !scrolling {
+                                timerWordProgress = max(0, min(Double(words.count), newProgress))
+                            }
+                        },
+                        smoothScroll: listeningMode != .wordTracking,
+                        smoothWordProgress: timerWordProgress,
+                        isListening: isEffectivelyListening,
+                        readingPosition: NotchSettings.shared.readingPosition,
+                        paragraphBreakBeforeWordIndices: NotchSettings.shared.showParagraphDividers
+                            ? content.paragraphBreakBeforeWordIndices
+                            : []
                     )
-                    .frame(height: compactControlFadeHeight)
+                    .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                    .opacity(content.isPreRollActive ? 0.28 : 1.0)
+                    .allowsHitTesting(!content.isPreRollActive)
+                    .mask {
+                        VStack(spacing: 0) {
+                            Color.white
+                            LinearGradient(
+                                colors: [.white, .clear],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: compactControlFadeHeight)
+                        }
+                    }
+
+                    if content.isPreRollActive {
+                        StudioPreRollOverlayView(
+                            remaining: content.preRollRemaining,
+                            total: content.preRollTotal,
+                            palette: palette,
+                            showsControls: true,
+                            onSkip: onSkipPreRoll,
+                            onCancel: onDismiss
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if showsAccessibilityBanner {
+                        StudioAccessibilityFallbackBanner(
+                            status: content.hotkeyMonitorStatus,
+                            availableHeight: textHeight,
+                            palette: palette,
+                            onGrantAccess: { onRequestAccessibilityAccess?() },
+                            onDismiss: { onDismissAccessibilityBanner?() }
+                        )
+                    }
                 }
             }
             .transition(.move(edge: .top).combined(with: .opacity))
@@ -1610,6 +2339,8 @@ struct NotchOverlayView: View {
             )
         }
         .buttonStyle(.plain)
+        .disabled(content.isPreRollActive)
+        .opacity(content.isPreRollActive ? 0.4 : 1.0)
         .help("Rewind sentence (←)")
 
         if content.pageCount > 1 {
@@ -1624,9 +2355,12 @@ struct NotchOverlayView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(content.isPreRollActive)
+                .opacity(content.isPreRollActive ? 0.4 : 1.0)
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.5)
                         .onEnded { _ in
+                            guard !content.isPreRollActive else { return }
                             content.showPagePicker = true
                         }
                 )
@@ -1641,22 +2375,38 @@ struct NotchOverlayView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(content.isPreRollActive)
+                .opacity(content.isPreRollActive ? 0.4 : 1.0)
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.5)
                         .onEnded { _ in
+                            guard !content.isPreRollActive else { return }
                             content.showPagePicker = true
                         }
                 )
             }
         }
 
-        if listeningMode == .classic {
+        if content.isPreRollActive {
             Button {
-                isPaused.toggle()
+                onSkipPreRoll?()
             } label: {
                 StudioOverlayIconButton(
-                    systemImage: isPaused ? "play.fill" : "pause.fill",
-                    isActive: !isPaused,
+                    systemImage: "play.fill",
+                    isActive: true,
+                    palette: palette
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Start now")
+            .help("Start now (Space)")
+        } else if listeningMode == .classic {
+            Button {
+                content.isClassicPaused.toggle()
+            } label: {
+                StudioOverlayIconButton(
+                    systemImage: content.isClassicPaused ? "play.fill" : "pause.fill",
+                    isActive: !content.isClassicPaused,
                     palette: palette
                 )
             }
@@ -1680,8 +2430,12 @@ struct NotchOverlayView: View {
         }
 
         Button {
-            speechRecognizer.forceStop()
-            speechRecognizer.shouldDismiss = true
+            if let onDismiss {
+                onDismiss()
+            } else {
+                speechRecognizer.forceStop()
+                speechRecognizer.shouldDismiss = true
+            }
         } label: {
             StudioOverlayIconButton(
                 systemImage: "xmark",
@@ -1690,6 +2444,7 @@ struct NotchOverlayView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Close teleprompter")
     }
 
     private var pagePickerView: some View {
@@ -1867,6 +2622,10 @@ struct FloatingOverlayView: View {
     let baseHeight: CGFloat
     var followingCursor: Bool = false
     let startExpanded: Bool
+    var onSkipPreRoll: (() -> Void)? = nil
+    var onDismiss: (() -> Void)? = nil
+    var onRequestAccessibilityAccess: (() -> Void)? = nil
+    var onDismissAccessibilityBanner: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     private var palette: DantePalette { DantePalette(colorScheme: colorScheme) }
@@ -1886,7 +2645,6 @@ struct FloatingOverlayView: View {
 
     // Timer-based scroll for classic & silence-paused modes
     @State private var timerWordProgress: Double = 0
-    @State private var isPaused: Bool = false
     @State private var isUserScrolling: Bool = false
     @State private var showRetakeBadge: Bool = false
     @State private var pacingEngine: PacingCoachEngine
@@ -1898,13 +2656,21 @@ struct FloatingOverlayView: View {
         speechRecognizer: SpeechRecognizer,
         baseHeight: CGFloat,
         followingCursor: Bool = false,
-        startExpanded: Bool = false
+        startExpanded: Bool = false,
+        onSkipPreRoll: (() -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil,
+        onRequestAccessibilityAccess: (() -> Void)? = nil,
+        onDismissAccessibilityBanner: (() -> Void)? = nil
     ) {
         self.content = content
         self.speechRecognizer = speechRecognizer
         self.baseHeight = baseHeight
         self.followingCursor = followingCursor
         self.startExpanded = startExpanded
+        self.onSkipPreRoll = onSkipPreRoll
+        self.onDismiss = onDismiss
+        self.onRequestAccessibilityAccess = onRequestAccessibilityAccess
+        self.onDismissAccessibilityBanner = onDismissAccessibilityBanner
         _appeared = State(initialValue: startExpanded)
         _pacingEngine = State(initialValue: PacingCoachEngine(
             script: content.promptScript,
@@ -1975,12 +2741,20 @@ struct FloatingOverlayView: View {
     }
 
     private var isEffectivelyListening: Bool {
+        guard !content.isPreRollActive else { return false }
         switch listeningMode {
         case .wordTracking, .silencePaused:
             return speechRecognizer.isListening
         case .classic:
-            return !isPaused
+            return !content.isClassicPaused
         }
+    }
+
+    private var showsAccessibilityBanner: Bool {
+        !followingCursor
+            && !content.isPreRollActive
+            && content.hotkeyMonitorStatus.needsUserAction
+            && !content.isAccessibilityBannerDismissed
     }
 
     var body: some View {
@@ -2048,25 +2822,23 @@ struct FloatingOverlayView: View {
             }
         }
         // Classic and voice-activated scrolling tick every 50 ms, only while they
-        // can move: word tracking and pause used to keep a 20 Hz timer running for
-        // nothing (benchmarks/PLAN.md #5). Advances by the real elapsed time.
-        .task(id: listeningMode != .wordTracking && !isPaused) {
-            guard listeningMode != .wordTracking && !isPaused else { return }
+        // can move: word tracking, pre-roll, and pause do not spin a 20 Hz timer
+        // (benchmarks/PLAN.md #5). Advances by the real elapsed time.
+        .task(id: listeningMode != .wordTracking && !content.isClassicPaused && !content.isPreRollActive) {
+            guard listeningMode != .wordTracking && !content.isClassicPaused && !content.isPreRollActive else { return }
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
                 let now = ContinuousClock.now
                 let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
                 last = now
-                guard !isDone, !isUserScrolling else { continue }
+                guard !isDone, !isUserScrolling, !content.isPreRollActive, !content.isClassicPaused else { continue }
                 let speed = NotchSettings.shared.scrollSpeed // words per second
                 switch listeningMode {
                 case .classic:
-                    if !isPaused {
-                        timerWordProgress += speed * dt
-                    }
+                    timerWordProgress += speed * dt
                 case .silencePaused:
-                    if !isPaused && speechRecognizer.isListening && speechRecognizer.isSpeaking {
+                    if speechRecognizer.isListening && speechRecognizer.isSpeaking {
                         timerWordProgress += speed * dt
                     }
                 case .wordTracking:
@@ -2095,7 +2867,7 @@ struct FloatingOverlayView: View {
             lastHandledRestartRevision = newRevision
             suppressNextZeroOffsetTelemetry = true
             timerWordProgress = 0
-            isPaused = false
+            content.isClassicPaused = false
             isUserScrolling = false
             showRetakeBadge = false
             pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
@@ -2144,9 +2916,6 @@ struct FloatingOverlayView: View {
                 label: content.lastMarkerLabel,
                 at: ProcessInfo.processInfo.systemUptime
             )
-        }
-        .onChange(of: content.externalPauseToggleRevision) { _, _ in
-            isPaused.toggle()
         }
         .onDisappear {
             autoDismissWorkItem?.cancel()
@@ -2215,16 +2984,38 @@ struct FloatingOverlayView: View {
         }
     }
 
+    private var floatingHeaderStatusText: String {
+        if content.isPreRollActive {
+            return "GET READY"
+        } else if speechRecognizer.isStarting {
+            return "STARTING"
+        } else if isEffectivelyListening {
+            return "LIVE"
+        } else {
+            return "PAUSED"
+        }
+    }
+
+    private var floatingHeaderStatusColor: Color {
+        if content.isPreRollActive || isEffectivelyListening {
+            return palette.accent
+        } else if speechRecognizer.isStarting {
+            return palette.accent.opacity(0.75)
+        } else {
+            return palette.textTertiary
+        }
+    }
+
     private var floatingHeaderBar: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(isEffectivelyListening ? palette.accent : palette.textTertiary)
+                        .fill(floatingHeaderStatusColor)
                         .frame(width: 6, height: 6)
-                    Text(isEffectivelyListening ? "LIVE" : "PAUSED")
+                    Text(floatingHeaderStatusText)
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(isEffectivelyListening ? palette.textSecondary : palette.textTertiary)
+                        .foregroundStyle((content.isPreRollActive || isEffectivelyListening) ? palette.textSecondary : palette.textTertiary)
                         .tracking(0.6)
                 }
 
@@ -2253,8 +3044,12 @@ struct FloatingOverlayView: View {
                 Spacer()
 
                 if NotchSettings.shared.showElapsedTime {
-                    ElapsedTimeView(fontSize: 11, color: palette.textSecondary)
-                        .id(content.takeRestartRevision)
+                    ElapsedTimeView(
+                        fontSize: 11,
+                        color: palette.textSecondary,
+                        isRunning: !content.isPreRollActive
+                    )
+                    .id(content.takeRestartRevision)
                 }
             }
             .padding(.horizontal, 14)
@@ -2269,38 +3064,68 @@ struct FloatingOverlayView: View {
 
     private var floatingPrompterView: some View {
         VStack(spacing: 0) {
-            SpeechScrollView(
-                words: words,
-                highlightedCharCount: effectiveCharCount,
-                font: NotchSettings.shared.font,
-                highlightColor: adaptiveHighlightColor,
-                cueColor: adaptiveCueColor,
-                cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
-                cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
-                onWordTap: { charOffset in
-                    if listeningMode == .wordTracking {
-                        speechRecognizer.jumpTo(charOffset: charOffset)
-                    } else {
-                        timerWordProgress = wordProgressForCharOffset(charOffset)
+            GeometryReader { textGeo in
+                let textHeight = textGeo.size.height
+
+                ZStack(alignment: textHeight < 56 ? .bottomTrailing : .bottom) {
+                    SpeechScrollView(
+                        words: words,
+                        highlightedCharCount: effectiveCharCount,
+                        font: NotchSettings.shared.font,
+                        highlightColor: adaptiveHighlightColor,
+                        cueColor: adaptiveCueColor,
+                        cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
+                        cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
+                        onWordTap: { charOffset in
+                            guard !content.isPreRollActive else { return }
+                            if listeningMode == .wordTracking {
+                                speechRecognizer.jumpTo(charOffset: charOffset)
+                            } else {
+                                timerWordProgress = wordProgressForCharOffset(charOffset)
+                            }
+                        },
+                        onManualScroll: { scrolling, newProgress in
+                            guard !content.isPreRollActive else { return }
+                            isUserScrolling = scrolling
+                            if !scrolling {
+                                timerWordProgress = max(0, min(Double(words.count), newProgress))
+                            }
+                        },
+                        smoothScroll: listeningMode != .wordTracking,
+                        smoothWordProgress: timerWordProgress,
+                        isListening: isEffectivelyListening,
+                        readingPosition: NotchSettings.shared.readingPosition,
+                        paragraphBreakBeforeWordIndices: NotchSettings.shared.showParagraphDividers
+                            ? content.paragraphBreakBeforeWordIndices
+                            : []
+                    )
+                    .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .opacity(content.isPreRollActive ? 0.28 : 1.0)
+                    .allowsHitTesting(!content.isPreRollActive)
+
+                    if content.isPreRollActive {
+                        StudioPreRollOverlayView(
+                            remaining: content.preRollRemaining,
+                            total: content.preRollTotal,
+                            palette: palette,
+                            showsControls: !followingCursor,
+                            onSkip: onSkipPreRoll,
+                            onCancel: onDismiss
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if showsAccessibilityBanner {
+                        StudioAccessibilityFallbackBanner(
+                            status: content.hotkeyMonitorStatus,
+                            availableHeight: textHeight,
+                            palette: palette,
+                            onGrantAccess: { onRequestAccessibilityAccess?() },
+                            onDismiss: { onDismissAccessibilityBanner?() }
+                        )
                     }
-                },
-                onManualScroll: { scrolling, newProgress in
-                    isUserScrolling = scrolling
-                    if !scrolling {
-                        timerWordProgress = max(0, min(Double(words.count), newProgress))
-                    }
-                },
-                smoothScroll: listeningMode != .wordTracking,
-                smoothWordProgress: timerWordProgress,
-                isListening: isEffectivelyListening,
-                readingPosition: NotchSettings.shared.readingPosition,
-                paragraphBreakBeforeWordIndices: NotchSettings.shared.showParagraphDividers
-                    ? content.paragraphBreakBeforeWordIndices
-                    : []
-            )
-            .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
+                }
+            }
 
             floatingBottomControlDock
         }
@@ -2406,6 +3231,8 @@ struct FloatingOverlayView: View {
                 )
             }
             .buttonStyle(.plain)
+            .disabled(content.isPreRollActive)
+            .opacity(content.isPreRollActive ? 0.4 : 1.0)
             .help("Rewind sentence (←)")
         }
 
@@ -2422,9 +3249,12 @@ struct FloatingOverlayView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(content.isPreRollActive)
+                .opacity(content.isPreRollActive ? 0.4 : 1.0)
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.5)
                         .onEnded { _ in
+                            guard !content.isPreRollActive else { return }
                             content.showPagePicker = true
                         }
                 )
@@ -2440,9 +3270,12 @@ struct FloatingOverlayView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(content.isPreRollActive)
+                .opacity(content.isPreRollActive ? 0.4 : 1.0)
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.5)
                         .onEnded { _ in
+                            guard !content.isPreRollActive else { return }
                             content.showPagePicker = true
                         }
                 )
@@ -2450,13 +3283,27 @@ struct FloatingOverlayView: View {
         }
 
         if !followingCursor {
-            if listeningMode == .classic {
+            if content.isPreRollActive {
                 Button {
-                    isPaused.toggle()
+                    onSkipPreRoll?()
                 } label: {
                     StudioOverlayIconButton(
-                        systemImage: isPaused ? "play.fill" : "pause.fill",
-                        isActive: !isPaused,
+                        systemImage: "play.fill",
+                        isActive: true,
+                        palette: palette,
+                        surfaceOverride: palette.elevatedSurface
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Start now (Space)")
+                .accessibilityLabel("Start now")
+            } else if listeningMode == .classic {
+                Button {
+                    content.isClassicPaused.toggle()
+                } label: {
+                    StudioOverlayIconButton(
+                        systemImage: content.isClassicPaused ? "play.fill" : "pause.fill",
+                        isActive: !content.isClassicPaused,
                         palette: palette,
                         surfaceOverride: palette.elevatedSurface
                     )
@@ -2482,8 +3329,12 @@ struct FloatingOverlayView: View {
             }
 
             Button {
-                speechRecognizer.forceStop()
-                speechRecognizer.shouldDismiss = true
+                if let onDismiss {
+                    onDismiss()
+                } else {
+                    speechRecognizer.forceStop()
+                    speechRecognizer.shouldDismiss = true
+                }
             } label: {
                 StudioOverlayIconButton(
                     systemImage: "xmark",
@@ -2493,6 +3344,7 @@ struct FloatingOverlayView: View {
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Close teleprompter")
         }
     }
 

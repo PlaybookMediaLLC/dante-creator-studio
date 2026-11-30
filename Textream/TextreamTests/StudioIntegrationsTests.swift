@@ -41,12 +41,14 @@ final class StudioIntegrationsTests: XCTestCase {
             elapsedSeconds: 45,
             retakeCount: 1,
             scriptTitle: "Product Launch",
-            scrollSpeed: 3.5
+            scrollSpeed: 3.5,
+            preRollRemaining: 3
         )
         let stateData = try JSONEncoder().encode(state)
         let decodedState = try JSONDecoder().decode(StudioRemoteState.self, from: stateData)
         XCTAssertEqual(decodedState, state)
         XCTAssertEqual(decodedState.progress, 0.5, accuracy: 0.001)
+        XCTAssertEqual(decodedState.preRollRemaining, 3)
 
         // Legacy DirectorState JSON (without extended Pro Studio fields) decodes cleanly
         let legacyJSON = """
@@ -67,6 +69,7 @@ final class StudioIntegrationsTests: XCTestCase {
         XCTAssertEqual(decodedLegacy.progress, 0.5, accuracy: 0.001)
         XCTAssertNil(decodedLegacy.currentWPM)
         XCTAssertNil(decodedLegacy.scriptTitle)
+        XCTAssertNil(decodedLegacy.preRollRemaining)
     }
 
     func testStudioControlBindingsDefaultClickerAndFootPedalMappingsAndPersistence() {

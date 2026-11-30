@@ -99,7 +99,41 @@ export function PrivacyPage() {
             networks.
           </p>
 
-          <h2>5. Software Updates (Direct macOS Builds)</h2>
+          <h2>5. Background Hotkeys, Clickers &amp; Foot Pedals (macOS)</h2>
+          <p>
+            To keep presenter clickers, USB/Bluetooth foot pedals (
+            <code>F13</code>–<code>F19</code>), and studio hotkeys responsive
+            while OBS, Keynote, Zoom, or Loom is the active app, macOS requires
+            optional <strong>Accessibility</strong> or{' '}
+            <strong>Input Monitoring</strong> permission:
+          </p>
+          <ul>
+            <li>
+              <strong>Session-scoped monitoring:</strong> Global key monitoring
+              activates only while a teleprompter session is actively open and
+              stops immediately when the overlay is dismissed or the app quits.
+            </li>
+            <li>
+              <strong>Zero keystroke inspection or logging:</strong> Dante
+              inspects only virtual hardware key codes and modifier flags
+              against your configured studio bindings; it never reads typed
+              characters, never records or logs keystrokes, and never transmits
+              input events.
+            </li>
+            <li>
+              <strong>Secure input &amp; typing safety:</strong> macOS Secure
+              Event Input (such as password fields) is strictly respected, and
+              typing inside foreground text fields suppresses non-pedal keys
+              automatically.
+            </li>
+            <li>
+              <strong>Graceful fallback:</strong> Without this permission, Dante
+              falls back cleanly to local in-app hotkeys and background game
+              controllers.
+            </li>
+          </ul>
+
+          <h2>6. Software Updates (Direct macOS Builds)</h2>
           <p>
             Dante for Mac is distributed as a direct download (it is not on the
             Mac App Store). Direct-download builds periodically check{' '}
@@ -115,7 +149,7 @@ export function PrivacyPage() {
             <strong>Settings → About &amp; Reset → Software updates</strong>.
           </p>
 
-          <h2>6. Contact</h2>
+          <h2>7. Contact</h2>
           <p>
             Questions about privacy or data handling? Email{' '}
             <a href={`mailto:${SITE.supportEmail}`}>{SITE.supportEmail}</a>.

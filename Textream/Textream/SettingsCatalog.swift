@@ -387,6 +387,15 @@ enum SettingsSearchIndex {
             icon: "timer"
         ),
         SettingsSearchItem(
+            id: "teleprompter.preroll",
+            tab: .teleprompter,
+            section: "Privacy & pagination",
+            title: "Pre-Roll Countdown & Audio Cue",
+            subtitle: "Run a 3-2-1 or 5-second countdown with an optional subtle studio pip before tracking starts.",
+            keywords: ["pre-roll", "preroll", "countdown", "3-2-1", "delay", "timer", "audio cue", "beep", "start", "take"],
+            icon: "timer"
+        ),
+        SettingsSearchItem(
             id: "teleprompter.autonext",
             tab: .teleprompter,
             section: "Privacy & pagination",
@@ -555,6 +564,15 @@ enum SettingsSearchIndex {
         ),
 
         // Shortcuts & Hardware
+        SettingsSearchItem(
+            id: "shortcuts.globalHotkeys",
+            tab: .shortcuts,
+            section: "Global hotkeys & background hardware",
+            title: "Global Hotkeys & Background Permission",
+            subtitle: "Keep clickers, USB/Bluetooth foot pedals (F13–F19), Spacebar, ←, and M working while OBS, Keynote, or Zoom is focused.",
+            keywords: ["global", "accessibility", "input monitoring", "background", "obs", "keynote", "zoom", "loom", "hotkey", "clicker", "foot pedal", "f13", "f14", "f15", "f16", "f17", "f18", "f19", "permission"],
+            icon: "keyboard"
+        ),
         SettingsSearchItem(
             id: "shortcuts.hardware",
             tab: .shortcuts,
