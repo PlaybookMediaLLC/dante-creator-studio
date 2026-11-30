@@ -1,6 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { COMPARISONS } from '../../data/features'
-import { FREE_EDITIONS } from '../../data/site'
+import { PLATFORMS, ROADMAP_ITEMS } from '../../data/site'
 import { CheckCircleIcon, ShieldIcon } from '../icons/Icons'
 import { BandFrame } from '../layout/BandFrame'
 import { useDownloadModal } from '../layout/DownloadContext'
@@ -13,98 +12,83 @@ export function FreeEditionsSection() {
       <div className="pad">
         <div className="head-row">
           <div>
-            <p className="eyebrow">Pricing</p>
+            <p className="eyebrow">Pricing &amp; availability</p>
             <h2>
-              Every feature,
+              Free. Mac today,
               <br />
-              100% free
+              iPhone &amp; iPad soon.
             </h2>
           </div>
           <p className="lede">
             No subscriptions, no watermarks, no accounts, and no locked pro
-            features. Download Dante for Mac, iPhone, and iPad free and start
-            filming in minutes.
+            features. Dante for Mac is a free direct download; the iPhone and
+            iPad app is coming to the App Store.
           </p>
         </div>
 
-        <div className="grid three plans">
-          {FREE_EDITIONS.map((edition) => (
-            <article
-              key={edition.id}
-              className={`card plan${edition.highlighted ? ' feature' : ''}`}
-            >
-              {edition.pills && (
-                <div className="pills">
-                  <span className="best">{edition.pills.best}</span>
-                  <span className="offer">{edition.pills.offer}</span>
+        <div className="grid two plans">
+          {PLATFORMS.map((platform) => {
+            const available = platform.status === 'available'
+            return (
+              <article
+                key={platform.id}
+                className={`card plan${available ? ' feature' : ' soon'}`}
+              >
+                <div className="plan-head">
+                  <h3>{platform.name}</h3>
+                  <span className="tag">{platform.badge}</span>
                 </div>
-              )}
 
-              <div className="plan-head">
-                <h3>{edition.name}</h3>
-                {edition.badge && <span className="tag">{edition.badge}</span>}
-              </div>
+                <div className="amt">
+                  <b>{platform.price}</b>
+                  <span>{platform.cadence}</span>
+                </div>
 
-              <div className="amt">
-                <b>{edition.price}</b>
-                <span>{edition.cadence}</span>
-              </div>
+                <p className="sub">{platform.subtitle}</p>
 
-              <p className="sub">{edition.subtitle}</p>
+                <ul className="ticks small">
+                  {platform.features.map((feat) => (
+                    <li key={feat}>
+                      <CheckCircleIcon />
+                      <span>{feat}</span>
+                    </li>
+                  ))}
+                </ul>
 
-              <ul className="ticks small">
-                {edition.features.map((feat) => (
-                  <li key={feat}>
-                    <CheckCircleIcon />
-                    <span>{feat}</span>
-                  </li>
-                ))}
-              </ul>
-
-              {edition.ctaKind === 'download' ? (
-                <button
-                  type="button"
-                  className={`btn wide ${edition.highlighted ? 'dark' : 'light'}`}
-                  onClick={openDownload}
-                >
-                  {edition.ctaLabel}
-                </button>
-              ) : (
-                <Link className="btn wide light" to="/ios">
-                  {edition.ctaLabel}
-                </Link>
-              )}
-            </article>
-          ))}
+                {available ? (
+                  <button type="button" className="btn wide dark" onClick={openDownload}>
+                    Download for Mac
+                  </button>
+                ) : (
+                  <Link className="btn wide light" to="/ios">
+                    Preview iPhone &amp; iPad
+                  </Link>
+                )}
+              </article>
+            )
+          })}
         </div>
 
         <p className="pay-note">
           <ShieldIcon />
           <span>Signed &amp; Apple notarized</span>
           <span>·</span>
-          <Link to="/privacy">Zero telemetry &amp; Privacy Policy</Link>
+          <Link to="/privacy">No telemetry · Privacy Policy</Link>
           <span>·</span>
           <Link to="/support">Free creator support</Link>
         </p>
 
-        <h3 id="compare" className="vs-head">
-          Still deciding? See how Dante compares.
-        </h3>
-        <div className="grid three vs">
-          {COMPARISONS.map((comp) => (
-            <Link
-              key={comp.slug}
-              className="card pic vs-card"
-              to="/compare/$competitor"
-              params={{ competitor: comp.slug }}
-            >
-              <div className={`visual vs-box ${comp.bgClass}`} aria-hidden="true">
-                <b>{comp.cardTitle}</b>
-              </div>
-              <h3>{comp.cardTitle}</h3>
-              <p>{comp.cardSummary}</p>
-            </Link>
-          ))}
+        <div className="roadmap" id="roadmap">
+          <h3>Coming later</h3>
+          <p>Planned work that isn’t shipping yet. Dates aren’t promised.</p>
+          <ul>
+            {ROADMAP_ITEMS.map((item) => (
+              <li key={item.title}>
+                <b>{item.title}</b>
+                <span>{item.detail}</span>
+              </li>
+            ))}
+          </ul>
         </div>
       </div>
     </BandFrame>

@@ -1,3 +1,4 @@
+import { breadcrumbScript } from '../data/seo'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { BandFrame } from '../components/layout/BandFrame'
 import { SITE } from '../data/site'
@@ -9,10 +10,18 @@ export const Route = createFileRoute('/support')({
       {
         name: 'description',
         content:
-          'Setup help, macOS/iOS permissions troubleshooting, and direct creator support for Dante for Creators.',
+          'Setup help, macOS permissions troubleshooting, and direct email support for Dante for Creators.',
       },
+      { property: 'og:title', content: `Support & Troubleshooting — ${SITE.name}` },
+      {
+        property: 'og:description',
+        content:
+          'Setup help, macOS permissions troubleshooting, and direct email support for Dante for Creators.',
+      },
+      { property: 'og:url', content: `${SITE.origin}/support` },
     ],
     links: [{ rel: 'canonical', href: `${SITE.origin}/support` }],
+    scripts: [breadcrumbScript([{ name: 'Home', path: '/' }, { name: 'Support', path: '/support' }])],
   }),
   component: SupportPage,
 })
@@ -26,11 +35,11 @@ export function SupportPage() {
           <h1>Need a hand with your studio setup?</h1>
           <p className="lede">
             Direct email support, quick troubleshooting steps, and GitHub issue
-            tracking for Dante for Creators on Mac, iPhone, and iPad.
+            tracking for Dante for Creators on Mac.
           </p>
           <div className="cta">
             <a className="btn dark" href={`mailto:${SITE.supportEmail}`}>
-              Email {SITE.supportEmail}
+              Email support
             </a>
             <Link className="btn light" to="/docs">
               Read Creator Guide
@@ -48,14 +57,14 @@ export function SupportPage() {
             confirm <strong>Dante</strong> is enabled under both{' '}
             <em>Microphone</em> and <em>Speech Recognition</em>. If you switched
             USB or wireless microphones mid-session, re-select your input device
-            in Dante’s Audio settings.
+            in <strong>Settings → Guidance → Audio &amp; pacing</strong>.
           </p>
 
-          <h3>LAN Director or iPhone Remote not connecting</h3>
+          <h3>Remote Connection or Director Mode not connecting</h3>
           <p>
             Ensure both devices are on the same Wi-Fi subnet (not isolated guest
             Wi-Fi) and that <em>Local Network</em> permission is granted to
-            Dante in macOS and iOS Privacy settings.
+            Dante in macOS Privacy &amp; Security settings.
           </p>
 
           <h3>Verifying the Apple-notarized macOS download</h3>

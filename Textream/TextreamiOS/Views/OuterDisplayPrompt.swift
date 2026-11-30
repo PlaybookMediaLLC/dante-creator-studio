@@ -62,45 +62,89 @@ struct OuterDisplayPromptView: View {
             .accessibilityValue(PromptSessionController.durationString(capture.elapsedRecordingTime))
             .accessibilityHidden(!capture.isActivelyRecording)
 
-            PromptTextView(
-                prompt: controller.prompt,
-                highlightedCharacterCount: controller.effectiveCharacterCount,
-                font: configuration.fontFamily.uiFont(
-                    size: settings.fontSize.pointSize,
-                    weight: .semibold
-                ),
-                textColor: configuration.textColor.uiColor,
-                cueColor: configuration.cueColor.uiColor,
-                cueUnreadOpacity: configuration.cueBrightness.unreadOpacity,
-                cueReadOpacity: configuration.cueBrightness.readOpacity,
-                wordTracking: configuration.followMode == .wordTracking,
-                continuousWordProgress: controller.continuousWordProgress,
-                allowsHorizontalSpeedAdjustment: false,
-                readingPosition: settings.readingPosition,
-                topOverlayClearance: 0,
-                bottomOverlayClearance: 0,
-                horizontalTextInsets: UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16),
-                onWordTap: { _ in },
-                onManualScrollBegan: {},
-                onManualScrollEnded: { _ in },
-                onSpeedAdjustmentBegan: {},
-                onSpeedAdjustmentChanged: { _, _ in },
-                onSpeedAdjustmentEnded: {}
-            )
-            .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .white, location: 0.06),
-                        .init(color: .white, location: 0.9),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
+            ZStack {
+                PromptTextView(
+                    prompt: controller.prompt,
+                    highlightedCharacterCount: controller.effectiveCharacterCount,
+                    font: configuration.fontFamily.uiFont(
+                        size: settings.fontSize.pointSize,
+                        weight: .semibold
+                    ),
+                    textColor: configuration.textColor.uiColor,
+                    cueColor: configuration.cueColor.uiColor,
+                    cueUnreadOpacity: configuration.cueBrightness.unreadOpacity,
+                    cueReadOpacity: configuration.cueBrightness.readOpacity,
+                    wordTracking: configuration.followMode == .wordTracking,
+                    continuousWordProgress: controller.continuousWordProgress,
+                    allowsHorizontalSpeedAdjustment: false,
+                    readingPosition: settings.readingPosition,
+                    topOverlayClearance: 0,
+                    bottomOverlayClearance: 0,
+                    horizontalTextInsets: UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16),
+                    onWordTap: { _ in },
+                    onManualScrollBegan: {},
+                    onManualScrollEnded: { _ in },
+                    onSpeedAdjustmentBegan: {},
+                    onSpeedAdjustmentChanged: { _, _ in },
+                    onSpeedAdjustmentEnded: {}
                 )
+                .opacity(controller.isPreRollActive ? 0.25 : 1)
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .white, location: 0.06),
+                            .init(color: .white, location: 0.9),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("outerDisplayPromptText")
+
+                if controller.isPreRollActive {
+                    GeometryReader { geo in
+                        let minSide = min(geo.size.width, geo.size.height)
+                        let ringSize = min(132, max(64, minSide * 0.42))
+                        let progress = controller.preRollState.progress
+
+                        VStack(spacing: 10) {
+                            Text("GET READY")
+                                .font(.caption.weight(.bold))
+                                .tracking(1.4)
+                                .foregroundStyle(.white.opacity(0.75))
+
+                            ZStack {
+                                Circle()
+                                    .stroke(.white.opacity(0.2), lineWidth: 5)
+                                Circle()
+                                    .trim(from: 0, to: progress)
+                                    .stroke(
+                                        Color.accentColor,
+                                        style: StrokeStyle(lineWidth: 5, lineCap: .round)
+                                    )
+                                    .rotationEffect(.degrees(-90))
+                                Text("\(controller.preRollRemaining)")
+                                    .font(.system(size: max(30, ringSize * 0.48), weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: ringSize, height: ringSize)
+                        }
+                        .padding(20)
+                        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .stroke(.white.opacity(0.18), lineWidth: 1)
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("outerDisplayPreRollBadge")
+                }
             }
-            .allowsHitTesting(false)
-            .accessibilityIdentifier("outerDisplayPromptText")
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)

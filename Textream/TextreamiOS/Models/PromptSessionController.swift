@@ -37,6 +37,76 @@ enum PromptScrollSpeedAdjustment {
     }
 }
 
+@MainActor
+protocol PromptCaptureControlling: AnyObject {
+    var recordingState: CaptureRecordingState { get }
+    var isRecording: Bool { get }
+    var isActivelyRecording: Bool { get }
+    var isSaving: Bool { get }
+    var isCameraAvailable: Bool { get }
+    var isAudioAvailable: Bool { get }
+    var isPhotosAccessReady: Bool { get }
+    var isSwitchingCamera: Bool { get }
+    var isConfiguringFormat: Bool { get }
+    var canRetrySave: Bool { get }
+    var isInterrupted: Bool { get }
+    var elapsedRecordingTime: TimeInterval { get }
+    var errorMessage: String? { get }
+    var onInterrupted: (() -> Void)? { get set }
+
+    func connectSpeechFollower(_ follower: SpeechFollower)
+    @discardableResult
+    func prepare(
+        cameraEnabled: Bool,
+        audioEnabled: Bool,
+        audioAnalysisEnabled: Bool,
+        cameraRequired: Bool
+    ) async -> Bool
+    @discardableResult
+    func prepare(
+        cameraEnabled: Bool,
+        audioEnabled: Bool,
+        audioAnalysisEnabled: Bool,
+        audioMeteringEnabled: Bool,
+        cameraRequired: Bool,
+        preferredResolution: CaptureResolution,
+        preferredFrameRate: CaptureFrameRate,
+        preferredAudioInputUID: String?
+    ) async -> Bool
+    @discardableResult
+    func preparePhotosAccessForRecording() async -> Bool
+    @discardableResult
+    func startRecording() async -> Bool
+    func stopRecording()
+    func retrySaving() async
+    func discardPendingRecording()
+    func switchCamera()
+    func stopSession()
+}
+
+extension PromptCaptureControlling {
+    var isConfiguringFormat: Bool { false }
+
+    @discardableResult
+    func prepare(
+        cameraEnabled: Bool,
+        audioEnabled: Bool,
+        audioAnalysisEnabled: Bool,
+        audioMeteringEnabled: Bool,
+        cameraRequired: Bool,
+        preferredResolution: CaptureResolution,
+        preferredFrameRate: CaptureFrameRate,
+        preferredAudioInputUID: String?
+    ) async -> Bool {
+        await prepare(
+            cameraEnabled: cameraEnabled,
+            audioEnabled: audioEnabled,
+            audioAnalysisEnabled: audioAnalysisEnabled,
+            cameraRequired: cameraRequired
+        )
+    }
+}
+
 @Observable
 @MainActor
 final class PromptSessionController {
@@ -55,7 +125,17 @@ final class PromptSessionController {
     private(set) var scrollSpeed: Double
     private(set) var isAdjustingScrollSpeed = false
     private(set) var paceSnapshot: PaceSnapshot?
+    private(set) var preRollState: PreRollState = .idle
+    private(set) var isLaunchingRecording = false
+    private(set) var captureRigSettings: CaptureRigSettings
 
+    var isPreRollActive: Bool { preRollState.isActive }
+    var preRollRemaining: Int { preRollState.remainingSeconds }
+    var preRollTotal: Int { preRollState.totalSeconds }
+
+    @ObservationIgnored private let captureBridge: any PromptCaptureControlling
+    @ObservationIgnored private let preRollCoordinator: PreRollCountdownCoordinator
+    @ObservationIgnored private let audioCuePlayer = PreRollAudioCuePlayer()
     @ObservationIgnored private var pacingEngine: PacingCoachEngine
     @ObservationIgnored private var timelineRecorder: TakeTimelineRecorder
     @ObservationIgnored private let hardwareBridge = HardwareControlBridge()
@@ -64,9 +144,17 @@ final class PromptSessionController {
     @ObservationIgnored private var lastTickTime: TimeInterval?
     @ObservationIgnored private var wasRunningBeforeManualScroll = false
     @ObservationIgnored private var scrollSpeedAtGestureStart: Double
+    @ObservationIgnored private var launchRecordingTask: Task<Void, Never>?
+    @ObservationIgnored private var launchGeneration: UInt64 = 0
+    @ObservationIgnored private var isShutDown = false
 
-    init(configuration: PromptSessionConfiguration) {
+    init(
+        configuration: PromptSessionConfiguration,
+        captureBridge: (any PromptCaptureControlling)? = nil,
+        preRollCoordinator: PreRollCountdownCoordinator? = nil
+    ) {
         self.configuration = configuration
+        self.captureRigSettings = configuration.captureRigSettings
         let builtPrompt = PromptScript(configuration.script)
         prompt = builtPrompt
         pacingEngine = PacingCoachEngine(
@@ -82,8 +170,15 @@ final class PromptSessionController {
         scrollSpeed = initialScrollSpeed
         scrollSpeedAtGestureStart = initialScrollSpeed
         speechFollower = SpeechFollower()
-        captureController = CaptureController()
-        captureController.connectSpeechFollower(speechFollower)
+        let liveCapture = CaptureController()
+        captureController = liveCapture
+        let activeBridge: any PromptCaptureControlling = captureBridge ?? liveCapture
+        self.captureBridge = activeBridge
+        self.preRollCoordinator = preRollCoordinator ?? PreRollCountdownCoordinator()
+        activeBridge.connectSpeechFollower(speechFollower)
+        activeBridge.onInterrupted = { [weak self] in
+            self?.handleCaptureInterrupted()
+        }
     }
 
     var takeSummary: TakeSummary {
@@ -134,19 +229,33 @@ final class PromptSessionController {
 
     var canRecord: Bool {
         isPrepared
-            && captureController.recordingState == .idle
-            && captureController.isCameraAvailable
-            && captureController.isAudioAvailable
-            && captureController.isPhotosAccessReady
-            && !captureController.isSwitchingCamera
-            && !captureController.canRetrySave
+            && captureBridge.recordingState == .idle
+            && captureBridge.isCameraAvailable
+            && captureBridge.isAudioAvailable
+            && captureBridge.isPhotosAccessReady
+            && !captureBridge.isSwitchingCamera
+            && !captureBridge.isConfiguringFormat
+            && !captureBridge.canRetrySave
+            && !captureBridge.isInterrupted
+            && !isLaunchingRecording
             && canStartPrompt
+    }
+
+    var canSwitchCamera: Bool {
+        showsCamera
+            && captureBridge.isCameraAvailable
+            && !captureBridge.isRecording
+            && !captureBridge.isSaving
+            && !captureBridge.isSwitchingCamera
+            && !captureBridge.isConfiguringFormat
+            && !isPreRollActive
+            && !isLaunchingRecording
     }
 
     var canStartPrompt: Bool {
         isPrepared
             && (configuration.followMode != .wordTracking || isSpeechReady)
-            && (!configuration.requiresAudioCapture || captureController.isAudioAvailable)
+            && (!configuration.requiresAudioCapture || captureBridge.isAudioAvailable)
     }
 
     var canAdjustScrollSpeed: Bool {
@@ -154,21 +263,22 @@ final class PromptSessionController {
     }
 
     var errorMessage: String? {
-        captureController.errorMessage ?? speechFollower.errorMessage
+        captureBridge.errorMessage ?? speechFollower.errorMessage
     }
 
     var statusText: String {
-        if captureController.isSaving { return "Saving to Photos…" }
-        if captureController.recordingState == .starting { return "Preparing recording…" }
-        if captureController.recordingState == .stopping { return "Finishing recording…" }
-        if captureController.isActivelyRecording {
-            return Self.durationString(captureController.elapsedRecordingTime)
+        if captureBridge.isSaving { return "Saving to Photos…" }
+        if captureBridge.recordingState == .starting || isLaunchingRecording { return "Preparing recording…" }
+        if captureBridge.recordingState == .stopping { return "Finishing recording…" }
+        if captureBridge.isActivelyRecording {
+            return Self.durationString(captureBridge.elapsedRecordingTime)
         }
         if !isPrepared { return preparationMessage }
+        if isPreRollActive { return "Starting in \(preRollRemaining)…" }
         if isFinished { return "Script complete" }
         if !isPromptRunning {
             if configuration.sessionMode == .record {
-                return captureController.canRetrySave
+                return captureBridge.canRetrySave
                     ? "Recording pending"
                     : (canRecord ? "Ready to record" : "Recording unavailable")
             }
@@ -185,7 +295,7 @@ final class PromptSessionController {
     }
 
     func prepare() async {
-        guard !isPrepared else { return }
+        guard !isPrepared, !isShutDown else { return }
         preparationMessage = "Preparing speech…"
         let speechReady = await speechFollower.prepare(
             source: prompt,
@@ -194,17 +304,21 @@ final class PromptSessionController {
         )
 
         preparationMessage = showsCamera ? "Preparing camera…" : "Preparing microphone…"
-        let captureReady = await captureController.prepare(
+        let captureReady = await captureBridge.prepare(
             cameraEnabled: showsCamera,
             audioEnabled: configuration.requiresAudioCapture,
             audioAnalysisEnabled: configuration.audioAnalysisEnabled,
-            cameraRequired: configuration.sessionMode == .record
+            audioMeteringEnabled: configuration.audioMeteringEnabled,
+            cameraRequired: configuration.sessionMode == .record,
+            preferredResolution: captureRigSettings.resolution,
+            preferredFrameRate: captureRigSettings.frameRate,
+            preferredAudioInputUID: captureRigSettings.preferredAudioInputUID
         )
         if configuration.sessionMode == .record, captureReady {
             preparationMessage = "Preparing Photos…"
-            _ = await captureController.preparePhotosAccessForRecording()
+            _ = await captureBridge.preparePhotosAccessForRecording()
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !isShutDown else { return }
         isSpeechReady = speechReady
         isPrepared = true
         hardwareBridge.onAction = { [weak self] action in
@@ -218,62 +332,194 @@ final class PromptSessionController {
             return
         }
 
-        if canStartPrompt {
-            startPrompt()
+        if canStartPrompt && prompt.characterCount > 0 {
+            beginReadTakeWithOptionalPreRoll()
         } else {
             isPromptRunning = false
         }
     }
 
-    func toggleReadPause() {
-        isPromptRunning ? pausePrompt() : startPrompt()
+    func skipPreRoll() {
+        guard isPreRollActive, !isShutDown else { return }
+        preRollCoordinator.skip()
     }
 
-    func toggleRecording() async {
-        guard configuration.sessionMode == .record else { return }
-        if captureController.isRecording {
-            captureController.stopRecording()
+    func cancelPreRoll() {
+        preRollCoordinator.cancel()
+        preRollState = .idle
+    }
+
+    func restartScriptToTop() {
+        guard !isPreRollActive, !isLaunchingRecording, !captureBridge.isRecording else { return }
+        resetTakePositionToTop(resetPacingAndTimeline: true)
+    }
+
+    func toggleReadPause() {
+        guard !isShutDown else { return }
+        if isPreRollActive {
+            skipPreRoll()
+            return
+        }
+        if isPromptRunning {
             pausePrompt()
+        } else if effectiveCharacterCount == 0 && configuration.preRollDuration.isEnabled {
+            beginReadTakeWithOptionalPreRoll()
         } else {
-            guard canRecord else { return }
-            let started = await captureController.startRecording()
-            if started {
-                timelineRecorder.reset(script: prompt)
-                timelineRecorder.markStart(at: ProcessInfo.processInfo.systemUptime)
-                startPrompt()
-            }
+            startPrompt()
         }
     }
 
-    func retrySaving() async {
-        await captureController.retrySaving()
-    }
+    func toggleRecording() async {
+        guard configuration.sessionMode == .record, !isShutDown else { return }
 
-    func discardPendingRecording() {
-        captureController.discardPendingRecording()
-    }
+        // 1. Tap during active countdown cancels cleanly without starting a recording.
+        if isPreRollActive {
+            cancelPreRoll()
+            return
+        }
 
-    func switchCamera() {
-        captureController.switchCamera()
-    }
+        // 2. Tap while recording stops cleanly.
+        if captureBridge.isRecording {
+            captureBridge.stopRecording()
+            pausePrompt()
+            return
+        }
 
-    func toggleCameraVisibility() async {
-        guard configuration.sessionMode == .read, !captureController.isRecording else { return }
-        showsCamera.toggle()
-        _ = await captureController.prepare(
-            cameraEnabled: showsCamera,
-            audioEnabled: configuration.requiresAudioCapture,
-            audioAnalysisEnabled: configuration.audioAnalysisEnabled
+        // 3. Guard against duplicate launches, unavailable capture, or active interruption.
+        guard !isLaunchingRecording, canRecord, !captureBridge.isInterrupted else { return }
+
+        // 4. Multi-take ergonomics: auto-rewind a completed script before pre-roll begins.
+        if isFinished {
+            resetTakePositionToTop(resetPacingAndTimeline: true)
+        }
+
+        // 5. Run optional pre-roll before launching AVCaptureMovieFileOutput recording.
+        guard configuration.preRollDuration.isEnabled else {
+            await launchRecordingTake()
+            return
+        }
+
+        isUserScrolling = false
+        audioCuePlayer.prepareHaptics(audioEnabled: configuration.preRollAudioCueEnabled)
+        preRollCoordinator.start(
+            duration: configuration.preRollDuration,
+            initialRevealDelay: .zero,
+            onStateChange: { [weak self] state in
+                self?.preRollState = state
+            },
+            onTick: { [weak self] remaining in
+                guard let self else { return }
+                self.audioCuePlayer.playBeat(
+                    remaining: remaining,
+                    audioEnabled: self.configuration.preRollAudioCueEnabled
+                )
+            },
+            onComplete: { [weak self] didCountDown in
+                guard let self else { return }
+                if didCountDown {
+                    self.audioCuePlayer.playGoHaptic()
+                }
+                guard !self.isShutDown, !self.captureBridge.isInterrupted else { return }
+                self.launchRecordingTask?.cancel()
+                self.launchRecordingTask = Task { @MainActor [weak self] in
+                    await self?.launchRecordingTake()
+                }
+            }
         )
     }
 
+    func retrySaving() async {
+        await captureBridge.retrySaving()
+    }
+
+    func discardPendingRecording() {
+        captureBridge.discardPendingRecording()
+    }
+
+    func switchCamera() {
+        guard canSwitchCamera else { return }
+        captureBridge.switchCamera()
+    }
+
+    func toggleCameraVisibility() async {
+        guard configuration.sessionMode == .read,
+              !captureBridge.isRecording,
+              !isPreRollActive,
+              !isLaunchingRecording else { return }
+        showsCamera.toggle()
+        _ = await captureBridge.prepare(
+            cameraEnabled: showsCamera,
+            audioEnabled: configuration.requiresAudioCapture,
+            audioAnalysisEnabled: configuration.audioAnalysisEnabled,
+            audioMeteringEnabled: configuration.audioMeteringEnabled,
+            cameraRequired: false,
+            preferredResolution: captureRigSettings.resolution,
+            preferredFrameRate: captureRigSettings.frameRate,
+            preferredAudioInputUID: captureRigSettings.preferredAudioInputUID
+        )
+    }
+
+    // MARK: - Pro Camera & Audio Rig Controls
+
+    func setCaptureResolution(_ resolution: CaptureResolution) {
+        guard captureController.setResolution(resolution) else { return }
+        captureRigSettings.resolution = resolution
+    }
+
+    func setCaptureFrameRate(_ frameRate: CaptureFrameRate) {
+        guard captureController.setFrameRate(frameRate) else { return }
+        captureRigSettings.frameRate = frameRate
+    }
+
+    func selectZoomPreset(_ preset: CameraZoomPreset) {
+        captureController.selectZoomPreset(preset)
+    }
+
+    func focusAndExpose(atDevicePoint point: CGPoint, lock: Bool) {
+        captureController.focusAndExpose(atDevicePoint: point, lock: lock)
+    }
+
+    func toggleFocusExposureLock() {
+        captureController.toggleFocusExposureLock()
+    }
+
+    func setExposureBias(_ ev: Float) {
+        captureController.setExposureBias(ev)
+    }
+
+    func selectAudioInput(uid: String?) {
+        guard captureController.selectAudioInput(uid: uid) else { return }
+        captureRigSettings.preferredAudioInputUID = uid
+    }
+
+    func resetAudioMeterClipLatch() {
+        captureController.resetAudioMeterClipLatch()
+    }
+
+    func setShowSocialSafeZones(_ enabled: Bool) {
+        captureRigSettings.showSocialSafeZones = enabled
+    }
+
+    func setShowRuleOfThirdsGrid(_ enabled: Bool) {
+        captureRigSettings.showRuleOfThirdsGrid = enabled
+    }
+
+    #if DEBUG
+    func applyCameraRigPreviewFixture() {
+        isPrepared = true
+        isSpeechReady = true
+        captureController.applyPreviewFixture()
+    }
+    #endif
+
     func beginManualScroll() {
-        guard !isUserScrolling else { return }
+        guard !isUserScrolling, !isPreRollActive, !isLaunchingRecording else { return }
         wasRunningBeforeManualScroll = isPromptRunning
         isUserScrolling = true
     }
 
     func finishManualScroll(at characterOffset: Int) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         let clamped = max(0, min(characterOffset, prompt.characterCount))
         switch configuration.followMode {
         case .wordTracking:
@@ -301,6 +547,7 @@ final class PromptSessionController {
     }
 
     func rewindSentence() {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         switch configuration.followMode {
         case .wordTracking:
             speechFollower.rewindSentence()
@@ -319,7 +566,7 @@ final class PromptSessionController {
     }
 
     func beginScrollSpeedAdjustment() {
-        guard canAdjustScrollSpeed else { return }
+        guard canAdjustScrollSpeed, !isPreRollActive, !isLaunchingRecording else { return }
         scrollSpeedAtGestureStart = scrollSpeed
         isAdjustingScrollSpeed = true
     }
@@ -345,32 +592,150 @@ final class PromptSessionController {
         isAdjustingScrollSpeed = false
     }
 
+    func handleCaptureInterrupted() {
+        cancelPreRoll()
+        launchGeneration &+= 1
+        launchRecordingTask?.cancel()
+        launchRecordingTask = nil
+        isLaunchingRecording = false
+        if isPromptRunning {
+            pausePrompt()
+        }
+    }
+
     func handleSceneBecameInactive() {
-        if captureController.isRecording { captureController.stopRecording() }
+        cancelPreRoll()
+        launchGeneration &+= 1
+        launchRecordingTask?.cancel()
+        launchRecordingTask = nil
+        isLaunchingRecording = false
+        if captureBridge.isRecording { captureBridge.stopRecording() }
         finishScrollSpeedAdjustment()
         pausePrompt()
     }
 
     func finish() async {
-        if captureController.isRecording { captureController.stopRecording() }
+        cancelPreRoll()
+        launchGeneration &+= 1
+        launchRecordingTask?.cancel()
+        launchRecordingTask = nil
+        isLaunchingRecording = false
+        if captureBridge.isRecording { captureBridge.stopRecording() }
         let deadline = Date().addingTimeInterval(12)
-        while (captureController.isRecording || captureController.isSaving), Date() < deadline {
+        while (captureBridge.isRecording || captureBridge.isSaving), Date() < deadline {
             try? await Task.sleep(for: .milliseconds(100))
         }
         shutdown()
     }
 
     func shutdown() {
+        isShutDown = true
+        cancelPreRoll()
+        launchGeneration &+= 1
+        launchRecordingTask?.cancel()
+        launchRecordingTask = nil
+        isLaunchingRecording = false
         progressTimer?.invalidate()
         progressTimer = nil
         hardwareBridge.stop()
         speechFollower.stop()
-        captureController.stopSession()
+        captureBridge.stopSession()
         isAdjustingScrollSpeed = false
         isPromptRunning = false
     }
 
+    private func beginReadTakeWithOptionalPreRoll() {
+        guard canStartPrompt, !isFinished, !isShutDown else { return }
+        guard configuration.preRollDuration.isEnabled else {
+            startPrompt()
+            return
+        }
+
+        isUserScrolling = false
+        audioCuePlayer.prepareHaptics(audioEnabled: configuration.preRollAudioCueEnabled)
+        preRollCoordinator.start(
+            duration: configuration.preRollDuration,
+            initialRevealDelay: .zero,
+            onStateChange: { [weak self] state in
+                self?.preRollState = state
+            },
+            onTick: { [weak self] remaining in
+                guard let self else { return }
+                self.audioCuePlayer.playBeat(
+                    remaining: remaining,
+                    audioEnabled: self.configuration.preRollAudioCueEnabled
+                )
+            },
+            onComplete: { [weak self] didCountDown in
+                guard let self else { return }
+                if didCountDown {
+                    self.audioCuePlayer.playGoHaptic()
+                }
+                guard !self.isShutDown, self.canStartPrompt, !self.isFinished else { return }
+                self.startPrompt()
+            }
+        )
+    }
+
+    private func launchRecordingTake() async {
+        guard !isLaunchingRecording,
+              !isShutDown,
+              !Task.isCancelled,
+              canRecord,
+              !captureBridge.isInterrupted else { return }
+
+        launchGeneration &+= 1
+        let expectedGeneration = launchGeneration
+        isLaunchingRecording = true
+        defer {
+            if launchGeneration == expectedGeneration {
+                isLaunchingRecording = false
+                launchRecordingTask = nil
+            }
+        }
+
+        let started = await captureBridge.startRecording()
+        if isShutDown || Task.isCancelled || launchGeneration != expectedGeneration || captureBridge.isInterrupted {
+            if started {
+                captureBridge.stopRecording()
+            }
+            return
+        }
+
+        if started {
+            timelineRecorder.reset(script: prompt)
+            if effectiveCharacterCount == 0 {
+                pacingEngine.reset(script: prompt, targetWPM: configuration.targetWPM)
+                lastPacedCharacterOffset = 0
+                manualRetakeCount = 0
+                paceSnapshot = nil
+            }
+            timelineRecorder.markStart(at: ProcessInfo.processInfo.systemUptime)
+            startPrompt()
+        }
+    }
+
+    private func resetTakePositionToTop(resetPacingAndTimeline: Bool) {
+        speechFollower.jump(to: 0)
+        timerWordProgress = 0
+        if resetPacingAndTimeline {
+            pacingEngine.reset(script: prompt, targetWPM: configuration.targetWPM)
+            timelineRecorder.reset(script: prompt)
+            lastPacedCharacterOffset = 0
+            manualRetakeCount = 0
+            paceSnapshot = nil
+        }
+    }
+
     private func handleHardwareAction(_ action: StudioKeyAction) {
+        guard !isShutDown, !isLaunchingRecording else { return }
+        if isPreRollActive {
+            if action == .togglePause {
+                skipPreRoll()
+            }
+            return
+        }
+
         switch action {
         case .togglePause:
             toggleReadPause()
@@ -432,7 +797,7 @@ final class PromptSessionController {
     private func tick() {
         let now = ProcessInfo.processInfo.systemUptime
         defer { lastTickTime = now }
-        guard isPromptRunning, !isUserScrolling, !isFinished else { return }
+        guard isPromptRunning, !isUserScrolling, !isFinished, !isPreRollActive else { return }
         let elapsed = min(0.25, max(0, now - (lastTickTime ?? now)))
         switch configuration.followMode {
         case .classic:

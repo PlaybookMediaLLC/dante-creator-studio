@@ -1,8 +1,38 @@
 @preconcurrency import AVFoundation
+import CoreAudio
+import CoreMedia
 import DanteSynthesisKit
 import Foundation
 import Observation
 import Speech
+
+nonisolated struct AudioFormatFingerprint: Equatable, Sendable {
+    let sampleRate: Double
+    let channels: UInt32
+    let formatFlags: UInt32
+    let bitsPerChannel: UInt32
+
+    static func from(sampleBuffer: CMSampleBuffer) -> AudioFormatFingerprint? {
+        guard let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDescription)?.pointee else {
+            return nil
+        }
+        return AudioFormatFingerprint(
+            sampleRate: asbd.mSampleRate,
+            channels: asbd.mChannelsPerFrame,
+            formatFlags: asbd.mFormatFlags,
+            bitsPerChannel: asbd.mBitsPerChannel
+        )
+    }
+
+    static func requiresRestart(
+        current: AudioFormatFingerprint?,
+        incoming: AudioFormatFingerprint?
+    ) -> Bool {
+        guard let current, let incoming else { return false }
+        return current != incoming
+    }
+}
 
 @Observable
 @MainActor
@@ -37,6 +67,7 @@ final class SpeechFollower {
 
     @ObservationIgnored nonisolated private let requestLock = NSLock()
     @ObservationIgnored nonisolated(unsafe) private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    @ObservationIgnored nonisolated(unsafe) private var activeFormatFingerprint: AudioFormatFingerprint?
 
     func prepare(source: PromptScript, mode: FollowMode, localeIdentifier: String) async -> Bool {
         stop(resetProgress: true)
@@ -189,9 +220,38 @@ final class SpeechFollower {
 
     nonisolated func consumeAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
         guard AudioInputGate.shared.isOpen else { return }
+        let incomingFingerprint = AudioFormatFingerprint.from(sampleBuffer: sampleBuffer)
+        var shouldRestartForFormatChange = false
         requestLock.lock()
-        recognitionRequest?.appendAudioSampleBuffer(sampleBuffer)
+        if let request = recognitionRequest {
+            if AudioFormatFingerprint.requiresRestart(
+                current: activeFormatFingerprint,
+                incoming: incomingFingerprint
+            ) {
+                request.endAudio()
+                recognitionRequest = nil
+                activeFormatFingerprint = nil
+                shouldRestartForFormatChange = true
+            } else {
+                if activeFormatFingerprint == nil {
+                    activeFormatFingerprint = incomingFingerprint
+                }
+                request.appendAudioSampleBuffer(sampleBuffer)
+            }
+        }
         requestLock.unlock()
+
+        if shouldRestartForFormatChange {
+            Task { @MainActor [weak self] in
+                self?.handleAudioRouteOrFormatChanged()
+            }
+        }
+    }
+
+    func handleAudioRouteOrFormatChanged() {
+        guard shouldFollow, mode == .wordTracking, !source.text.isEmpty else { return }
+        retryCount = 0
+        beginRecognition()
     }
 
     private func beginRecognition() {
@@ -232,6 +292,7 @@ final class SpeechFollower {
 
         requestLock.lock()
         recognitionRequest = request
+        activeFormatFingerprint = nil
         requestLock.unlock()
 
         recognitionTask = activeRecognizer.recognitionTask(with: request) { [weak self] result, error in
@@ -333,6 +394,7 @@ final class SpeechFollower {
         requestLock.lock()
         recognitionRequest?.endAudio()
         recognitionRequest = nil
+        activeFormatFingerprint = nil
         requestLock.unlock()
         recognitionTask?.cancel()
         recognitionTask = nil

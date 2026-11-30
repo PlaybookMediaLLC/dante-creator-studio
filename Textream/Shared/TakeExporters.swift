@@ -7,6 +7,9 @@
 //
 
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 
 enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable {
     case srt
@@ -14,6 +17,12 @@ enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable {
     case fcpxml
     case edl
     case premiereCSV
+
+    static let supportedFrameRates: [Int] = [24, 25, 30, 60]
+
+    static func normalizedFrameRate(_ frameRate: Int) -> Int {
+        supportedFrameRates.contains(frameRate) ? frameRate : 30
+    }
 
     var id: String { rawValue }
 
@@ -47,29 +56,51 @@ enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    func suggestedFilename(baseTitle: String) -> String {
+    func suggestedFilename(baseTitle: String, takeNumber: Int? = nil) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ "))
         let filtered = baseTitle.unicodeScalars
             .map { allowed.contains($0) ? Character($0) : "-" }
-        let collapsed = String(filtered)
+        let rawCollapsed = String(filtered)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: " ", with: "-")
-        let stem = collapsed.isEmpty ? "dante-take" : String(collapsed.prefix(48))
-        return "\(stem).\(fileExtension)"
+        var collapsed = ""
+        collapsed.reserveCapacity(rawCollapsed.count)
+        var lastWasDash = false
+        for char in rawCollapsed {
+            if char == "-" {
+                if !lastWasDash {
+                    collapsed.append(char)
+                    lastWasDash = true
+                }
+            } else {
+                collapsed.append(char)
+                lastWasDash = false
+            }
+        }
+        let trimmed = collapsed.trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
+        let stem = trimmed.isEmpty ? "dante-take" : String(trimmed.prefix(48))
+        let suffix: String
+        if let takeNumber, takeNumber > 0 {
+            suffix = "-Take-\(takeNumber)"
+        } else {
+            suffix = ""
+        }
+        return "\(stem)\(suffix).\(fileExtension)"
     }
 
     func render(record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
+        let safeFPS = Self.normalizedFrameRate(frameRate)
         switch self {
         case .srt:
             return CaptionExporter.exportSRT(from: record)
         case .vtt:
             return CaptionExporter.exportVTT(from: record)
         case .fcpxml:
-            return NLEMarkerExporter.exportFCPXML(from: record, frameRate: frameRate)
+            return NLEMarkerExporter.exportFCPXML(from: record, frameRate: safeFPS)
         case .edl:
-            return NLEMarkerExporter.exportDaVinciEDL(from: record, frameRate: frameRate)
+            return NLEMarkerExporter.exportDaVinciEDL(from: record, frameRate: safeFPS)
         case .premiereCSV:
-            return NLEMarkerExporter.exportPremiereCSV(from: record, frameRate: frameRate)
+            return NLEMarkerExporter.exportPremiereCSV(from: record, frameRate: safeFPS)
         }
     }
 }
@@ -292,17 +323,21 @@ nonisolated enum CaptionExporter {
 
         func flushBucket() {
             guard let first = bucket.first, let last = bucket.last else { return }
+            let sanitizedTokens = bucket.map { sanitizeCueText($0.text) }.filter { !$0.isEmpty }
+            bucket.removeAll(keepingCapacity: true)
+            bucketColCount = 0
+            guard !sanitizedTokens.isEmpty else { return }
             let wrapped = CaptionWrapPolicy.wrap(
-                tokens: bucket.map(\.text),
+                tokens: sanitizedTokens,
                 maxColumns: maxCharsPerLine,
                 maxLines: maxLines,
                 localeIdentifier: localeIdentifier
             )
-            let start = max(0, first.startSeconds)
-            let end = max(start + 0.05, last.endSeconds)
+            guard !wrapped.isEmpty else { return }
+            let start = first.startSeconds.isFinite ? min(max(0, first.startSeconds), maxExportSeconds) : 0
+            let rawEnd = last.endSeconds.isFinite ? min(max(0, last.endSeconds), maxExportSeconds) : start
+            let end = max(start + 0.05, rawEnd)
             cues.append(CaptionCue(index: cues.count + 1, startSeconds: start, endSeconds: end, lines: wrapped))
-            bucket.removeAll(keepingCapacity: true)
-            bucketColCount = 0
         }
 
         for sample in words {
@@ -341,7 +376,7 @@ nonisolated enum CaptionExporter {
     ) -> [CaptionCue] {
         var rawCues: [CaptionCue] = []
         for seg in segments.sorted(by: { $0.startSeconds < $1.startSeconds }) {
-            let trimmed = seg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = sanitizeCueText(seg.text).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             let tokens = CaptionWrapPolicy.containsUnspacedCJK(trimmed)
                 ? [trimmed]
@@ -352,8 +387,9 @@ nonisolated enum CaptionExporter {
                 maxLines: maxLines,
                 localeIdentifier: localeIdentifier
             )
-            let start = max(0, seg.startSeconds)
-            let end = max(start + 0.05, seg.endSeconds)
+            let start = seg.startSeconds.isFinite ? min(max(0, seg.startSeconds), maxExportSeconds) : 0
+            let rawEnd = seg.endSeconds.isFinite ? min(max(0, seg.endSeconds), maxExportSeconds) : start
+            let end = max(start + 0.05, rawEnd)
             rawCues.append(CaptionCue(
                 index: rawCues.count + 1,
                 startSeconds: start,
@@ -369,40 +405,33 @@ nonisolated enum CaptionExporter {
     /// fixing the prior `< 0.2s` clamp bug (`TakeExporters.swift:138-140`, `#100`).
     private static func normalizeNonOverlappingCues(_ cues: [CaptionCue]) -> [CaptionCue] {
         guard !cues.isEmpty else { return [] }
-        var normalized = cues
-        for i in 0..<(normalized.count - 1) {
-            let current = normalized[i]
-            let next = normalized[i + 1]
-            if current.endSeconds > next.startSeconds {
-                let candidateEnd = next.startSeconds - 0.02
-                if candidateEnd > current.startSeconds + 0.02 {
-                    normalized[i] = CaptionCue(
-                        index: current.index,
-                        startSeconds: current.startSeconds,
-                        endSeconds: candidateEnd,
-                        lines: current.lines,
-                        speakerRole: current.speakerRole
-                    )
-                } else {
-                    let boundary = max(current.startSeconds + 0.02, next.startSeconds)
-                    normalized[i] = CaptionCue(
-                        index: current.index,
-                        startSeconds: current.startSeconds,
-                        endSeconds: boundary,
-                        lines: current.lines,
-                        speakerRole: current.speakerRole
-                    )
-                    if next.startSeconds < boundary {
-                        normalized[i + 1] = CaptionCue(
-                            index: next.index,
-                            startSeconds: boundary,
-                            endSeconds: max(boundary + 0.05, next.endSeconds),
-                            lines: next.lines,
-                            speakerRole: next.speakerRole
-                        )
+        var normalized: [CaptionCue] = []
+        normalized.reserveCapacity(cues.count)
+        var previousEnd: Double = 0
+        for i in 0..<cues.count {
+            let cue = cues[i]
+            let start = max(previousEnd, cue.startSeconds)
+            var end = max(start + 0.04, cue.endSeconds)
+            if i + 1 < cues.count {
+                let nextStart = max(start, cues[i + 1].startSeconds)
+                if end > nextStart {
+                    if nextStart > start + 0.06 {
+                        end = max(start + 0.04, nextStart - 0.02)
+                    } else if nextStart > start {
+                        end = nextStart
+                    } else {
+                        end = start + 0.04
                     }
                 }
             }
+            normalized.append(CaptionCue(
+                index: i + 1,
+                startSeconds: start,
+                endSeconds: end,
+                lines: cue.lines,
+                speakerRole: cue.speakerRole
+            ))
+            previousEnd = end
         }
         return normalized
     }
@@ -491,9 +520,11 @@ nonisolated enum CaptionExporter {
         formatSubtitleTimestamp(seconds, millisecondSeparator: ".")
     }
 
+    private static let maxExportSeconds: Double = 86_400.0 * 365.0
+
     private static func formatSubtitleTimestamp(_ seconds: Double, millisecondSeparator: String) -> String {
-        let safeSec = seconds.isFinite ? max(0, seconds) : 0
-        let totalMillis = max(0, Int((safeSec * 1000.0).rounded()))
+        let safeSeconds = seconds.isFinite ? min(max(0, seconds), maxExportSeconds) : 0
+        let totalMillis = max(0, Int((safeSeconds * 1000.0).rounded()))
         let hours = totalMillis / 3_600_000
         let minutes = (totalMillis % 3_600_000) / 60_000
         let secs = (totalMillis % 60_000) / 1_000
@@ -501,6 +532,17 @@ nonisolated enum CaptionExporter {
         return String(format: "%02d:%02d:%02d%@%03d", hours, minutes, secs, millisecondSeparator, millis)
     }
 
+    private static func sanitizeCueText(_ text: String) -> String {
+        let cleaned = text.unicodeScalars.filter { scalar in
+            let v = scalar.value
+            return v >= 0x20 && v != 0x7F && !(0x80...0x9F).contains(v) && v != 0x2028 && v != 0x2029
+        }
+        var result = String(String.UnicodeScalarView(cleaned))
+        while result.contains("-->") {
+            result = result.replacingOccurrences(of: "-->", with: "->")
+        }
+        return result
+    }
     private static func endsSentence(_ text: String) -> Bool {
         guard let last = text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'”’)]」』】）》»")).last else {
             return false
@@ -599,9 +641,12 @@ nonisolated enum VideoTimebase: String, CaseIterable, Identifiable, Codable, Sen
         }
     }
 
+    private static let maxExportSeconds: Double = 86_400.0 * 365.0
+
     func snappedFrameCount(seconds: Double) -> Int64 {
         guard seconds.isFinite else { return 0 }
-        return max(0, Int64((max(0, seconds) * exactFPS).rounded()))
+        let clamped = min(max(0, seconds), Self.maxExportSeconds)
+        return max(0, Int64((clamped * exactFPS).rounded()))
     }
 
     /// Snaps `seconds` to the nearest integer frame count and formats as a GCD-reduced FCPXML rational string.
@@ -711,17 +756,27 @@ nonisolated struct TranscriptJSONDocument: Codable, Equatable, Sendable {
 // MARK: - NLE Marker Exporter (Final Cut Pro XML, DaVinci Resolve EDL, Premiere Pro CSV)
 
 nonisolated enum NLEMarkerExporter {
+    private static let maxExportSeconds: Double = 86_400.0 * 365.0
+
+    private static func safeFrameIndex(_ seconds: Double, fps: Int) -> Int {
+        let clamped = seconds.isFinite ? min(max(0, seconds), maxExportSeconds) : 0
+        return max(0, Int((clamped * Double(max(1, fps))).rounded()))
+    }
+
     /// Legacy integer-FPS FCPXML overload preserving exact `TakeExportTests` compatibility.
     static func exportFCPXML(from record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
-        let fps = max(24, min(60, frameRate))
-        let safeDur = record.durationSeconds.isFinite ? max(0, record.durationSeconds) : 0
-        let totalFrames = max(fps, Int((safeDur * Double(fps)).rounded()))
+        let fps = TakeExportFormat.normalizedFrameRate(frameRate)
+        let sortedMarkers = record.markers.sorted(by: { $0.timestampSeconds < $1.timestampSeconds })
+        let durationFrames = safeFrameIndex(record.durationSeconds, fps: fps)
+        let maxMarkerEndFrame = sortedMarkers.map { marker -> Int in
+            safeFrameIndex(marker.timestampSeconds, fps: fps) + 1
+        }.max() ?? 0
+        let totalFrames = max(fps, max(durationFrames, maxMarkerEndFrame))
         let titleEscaped = xmlEscape(record.scriptTitle)
 
         var markerLines: [String] = []
-        for marker in record.markers.sorted(by: { $0.timestampSeconds < $1.timestampSeconds }) {
-            let safeTS = marker.timestampSeconds.isFinite ? max(0, marker.timestampSeconds) : 0
-            let startFrames = min(max(0, totalFrames - 1), max(0, Int((safeTS * Double(fps)).rounded())))
+        for marker in sortedMarkers {
+            let startFrames = safeFrameIndex(marker.timestampSeconds, fps: fps)
             let valueEscaped = xmlEscape(marker.label)
             let noteEscaped = xmlEscape(marker.kind.displayLabel)
             if marker.kind == .pageBreak || marker.kind == .goodTakeStart {
@@ -866,7 +921,7 @@ nonisolated enum NLEMarkerExporter {
     }
 
     static func exportDaVinciEDL(from record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
-        exportDaVinciEDL(from: record, timebase: timebase(forIntegerFPS: frameRate))
+        exportDaVinciEDL(from: record, timebase: timebase(forIntegerFPS: TakeExportFormat.normalizedFrameRate(frameRate)))
     }
 
     /// CMX 3600 / DaVinci Resolve EDL exporter with exact SMPTE ST 12-1 drop-frame timecode (`;`, `FCM: DROP FRAME`),
@@ -905,7 +960,7 @@ nonisolated enum NLEMarkerExporter {
     }
 
     static func exportPremiereCSV(from record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
-        exportPremiereCSV(from: record, timebase: timebase(forIntegerFPS: frameRate))
+        exportPremiereCSV(from: record, timebase: timebase(forIntegerFPS: TakeExportFormat.normalizedFrameRate(frameRate)))
     }
 
     static func exportPremiereCSV(from record: TakeTranscriptRecord, timebase: VideoTimebase) -> String {
@@ -934,10 +989,15 @@ nonisolated enum NLEMarkerExporter {
 
     static func formatSMPTE(_ seconds: Double, fps: Int) -> String {
         let safeFPS = max(1, fps)
-        let safeSec = seconds.isFinite ? max(0, seconds) : 0
-        let totalFrames = max(0, Int((safeSec * Double(safeFPS)).rounded()))
-        let frames = totalFrames % safeFPS
-        let totalSeconds = totalFrames / safeFPS
+        let totalFrames = safeFrameIndex(seconds, fps: safeFPS)
+        return formatSMPTE(totalFrames: totalFrames, fps: safeFPS)
+    }
+
+    static func formatSMPTE(totalFrames: Int, fps: Int) -> String {
+        let safeFPS = max(1, fps)
+        let clampedFrames = max(0, totalFrames)
+        let frames = clampedFrames % safeFPS
+        let totalSeconds = clampedFrames / safeFPS
         let secs = totalSeconds % 60
         let minutes = (totalSeconds / 60) % 60
         let hours = totalSeconds / 3600
@@ -978,15 +1038,31 @@ nonisolated enum NLEMarkerExporter {
         return String(format: "%02d:%02d:%02d;%02d", hours, minutes, secs, frames)
     }
 
+    private static func flattenLineBreaksAndStripControls(_ text: String) -> String {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+            .replacingOccurrences(of: "\u{0085}", with: " ")
+            .replacingOccurrences(of: "\u{2028}", with: " ")
+            .replacingOccurrences(of: "\u{2029}", with: " ")
+        let cleaned = normalized.unicodeScalars.filter { scalar in
+            let v = scalar.value
+            return v >= 0x20 && v != 0x7F && !(0x80...0x9F).contains(v)
+        }
+        return String(String.UnicodeScalarView(cleaned))
+    }
+
     /// Strips XML 1.0 illegal control characters (`0x00-0x08`, `0x0B`, `0x0C`, `0x0E-0x1F`, `U+FFFE`, `U+FFFF`)
     /// and escapes all 5 XML entities (`&`, `"`, `'`, `<`, `>`).
     static func xmlEscape(_ text: String) -> String {
+        let flattened = flattenLineBreaksAndStripControls(text)
         var cleaned = ""
-        cleaned.reserveCapacity(text.count)
-        for scalar in text.unicodeScalars {
+        cleaned.reserveCapacity(flattened.count)
+        for scalar in flattened.unicodeScalars {
             let v = scalar.value
-            let isIllegalControl = (v <= 0x08) || v == 0x0B || v == 0x0C || (v >= 0x0E && v <= 0x1F) || v == 0xFFFE || v == 0xFFFF
-            if isIllegalControl { continue }
+            if v == 0xFFFE || v == 0xFFFF { continue }
             switch scalar {
             case "&": cleaned += "&amp;"
             case "\"": cleaned += "&quot;"
@@ -1000,32 +1076,31 @@ nonisolated enum NLEMarkerExporter {
     }
 
     private static func sanitizeEDLField(_ text: String) -> String {
-        text.replacingOccurrences(of: "|", with: "-")
-            .replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\r", with: " ")
+        flattenLineBreaksAndStripControls(text)
+            .replacingOccurrences(of: "|", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Quotes `,`, `"`, `\n`, `\r` and neutralizes leading spreadsheet formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`, or leading spaces before them, `#105`).
     static func csvEscape(_ text: String) -> String {
-        var safe = text
-        let trimmedLeadingSpaces = safe.drop(while: { $0 == " " })
-        if let first = safe.first, first == "\t" || first == "\r" || first == "\n" {
-            safe = "'" + safe
-        } else if let firstNonSpace = trimmedLeadingSpaces.first,
-                  firstNonSpace == "=" || firstNonSpace == "+" || firstNonSpace == "-" || firstNonSpace == "@" {
-            safe = "'" + safe
+        let leadingControl = text.first == "\t" || text.first == "\r" || text.first == "\n"
+        var sanitized = flattenLineBreaksAndStripControls(text)
+        let trimmedLeading = sanitized.drop(while: { $0 == " " })
+        if leadingControl {
+            sanitized = "'" + sanitized
+        } else if let first = trimmedLeading.first,
+                  first == "=" || first == "+" || first == "-" || first == "@" {
+            sanitized = "'" + sanitized
         }
-        let escaped = safe.replacingOccurrences(of: "\"", with: "\"\"")
-        if escaped.contains(",") || escaped.contains("\"") || escaped.contains("\n") || escaped.contains("\r") {
+        let escaped = sanitized.replacingOccurrences(of: "\"", with: "\"\"")
+        if escaped.contains(",") || escaped.contains("\"") {
             return "\"\(escaped)\""
         }
         return escaped
     }
 }
 
-// MARK: - Sidecar Persistence (Shared by iOS SavedRecordingsStore & Tests)
+// MARK: - Sidecar Persistence (Shared by iOS SavedRecordingsStore, macOS TakeHistoryPersistence & Tests)
 
 struct TakeSidecarPersistence: Sendable {
     let directoryURL: URL
@@ -1043,23 +1118,60 @@ struct TakeSidecarPersistence: Sendable {
     }
 
     func fileURL(for key: String) -> URL {
-        let safeName = key
+        // Preserve exact existing iOS PHAsset mapping ("/", ":", ".." -> "_") while blocking
+        // backslashes, NUL/control characters, whitespace, leading dots, and NAME_MAX overflow.
+        var sanitized = key
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
             .replacingOccurrences(of: "..", with: "_")
-        return directoryURL.appendingPathComponent("\(safeName).json")
+        sanitized = String(sanitized.unicodeScalars.map { scalar -> Character in
+            if scalar.value < 0x20 || scalar.value == 0x7F || CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                return "_"
+            }
+            return Character(scalar)
+        })
+        while sanitized.hasPrefix(".") {
+            sanitized.removeFirst()
+        }
+
+        let finalStem: String
+        if sanitized.isEmpty || sanitized.utf8.count > 200 {
+            finalStem = Self.hashedStem(for: key)
+        } else {
+            finalStem = sanitized
+        }
+
+        let candidate = directoryURL.appendingPathComponent("\(finalStem).json")
+        if candidate.standardizedFileURL.deletingLastPathComponent() != directoryURL.standardizedFileURL {
+            return directoryURL.appendingPathComponent("\(Self.hashedStem(for: key)).json")
+        }
+        return candidate
+    }
+
+    func exists(for key: String) -> Bool {
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: fileURL(for: key).path, isDirectory: &isDir)
+        return exists && !isDir.boolValue
     }
 
     @discardableResult
     func save(_ record: TakeTranscriptRecord, for key: String) -> Bool {
-        guard !key.isEmpty else { return false }
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         do {
-            try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: directoryURL,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(record)
-            try data.write(to: fileURL(for: key), options: .atomic)
+            let destination = fileURL(for: key)
+            try data.write(to: destination, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
             return true
         } catch {
             return false
@@ -1067,14 +1179,15 @@ struct TakeSidecarPersistence: Sendable {
     }
 
     func load(for key: String) -> TakeTranscriptRecord? {
-        guard !key.isEmpty, let data = try? Data(contentsOf: fileURL(for: key)) else { return nil }
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let data = try? Data(contentsOf: fileURL(for: key)) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(TakeTranscriptRecord.self, from: data)
     }
 
     func delete(for key: String) {
-        guard !key.isEmpty else { return }
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         try? FileManager.default.removeItem(at: fileURL(for: key))
     }
 
@@ -1089,7 +1202,11 @@ struct TakeSidecarPersistence: Sendable {
             .appendingPathComponent("DanteTakeExports", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
-            try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: exportDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
             let destination = exportDir.appendingPathComponent(filename)
             let content = format.render(record: record, frameRate: frameRate)
             let data = Data(content.utf8)
@@ -1098,9 +1215,19 @@ struct TakeSidecarPersistence: Sendable {
             #else
             try data.write(to: destination, options: .atomic)
             #endif
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
             return destination
         } catch {
             return nil
         }
+    }
+
+    private static func hashedStem(for key: String) -> String {
+        #if canImport(CryptoKit)
+        let digest = SHA256.hash(data: Data(key.utf8))
+        return "key-" + digest.map { String(format: "%02x", $0) }.joined()
+        #else
+        return "key-\(abs(key.hashValue))"
+        #endif
     }
 }

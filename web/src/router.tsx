@@ -4,6 +4,8 @@ import { routeTree } from './routeTree.gen'
 function NotFoundPage() {
   return (
     <section className="band">
+      <title>Page Not Found — Dante for Creators</title>
+      <meta name="robots" content="noindex" />
       <div className="frame">
         <div className="pad center">
           <p className="eyebrow">404 · Page not found</p>

@@ -5,6 +5,7 @@
 //  Navigation structure and live search index for the modernized Settings workspace.
 //
 
+import Darwin
 import Foundation
 
 // MARK: - Settings Tabs
@@ -208,6 +209,15 @@ enum SettingsSearchIndex {
             icon: "icloud"
         ),
         SettingsSearchItem(
+            id: "general.lanSync",
+            tab: .general,
+            section: "Studio workflow",
+            title: "Local Wi-Fi Script Sync",
+            subtitle: "Sync scripts directly with Dante on iPhone & iPad over local Wi-Fi (Bonjour) without iCloud.",
+            keywords: ["bonjour", "wifi", "wi-fi", "lan", "sync", "dmg", "direct", "iphone", "ipad", "studio remote", "pin"],
+            icon: "wifi"
+        ),
+        SettingsSearchItem(
             id: "general.awake",
             tab: .general,
             section: "Studio workflow",
@@ -380,6 +390,15 @@ enum SettingsSearchIndex {
             title: "Elapsed Time",
             subtitle: "Display a running session timer inside the teleprompter header.",
             keywords: ["timer", "elapsed", "clock", "duration"],
+            icon: "timer"
+        ),
+        SettingsSearchItem(
+            id: "teleprompter.preroll",
+            tab: .teleprompter,
+            section: "Privacy & pagination",
+            title: "Pre-Roll Countdown & Audio Cue",
+            subtitle: "Run a 3-2-1 or 5-second countdown with an optional subtle studio pip before tracking starts.",
+            keywords: ["pre-roll", "preroll", "countdown", "3-2-1", "delay", "timer", "audio cue", "beep", "start", "take"],
             icon: "timer"
         ),
         SettingsSearchItem(
@@ -569,15 +588,33 @@ enum SettingsSearchIndex {
             keywords: ["obs", "auto-start", "auto-stop", "record", "automation", "sync"],
             icon: "bolt.horizontal"
         ),
+        SettingsSearchItem(
+            id: "obs.twoWaySync",
+            tab: .obs,
+            section: "Recording automation",
+            title: "Two-Way OBS Recording Control",
+            subtitle: "Start and stop OBS recording from the teleprompter and anchor captions to 00:00:00:00.",
+            keywords: ["obs", "two-way", "startrecord", "stoprecord", "trigger", "frame-aligned", "timecode", "captions", "markers", "sync"],
+            icon: "arrow.left.arrow.right.circle"
+        ),
 
         // Shortcuts & Hardware
+        SettingsSearchItem(
+            id: "shortcuts.globalHotkeys",
+            tab: .shortcuts,
+            section: "Global hotkeys & background hardware",
+            title: "Global Hotkeys & Background Permission",
+            subtitle: "Keep clickers, USB/Bluetooth foot pedals (F13–F19), Spacebar, ←, and M working while OBS, Keynote, or Zoom is focused.",
+            keywords: ["global", "accessibility", "input monitoring", "background", "obs", "keynote", "zoom", "loom", "hotkey", "clicker", "foot pedal", "f13", "f14", "f15", "f16", "f17", "f18", "f19", "permission"],
+            icon: "keyboard"
+        ),
         SettingsSearchItem(
             id: "shortcuts.hardware",
             tab: .shortcuts,
             section: "Live session controls",
             title: "Clickers, Foot Pedals & Controllers",
             subtitle: "View key and button bindings for presenter clickers, foot pedals, and gamepads.",
-            keywords: ["clicker", "pedal", "foot pedal", "controller", "gamepad", "bluetooth", "marker", "f13", "f14", "shortcuts", "keyboard"],
+            keywords: ["clicker", "pedal", "foot pedal", "controller", "gamepad", "bluetooth", "marker", "f13", "f14", "shortcuts", "keyboard", "takes", "history", "export"],
             icon: "gamecontroller"
         ),
 
@@ -672,20 +709,57 @@ enum SettingsNetworkValidator {
         abs(Int(portA) - Int(portB)) <= 1
     }
 
-    /// Trims whitespace and rejects embedded schemes, paths, or spaces for OBS host input.
+    /// Trims whitespace and rejects embedded schemes, paths, authority/query/fragment markers,
+    /// percent-encoding, control characters, embedded `host:port`, or spaces for OBS host input.
     static func sanitizeOBSHost(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "127.0.0.1" }
         guard !trimmed.contains("://"),
               !trimmed.contains("/"),
-              !trimmed.contains(where: { $0.isWhitespace }) else {
+              !trimmed.contains("\\"),
+              !trimmed.contains("@"),
+              !trimmed.contains("?"),
+              !trimmed.contains("#"),
+              !trimmed.contains("%"),
+              !trimmed.contains(where: { $0.isWhitespace }),
+              trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F && !(0x80...0x9F).contains($0.value) }) else {
             return nil
         }
-        return trimmed
+
+        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+            let inner = String(trimmed.dropFirst().dropLast())
+            let colonCount = inner.filter { $0 == ":" }.count
+            guard !inner.isEmpty, colonCount >= 2 else { return nil }
+            var addr = in6_addr()
+            guard inet_pton(AF_INET6, inner, &addr) == 1 else {
+                return nil
+            }
+            return trimmed
+        } else {
+            guard !trimmed.contains("["), !trimmed.contains("]") else { return nil }
+            let colonCount = trimmed.filter { $0 == ":" }.count
+            guard colonCount == 0 || colonCount >= 2 else { return nil }
+            if colonCount >= 2 {
+                var addr = in6_addr()
+                guard inet_pton(AF_INET6, trimmed, &addr) == 1 else {
+                    return nil
+                }
+                return trimmed
+            }
+            var components = URLComponents()
+            components.scheme = "ws"
+            components.host = trimmed
+            components.port = 4455
+            guard components.url != nil else { return nil }
+            return trimmed
+        }
     }
 
     static func isLoopbackHost(_ host: String) -> Bool {
-        let lower = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var lower = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("[") && lower.hasSuffix("]") {
+            lower = String(lower.dropFirst().dropLast())
+        }
         return lower.isEmpty || lower == "127.0.0.1" || lower == "localhost" || lower == "::1"
     }
 }

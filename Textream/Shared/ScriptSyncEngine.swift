@@ -3,19 +3,41 @@
 //  Dante for Creators
 //
 //  Cross-device iCloud (CloudKit private database) script synchronization engine
-//  with deterministic last-write-wins merging, runtime entitlement safety for
-//  unsigned/Developer ID builds, and a mockable transport for unit tests.
+//  with CKDatabaseSubscription real-time push sync, CKServerChangeToken delta
+//  fetching, deterministic last-write-wins merging, runtime entitlement safety
+//  for Developer ID DMG builds, and a shared LANScriptSyncBridge contract for
+//  local Wi-Fi Bonjour sync.
 //
 
 import Foundation
 #if canImport(CloudKit)
-import CloudKit
+@preconcurrency import CloudKit
+#endif
+#if canImport(CryptoKit)
+import CryptoKit
 #endif
 #if os(macOS)
 import Security
 #endif
 
-enum ScriptSyncStatus: Equatable, Sendable {
+nonisolated enum ScriptSyncChannel: String, Equatable, Sendable {
+    case iCloud
+    case localWiFi
+}
+
+nonisolated enum BackgroundPullResult: Equatable, Sendable {
+    case newData
+    case noData
+    case failed
+}
+
+nonisolated enum ScriptSyncAvailability: Equatable, Sendable {
+    case available
+    case temporarilyUnavailable
+    case unavailable(String)
+}
+
+nonisolated enum ScriptSyncStatus: Equatable, Sendable {
     case disabled
     case idle(lastSynced: Date?)
     case syncing
@@ -51,19 +73,103 @@ enum ScriptSyncStatus: Equatable, Sendable {
     }
 }
 
+nonisolated struct ScriptZoneChangesResult: Equatable, Sendable {
+    let changedScripts: [DanteScript]
+    let deletedScriptIDs: [UUID]
+    let isFullSnapshot: Bool
+
+    init(
+        changedScripts: [DanteScript],
+        deletedScriptIDs: [UUID] = [],
+        isFullSnapshot: Bool
+    ) {
+        self.changedScripts = changedScripts
+        self.deletedScriptIDs = deletedScriptIDs
+        self.isFullSnapshot = isFullSnapshot
+    }
+}
+
+nonisolated struct ScriptPushResult: Equatable, Sendable {
+    let savedIDs: Set<UUID>
+    let failedCount: Int
+    let resolvedServerWinners: [DanteScript]
+
+    init(
+        savedIDs: Set<UUID>,
+        failedCount: Int,
+        resolvedServerWinners: [DanteScript] = []
+    ) {
+        self.savedIDs = savedIDs
+        self.failedCount = failedCount
+        self.resolvedServerWinners = resolvedServerWinners
+    }
+
+    var allSucceeded: Bool { failedCount == 0 }
+}
+
+/// Platform-agnostic 1-RTT local Wi-Fi Bonjour sync bridge implemented by
+/// `StudioRemoteClient` on iOS/iPadOS and mockable in both macOS and iOS tests.
+@MainActor
+protocol LANScriptSyncBridge: AnyObject, Sendable {
+    var isLANSyncReady: Bool { get }
+    var connectedHostDisplayName: String? { get }
+    func syncScripts(localScripts: [DanteScript]) async throws -> [DanteScript]
+}
+
 @MainActor
 protocol ScriptSyncTransport: Sendable {
     func isAvailable() async -> Bool
+    func availability() async -> ScriptSyncAvailability
     func fetchAllScripts() async throws -> [DanteScript]
+    func fetchChanges() async throws -> ScriptZoneChangesResult
     func push(scripts: [DanteScript]) async throws
+    func pushWithResult(scripts: [DanteScript]) async throws -> ScriptPushResult
+    func ensureSubscription() async throws
+    func deleteExpiredRecords(ids: [UUID]) async throws
+    func resetAccountState() async
+}
+
+extension ScriptSyncTransport {
+    func availability() async -> ScriptSyncAvailability {
+        await isAvailable() ? .available : .unavailable(ScriptSyncCoordinator.defaultUnavailableMessage())
+    }
+
+    func fetchChanges() async throws -> ScriptZoneChangesResult {
+        let scripts = try await fetchAllScripts()
+        return ScriptZoneChangesResult(changedScripts: scripts, deletedScriptIDs: [], isFullSnapshot: true)
+    }
+
+    func pushWithResult(scripts: [DanteScript]) async throws -> ScriptPushResult {
+        try await push(scripts: scripts)
+        return ScriptPushResult(savedIDs: Set(scripts.map(\.id)), failedCount: 0)
+    }
+
+    func ensureSubscription() async throws {}
+    func deleteExpiredRecords(ids: [UUID]) async throws {}
+    func resetAccountState() async {}
 }
 
 /// Deterministic in-memory transport used by automated unit tests to simulate
-/// two-device bidirectional CloudKit sync without requiring an Apple ID.
+/// bidirectional CloudKit sync, delta fetches, subscription registration,
+/// token-expiry fallback, and partial push failures without requiring an Apple ID.
 @MainActor
 final class InMemoryScriptSyncTransport: ScriptSyncTransport {
     private var storage: [UUID: DanteScript] = [:]
     private var available: Bool
+    private var hasRegisteredSubscription = false
+    var availabilityOverride: ScriptSyncAvailability?
+    var pendingDeltaChangedIDs: Set<UUID>?
+    var pendingDeletedRecordIDs: [UUID] = []
+    var simulateChangeTokenExpiryOnce = false
+    var failingPushIDs: Set<UUID> = []
+    var onBeforeFetch: (() async -> Void)?
+    var onBeforePush: (() -> Void)?
+
+    private(set) var subscriptionRegisteredCount = 0
+    private(set) var pushCallCount = 0
+    private(set) var pushedScriptBatches: [[DanteScript]] = []
+    private(set) var expiredDeletedIDs: [UUID] = []
+    private(set) var accountResetCount = 0
 
     init(initialScripts: [DanteScript] = [], available: Bool = true) {
         self.available = available
@@ -76,26 +182,161 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
         available = value
     }
 
+    func seedRemote(_ scripts: [DanteScript], markAsDelta: Bool = false) {
+        var changed: Set<UUID> = []
+        for script in scripts {
+            storage[script.id] = script
+            changed.insert(script.id)
+        }
+        if markAsDelta {
+            pendingDeltaChangedIDs = (pendingDeltaChangedIDs ?? []).union(changed)
+        }
+    }
+
+    func removeRemoteHard(id: UUID) {
+        storage.removeValue(forKey: id)
+        pendingDeletedRecordIDs.append(id)
+    }
+
+    func storedScripts() -> [DanteScript] {
+        Array(storage.values)
+    }
+
     func isAvailable() async -> Bool {
-        available
+        if let availabilityOverride {
+            return availabilityOverride == .available
+        }
+        return available
+    }
+
+    func availability() async -> ScriptSyncAvailability {
+        if let availabilityOverride {
+            return availabilityOverride
+        }
+        return available ? .available : .unavailable(ScriptSyncCoordinator.defaultUnavailableMessage())
+    }
+
+    func ensureSubscription() async throws {
+        guard await isAvailable(), !hasRegisteredSubscription else { return }
+        hasRegisteredSubscription = true
+        subscriptionRegisteredCount += 1
     }
 
     func fetchAllScripts() async throws -> [DanteScript] {
-        guard available else {
+        if let onBeforeFetch {
+            await onBeforeFetch()
+        }
+        guard await isAvailable() else {
             throw NSError(domain: "DanteSync", code: 1, userInfo: [NSLocalizedDescriptionKey: "Sync offline"])
         }
+        pendingDeltaChangedIDs = nil
+        pendingDeletedRecordIDs.removeAll()
         return Array(storage.values)
     }
 
-    func push(scripts: [DanteScript]) async throws {
-        guard available else {
+    func fetchChanges() async throws -> ScriptZoneChangesResult {
+        if let onBeforeFetch {
+            await onBeforeFetch()
+        }
+        guard await isAvailable() else {
             throw NSError(domain: "DanteSync", code: 1, userInfo: [NSLocalizedDescriptionKey: "Sync offline"])
         }
-        let merged = DanteScript.merge(local: Array(storage.values), remote: scripts)
-        storage.removeAll(keepingCapacity: true)
-        for script in merged {
-            storage[script.id] = script
+        if simulateChangeTokenExpiryOnce {
+            simulateChangeTokenExpiryOnce = false
+            pendingDeltaChangedIDs = nil
+            pendingDeletedRecordIDs.removeAll()
+            return ScriptZoneChangesResult(
+                changedScripts: Array(storage.values),
+                deletedScriptIDs: [],
+                isFullSnapshot: true
+            )
         }
+        if let deltaIDs = pendingDeltaChangedIDs {
+            pendingDeltaChangedIDs = nil
+            let deleted = pendingDeletedRecordIDs
+            pendingDeletedRecordIDs.removeAll()
+            let changed = deltaIDs.compactMap { storage[$0] }
+            return ScriptZoneChangesResult(
+                changedScripts: changed,
+                deletedScriptIDs: deleted,
+                isFullSnapshot: false
+            )
+        }
+        let deleted = pendingDeletedRecordIDs
+        pendingDeletedRecordIDs.removeAll()
+        if !deleted.isEmpty {
+            return ScriptZoneChangesResult(
+                changedScripts: [],
+                deletedScriptIDs: deleted,
+                isFullSnapshot: false
+            )
+        }
+        return ScriptZoneChangesResult(
+            changedScripts: Array(storage.values),
+            deletedScriptIDs: [],
+            isFullSnapshot: true
+        )
+    }
+
+    func push(scripts: [DanteScript]) async throws {
+        _ = try await pushWithResult(scripts: scripts)
+    }
+
+    func pushWithResult(scripts: [DanteScript]) async throws -> ScriptPushResult {
+        onBeforePush?()
+        guard await isAvailable() else {
+            throw NSError(domain: "DanteSync", code: 1, userInfo: [NSLocalizedDescriptionKey: "Sync offline"])
+        }
+        pushCallCount += 1
+        pushedScriptBatches.append(scripts)
+
+        var savedIDs: Set<UUID> = []
+        var failedCount = 0
+        var accepted: [DanteScript] = []
+        var serverWinners: [DanteScript] = []
+
+        for script in scripts {
+            if failingPushIDs.contains(script.id) {
+                failedCount += 1
+            } else {
+                if let existing = storage[script.id] {
+                    let resolved = DanteScript.merge(local: [script], remote: [existing])
+                        .first(where: { $0.id == script.id }) ?? script
+                    if resolved == existing && resolved != script {
+                        savedIDs.insert(script.id)
+                        serverWinners.append(existing)
+                        continue
+                    }
+                }
+                accepted.append(script)
+                savedIDs.insert(script.id)
+            }
+        }
+
+        if !accepted.isEmpty {
+            let merged = DanteScript.merge(local: Array(storage.values), remote: accepted)
+            storage.removeAll(keepingCapacity: true)
+            for script in merged {
+                storage[script.id] = script
+            }
+        }
+        return ScriptPushResult(
+            savedIDs: savedIDs,
+            failedCount: failedCount,
+            resolvedServerWinners: serverWinners
+        )
+    }
+
+    func deleteExpiredRecords(ids: [UUID]) async throws {
+        expiredDeletedIDs.append(contentsOf: ids)
+        for id in ids {
+            storage.removeValue(forKey: id)
+        }
+    }
+
+    func resetAccountState() async {
+        hasRegisteredSubscription = false
+        accountResetCount += 1
     }
 }
 
@@ -105,16 +346,60 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
 @MainActor
 final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     nonisolated static let containerIdentifier = "iCloud.com.playbookinteractivemediallc.app"
-    private static var zoneID: CKRecordZone.ID {
-        CKRecordZone.ID(zoneName: "DanteScriptsZone", ownerName: CKCurrentUserDefaultName)
-    }
+    nonisolated static let databaseSubscriptionID = "dante-private-db-changes"
+    private static let zoneName = "DanteScriptsZone"
     private static let recordType = "DanteScriptRecord"
+    private static let zoneChangeTokenDefaultsKey = "dante.cloudkit.zoneChangeToken.DanteScriptsZone"
+    private static let accountFingerprintDefaultsKey = "dante.cloudkit.accountFingerprint.v1"
+    private static let maxBatchRecordCount = 100
+    private static let maxBatchByteSize = 500 * 1024
+    private static let maxPaginationPages = 50
 
+    private static var zoneID: CKRecordZone.ID {
+        CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
+    }
+
+    private let defaults: UserDefaults
     private var cachedContainer: CKContainer?
+    private var hasVerifiedZoneThisLaunch = false
+    private var hasVerifiedSubscriptionThisLaunch = false
+    private var hasVerifiedAccountThisLaunch = false
+    private var cachedSystemFieldsByID: [UUID: Data] = [:]
 
-    nonisolated static func hasCloudKitEntitlement() -> Bool {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    nonisolated static func isPreviewOrTestEnvironment() -> Bool {
         let env = ProcessInfo.processInfo.environment
         if env["XCTestConfigurationFilePath"] != nil || env["DANTE_DISABLE_CLOUDKIT"] == "1" {
+            return true
+        }
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        let previewFlags: Set<String> = [
+            "-DanteThemeDark",
+            "-DanteThemeLight",
+            "-DanteSeedDemoScripts",
+            "-TextreamGalleryPreview",
+            "-TextreamSettingsPreview",
+            "-TextreamPromptPreview",
+            "-TextreamOuterDisplayPreview",
+            "-DanteLibraryPreview",
+            "-DanteQuickComposerPreview",
+            "-DanteStudioRemotePreview",
+            "-DanteStudioRemoteScriptsPreview",
+            "-DanteCameraRigPreview"
+        ]
+        if args.contains(where: { previewFlags.contains($0) }) {
+            return true
+        }
+        #endif
+        return false
+    }
+
+    nonisolated static func hasCloudKitEntitlement() -> Bool {
+        if isPreviewOrTestEnvironment() {
             return false
         }
         #if os(macOS)
@@ -128,10 +413,55 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         }
         return raw.contains(containerIdentifier)
         #elseif os(iOS)
+        #if targetEnvironment(simulator)
+        // Unsigned CI Simulator builds lack iCloud entitlements; avoid CKException
+        // when no iCloud identity is active in Simulator.
         return FileManager.default.ubiquityIdentityToken != nil
+        #else
+        // Signed iOS device builds always embed TextreamiOS.entitlements with CloudKit,
+        // even if the user disabled iCloud Drive (where ubiquityIdentityToken is nil).
+        return true
+        #endif
         #else
         return false
         #endif
+    }
+
+    nonisolated static func hasAPNSEntitlement() -> Bool {
+        if isPreviewOrTestEnvironment() {
+            return false
+        }
+        #if os(macOS)
+        guard let task = SecTaskCreateFromSelf(nil),
+              let env = SecTaskCopyValueForEntitlement(
+                task,
+                "com.apple.developer.aps-environment" as CFString,
+                nil
+              ) as? String else {
+            return false
+        }
+        return !env.isEmpty
+        #elseif os(iOS)
+        return hasCloudKitEntitlement()
+        #else
+        return false
+        #endif
+    }
+
+    /// Synchronous, Swift 6-safe matcher for incoming APNs silent push payloads.
+    nonisolated static func isScriptSyncNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
+        guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo) else {
+            return false
+        }
+        if notification.subscriptionID == Self.databaseSubscriptionID {
+            return true
+        }
+        if let dbNotification = notification as? CKDatabaseNotification,
+           dbNotification.databaseScope == .private,
+           dbNotification.containerIdentifier == Self.containerIdentifier {
+            return true
+        }
+        return false
     }
 
     private func containerIfEntitled() -> CKContainer? {
@@ -143,70 +473,368 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     }
 
     func isAvailable() async -> Bool {
-        guard let container = containerIfEntitled() else { return false }
+        await availability() == .available
+    }
+
+    func availability() async -> ScriptSyncAvailability {
+        guard let container = containerIfEntitled() else {
+            return .unavailable(ScriptSyncCoordinator.defaultUnavailableMessage())
+        }
         do {
             let status = try await container.accountStatus()
-            return status == .available
+            switch status {
+            case .available:
+                await verifyAccountFingerprintIfNeeded(in: container)
+                return .available
+            case .temporarilyUnavailable:
+                return .temporarilyUnavailable
+            case .noAccount, .restricted, .couldNotDetermine:
+                return .unavailable("Sign in to iCloud to sync scripts across Mac, iPhone, and iPad.")
+            @unknown default:
+                return .unavailable("iCloud is currently unavailable.")
+            }
         } catch {
-            return false
+            return .temporarilyUnavailable
         }
+    }
+
+    func ensureSubscription() async throws {
+        guard let container = containerIfEntitled() else { return }
+        guard !hasVerifiedSubscriptionThisLaunch else { return }
+        let db = container.privateCloudDatabase
+        try await ensureZoneExists(in: db)
+
+        let subscription = CKDatabaseSubscription(subscriptionID: Self.databaseSubscriptionID)
+        let info = CKSubscription.NotificationInfo()
+        info.shouldSendContentAvailable = true
+        subscription.notificationInfo = info
+
+        let result = try await db.modifySubscriptions(saving: [subscription], deleting: [])
+        if let saveOutcome = result.saveResults[Self.databaseSubscriptionID] {
+            _ = try saveOutcome.get()
+        }
+        hasVerifiedSubscriptionThisLaunch = true
     }
 
     func fetchAllScripts() async throws -> [DanteScript] {
-        guard let container = containerIfEntitled() else { return [] }
+        let result = try await fetchZoneChanges(since: nil)
+        return result.changedScripts
+    }
+
+    func fetchChanges() async throws -> ScriptZoneChangesResult {
+        let savedToken = loadSavedChangeToken()
+        do {
+            return try await fetchZoneChanges(since: savedToken)
+        } catch {
+            if Self.isZoneOrTokenResetError(error) {
+                clearSavedChangeToken()
+                hasVerifiedZoneThisLaunch = false
+                cachedSystemFieldsByID.removeAll()
+                return try await fetchZoneChanges(since: nil)
+            }
+            throw error
+        }
+    }
+
+    private func fetchZoneChanges(since initialToken: CKServerChangeToken?) async throws -> ScriptZoneChangesResult {
+        guard let container = containerIfEntitled() else {
+            return ScriptZoneChangesResult(changedScripts: [], deletedScriptIDs: [], isFullSnapshot: true)
+        }
         let db = container.privateCloudDatabase
         try await ensureZoneExists(in: db)
 
-        let query = CKQuery(recordType: Self.recordType, predicate: NSPredicate(value: true))
-        var scripts: [DanteScript] = []
-        var cursor: CKQueryOperation.Cursor?
+        var cursorToken = initialToken
+        var scriptsByID: [UUID: DanteScript] = [:]
+        var deletedIDs: Set<UUID> = []
+        var pagesFetched = 0
+        var reachedEnd = true
 
-        let firstPage = try await db.records(
-            matching: query,
-            inZoneWith: Self.zoneID,
-            desiredKeys: nil,
-            resultsLimit: CKQueryOperation.maximumResults
-        )
-        for (_, result) in firstPage.matchResults {
-            if case .success(let record) = result, let parsed = Self.script(from: record) {
-                scripts.append(parsed)
-            }
-        }
-        cursor = firstPage.queryCursor
-
-        while let activeCursor = cursor {
-            let page = try await db.records(
-                continuingMatchFrom: activeCursor,
-                desiredKeys: nil,
-                resultsLimit: CKQueryOperation.maximumResults
+        while pagesFetched < Self.maxPaginationPages {
+            pagesFetched += 1
+            let tokenToSend = cursorToken
+            let page = try await db.recordZoneChanges(
+                inZoneWith: Self.zoneID,
+                since: tokenToSend,
+                resultsLimit: nil
             )
-            for (_, result) in page.matchResults {
-                if case .success(let record) = result, let parsed = Self.script(from: record) {
-                    scripts.append(parsed)
+
+            for (_, modificationResult) in page.modificationResultsByID {
+                if case .success(let modification) = modificationResult {
+                    let record = modification.record
+                    if record.recordType == Self.recordType, let parsed = Self.script(from: record) {
+                        scriptsByID[parsed.id] = parsed
+                        deletedIDs.remove(parsed.id)
+                        cacheSystemFields(from: record, for: parsed.id)
+                    }
                 }
             }
-            cursor = page.queryCursor
+
+            for deletion in page.deletions where deletion.recordType == Self.recordType {
+                if let id = UUID(uuidString: deletion.recordID.recordName) {
+                    scriptsByID.removeValue(forKey: id)
+                    cachedSystemFieldsByID.removeValue(forKey: id)
+                    deletedIDs.insert(id)
+                }
+            }
+
+            let nextToken = page.changeToken
+            let didAdvance = nextToken != cursorToken
+            cursorToken = nextToken
+
+            if !page.moreComing || !didAdvance {
+                reachedEnd = !page.moreComing
+                break
+            }
+            reachedEnd = false
         }
-        return scripts
+
+        if let finalToken = cursorToken {
+            saveChangeToken(finalToken)
+        }
+
+        return ScriptZoneChangesResult(
+            changedScripts: Array(scriptsByID.values),
+            deletedScriptIDs: Array(deletedIDs),
+            isFullSnapshot: initialToken == nil && reachedEnd
+        )
     }
 
     func push(scripts: [DanteScript]) async throws {
-        guard let container = containerIfEntitled(), !scripts.isEmpty else { return }
+        let result = try await pushWithResult(scripts: scripts)
+        if !result.allSucceeded && result.savedIDs.isEmpty {
+            throw NSError(
+                domain: "DanteSync",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to save scripts to iCloud."]
+            )
+        }
+    }
+
+    func pushWithResult(scripts: [DanteScript]) async throws -> ScriptPushResult {
+        guard let container = containerIfEntitled(), !scripts.isEmpty else {
+            return ScriptPushResult(savedIDs: [], failedCount: 0)
+        }
         let db = container.privateCloudDatabase
         try await ensureZoneExists(in: db)
 
-        let records = scripts.map(Self.record(from:))
-        _ = try await db.modifyRecords(saving: records, deleting: [], savePolicy: .allKeys)
+        let batches = Self.chunkScriptsForCloudKit(scripts)
+        var savedIDs: Set<UUID> = []
+        var failedCount = 0
+        var serverWinners: [DanteScript] = []
+
+        for batch in batches {
+            let outcome = try await pushBatch(batch, in: db, allowSplit: true, allowZoneRetry: true)
+            savedIDs.formUnion(outcome.savedIDs)
+            failedCount += outcome.failedCount
+            serverWinners.append(contentsOf: outcome.resolvedServerWinners)
+        }
+        return ScriptPushResult(
+            savedIDs: savedIDs,
+            failedCount: failedCount,
+            resolvedServerWinners: serverWinners
+        )
+    }
+
+    private func pushBatch(
+        _ batch: [DanteScript],
+        in db: CKDatabase,
+        allowSplit: Bool,
+        allowZoneRetry: Bool
+    ) async throws -> ScriptPushResult {
+        guard !batch.isEmpty else { return ScriptPushResult(savedIDs: [], failedCount: 0) }
+        let records = batch.map { makeRecord(from: $0) }
+        let scriptsByRecordID = Dictionary(uniqueKeysWithValues: batch.map {
+            (CKRecord.ID(recordName: $0.id.uuidString, zoneID: Self.zoneID), $0)
+        })
+
+        do {
+            let result = try await db.modifyRecords(
+                saving: records,
+                deleting: [],
+                savePolicy: .ifServerRecordUnchanged,
+                atomically: false
+            )
+            var savedIDs: Set<UUID> = []
+            var failedCount = 0
+            var conflictRetries: [CKRecord] = []
+            var serverWinners: [DanteScript] = []
+
+            for (recordID, outcome) in result.saveResults {
+                guard let id = UUID(uuidString: recordID.recordName) else { continue }
+                switch outcome {
+                case .success(let savedRecord):
+                    savedIDs.insert(id)
+                    cacheSystemFields(from: savedRecord, for: id)
+                case .failure(let error):
+                    if let ckError = error as? CKError {
+                        if Self.isZoneOrTokenResetError(ckError) {
+                            hasVerifiedZoneThisLaunch = false
+                            cachedSystemFieldsByID.removeValue(forKey: id)
+                            failedCount += 1
+                            continue
+                        }
+                        if ckError.code == .serverRecordChanged,
+                           let serverRecord = ckError.serverRecord,
+                           let localScript = scriptsByRecordID[recordID] {
+                            if let serverScript = Self.script(from: serverRecord) {
+                                let resolved = DanteScript.merge(local: [localScript], remote: [serverScript])
+                                    .first(where: { $0.id == localScript.id }) ?? localScript
+                                if resolved == serverScript {
+                                    // Server version won LWW: keep server record without echoing a write back.
+                                    cacheSystemFields(from: serverRecord, for: id)
+                                    savedIDs.insert(id)
+                                    serverWinners.append(serverScript)
+                                    continue
+                                }
+                                Self.applyFields(from: resolved, onto: serverRecord)
+                            } else {
+                                Self.applyFields(from: localScript, onto: serverRecord)
+                            }
+                            conflictRetries.append(serverRecord)
+                            continue
+                        }
+                    }
+                    failedCount += 1
+                }
+            }
+
+            if !conflictRetries.isEmpty {
+                let retryResult = try await db.modifyRecords(
+                    saving: conflictRetries,
+                    deleting: [],
+                    savePolicy: .ifServerRecordUnchanged,
+                    atomically: false
+                )
+                for (recordID, outcome) in retryResult.saveResults {
+                    guard let id = UUID(uuidString: recordID.recordName) else { continue }
+                    switch outcome {
+                    case .success(let savedRecord):
+                        savedIDs.insert(id)
+                        cacheSystemFields(from: savedRecord, for: id)
+                    case .failure:
+                        failedCount += 1
+                    }
+                }
+            }
+
+            return ScriptPushResult(
+                savedIDs: savedIDs,
+                failedCount: failedCount,
+                resolvedServerWinners: serverWinners
+            )
+        } catch {
+            if let ckError = error as? CKError {
+                if ckError.code == .limitExceeded, allowSplit, batch.count > 1 {
+                    let mid = batch.count / 2
+                    let first = try await pushBatch(Array(batch[..<mid]), in: db, allowSplit: true, allowZoneRetry: allowZoneRetry)
+                    let second = try await pushBatch(Array(batch[mid...]), in: db, allowSplit: true, allowZoneRetry: allowZoneRetry)
+                    return ScriptPushResult(
+                        savedIDs: first.savedIDs.union(second.savedIDs),
+                        failedCount: first.failedCount + second.failedCount,
+                        resolvedServerWinners: first.resolvedServerWinners + second.resolvedServerWinners
+                    )
+                }
+                if Self.isZoneOrTokenResetError(ckError), allowZoneRetry {
+                    hasVerifiedZoneThisLaunch = false
+                    cachedSystemFieldsByID.removeAll()
+                    try await ensureZoneExists(in: db)
+                    return try await pushBatch(batch, in: db, allowSplit: false, allowZoneRetry: false)
+                }
+                if let retryAfter = ckError.retryAfterSeconds,
+                   retryAfter > 0,
+                   retryAfter <= 10,
+                   allowSplit {
+                    try? await Task.sleep(for: .seconds(retryAfter))
+                    return try await pushBatch(batch, in: db, allowSplit: false, allowZoneRetry: allowZoneRetry)
+                }
+            }
+            throw error
+        }
+    }
+
+    func deleteExpiredRecords(ids: [UUID]) async throws {
+        guard let container = containerIfEntitled(), !ids.isEmpty else { return }
+        let db = container.privateCloudDatabase
+        let recordIDs = ids.map { CKRecord.ID(recordName: $0.uuidString, zoneID: Self.zoneID) }
+        var offset = 0
+        while offset < recordIDs.count {
+            let end = min(offset + Self.maxBatchRecordCount, recordIDs.count)
+            let slice = Array(recordIDs[offset..<end])
+            _ = try? await db.modifyRecords(saving: [], deleting: slice, atomically: false)
+            for id in ids[offset..<end] {
+                cachedSystemFieldsByID.removeValue(forKey: id)
+            }
+            offset = end
+        }
+    }
+
+    func resetAccountState() async {
+        hasVerifiedZoneThisLaunch = false
+        hasVerifiedSubscriptionThisLaunch = false
+        hasVerifiedAccountThisLaunch = false
+        cachedSystemFieldsByID.removeAll()
+        if let container = containerIfEntitled() {
+            await verifyAccountFingerprintIfNeeded(in: container)
+        }
+    }
+
+    private func verifyAccountFingerprintIfNeeded(in container: CKContainer) async {
+        guard !hasVerifiedAccountThisLaunch else { return }
+        do {
+            let userRecordID = try await container.userRecordID()
+            let digest = Self.sha256Hex(userRecordID.recordName)
+            let previous = defaults.string(forKey: Self.accountFingerprintDefaultsKey)
+            if let previous, previous != digest {
+                clearSavedChangeToken()
+                cachedSystemFieldsByID.removeAll()
+                hasVerifiedZoneThisLaunch = false
+                hasVerifiedSubscriptionThisLaunch = false
+            }
+            defaults.set(digest, forKey: Self.accountFingerprintDefaultsKey)
+            hasVerifiedAccountThisLaunch = true
+        } catch {
+            // Never wipe change tokens on transient offline/network errors.
+        }
     }
 
     private func ensureZoneExists(in db: CKDatabase) async throws {
+        guard !hasVerifiedZoneThisLaunch else { return }
         let zone = CKRecordZone(zoneID: Self.zoneID)
-        _ = try await db.modifyRecordZones(saving: [zone], deleting: [])
+        let result = try await db.modifyRecordZones(saving: [zone], deleting: [])
+        if let saveOutcome = result.saveResults[Self.zoneID] {
+            _ = try saveOutcome.get()
+        }
+        hasVerifiedZoneThisLaunch = true
     }
 
-    private static func record(from script: DanteScript) -> CKRecord {
-        let recordID = CKRecord.ID(recordName: script.id.uuidString, zoneID: zoneID)
-        let record = CKRecord(recordType: recordType, recordID: recordID)
+    private func makeRecord(from script: DanteScript) -> CKRecord {
+        let record: CKRecord
+        if let encodedFields = cachedSystemFieldsByID[script.id],
+           let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: encodedFields) {
+            unarchiver.requiresSecureCoding = true
+            if let restored = CKRecord(coder: unarchiver) {
+                record = restored
+            } else {
+                let recordID = CKRecord.ID(recordName: script.id.uuidString, zoneID: Self.zoneID)
+                record = CKRecord(recordType: Self.recordType, recordID: recordID)
+            }
+            unarchiver.finishDecoding()
+        } else {
+            let recordID = CKRecord.ID(recordName: script.id.uuidString, zoneID: Self.zoneID)
+            record = CKRecord(recordType: Self.recordType, recordID: recordID)
+        }
+        Self.applyFields(from: script, onto: record)
+        return record
+    }
+
+    private func cacheSystemFields(from record: CKRecord, for id: UUID) {
+        let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+        record.encodeSystemFields(with: archiver)
+        archiver.finishEncoding()
+        cachedSystemFieldsByID[id] = archiver.encodedData
+    }
+
+    private static func applyFields(from script: DanteScript, onto record: CKRecord) {
         record["title"] = script.title as CKRecordValue
         if let pagesData = try? JSONEncoder().encode(script.pages),
            let pagesJSON = String(data: pagesData, encoding: .utf8) {
@@ -227,7 +855,6 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         record["createdAt"] = script.createdAt as CKRecordValue
         record["updatedAt"] = script.updatedAt as CKRecordValue
         record["deletedAt"] = script.deletedAt as CKRecordValue?
-        return record
     }
 
     private static func script(from record: CKRecord) -> DanteScript? {
@@ -273,61 +900,451 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             deletedAt: deletedAt
         )
     }
+
+    private func loadSavedChangeToken() -> CKServerChangeToken? {
+        guard let data = defaults.data(forKey: Self.zoneChangeTokenDefaultsKey) else { return nil }
+        return try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: data)
+    }
+
+    private func saveChangeToken(_ token: CKServerChangeToken) {
+        if let data = try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true) {
+            defaults.set(data, forKey: Self.zoneChangeTokenDefaultsKey)
+        }
+    }
+
+    private func clearSavedChangeToken() {
+        defaults.removeObject(forKey: Self.zoneChangeTokenDefaultsKey)
+    }
+
+    private static func isZoneOrTokenResetError(_ error: Error) -> Bool {
+        guard let ckError = error as? CKError else { return false }
+        let resetCodes: Set<CKError.Code> = [.changeTokenExpired, .zoneNotFound, .userDeletedZone]
+        if resetCodes.contains(ckError.code) {
+            return true
+        }
+        if ckError.code == .partialFailure, let partials = ckError.partialErrorsByItemID {
+            return partials.values.contains { itemError in
+                guard let nested = itemError as? CKError else { return false }
+                return resetCodes.contains(nested.code)
+            }
+        }
+        return false
+    }
+
+    private static func chunkScriptsForCloudKit(_ scripts: [DanteScript]) -> [[DanteScript]] {
+        var chunks: [[DanteScript]] = []
+        var current: [DanteScript] = []
+        var currentBytes = 0
+
+        for script in scripts {
+            let estimatedBytes = script.title.utf8.count
+                + script.pages.reduce(0) { $0 + $1.utf8.count }
+                + 256
+            if !current.isEmpty,
+               (current.count >= maxBatchRecordCount || currentBytes + estimatedBytes > maxBatchByteSize) {
+                chunks.append(current)
+                current = []
+                currentBytes = 0
+            }
+            current.append(script)
+            currentBytes += estimatedBytes
+        }
+        if !current.isEmpty {
+            chunks.append(current)
+        }
+        return chunks
+    }
+
+    private static func sha256Hex(_ input: String) -> String {
+        #if canImport(CryptoKit)
+        let digest = SHA256.hash(data: Data(input.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+        #else
+        return String(input.hashValue)
+        #endif
+    }
 }
 #endif
+
+// MARK: - Synced Baseline Fingerprint
+
+nonisolated struct SyncedScriptFingerprint: Codable, Equatable, Sendable {
+    let syncTimestampMillis: Int64
+    let isDeleted: Bool
+    let contentDigest: String
+
+    init(script: DanteScript) {
+        self.syncTimestampMillis = Int64((script.syncTimestamp.timeIntervalSince1970 * 1000.0).rounded())
+        self.isDeleted = script.isDeleted
+        let canonical = "\(script.title)\u{1E}\(script.pages.joined(separator: "\u{1F}"))\u{1E}\(script.targetWPM)\u{1E}\(script.isPinned ? "1" : "0")\u{1E}\(script.presetID?.rawValue ?? "")"
+        #if canImport(CryptoKit)
+        let digest = SHA256.hash(data: Data(canonical.utf8))
+        self.contentDigest = digest.map { String(format: "%02x", $0) }.joined()
+        #else
+        self.contentDigest = canonical
+        #endif
+    }
+}
 
 // MARK: - Sync Coordinator
 
 @MainActor
 final class ScriptSyncCoordinator {
+    private static let baselineDefaultsKey = "dante.cloudkit.syncedBaseline.v1"
+
     private let transport: any ScriptSyncTransport
+    private let baselineDefaults: UserDefaults?
     private(set) var status: ScriptSyncStatus = .idle(lastSynced: nil)
+    private(set) var lastSyncedAt: Date?
+    private(set) var lastHardDeletedIDs: Set<UUID> = []
     var onStatusChange: ((ScriptSyncStatus) -> Void)?
 
-    init(transport: any ScriptSyncTransport) {
+    private var lastCloudBaselineByID: [UUID: SyncedScriptFingerprint]?
+    private var activeTask: Task<[DanteScript], Never>?
+    private var queuedSnapshotProvider: (@MainActor () -> [DanteScript])?
+    private var queuedEnabled: Bool = true
+    private var queuedPullOnly: Bool = true
+
+    init(
+        transport: any ScriptSyncTransport,
+        baselineDefaults: UserDefaults? = nil
+    ) {
         self.transport = transport
+        self.baselineDefaults = baselineDefaults
+        self.lastCloudBaselineByID = Self.loadBaseline(from: baselineDefaults)
     }
 
     static func makeDefault() -> ScriptSyncCoordinator {
         #if canImport(CloudKit)
-        return ScriptSyncCoordinator(transport: CloudKitScriptSyncTransport())
+        return ScriptSyncCoordinator(
+            transport: CloudKitScriptSyncTransport(),
+            baselineDefaults: .standard
+        )
         #else
         return ScriptSyncCoordinator(transport: InMemoryScriptSyncTransport(available: false))
         #endif
+    }
+
+    nonisolated static func defaultUnavailableMessage() -> String {
+        #if os(macOS)
+        #if canImport(CloudKit)
+        if !CloudKitScriptSyncTransport.hasCloudKitEntitlement() {
+            return "Direct download uses Local Wi-Fi Sync. Enable it in Settings → General."
+        }
+        #endif
+        #endif
+        return "Sign in to iCloud to sync scripts across Mac, iPhone, and iPad."
     }
 
     func setEnabled(_ enabled: Bool) {
         if !enabled {
             updateStatus(.disabled)
         } else if case .disabled = status {
-            updateStatus(.idle(lastSynced: nil))
+            updateStatus(.idle(lastSynced: lastSyncedAt))
         }
     }
 
-    /// Pulls remote scripts, merges with `localScripts` using deterministic LWW,
-    /// pushes any local updates back to CloudKit, and returns the merged snapshot.
-    func synchronize(localScripts: [DanteScript], enabled: Bool) async -> [DanteScript] {
+    func registerSubscriptionIfNeeded(enabled: Bool) async {
+        guard enabled else { return }
+        guard await transport.availability() == .available else { return }
+        try? await transport.ensureSubscription()
+    }
+
+    func handleAccountChanged() async {
+        // Drain any in-flight sync pass from the previous account before wiping local sync state.
+        if let inFlight = activeTask {
+            queuedSnapshotProvider = nil
+            _ = await inFlight.value
+        }
+        lastCloudBaselineByID = nil
+        lastHardDeletedIDs.removeAll()
+        clearBaseline()
+        await transport.resetAccountState()
+    }
+
+    /// Pure pull invoked by APNs silent push notifications — fetches remote deltas,
+    /// merges with the live local snapshot, and pushes ZERO records back to eliminate
+    /// cross-device push echo loops. Awaits any in-flight sync cycle to completion.
+    func pullRemoteChanges(
+        snapshotProvider: @escaping @MainActor () -> [DanteScript],
+        enabled: Bool
+    ) async -> (scripts: [DanteScript], result: BackgroundPullResult) {
         guard enabled else {
             updateStatus(.disabled)
-            return localScripts
+            return (snapshotProvider(), .noData)
         }
-        guard await transport.isAvailable() else {
-            updateStatus(.unavailable("Sign in to iCloud to sync scripts across Mac, iPhone, and iPad."))
-            return localScripts
+        let before = snapshotProvider()
+        let merged = await enqueueAndAwait(
+            snapshotProvider: snapshotProvider,
+            enabled: enabled,
+            pullOnly: true
+        )
+        if case .offline = status {
+            return (merged, .failed)
         }
-        updateStatus(.syncing)
-        do {
-            let remoteScripts = try await transport.fetchAllScripts()
-            let merged = DanteScript.merge(local: localScripts, remote: remoteScripts)
-            if merged != remoteScripts {
-                try await transport.push(scripts: merged)
+        let changed = merged != before
+        return (merged, changed ? .newData : .noData)
+    }
+
+    /// Pulls remote scripts, merges with `localScripts` using deterministic LWW,
+    /// pushes only changed local scripts back to CloudKit, and returns the merged snapshot.
+    func synchronize(localScripts: [DanteScript], enabled: Bool) async -> [DanteScript] {
+        await synchronize(snapshotProvider: { localScripts }, enabled: enabled)
+    }
+
+    /// Coalesced single-flight bidirectional sync reading live local scripts via `snapshotProvider`.
+    func synchronize(
+        snapshotProvider: @escaping @MainActor () -> [DanteScript],
+        enabled: Bool
+    ) async -> [DanteScript] {
+        await enqueueAndAwait(
+            snapshotProvider: snapshotProvider,
+            enabled: enabled,
+            pullOnly: false
+        )
+    }
+
+    private func enqueueAndAwait(
+        snapshotProvider: @escaping @MainActor () -> [DanteScript],
+        enabled: Bool,
+        pullOnly: Bool
+    ) async -> [DanteScript] {
+        if let existingTask = activeTask {
+            queuedSnapshotProvider = snapshotProvider
+            queuedEnabled = enabled
+            queuedPullOnly = queuedPullOnly && pullOnly
+            return await existingTask.value
+        }
+
+        let task = Task { @MainActor [weak self] () -> [DanteScript] in
+            guard let self else { return snapshotProvider() }
+            self.lastHardDeletedIDs.removeAll()
+            var currentProvider = snapshotProvider
+            var currentEnabled = enabled
+            var currentPullOnly = pullOnly
+            var carryover: [DanteScript]? = nil
+            var latestResult = currentProvider()
+
+            while true {
+                latestResult = await self.performSyncPass(
+                    snapshotProvider: currentProvider,
+                    carryoverScripts: carryover,
+                    enabled: currentEnabled,
+                    pullOnly: currentPullOnly
+                )
+                carryover = latestResult
+                guard let nextProvider = self.queuedSnapshotProvider else { break }
+                currentProvider = nextProvider
+                currentEnabled = self.queuedEnabled
+                currentPullOnly = self.queuedPullOnly
+                self.queuedSnapshotProvider = nil
+                self.queuedPullOnly = true
             }
-            updateStatus(.idle(lastSynced: Date()))
+            self.activeTask = nil
+            return latestResult
+        }
+        activeTask = task
+        return await task.value
+    }
+
+    private func performSyncPass(
+        snapshotProvider: @MainActor () -> [DanteScript],
+        carryoverScripts: [DanteScript]?,
+        enabled: Bool,
+        pullOnly: Bool
+    ) async -> [DanteScript] {
+        let baseLocal: [DanteScript]
+        if let carryoverScripts {
+            baseLocal = DanteScript.merge(local: snapshotProvider(), remote: carryoverScripts)
+        } else {
+            baseLocal = snapshotProvider()
+        }
+
+        guard enabled else {
+            updateStatus(.disabled)
+            return baseLocal
+        }
+
+        switch await transport.availability() {
+        case .available:
+            break
+        case .temporarilyUnavailable:
+            updateStatus(.offline)
+            return baseLocal
+        case .unavailable(let reason):
+            updateStatus(.unavailable(reason))
+            return baseLocal
+        }
+
+        updateStatus(.syncing)
+        var fetchedMerged: [DanteScript]? = nil
+        do {
+            if !pullOnly {
+                try? await transport.ensureSubscription()
+            }
+
+            let changesResult: ScriptZoneChangesResult
+            if !pullOnly && lastCloudBaselineByID == nil {
+                let allRemote = try await transport.fetchAllScripts()
+                changesResult = ScriptZoneChangesResult(
+                    changedScripts: allRemote,
+                    deletedScriptIDs: [],
+                    isFullSnapshot: true
+                )
+            } else {
+                changesResult = try await transport.fetchChanges()
+            }
+
+            // Re-read LIVE local scripts after the network await AND merge any prior
+            // coalesced pass result so neither typing nor Pass-1 deltas are ever lost.
+            let liveSnapshot = snapshotProvider()
+            let effectiveLocal: [DanteScript]
+            if let carryoverScripts {
+                effectiveLocal = DanteScript.merge(local: liveSnapshot, remote: carryoverScripts)
+            } else {
+                effectiveLocal = liveSnapshot
+            }
+            var merged = DanteScript.merge(local: effectiveLocal, remote: changesResult.changedScripts)
+
+            // Apply CloudKit hard-deletions only for locally present scripts with no unpushed local edit.
+            if !changesResult.deletedScriptIDs.isEmpty {
+                let deletedSet = Set(changesResult.deletedScriptIDs)
+                var appliedHardDeletes: Set<UUID> = []
+                merged.removeAll { script in
+                    guard deletedSet.contains(script.id) else { return false }
+                    guard let knownCloud = lastCloudBaselineByID?[script.id] else { return false }
+                    if SyncedScriptFingerprint(script: script) == knownCloud {
+                        appliedHardDeletes.insert(script.id)
+                        return true
+                    }
+                    return false
+                }
+                lastHardDeletedIDs.formUnion(appliedHardDeletes)
+            }
+            fetchedMerged = merged
+
+            // Update baseline cleanly: NEVER promote a nil baseline from a cold partial delta.
+            if changesResult.isFullSnapshot {
+                var nextBaseline: [UUID: SyncedScriptFingerprint] = [:]
+                for script in changesResult.changedScripts {
+                    nextBaseline[script.id] = SyncedScriptFingerprint(script: script)
+                }
+                lastCloudBaselineByID = nextBaseline
+                saveBaseline(nextBaseline)
+            } else if var baseline = lastCloudBaselineByID {
+                for script in changesResult.changedScripts {
+                    baseline[script.id] = SyncedScriptFingerprint(script: script)
+                }
+                for deletedID in changesResult.deletedScriptIDs {
+                    baseline.removeValue(forKey: deletedID)
+                }
+                lastCloudBaselineByID = baseline
+                saveBaseline(baseline)
+            }
+
+            if !pullOnly {
+                let baseline = lastCloudBaselineByID ?? [:]
+                let toPush = Self.scriptsNeedingPush(merged: merged, cloudBaseline: baseline)
+                if !toPush.isEmpty {
+                    let pushOutcome = try await transport.pushWithResult(scripts: toPush)
+
+                    // Merge any server-winning .serverRecordChanged scripts back into our merged state
+                    // so local state and baseline stay aligned with CloudKit.
+                    let serverWinnersByID = Dictionary(
+                        uniqueKeysWithValues: pushOutcome.resolvedServerWinners.map { ($0.id, $0) }
+                    )
+                    if !serverWinnersByID.isEmpty {
+                        merged = DanteScript.merge(local: merged, remote: pushOutcome.resolvedServerWinners)
+                        fetchedMerged = merged
+                    }
+
+                    if var updatedBaseline = lastCloudBaselineByID {
+                        for script in toPush where pushOutcome.savedIDs.contains(script.id) {
+                            let canonical = serverWinnersByID[script.id] ?? script
+                            updatedBaseline[script.id] = SyncedScriptFingerprint(script: canonical)
+                        }
+                        lastCloudBaselineByID = updatedBaseline
+                        saveBaseline(updatedBaseline)
+                    }
+                    if !pushOutcome.allSucceeded {
+                        updateStatus(.offline)
+                        return merged
+                    }
+                }
+
+                // Prune expired (>30d) tombstones from CloudKit during foreground sync.
+                let now = Date()
+                let cutoff = now.addingTimeInterval(-30.0 * 86_400)
+                let expiredCloudIDs = changesResult.changedScripts
+                    .filter { script in
+                        guard let deletedAt = script.deletedAt else { return false }
+                        return deletedAt < cutoff
+                    }
+                    .map(\.id)
+                if !expiredCloudIDs.isEmpty {
+                    try? await transport.deleteExpiredRecords(ids: expiredCloudIDs)
+                }
+            }
+
+            let syncedAt = Date()
+            lastSyncedAt = syncedAt
+            updateStatus(.idle(lastSynced: syncedAt))
             return merged
         } catch {
             updateStatus(.offline)
-            return localScripts
+            // Preserve already-fetched remote deltas even if a subsequent push failed,
+            // since CloudKit's zone change token already advanced past those deltas.
+            if let fetchedMerged {
+                return DanteScript.merge(local: snapshotProvider(), remote: fetchedMerged)
+            }
+            return baseLocal
         }
+    }
+
+    static func scriptsNeedingPush(
+        merged: [DanteScript],
+        cloudBaseline: [UUID: SyncedScriptFingerprint]
+    ) -> [DanteScript] {
+        merged.filter { script in
+            // Never push an untouched default welcome seed back to CloudKit.
+            if script.id == DanteScript.welcomeScriptID,
+               script.syncTimestamp == DanteScript.welcomeSeedEpoch,
+               !script.isDeleted {
+                return false
+            }
+            let localFingerprint = SyncedScriptFingerprint(script: script)
+            return cloudBaseline[script.id] != localFingerprint
+        }
+    }
+
+    private static func loadBaseline(from defaults: UserDefaults?) -> [UUID: SyncedScriptFingerprint]? {
+        guard let defaults,
+              let data = defaults.data(forKey: baselineDefaultsKey),
+              let raw = try? JSONDecoder().decode([String: SyncedScriptFingerprint].self, from: data) else {
+            return nil
+        }
+        var result: [UUID: SyncedScriptFingerprint] = [:]
+        for (key, value) in raw {
+            if let id = UUID(uuidString: key) {
+                result[id] = value
+            }
+        }
+        return result
+    }
+
+    private func saveBaseline(_ baseline: [UUID: SyncedScriptFingerprint]) {
+        guard let baselineDefaults else { return }
+        var raw: [String: SyncedScriptFingerprint] = [:]
+        for (id, fp) in baseline {
+            raw[id.uuidString] = fp
+        }
+        if let data = try? JSONEncoder().encode(raw) {
+            baselineDefaults.set(data, forKey: Self.baselineDefaultsKey)
+        }
+    }
+
+    private func clearBaseline() {
+        baselineDefaults?.removeObject(forKey: Self.baselineDefaultsKey)
     }
 
     private func updateStatus(_ next: ScriptSyncStatus) {
