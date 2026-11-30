@@ -569,42 +569,15 @@ private struct LossyDecodableArray<Element: Decodable>: Decodable {
 }
 
 enum ScriptLibraryJSONCodec {
-    private final class LockedDateFormatters: @unchecked Sendable {
-        private nonisolated let lock = NSLock()
-        private nonisolated(unsafe) let fractional: ISO8601DateFormatter
-        private nonisolated(unsafe) let standard: ISO8601DateFormatter
-
-        nonisolated init() {
-            let f = ISO8601DateFormatter()
-            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            self.fractional = f
-
-            let s = ISO8601DateFormatter()
-            s.formatOptions = [.withInternetDateTime]
-            self.standard = s
-        }
-
-        nonisolated func string(from date: Date) -> String {
-            lock.lock()
-            defer { lock.unlock() }
-            return fractional.string(from: date)
-        }
-
-        nonisolated func date(from string: String) -> Date? {
-            lock.lock()
-            defer { lock.unlock() }
-            return fractional.date(from: string) ?? standard.date(from: string)
-        }
-    }
-
-    private nonisolated static let dateFormatters = LockedDateFormatters()
+    private nonisolated static let fractionalISO8601 = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private nonisolated static let standardISO8601 = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
 
     nonisolated static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
-            try container.encode(dateFormatters.string(from: date))
+            try container.encode(date.formatted(fractionalISO8601))
         }
         return encoder
     }
@@ -614,7 +587,10 @@ enum ScriptLibraryJSONCodec {
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             if let str = try? container.decode(String.self) {
-                if let date = dateFormatters.date(from: str) {
+                if let date = try? fractionalISO8601.parse(str) {
+                    return date
+                }
+                if let date = try? standardISO8601.parse(str) {
                     return date
                 }
                 throw DecodingError.dataCorruptedError(
@@ -764,26 +740,34 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTag = tag?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-        return sorted(scripts).filter { script in
-            // Folder filter (orphan/deleted folderID resolves as .unfiled)
-            let effectiveFolderID: UUID?
-            if let fid = script.folderID {
-                if let validFolderIDs {
-                    effectiveFolderID = validFolderIDs.contains(fid) ? fid : nil
-                } else {
-                    effectiveFolderID = fid
-                }
-            } else {
-                effectiveFolderID = nil
-            }
+        if trimmedQuery.isEmpty && trimmedTag.isEmpty && folderFilter == .all {
+            return sorted(scripts)
+        }
 
-            switch folderFilter {
-            case .all:
-                break
-            case .unfiled:
-                guard effectiveFolderID == nil else { return false }
-            case .folder(let targetID):
-                guard effectiveFolderID == targetID else { return false }
+        let isMultilineQuery = trimmedQuery.contains(where: \.isNewline)
+
+        let matched = scripts.filter { script in
+            // Folder filter (orphan/deleted folderID resolves as .unfiled)
+            if folderFilter != .all {
+                let effectiveFolderID: UUID?
+                if let fid = script.folderID {
+                    if let validFolderIDs {
+                        effectiveFolderID = validFolderIDs.contains(fid) ? fid : nil
+                    } else {
+                        effectiveFolderID = fid
+                    }
+                } else {
+                    effectiveFolderID = nil
+                }
+
+                switch folderFilter {
+                case .all:
+                    break
+                case .unfiled:
+                    guard effectiveFolderID == nil else { return false }
+                case .folder(let targetID):
+                    guard effectiveFolderID == targetID else { return false }
+                }
             }
 
             // Tag filter
@@ -794,16 +778,31 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
                 guard matchesTag else { return false }
             }
 
-            // Text search across title, pages, pageTitles, and tags
+            // Text search across title, pages (avoiding combinedText allocation on single-line queries), pageTitles, and tags
             if !trimmedQuery.isEmpty {
-                let matchesText = script.displayTitle.localizedCaseInsensitiveContains(trimmedQuery)
-                    || script.combinedText.localizedCaseInsensitiveContains(trimmedQuery)
-                    || script.pageTitles.contains(where: { $0.localizedCaseInsensitiveContains(trimmedQuery) })
-                    || script.tags.contains(where: { $0.localizedCaseInsensitiveContains(trimmedQuery) })
-                guard matchesText else { return false }
+                if script.displayTitle.localizedCaseInsensitiveContains(trimmedQuery) {
+                    return true
+                }
+                if isMultilineQuery {
+                    if script.combinedText.localizedCaseInsensitiveContains(trimmedQuery) {
+                        return true
+                    }
+                } else if script.pages.contains(where: { $0.localizedCaseInsensitiveContains(trimmedQuery) }) {
+                    return true
+                }
+                if !script.pageTitles.isEmpty,
+                   script.pageTitles.contains(where: { $0.localizedCaseInsensitiveContains(trimmedQuery) }) {
+                    return true
+                }
+                if !script.tags.isEmpty,
+                   script.tags.contains(where: { $0.localizedCaseInsensitiveContains(trimmedQuery) }) {
+                    return true
+                }
+                return false
             }
 
             return true
         }
+        return sorted(matched)
     }
 }

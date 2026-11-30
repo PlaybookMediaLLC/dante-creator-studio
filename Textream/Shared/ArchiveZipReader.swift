@@ -5,6 +5,7 @@
 
 import Compression
 import Foundation
+import os
 
 // MARK: - Archive Errors & Decode Budget
 
@@ -33,7 +34,7 @@ enum ArchiveZipError: Error, LocalizedError, Equatable, Sendable {
 
 /// Shared cumulative decode budget enforced across outer ZIPs, nested `Index.zip`,
 /// and Snappy `.iwa` streams to defend against decompression bombs.
-final class ArchiveDecodeBudget: @unchecked Sendable {
+nonisolated final class ArchiveDecodeBudget: Sendable {
     nonisolated static let defaultMaxEntryBytes = 16 * 1024 * 1024
     nonisolated static let defaultMaxTotalBytes = 64 * 1024 * 1024
     nonisolated static let defaultMaxRatio: Int = 200
@@ -42,8 +43,7 @@ final class ArchiveDecodeBudget: @unchecked Sendable {
     nonisolated let maxEntryBytes: Int
     nonisolated let maxTotalBytes: Int
     nonisolated let maxRatio: Int
-    private nonisolated let lock = NSLock()
-    nonisolated(unsafe) private var totalDecodedBytes: Int = 0
+    private nonisolated let totalDecodedBytesLock = OSAllocatedUnfairLock<Int>(initialState: 0)
 
     nonisolated init(
         maxEntryBytes: Int = ArchiveDecodeBudget.defaultMaxEntryBytes,
@@ -56,9 +56,7 @@ final class ArchiveDecodeBudget: @unchecked Sendable {
     }
 
     nonisolated var consumedBytes: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return totalDecodedBytes
+        totalDecodedBytesLock.withLock { $0 }
     }
 
     nonisolated func consume(
@@ -69,24 +67,27 @@ final class ArchiveDecodeBudget: @unchecked Sendable {
         guard additionalBytes >= 0, entryTotalSoFar >= 0 else {
             throw ArchiveZipError.corruptArchive("Invalid decoded byte count.")
         }
-        lock.lock()
-        defer { lock.unlock() }
-        let (newEntryTotal, entryOverflow) = entryTotalSoFar.addingReportingOverflow(additionalBytes)
-        if entryOverflow || newEntryTotal > maxEntryBytes {
-            throw ArchiveZipError.sizeLimitExceeded("Archive entry exceeds safety size limit.")
-        }
-        let (newTotal, totalOverflow) = totalDecodedBytes.addingReportingOverflow(additionalBytes)
-        if totalOverflow || newTotal > maxTotalBytes {
-            throw ArchiveZipError.sizeLimitExceeded("Archive exceeds total decoded size limit.")
-        }
-        if let compressed = compressedSourceBytes,
-           newEntryTotal > Self.ratioEnforcementThresholdBytes {
-            let safeCompressed = max(1, compressed)
-            if newEntryTotal / safeCompressed > maxRatio {
-                throw ArchiveZipError.sizeLimitExceeded("Archive entry exceeds safe decompression ratio.")
+        let maxEntry = maxEntryBytes
+        let maxTotal = maxTotalBytes
+        let maxRatioLimit = maxRatio
+        try totalDecodedBytesLock.withLock { totalDecodedBytes in
+            let (newEntryTotal, entryOverflow) = entryTotalSoFar.addingReportingOverflow(additionalBytes)
+            if entryOverflow || newEntryTotal > maxEntry {
+                throw ArchiveZipError.sizeLimitExceeded("Archive entry exceeds safety size limit.")
             }
+            let (newTotal, totalOverflow) = totalDecodedBytes.addingReportingOverflow(additionalBytes)
+            if totalOverflow || newTotal > maxTotal {
+                throw ArchiveZipError.sizeLimitExceeded("Archive exceeds total decoded size limit.")
+            }
+            if let compressed = compressedSourceBytes,
+               newEntryTotal > Self.ratioEnforcementThresholdBytes {
+                let safeCompressed = max(1, compressed)
+                if newEntryTotal / safeCompressed > maxRatioLimit {
+                    throw ArchiveZipError.sizeLimitExceeded("Archive entry exceeds safe decompression ratio.")
+                }
+            }
+            totalDecodedBytes = newTotal
         }
-        totalDecodedBytes = newTotal
     }
 }
 
