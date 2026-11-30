@@ -47,6 +47,7 @@ protocol PromptCaptureControlling: AnyObject {
     var isAudioAvailable: Bool { get }
     var isPhotosAccessReady: Bool { get }
     var isSwitchingCamera: Bool { get }
+    var isConfiguringFormat: Bool { get }
     var canRetrySave: Bool { get }
     var isInterrupted: Bool { get }
     var elapsedRecordingTime: TimeInterval { get }
@@ -62,6 +63,17 @@ protocol PromptCaptureControlling: AnyObject {
         cameraRequired: Bool
     ) async -> Bool
     @discardableResult
+    func prepare(
+        cameraEnabled: Bool,
+        audioEnabled: Bool,
+        audioAnalysisEnabled: Bool,
+        audioMeteringEnabled: Bool,
+        cameraRequired: Bool,
+        preferredResolution: CaptureResolution,
+        preferredFrameRate: CaptureFrameRate,
+        preferredAudioInputUID: String?
+    ) async -> Bool
+    @discardableResult
     func preparePhotosAccessForRecording() async -> Bool
     @discardableResult
     func startRecording() async -> Bool
@@ -70,6 +82,29 @@ protocol PromptCaptureControlling: AnyObject {
     func discardPendingRecording()
     func switchCamera()
     func stopSession()
+}
+
+extension PromptCaptureControlling {
+    var isConfiguringFormat: Bool { false }
+
+    @discardableResult
+    func prepare(
+        cameraEnabled: Bool,
+        audioEnabled: Bool,
+        audioAnalysisEnabled: Bool,
+        audioMeteringEnabled: Bool,
+        cameraRequired: Bool,
+        preferredResolution: CaptureResolution,
+        preferredFrameRate: CaptureFrameRate,
+        preferredAudioInputUID: String?
+    ) async -> Bool {
+        await prepare(
+            cameraEnabled: cameraEnabled,
+            audioEnabled: audioEnabled,
+            audioAnalysisEnabled: audioAnalysisEnabled,
+            cameraRequired: cameraRequired
+        )
+    }
 }
 
 @Observable
@@ -92,6 +127,7 @@ final class PromptSessionController {
     private(set) var paceSnapshot: PaceSnapshot?
     private(set) var preRollState: PreRollState = .idle
     private(set) var isLaunchingRecording = false
+    private(set) var captureRigSettings: CaptureRigSettings
 
     var isPreRollActive: Bool { preRollState.isActive }
     var preRollRemaining: Int { preRollState.remainingSeconds }
@@ -118,6 +154,7 @@ final class PromptSessionController {
         preRollCoordinator: PreRollCountdownCoordinator? = nil
     ) {
         self.configuration = configuration
+        self.captureRigSettings = configuration.captureRigSettings
         let builtPrompt = PromptScript(configuration.script)
         prompt = builtPrompt
         pacingEngine = PacingCoachEngine(
@@ -197,6 +234,7 @@ final class PromptSessionController {
             && captureBridge.isAudioAvailable
             && captureBridge.isPhotosAccessReady
             && !captureBridge.isSwitchingCamera
+            && !captureBridge.isConfiguringFormat
             && !captureBridge.canRetrySave
             && !captureBridge.isInterrupted
             && !isLaunchingRecording
@@ -209,6 +247,7 @@ final class PromptSessionController {
             && !captureBridge.isRecording
             && !captureBridge.isSaving
             && !captureBridge.isSwitchingCamera
+            && !captureBridge.isConfiguringFormat
             && !isPreRollActive
             && !isLaunchingRecording
     }
@@ -269,7 +308,11 @@ final class PromptSessionController {
             cameraEnabled: showsCamera,
             audioEnabled: configuration.requiresAudioCapture,
             audioAnalysisEnabled: configuration.audioAnalysisEnabled,
-            cameraRequired: configuration.sessionMode == .record
+            audioMeteringEnabled: configuration.audioMeteringEnabled,
+            cameraRequired: configuration.sessionMode == .record,
+            preferredResolution: captureRigSettings.resolution,
+            preferredFrameRate: captureRigSettings.frameRate,
+            preferredAudioInputUID: captureRigSettings.preferredAudioInputUID
         )
         if configuration.sessionMode == .record, captureReady {
             preparationMessage = "Preparing Photos…"
@@ -408,9 +451,66 @@ final class PromptSessionController {
             cameraEnabled: showsCamera,
             audioEnabled: configuration.requiresAudioCapture,
             audioAnalysisEnabled: configuration.audioAnalysisEnabled,
-            cameraRequired: false
+            audioMeteringEnabled: configuration.audioMeteringEnabled,
+            cameraRequired: false,
+            preferredResolution: captureRigSettings.resolution,
+            preferredFrameRate: captureRigSettings.frameRate,
+            preferredAudioInputUID: captureRigSettings.preferredAudioInputUID
         )
     }
+
+    // MARK: - Pro Camera & Audio Rig Controls
+
+    func setCaptureResolution(_ resolution: CaptureResolution) {
+        guard captureController.setResolution(resolution) else { return }
+        captureRigSettings.resolution = resolution
+    }
+
+    func setCaptureFrameRate(_ frameRate: CaptureFrameRate) {
+        guard captureController.setFrameRate(frameRate) else { return }
+        captureRigSettings.frameRate = frameRate
+    }
+
+    func selectZoomPreset(_ preset: CameraZoomPreset) {
+        captureController.selectZoomPreset(preset)
+    }
+
+    func focusAndExpose(atDevicePoint point: CGPoint, lock: Bool) {
+        captureController.focusAndExpose(atDevicePoint: point, lock: lock)
+    }
+
+    func toggleFocusExposureLock() {
+        captureController.toggleFocusExposureLock()
+    }
+
+    func setExposureBias(_ ev: Float) {
+        captureController.setExposureBias(ev)
+    }
+
+    func selectAudioInput(uid: String?) {
+        guard captureController.selectAudioInput(uid: uid) else { return }
+        captureRigSettings.preferredAudioInputUID = uid
+    }
+
+    func resetAudioMeterClipLatch() {
+        captureController.resetAudioMeterClipLatch()
+    }
+
+    func setShowSocialSafeZones(_ enabled: Bool) {
+        captureRigSettings.showSocialSafeZones = enabled
+    }
+
+    func setShowRuleOfThirdsGrid(_ enabled: Bool) {
+        captureRigSettings.showRuleOfThirdsGrid = enabled
+    }
+
+    #if DEBUG
+    func applyCameraRigPreviewFixture() {
+        isPrepared = true
+        isSpeechReady = true
+        captureController.applyPreviewFixture()
+    }
+    #endif
 
     func beginManualScroll() {
         guard !isUserScrolling, !isPreRollActive, !isLaunchingRecording else { return }

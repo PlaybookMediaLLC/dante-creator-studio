@@ -37,6 +37,11 @@ final class AppModel {
         static let preRollCountdown = "ios.preRollCountdown"
         static let preRollAudioCueEnabled = "ios.preRollAudioCueEnabled"
         static let lanSyncEnabled = "ios.lanSyncEnabled"
+        static let captureResolution = "ios.captureResolution"
+        static let captureFrameRate = "ios.captureFrameRate"
+        static let preferredAudioInputUID = "ios.preferredAudioInputUID"
+        static let showSocialSafeZones = "ios.showSocialSafeZones"
+        static let showRuleOfThirdsGrid = "ios.showRuleOfThirdsGrid"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -84,6 +89,28 @@ final class AppModel {
     var speechLocaleIdentifier: String { didSet { defaults.set(speechLocaleIdentifier, forKey: Key.speechLocale) } }
     var appAppearance: AppAppearance {
         didSet { defaults.set(appAppearance.rawValue, forKey: Key.appAppearance) }
+    }
+    var captureResolution: CaptureResolution {
+        didSet { defaults.set(captureResolution.rawValue, forKey: Key.captureResolution) }
+    }
+    var captureFrameRate: CaptureFrameRate {
+        didSet { defaults.set(captureFrameRate.rawValue, forKey: Key.captureFrameRate) }
+    }
+    /// Local-only AVAudioSession port UID. Never synced to CloudKit or displayed in UI.
+    var preferredAudioInputUID: String? {
+        didSet {
+            if let preferredAudioInputUID, !preferredAudioInputUID.isEmpty {
+                defaults.set(preferredAudioInputUID, forKey: Key.preferredAudioInputUID)
+            } else {
+                defaults.removeObject(forKey: Key.preferredAudioInputUID)
+            }
+        }
+    }
+    var showSocialSafeZones: Bool {
+        didSet { defaults.set(showSocialSafeZones, forKey: Key.showSocialSafeZones) }
+    }
+    var showRuleOfThirdsGrid: Bool {
+        didSet { defaults.set(showRuleOfThirdsGrid, forKey: Key.showRuleOfThirdsGrid) }
     }
     var iCloudSyncEnabled: Bool {
         didSet {
@@ -183,6 +210,20 @@ final class AppModel {
         let savedOpacity = defaults.double(forKey: Key.overlayOpacity)
         overlayOpacity = savedOpacity > 0 ? savedOpacity : 0.52
         appAppearance = AppAppearance(rawValue: defaults.string(forKey: Key.appAppearance) ?? "") ?? .system
+        captureResolution = CaptureResolution(
+            rawValue: defaults.string(forKey: Key.captureResolution) ?? ""
+        ) ?? .hd1080
+        captureFrameRate = CaptureFrameRate(
+            rawValue: defaults.integer(forKey: Key.captureFrameRate)
+        ) ?? .fps30
+        if let savedAudioUID = defaults.string(forKey: Key.preferredAudioInputUID),
+           !savedAudioUID.isEmpty {
+            preferredAudioInputUID = savedAudioUID
+        } else {
+            preferredAudioInputUID = nil
+        }
+        showSocialSafeZones = defaults.object(forKey: Key.showSocialSafeZones) as? Bool ?? false
+        showRuleOfThirdsGrid = defaults.object(forKey: Key.showRuleOfThirdsGrid) as? Bool ?? false
         iCloudSyncEnabled = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
         lanSyncEnabled = defaults.object(forKey: Key.lanSyncEnabled) as? Bool ?? true
         preRollCountdown = PreRollCountdownDuration(
@@ -352,6 +393,7 @@ final class AppModel {
         fontSize = preset.prefersLargeFont ? .lg : .sm
         cueBrightness = preset.prefersBrightCues ? .bright : .medium
         scrollSpeed = preset.recommendedScrollWordsPerSecond
+        showSocialSafeZones = preset.prefersSocialSafeZones
 
         if let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) {
             allScripts[idx].presetID = preset.id
@@ -360,6 +402,14 @@ final class AppModel {
             refreshVisibleScripts()
             persistLibrary()
         }
+    }
+
+    func applyCaptureRigSettings(_ settings: CaptureRigSettings) {
+        captureResolution = settings.resolution
+        captureFrameRate = settings.frameRate
+        preferredAudioInputUID = settings.preferredAudioInputUID
+        showSocialSafeZones = settings.showSocialSafeZones
+        showRuleOfThirdsGrid = settings.showRuleOfThirdsGrid
     }
 
     // MARK: - Composite CloudKit & Bonjour LAN Sync
@@ -726,7 +776,14 @@ final class AppModel {
             targetWPM: activeTargetWPM,
             scriptTitle: activeScript?.displayTitle ?? "Untitled Take",
             preRollDuration: preRollCountdown,
-            preRollAudioCueEnabled: preRollAudioCueEnabled
+            preRollAudioCueEnabled: preRollAudioCueEnabled,
+            captureRigSettings: CaptureRigSettings(
+                resolution: captureResolution,
+                frameRate: captureFrameRate,
+                preferredAudioInputUID: preferredAudioInputUID,
+                showSocialSafeZones: showSocialSafeZones,
+                showRuleOfThirdsGrid: showRuleOfThirdsGrid
+            )
         )
     }
 

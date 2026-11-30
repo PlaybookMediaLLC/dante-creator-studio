@@ -130,6 +130,9 @@ struct RootView: View {
                     model.mirrorAxis = settings.mirrorAxis
                     model.readingPosition = settings.readingPosition
                     model.fontSize = settings.fontSize
+                },
+                onCaptureSettingsChanged: { rigSettings in
+                    model.applyCaptureRigSettings(rigSettings)
                 }
             )
             .preferredColorScheme(.dark)
