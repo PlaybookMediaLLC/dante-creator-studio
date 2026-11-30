@@ -46,6 +46,7 @@ struct ContentView: View {
     @State private var librarySegment: LibrarySegment = .all
     @State private var presetFilter: CreatorPresetID? = nil
     @State private var isSidebarVisible = true
+    @State private var isProjectsSectionExpanded = true
     @State private var isPinnedSectionExpanded = true
     @State private var isAllSectionExpanded = true
     @State private var isTemplatesSectionExpanded = true
@@ -57,6 +58,9 @@ struct ContentView: View {
     @State private var dictationCaretPosition: Int? = nil
     @State private var editorCaretPosition: Int = 0
     @State private var isDroppingPresentation = false
+    @State private var isDroppingInLibrary = false
+    @State private var dropTargetedFolderID: UUID? = nil
+    @State private var dropTargetedUnfiled = false
     @State private var dropError: String?
     @State private var dropAlertTitle: String = "Import Error"
     @State private var showSettings: Bool
@@ -79,6 +83,15 @@ struct ContentView: View {
     @State private var showWPMPopover = false
     @State private var renamingScriptID: UUID?
     @State private var renameDraft: String = ""
+    @State private var showFolderEditorSheet = false
+    @State private var editingFolderID: UUID? = nil
+    @State private var folderDraftName: String = ""
+    @State private var folderDraftColor: FolderColorToken = .blue
+    @State private var folderDraftIcon: String = DanteFolder.defaultIconName
+    @State private var editingTagsScriptID: UUID? = nil
+    @State private var tagsDraftText: String = ""
+    @State private var pendingImportRequest: PendingScriptImport? = nil
+    @State private var importGeneration: UInt64 = 0
     @State private var languageSuggestion: SpeechLanguageSuggestion?
     @State private var ignoredLanguageIdentifier: String?
     @State private var languageDetectionTask: Task<Void, Never>?
@@ -91,6 +104,13 @@ struct ContentView: View {
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
+    }
+
+    private var activeFolderFilterID: UUID? {
+        if case .folder(let id) = library.selectedFolderFilter {
+            return id
+        }
+        return nil
     }
 
     private var languageLabel: String {
@@ -230,6 +250,8 @@ struct ContentView: View {
         QuickComposerOverlay(
             settings: settings,
             scripts: library.scripts,
+            folders: library.folders,
+            initialFolderID: activeFolderFilterID,
             onCreateScript: handleQuickComposerCreate,
             onSelectScript: { script in
                 selectScript(script)
@@ -246,12 +268,14 @@ struct ContentView: View {
         title: String,
         text: String,
         preset: CreatorPreset,
+        folderID: UUID?,
         startImmediately: Bool
     ) {
         let created = library.createScript(
             title: title,
             pages: [text],
-            presetID: preset.id
+            presetID: preset.id,
+            folderID: folderID
         )
         settings.apply(preset: preset)
         loadScriptIntoEditor(created)
@@ -282,6 +306,10 @@ struct ContentView: View {
             get: { renamingScriptID != nil },
             set: { if !$0 { renamingScriptID = nil } }
         )
+        let tagsPresented = Binding(
+            get: { editingTagsScriptID != nil },
+            set: { if !$0 { editingTagsScriptID = nil } }
+        )
 
         return content
             .alert(dropAlertTitle, isPresented: dropPresented) {
@@ -309,6 +337,70 @@ struct ContentView: View {
                     }
                     renamingScriptID = nil
                 }
+            }
+            .alert("Edit Script Tags", isPresented: tagsPresented) {
+                TextField("e.g. YouTube, Sponsor, Q4", text: $tagsDraftText)
+                Button("Cancel", role: .cancel) { editingTagsScriptID = nil }
+                Button("Save") {
+                    if let id = editingTagsScriptID {
+                        let parsed = tagsDraftText
+                            .split(separator: ",")
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .filter { !$0.isEmpty }
+                        library.updateTags(id: id, tags: parsed)
+                    }
+                    editingTagsScriptID = nil
+                }
+            } message: {
+                Text("Separate tags with commas. Tags sync across devices via iCloud.")
+            }
+            .sheet(isPresented: $showFolderEditorSheet) {
+                FolderEditorSheet(
+                    isEditing: editingFolderID != nil,
+                    name: $folderDraftName,
+                    colorToken: $folderDraftColor,
+                    iconName: $folderDraftIcon,
+                    onCancel: {
+                        showFolderEditorSheet = false
+                        editingFolderID = nil
+                    },
+                    onSave: {
+                        if let editingFolderID {
+                            library.updateFolder(
+                                id: editingFolderID,
+                                name: folderDraftName,
+                                colorToken: folderDraftColor,
+                                iconName: folderDraftIcon
+                            )
+                        } else {
+                            let created = library.createFolder(
+                                name: folderDraftName,
+                                colorToken: folderDraftColor,
+                                iconName: folderDraftIcon
+                            )
+                            library.selectedFolderFilter = .folder(created.id)
+                        }
+                        showFolderEditorSheet = false
+                        editingFolderID = nil
+                    }
+                )
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
+            .sheet(item: $pendingImportRequest) { request in
+                ScriptImportOptionsSheet(
+                    request: request,
+                    folders: library.folders,
+                    initialOptions: settings.defaultImportOptions,
+                    initialFolderID: activeFolderFilterID,
+                    onCancel: {
+                        pendingImportRequest = nil
+                    },
+                    onImport: { options, targetFolderID in
+                        pendingImportRequest = nil
+                        executeImports(urls: [request.url], options: options, targetFolderID: targetFolderID)
+                    }
+                )
+                .preferredColorScheme(settings.appAppearance.colorScheme)
             }
             .sheet(isPresented: $showAbout) {
                 AboutView()
@@ -390,10 +482,19 @@ struct ContentView: View {
     }
 
     private func handleOnAppear() {
+        service.onRequestImportURLs = { urls in
+            handleImportURLs(urls)
+        }
+        library.onActiveScriptUpdatedRemotely = { updated in
+            if service.currentFileURL == nil {
+                loadScriptIntoEditor(updated, preservePageIndex: true)
+            }
+        }
         if service.currentFileURL == nil,
            service.pages.count == 1 && service.pages[0].isEmpty,
            let active = library.activeScript {
             service.pages = active.pages
+            service.pageTitles = active.pageTitles
             service.savedPages = active.pages
             service.currentPageIndex = 0
         }
@@ -583,6 +684,103 @@ struct ContentView: View {
                         .padding(.horizontal, 10)
                     }
 
+                    // Projects / Folders section
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    isProjectsSectionExpanded.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: isProjectsSectionExpanded ? "chevron.down" : "chevron.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(palette.textTertiary)
+                                        .frame(width: 10)
+                                    Text("Projects")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(palette.textTertiary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            Spacer()
+
+                            Button {
+                                presentCreateFolderSheet()
+                            } label: {
+                                Image(systemName: "folder.badge.plus")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(palette.textTertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("New Project Folder")
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 4)
+
+                        if isProjectsSectionExpanded {
+                            sidebarFolderRow(
+                                title: "All Scripts",
+                                icon: "tray.full",
+                                tint: palette.textSecondary,
+                                count: library.scriptCount(for: .all),
+                                isSelected: library.selectedFolderFilter == .all,
+                                isDropTargeted: false
+                            ) {
+                                library.selectedFolderFilter = .all
+                            }
+
+                            sidebarFolderRow(
+                                title: "Unfiled",
+                                icon: "tray",
+                                tint: palette.textTertiary,
+                                count: library.scriptCount(for: .unfiled),
+                                isSelected: library.selectedFolderFilter == .unfiled,
+                                isDropTargeted: dropTargetedUnfiled
+                            ) {
+                                library.selectedFolderFilter = .unfiled
+                            }
+                            .dropDestination(for: String.self) { items, _ in
+                                moveDraggedScripts(items, toFolderID: nil)
+                            } isTargeted: { targeted in
+                                dropTargetedUnfiled = targeted
+                            }
+
+                            ForEach(library.folders) { folder in
+                                sidebarFolderRow(
+                                    title: folder.name,
+                                    icon: folder.iconName,
+                                    tint: folder.colorToken.resolvedColor(colorScheme: colorScheme),
+                                    count: library.scriptCount(for: .folder(folder.id)),
+                                    isSelected: library.selectedFolderFilter == .folder(folder.id),
+                                    isDropTargeted: dropTargetedFolderID == folder.id
+                                ) {
+                                    library.selectedFolderFilter = .folder(folder.id)
+                                    workspaceView = .library
+                                }
+                                .dropDestination(for: String.self) { items, _ in
+                                    moveDraggedScripts(items, toFolderID: folder.id)
+                                } isTargeted: { targeted in
+                                    dropTargetedFolderID = targeted ? folder.id : (dropTargetedFolderID == folder.id ? nil : dropTargetedFolderID)
+                                }
+                                .contextMenu {
+                                    Button {
+                                        presentEditFolderSheet(folder)
+                                    } label: {
+                                        Label("Edit Project…", systemImage: "pencil")
+                                    }
+                                    Divider()
+                                    Button(role: .destructive) {
+                                        library.deleteFolder(id: folder.id)
+                                    } label: {
+                                        Label("Delete Project (Keep Scripts)", systemImage: "trash")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Workspace & Scripts section
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
@@ -603,7 +801,7 @@ struct ContentView: View {
                         .padding(.horizontal, 12)
                         .padding(.bottom, 4)
 
-                        // Library nav item (like "Automations  23  •" in Screenshot 1)
+                        // Library nav item
                         Button {
                             workspaceView = .library
                         } label: {
@@ -635,8 +833,15 @@ struct ContentView: View {
                         .buttonStyle(.plain)
                         .padding(.horizontal, 8)
 
-                        // Active script items
-                        ForEach(library.scripts.prefix(8)) { script in
+                        // Active script items (filtered by selected project folder)
+                        let sidebarVisibleScripts = ScriptLibraryPersistence.filtered(
+                            library.scripts,
+                            query: "",
+                            folderFilter: library.selectedFolderFilter,
+                            validFolderIDs: library.validFolderIDs,
+                            tag: nil
+                        )
+                        ForEach(sidebarVisibleScripts.prefix(8)) { script in
                             let isSelected = workspaceView == .editor && script.id == library.selectedScriptID
                             Button {
                                 selectScript(script)
@@ -671,6 +876,7 @@ struct ContentView: View {
                             }
                             .buttonStyle(.plain)
                             .padding(.horizontal, 8)
+                            .draggable(script.id.uuidString)
                             .contextMenu { scriptContextMenu(for: script) }
                         }
                     }
@@ -718,7 +924,7 @@ struct ContentView: View {
                                                     : (isCurrent ? palette.accent : palette.surfaceHover),
                                                 in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                                             )
-                                        Text(pagePreview(page))
+                                        Text(service.titleForPage(at: index) ?? pagePreview(page))
                                             .font(.system(size: 11))
                                             .foregroundStyle(isCurrent ? palette.textPrimary : palette.textSecondary)
                                             .lineLimit(1)
@@ -1269,6 +1475,46 @@ struct ContentView: View {
 
                 Spacer()
 
+                // Tag filter menu (when tags exist)
+                if !library.availableTags.isEmpty {
+                    Menu {
+                        Button {
+                            library.selectedTagFilter = nil
+                        } label: {
+                            HStack {
+                                Text("All Tags")
+                                if library.selectedTagFilter == nil { Image(systemName: "checkmark") }
+                            }
+                        }
+                        Divider()
+                        ForEach(library.availableTags, id: \.self) { tag in
+                            Button {
+                                library.selectedTagFilter = tag
+                            } label: {
+                                HStack {
+                                    Text("#\(tag)")
+                                    if library.selectedTagFilter?.caseInsensitiveCompare(tag) == .orderedSame {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: library.selectedTagFilter == nil ? "tag" : "tag.fill")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(library.selectedTagFilter == nil ? palette.textSecondary : palette.accent)
+                            .frame(width: 28, height: 28)
+                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                            )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Filter by Tag")
+                }
+
                 // Preset filter menu
                 Menu {
                     Button {
@@ -1309,105 +1555,153 @@ struct ContentView: View {
             .padding(.vertical, 8)
 
             // Active filters
-            if presetFilter != nil || !library.searchQuery.isEmpty {
-                HStack(spacing: 8) {
-                    if let presetFilter {
-                        let preset = CreatorPreset.preset(for: presetFilter)
-                        DanteFilterPill(
-                            icon: preset.systemImage,
-                            field: "Preset",
-                            relation: "is",
-                            value: preset.shortName,
-                            palette: palette
-                        ) {
-                            self.presetFilter = nil
+            if library.selectedFolderFilter != .all || library.selectedTagFilter != nil || presetFilter != nil || !library.searchQuery.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        switch library.selectedFolderFilter {
+                        case .all:
+                            EmptyView()
+                        case .unfiled:
+                            DanteFilterPill(
+                                icon: "tray",
+                                field: "Project",
+                                relation: "is",
+                                value: "Unfiled",
+                                palette: palette
+                            ) {
+                                library.selectedFolderFilter = .all
+                            }
+                        case .folder(let folderID):
+                            if let folder = library.folders.first(where: { $0.id == folderID }) {
+                                DanteFilterPill(
+                                    icon: folder.iconName,
+                                    field: "Project",
+                                    relation: "is",
+                                    value: folder.name,
+                                    palette: palette
+                                ) {
+                                    library.selectedFolderFilter = .all
+                                }
+                            }
+                        }
+                        if let activeTag = library.selectedTagFilter {
+                            DanteFilterPill(
+                                icon: "tag",
+                                field: "Tag",
+                                relation: "is",
+                                value: "#\(activeTag)",
+                                palette: palette
+                            ) {
+                                library.selectedTagFilter = nil
+                            }
+                        }
+                        if let presetFilter {
+                            let preset = CreatorPreset.preset(for: presetFilter)
+                            DanteFilterPill(
+                                icon: preset.systemImage,
+                                field: "Preset",
+                                relation: "is",
+                                value: preset.shortName,
+                                palette: palette
+                            ) {
+                                self.presetFilter = nil
+                            }
+                        }
+                        if !library.searchQuery.isEmpty {
+                            DanteFilterPill(
+                                icon: "magnifyingglass",
+                                field: "Query",
+                                relation: "contains",
+                                value: library.searchQuery,
+                                palette: palette
+                            ) {
+                                library.searchQuery = ""
+                            }
                         }
                     }
-                    if !library.searchQuery.isEmpty {
-                        DanteFilterPill(
-                            icon: "magnifyingglass",
-                            field: "Query",
-                            relation: "contains",
-                            value: library.searchQuery,
-                            palette: palette
-                        ) {
-                            library.searchQuery = ""
-                        }
-                    }
-                    Spacer()
+                    .padding(.horizontal, 18)
                 }
-                .padding(.horizontal, 18)
                 .padding(.bottom, 10)
             }
 
             // Structured Table + Templates Grid
-            ScrollView {
-                VStack(spacing: 0) {
-                    if librarySegment != .templates {
-                        if !pinnedLibraryScripts.isEmpty {
-                            DanteSectionHeaderBand(
-                                title: "Pinned",
-                                count: pinnedLibraryScripts.count,
-                                isExpanded: isPinnedSectionExpanded,
-                                onToggle: { isPinnedSectionExpanded.toggle() },
-                                palette: palette
-                            )
+            ZStack {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        if librarySegment != .templates {
+                            if !pinnedLibraryScripts.isEmpty {
+                                DanteSectionHeaderBand(
+                                    title: "Pinned",
+                                    count: pinnedLibraryScripts.count,
+                                    isExpanded: isPinnedSectionExpanded,
+                                    onToggle: { isPinnedSectionExpanded.toggle() },
+                                    palette: palette
+                                )
 
-                            if isPinnedSectionExpanded {
-                                ForEach(pinnedLibraryScripts) { script in
-                                    libraryScriptRow(script)
-                                }
-                            }
-                        }
-
-                        if librarySegment == .all {
-                            DanteSectionHeaderBand(
-                                title: "Active Scripts",
-                                count: unpinnedLibraryScripts.count,
-                                isExpanded: isAllSectionExpanded,
-                                onToggle: { isAllSectionExpanded.toggle() },
-                                palette: palette
-                            )
-
-                            if isAllSectionExpanded {
-                                if unpinnedLibraryScripts.isEmpty {
-                                    emptyLibraryRow
-                                } else {
-                                    ForEach(unpinnedLibraryScripts) { script in
+                                if isPinnedSectionExpanded {
+                                    ForEach(pinnedLibraryScripts) { script in
                                         libraryScriptRow(script)
                                     }
                                 }
                             }
-                        } else if pinnedLibraryScripts.isEmpty {
-                            emptyLibraryRow
-                        }
-                    }
 
-                    // Creator templates
-                    DanteSectionHeaderBand(
-                        title: "Templates",
-                        count: CreatorPreset.all.count,
-                        isExpanded: isTemplatesSectionExpanded,
-                        onToggle: { isTemplatesSectionExpanded.toggle() },
-                        palette: palette
-                    )
-                    .padding(.top, librarySegment == .templates ? 0 : 8)
+                            if librarySegment == .all {
+                                DanteSectionHeaderBand(
+                                    title: "Active Scripts",
+                                    count: unpinnedLibraryScripts.count,
+                                    isExpanded: isAllSectionExpanded,
+                                    onToggle: { isAllSectionExpanded.toggle() },
+                                    palette: palette
+                                )
 
-                    if isTemplatesSectionExpanded {
-                        LazyVGrid(
-                            columns: [
-                                GridItem(.flexible(), spacing: 10),
-                                GridItem(.flexible(), spacing: 10)
-                            ],
-                            spacing: 10
-                        ) {
-                            ForEach(CreatorPreset.all) { preset in
-                                templateCard(preset)
+                                if isAllSectionExpanded {
+                                    if unpinnedLibraryScripts.isEmpty {
+                                        emptyLibraryRow
+                                    } else {
+                                        ForEach(unpinnedLibraryScripts) { script in
+                                            libraryScriptRow(script)
+                                        }
+                                    }
+                                }
+                            } else if pinnedLibraryScripts.isEmpty {
+                                emptyLibraryRow
                             }
                         }
-                        .padding(10)
+
+                        // Creator templates
+                        DanteSectionHeaderBand(
+                            title: "Templates",
+                            count: CreatorPreset.all.count,
+                            isExpanded: isTemplatesSectionExpanded,
+                            onToggle: { isTemplatesSectionExpanded.toggle() },
+                            palette: palette
+                        )
+                        .padding(.top, librarySegment == .templates ? 0 : 8)
+
+                        if isTemplatesSectionExpanded {
+                            LazyVGrid(
+                                columns: [
+                                    GridItem(.flexible(), spacing: 10),
+                                    GridItem(.flexible(), spacing: 10)
+                                ],
+                                spacing: 10
+                            ) {
+                                ForEach(CreatorPreset.all) { preset in
+                                    templateCard(preset)
+                                }
+                            }
+                            .padding(10)
+                        }
                     }
                 }
+
+                if isDroppingInLibrary {
+                    importDropOverlay
+                        .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $isDroppingInLibrary) { providers in
+                handleDroppedFileProviders(providers)
             }
         }
     }
@@ -1416,6 +1710,7 @@ struct ContentView: View {
         let isHovered = hoveredScriptID == script.id
         let isActive = script.id == library.selectedScriptID
         let preset = script.presetID.map { CreatorPreset.preset(for: $0) }
+        let folder = library.folder(for: script)
 
         return Button {
             selectScript(script)
@@ -1437,10 +1732,39 @@ struct ContentView: View {
                         in: RoundedRectangle(cornerRadius: 4, style: .continuous)
                     )
 
-                Text(script.displayTitle)
-                    .font(.system(size: 13, weight: isActive ? .medium : .regular))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(script.displayTitle)
+                        .font(.system(size: 13, weight: isActive ? .medium : .regular))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+
+                    if folder != nil || !script.tags.isEmpty {
+                        HStack(spacing: 6) {
+                            if let folder {
+                                HStack(spacing: 3) {
+                                    Circle()
+                                        .fill(folder.colorToken.resolvedColor(colorScheme: colorScheme))
+                                        .frame(width: 6, height: 6)
+                                    Text(folder.name)
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            ForEach(script.tags.prefix(2), id: \.self) { tag in
+                                Text("#\(tag)")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(palette.textTertiary)
+                                    .lineLimit(1)
+                            }
+                            if script.tags.count > 2 {
+                                Text("+\(script.tags.count - 2)")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(palette.textTertiary)
+                            }
+                        }
+                    }
+                }
 
                 Spacer(minLength: 16)
 
@@ -1465,6 +1789,7 @@ struct ContentView: View {
                     .frame(width: 44, alignment: .trailing)
             }
             .padding(.horizontal, 12)
+            .padding(.vertical, 4)
             .frame(minHeight: 44)
             .background(
                 isHovered ? palette.surface : Color.clear,
@@ -1474,6 +1799,7 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 8)
+        .draggable(script.id.uuidString)
         .onHover { hovering in
             hoveredScriptID = hovering ? script.id : (hoveredScriptID == script.id ? nil : hoveredScriptID)
         }
@@ -1577,6 +1903,9 @@ struct ContentView: View {
                         editorCaretPosition: $editorCaretPosition,
                         onUserSelectionChange: {
                             if isRecording { stopRecording() }
+                        },
+                        onDropImportURLs: { urls in
+                            handleImportURLs(urls)
                         }
                     )
                     .frame(maxWidth: 820, maxHeight: .infinity)
@@ -1594,55 +1923,15 @@ struct ContentView: View {
                     }
                 }
 
-                // PPTX Drop Zone Overlay
+                // Multi-Format Document Drop Zone Overlay
                 if isDroppingPresentation {
-                    VStack(spacing: 8) {
-                        Image(systemName: "doc.text")
-                            .font(.system(size: 28, weight: .light))
-                            .foregroundStyle(palette.accent)
-                        Text("Drop PowerPoint (.pptx) file")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary)
-                        Text("For Keynote or Google Slides,\nexport as PPTX first.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.textSecondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(palette.accent, style: StrokeStyle(lineWidth: 2, dash: [8]))
-                            .background(palette.accentSubtle.clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)))
-                    )
-                    .padding(14)
+                    importDropOverlay
                 }
 
                 Color.clear
                     .contentShape(Rectangle())
                     .onDrop(of: [.fileURL], isTargeted: $isDroppingPresentation) { providers in
-                        guard let provider = providers.first else { return false }
-                        _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                            guard let url else { return }
-                            let ext = url.pathExtension.lowercased()
-                            if ext == "key" {
-                                DispatchQueue.main.async {
-                                    dropAlertTitle = "Conversion Required"
-                                    dropError = "Keynote files can't be imported directly. Please export your Keynote presentation as PowerPoint (.pptx) first, then drop the exported file here."
-                                }
-                                return
-                            }
-                            guard ext == "pptx" else {
-                                DispatchQueue.main.async {
-                                    dropAlertTitle = "Import Error"
-                                    dropError = "Unsupported file. Drop a PowerPoint (.pptx) file."
-                                }
-                                return
-                            }
-                            DispatchQueue.main.async {
-                                handlePresentationDrop(url: url)
-                            }
-                        }
-                        return true
+                        handleDroppedFileProviders(providers)
                     }
                     .allowsHitTesting(isDroppingPresentation)
             }
@@ -1655,6 +1944,28 @@ struct ContentView: View {
             editorFooterBar
         }
         .animation(.easeInOut(duration: 0.2), value: isRecording)
+    }
+
+    private var importDropOverlay: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "doc.badge.arrow.up")
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(palette.accent)
+            Text("Drop scripts or presentations to import")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(palette.textPrimary)
+            Text("Supports .md, .docx, .rtf, .txt, .pptx, .key, and .dante")
+                .font(.system(size: 11))
+                .foregroundStyle(palette.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(palette.accent, style: StrokeStyle(lineWidth: 2, dash: [8]))
+                .background(palette.accentSubtle.clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)))
+        )
+        .padding(14)
     }
 
     private var editorHeaderBar: some View {
@@ -1681,51 +1992,160 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .help("Click to rename script")
 
-            // Compact page pill switcher
-            HStack(spacing: 4) {
-                ForEach(Array(service.pages.enumerated()), id: \.offset) { index, _ in
-                    let isCurrent = service.currentPageIndex == index
+            // Compact page switcher (inline pills for <=3 pages; dropdown menu for 4+ chapters/slides)
+            if service.pages.count > 3 {
+                Menu {
+                    ForEach(Array(service.pages.enumerated()), id: \.offset) { index, page in
+                        Button {
+                            if isRecording { stopRecording() }
+                            service.currentPageIndex = index
+                        } label: {
+                            HStack {
+                                Text("P\(index + 1) · \(service.titleForPage(at: index) ?? pagePreview(page))")
+                                if service.currentPageIndex == index {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                    Divider()
                     Button {
-                        if isRecording { stopRecording() }
-                        service.currentPageIndex = index
+                        addPage()
                     } label: {
-                        Text("P\(index + 1)")
+                        Label("Add Page", systemImage: "plus")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("P\(service.currentPageIndex + 1)/\(service.pages.count)")
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(isCurrent ? palette.textPrimary : palette.textTertiary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(
-                                isCurrent ? palette.activeTabBackground : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .strokeBorder(isCurrent ? palette.borderSubtle : Color.clear, lineWidth: 1)
-                            )
+                            .foregroundStyle(palette.textPrimary)
+                        if let title = service.titleForPage(at: service.currentPageIndex) {
+                            Text("· \(title)")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                                .frame(maxWidth: 110, alignment: .leading)
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(palette.textTertiary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Switch chapter or page")
+            } else {
+                HStack(spacing: 4) {
+                    ForEach(Array(service.pages.enumerated()), id: \.offset) { index, _ in
+                        let isCurrent = service.currentPageIndex == index
+                        Button {
+                            if isRecording { stopRecording() }
+                            service.currentPageIndex = index
+                        } label: {
+                            Text("P\(index + 1)")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(isCurrent ? palette.textPrimary : palette.textTertiary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(
+                                    isCurrent ? palette.activeTabBackground : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .strokeBorder(isCurrent ? palette.borderSubtle : Color.clear, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(service.titleForPage(at: index) ?? "Page \(index + 1)")
+                    }
+
+                    Button {
+                        addPage()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(palette.textTertiary)
+                            .frame(width: 20, height: 20)
                     }
                     .buttonStyle(.plain)
+                    .help("Add Page")
                 }
-
-                Button {
-                    addPage()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(palette.textTertiary)
-                        .frame(width: 20, height: 20)
-                }
-                .buttonStyle(.plain)
-                .help("Add Page")
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-            )
 
             Spacer(minLength: 8)
+
+            // Active script folder picker pill
+            if let script = activeScript, service.currentFileURL == nil {
+                let currentFolder = library.folder(for: script)
+                Menu {
+                    Button {
+                        library.moveScript(id: script.id, toFolderID: nil)
+                    } label: {
+                        HStack {
+                            Label("Unfiled", systemImage: "tray")
+                            if currentFolder == nil { Image(systemName: "checkmark") }
+                        }
+                    }
+                    if !library.folders.isEmpty {
+                        Divider()
+                        ForEach(library.folders) { folder in
+                            Button {
+                                library.moveScript(id: script.id, toFolderID: folder.id)
+                            } label: {
+                                HStack {
+                                    Label(folder.name, systemImage: folder.iconName)
+                                    if currentFolder?.id == folder.id { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Button {
+                        presentCreateFolderSheet()
+                    } label: {
+                        Label("New Project…", systemImage: "folder.badge.plus")
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: currentFolder?.iconName ?? "folder")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(currentFolder?.colorToken.resolvedColor(colorScheme: colorScheme) ?? palette.textTertiary)
+                        Text(currentFolder?.name ?? "Unfiled")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                            .frame(maxWidth: 96, alignment: .leading)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(palette.textTertiary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Assign script to a project folder")
+            }
 
             // Creator preset pill
             Menu {
@@ -1833,9 +2253,10 @@ struct ContentView: View {
 
     private var editorFooterBar: some View {
         HStack(spacing: 10) {
-            Text("Use [brackets] for stage directions")
+            Text("Use [cues], **bold**, # chapters · Drop .md/.docx/.rtf/.txt/.pptx/.key")
                 .font(.system(size: 11))
                 .foregroundStyle(palette.textTertiary)
+                .lineLimit(1)
 
             Button {
                 withAnimation(.easeOut(duration: 0.16)) {
@@ -1942,6 +2363,37 @@ struct ContentView: View {
             library.togglePin(id: script.id)
         } label: {
             Label(script.isPinned ? "Unpin" : "Pin Script", systemImage: script.isPinned ? "pin.slash" : "pin")
+        }
+        Menu {
+            Button {
+                library.moveScript(id: script.id, toFolderID: nil)
+            } label: {
+                HStack {
+                    Label("Unfiled", systemImage: "tray")
+                    if library.folder(for: script) == nil { Image(systemName: "checkmark") }
+                }
+            }
+            if !library.folders.isEmpty {
+                Divider()
+                ForEach(library.folders) { folder in
+                    Button {
+                        library.moveScript(id: script.id, toFolderID: folder.id)
+                    } label: {
+                        HStack {
+                            Label(folder.name, systemImage: folder.iconName)
+                            if script.folderID == folder.id { Image(systemName: "checkmark") }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label("Move to Project", systemImage: "folder")
+        }
+        Button {
+            tagsDraftText = script.tags.joined(separator: ", ")
+            editingTagsScriptID = script.id
+        } label: {
+            Label("Edit Tags…", systemImage: "tag")
         }
         Button {
             renameDraft = script.displayTitle
@@ -2257,8 +2709,13 @@ struct ContentView: View {
         if isRecording { stopRecording() }
         withAnimation(.easeInOut(duration: 0.2)) {
             service.pages.append("")
+            if !service.pageTitles.isEmpty {
+                while service.pageTitles.count < service.pages.count {
+                    service.pageTitles.append("")
+                }
+            }
             service.currentPageIndex = service.pages.count - 1
-            library.updateActivePages(service.pages)
+            library.updateActivePages(service.pages, pageTitles: service.pageTitles)
         }
     }
 
@@ -2269,10 +2726,15 @@ struct ContentView: View {
         loadScriptIntoEditor(script)
     }
 
-    private func loadScriptIntoEditor(_ script: DanteScript) {
+    private func loadScriptIntoEditor(_ script: DanteScript, preservePageIndex: Bool = false) {
         service.pages = script.pages
+        service.pageTitles = script.pageTitles
         service.savedPages = script.pages
-        service.currentPageIndex = 0
+        if preservePageIndex {
+            service.currentPageIndex = min(max(0, service.currentPageIndex), max(0, script.pages.count - 1))
+        } else {
+            service.currentPageIndex = 0
+        }
         service.readPages.removeAll()
         service.currentFileURL = nil
     }
@@ -2290,12 +2752,15 @@ struct ContentView: View {
         if isRecording { stopRecording() }
         withAnimation(.easeInOut(duration: 0.2)) {
             service.pages.remove(at: index)
+            if index < service.pageTitles.count {
+                service.pageTitles.remove(at: index)
+            }
             if service.currentPageIndex >= service.pages.count {
                 service.currentPageIndex = service.pages.count - 1
             } else if service.currentPageIndex > index {
                 service.currentPageIndex -= 1
             }
-            library.updateActivePages(service.pages)
+            library.updateActivePages(service.pages, pageTitles: service.pageTitles)
         }
     }
 
@@ -2324,26 +2789,219 @@ struct ContentView: View {
         isRunning = true
     }
 
-    private func handlePresentationDrop(url: URL) {
-        guard service.confirmDiscardIfNeeded() else { return }
+    // MARK: - Folders & Drag-and-Drop Helpers
+
+    private func sidebarFolderRow(
+        title: String,
+        icon: String,
+        tint: Color,
+        count: Int,
+        isSelected: Bool,
+        isDropTargeted: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(isSelected ? palette.accent : tint)
+                    .frame(width: 14)
+                Text(title)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text("\(count)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(palette.textTertiary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                isDropTargeted
+                    ? palette.accentSubtle
+                    : (isSelected ? palette.surfaceHover : Color.clear),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(isDropTargeted ? palette.accent : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+    }
+
+    private func presentCreateFolderSheet() {
+        editingFolderID = nil
+        folderDraftName = ""
+        folderDraftColor = .blue
+        folderDraftIcon = DanteFolder.defaultIconName
+        showFolderEditorSheet = true
+    }
+
+    private func presentEditFolderSheet(_ folder: DanteFolder) {
+        editingFolderID = folder.id
+        folderDraftName = folder.name
+        folderDraftColor = folder.colorToken
+        folderDraftIcon = folder.iconName
+        showFolderEditorSheet = true
+    }
+
+    private func moveDraggedScripts(_ items: [String], toFolderID folderID: UUID?) -> Bool {
+        var movedAny = false
+        for rawID in items {
+            if let uuid = UUID(uuidString: rawID.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                library.moveScript(id: uuid, toFolderID: folderID)
+                movedAny = true
+            }
+        }
+        return movedAny
+    }
+
+    // MARK: - Unified Multi-Format Import Pipeline
+
+    private func handleDroppedFileProviders(_ providers: [NSItemProvider]) -> Bool {
+        let urlProviders = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !urlProviders.isEmpty else { return false }
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var urls: [URL] = []
+
+        for provider in urlProviders {
+            group.enter()
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                if let url {
+                    lock.lock()
+                    urls.append(url)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+
+        group.notify(queue: .main) {
+            guard !urls.isEmpty else { return }
+            handleImportURLs(urls)
+        }
+        return true
+    }
+
+    private func handleImportURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if service.currentFileURL != nil {
+            guard service.confirmDiscardIfNeeded() else { return }
+        }
         if isRecording { stopRecording() }
+
+        let danteURLs = urls.filter { $0.pathExtension.lowercased() == DanteAppLinks.fileExtension }
+        let importableURLs = urls.filter { ScriptImportFormat.isSupported(url: $0) }
+        let unsupportedURLs = urls.filter {
+            $0.pathExtension.lowercased() != DanteAppLinks.fileExtension && !ScriptImportFormat.isSupported(url: $0)
+        }
+
+        if importableURLs.isEmpty && danteURLs.isEmpty {
+            let names = unsupportedURLs.map(\.lastPathComponent).joined(separator: ", ")
+            dropAlertTitle = "Unsupported File"
+            dropError = "Could not import \(names). Supported formats: .md, .docx, .rtf, .txt, .pptx, .key, and .dante."
+            return
+        }
+
+        if importableURLs.isEmpty, let firstDante = danteURLs.first {
+            service.openFileAtURL(firstDante)
+            workspaceView = .editor
+            return
+        }
+
+        // Single .md or .docx file: inspect headings off-main-actor and show Import Options if headings exist
+        if importableURLs.count == 1,
+           let singleURL = importableURLs.first,
+           let format = ScriptImportFormat.from(url: singleURL),
+           format.supportsHeadingSplit {
+            importGeneration &+= 1
+            let generation = importGeneration
+            isImporting = true
+            Task {
+                let headingCount = await Task.detached(priority: .userInitiated) {
+                    ScriptImporter.inspectHeadingCount(at: singleURL, level: .h1AndH2)
+                }.value
+                await MainActor.run {
+                    guard generation == importGeneration else { return }
+                    isImporting = false
+                    if headingCount > 0 {
+                        pendingImportRequest = PendingScriptImport(
+                            url: singleURL,
+                            format: format,
+                            detectedHeadingCount: headingCount
+                        )
+                    } else {
+                        executeImports(
+                            urls: [singleURL],
+                            options: settings.defaultImportOptions,
+                            targetFolderID: activeFolderFilterID
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        executeImports(
+            urls: importableURLs,
+            options: settings.defaultImportOptions,
+            targetFolderID: activeFolderFilterID
+        )
+    }
+
+    private func executeImports(
+        urls: [URL],
+        options: ScriptImportOptions,
+        targetFolderID: UUID?
+    ) {
+        guard !urls.isEmpty else { return }
+        importGeneration &+= 1
+        let generation = importGeneration
         isImporting = true
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let notes = try PresentationNotesExtractor.extractNotes(from: url)
-                let title = url.deletingPathExtension().lastPathComponent
-                DispatchQueue.main.async {
-                    let imported = library.createScript(title: title, pages: notes, presetID: .keynoteLive)
-                    loadScriptIntoEditor(imported)
-                    service.rememberDocumentURL(url)
-                    workspaceView = .editor
-                    isImporting = false
+        Task {
+            var importedDocs: [(URL, ImportedScriptDocument)] = []
+            var failures: [String] = []
+
+            for url in urls {
+                do {
+                    let doc = try await Task.detached(priority: .userInitiated) {
+                        try await ScriptImporter.importDocument(from: url, options: options)
+                    }.value
+                    importedDocs.append((url, doc))
+                } catch {
+                    failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
                 }
-            } catch {
-                DispatchQueue.main.async {
-                    dropError = error.localizedDescription
-                    isImporting = false
+            }
+
+            await MainActor.run {
+                guard generation == importGeneration else { return }
+                isImporting = false
+                var lastCreated: DanteScript?
+                for (url, doc) in importedDocs {
+                    let created = library.createScript(
+                        title: doc.title,
+                        pages: doc.pages,
+                        presetID: doc.suggestedPresetID ?? activePreset?.id,
+                        folderID: targetFolderID,
+                        pageTitles: doc.pageTitles
+                    )
+                    service.rememberDocumentURL(url)
+                    lastCreated = created
+                }
+                if let lastCreated {
+                    loadScriptIntoEditor(lastCreated)
+                    service.currentPageIndex = 0
+                    workspaceView = .editor
+                }
+                if !failures.isEmpty {
+                    dropAlertTitle = importedDocs.isEmpty ? "Import Error" : "Partial Import Warning"
+                    dropError = failures.joined(separator: "\n")
                 }
             }
         }
@@ -2353,6 +3011,235 @@ struct ContentView: View {
         service.overlayController.dismiss()
         service.readPages.removeAll()
         isRunning = false
+    }
+}
+
+// MARK: - Pending Import & Folder Sheets
+
+private struct PendingScriptImport: Identifiable {
+    let id = UUID()
+    let url: URL
+    let format: ScriptImportFormat
+    let detectedHeadingCount: Int
+}
+
+private struct FolderEditorSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let isEditing: Bool
+    @Binding var name: String
+    @Binding var colorToken: FolderColorToken
+    @Binding var iconName: String
+    let onCancel: () -> Void
+    let onSave: () -> Void
+
+    private static let iconOptions: [String] = [
+        "folder.fill", "film.fill", "video.fill", "mic.fill",
+        "sparkles", "star.fill", "bookmark.fill", "megaphone.fill"
+    ]
+
+    private var palette: DantePalette {
+        DantePalette(colorScheme: colorScheme)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text(isEditing ? "Edit Project Folder" : "New Project Folder")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                Button(action: onCancel) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textTertiary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Project Name")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                TextField("e.g. YouTube Season 4, Sponsor Reads", text: $name)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Color")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                HStack(spacing: 8) {
+                    ForEach(FolderColorToken.allCases) { token in
+                        let selected = colorToken == token
+                        Button {
+                            colorToken = token
+                        } label: {
+                            Circle()
+                                .fill(token.resolvedColor(colorScheme: colorScheme))
+                                .frame(width: 22, height: 22)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(palette.textPrimary, lineWidth: selected ? 2 : 0)
+                                        .padding(-2)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(token.label)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Icon")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                HStack(spacing: 8) {
+                    ForEach(Self.iconOptions, id: \.self) { symbol in
+                        let selected = iconName == symbol
+                        Button {
+                            iconName = symbol
+                        } label: {
+                            Image(systemName: symbol)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(selected ? colorToken.resolvedColor(colorScheme: colorScheme) : palette.textSecondary)
+                                .frame(width: 30, height: 30)
+                                .background(
+                                    selected ? palette.surfaceHover : palette.surface,
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(selected ? palette.accent : palette.borderSubtle, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button(isEditing ? "Save" : "Create Project", action: onSave)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+        .background(palette.elevatedSurface)
+    }
+}
+
+private struct ScriptImportOptionsSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let request: PendingScriptImport
+    let folders: [DanteFolder]
+    let onCancel: () -> Void
+    let onImport: (_ options: ScriptImportOptions, _ folderID: UUID?) -> Void
+
+    @State private var splitHeadings: Bool
+    @State private var splitLevel: MarkdownHeadingSplitLevel
+    @State private var preserveBold: Bool
+    @State private var selectedFolderID: UUID?
+
+    init(
+        request: PendingScriptImport,
+        folders: [DanteFolder],
+        initialOptions: ScriptImportOptions,
+        initialFolderID: UUID?,
+        onCancel: @escaping () -> Void,
+        onImport: @escaping (_ options: ScriptImportOptions, _ folderID: UUID?) -> Void
+    ) {
+        self.request = request
+        self.folders = folders
+        self.onCancel = onCancel
+        self.onImport = onImport
+        _splitHeadings = State(initialValue: initialOptions.splitMarkdownHeadings)
+        _splitLevel = State(initialValue: initialOptions.headingSplitLevel)
+        _preserveBold = State(initialValue: initialOptions.preserveBoldEmphasis)
+        _selectedFolderID = State(initialValue: initialFolderID)
+    }
+
+    private var palette: DantePalette {
+        DantePalette(colorScheme: colorScheme)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                Image(systemName: "doc.text.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(palette.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Import \(request.format.displayName)")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text("\(request.url.lastPathComponent) · \(request.detectedHeadingCount) heading\(request.detectedHeadingCount == 1 ? "" : "s") detected")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+
+            Toggle("Split into pages on headings", isOn: $splitHeadings)
+                .font(.system(size: 12, weight: .medium))
+
+            if splitHeadings {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Heading split level")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                    Picker("Heading split level", selection: $splitLevel) {
+                        ForEach(MarkdownHeadingSplitLevel.allCases) { level in
+                            Text(level.displayName).tag(level)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+            }
+
+            Toggle("Preserve **bold** vocal emphasis", isOn: $preserveBold)
+                .font(.system(size: 12, weight: .medium))
+
+            if !folders.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Save to Project")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                    Picker("Project Folder", selection: $selectedFolderID) {
+                        Text("Unfiled").tag(UUID?.none)
+                        ForEach(folders) { folder in
+                            Text(folder.name).tag(UUID?.some(folder.id))
+                        }
+                    }
+                    .labelsHidden()
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("Import Script") {
+                    let options = ScriptImportOptions(
+                        splitMarkdownHeadings: splitHeadings,
+                        headingSplitLevel: splitLevel,
+                        preserveBoldEmphasis: preserveBold
+                    )
+                    onImport(options, selectedFolderID)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 390)
+        .background(palette.elevatedSurface)
     }
 }
 

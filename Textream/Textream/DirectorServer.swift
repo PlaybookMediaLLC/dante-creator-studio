@@ -34,6 +34,7 @@ class DirectorServer {
     // Content state
     private var words: [String] = []
     private var totalCharCount: Int = 0
+    private var parsedMarkup: ParsedPromptMarkup = PromptMarkupParser.parse("")
     private weak var speechRecognizer: SpeechRecognizer?
     private weak var overlayContent: OverlayContent?
     private var contentActive: Bool = false
@@ -88,21 +89,42 @@ class DirectorServer {
         speechRecognizer: SpeechRecognizer,
         words: [String],
         totalCharCount: Int,
-        overlayContent: OverlayContent? = nil
+        overlayContent: OverlayContent? = nil,
+        rawText: String? = nil
     ) {
         self.speechRecognizer = speechRecognizer
         self.overlayContent = overlayContent
         self.words = words
         self.totalCharCount = totalCharCount
+        self.parsedMarkup = PromptMarkupParser.parse(Self.normalizeDirectorRawText(rawText ?? words.joined(separator: " ")))
         self.contentActive = true
         lastBroadcastState = nil
         startBroadcasting()
     }
 
-    func updateContent(words: [String], totalCharCount: Int) {
+    func updateContent(words: [String], totalCharCount: Int, rawText: String? = nil) {
         self.words = words
         self.totalCharCount = totalCharCount
+        if let rawText {
+            self.parsedMarkup = PromptMarkupParser.parse(Self.normalizeDirectorRawText(rawText))
+        } else {
+            self.parsedMarkup = PromptMarkupParser.parse(words.joined(separator: " "))
+        }
         lastBroadcastState = nil
+    }
+
+    /// Mirrors `normalizeDirectorText` in the Web Director JS so UTF-16 offsets stay 1-to-1.
+    private static func normalizeDirectorRawText(_ text: String) -> String {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.components(separatedBy: "\n").compactMap { line -> String? in
+            let collapsed = line
+                .split(omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+                .joined(separator: " ")
+            return collapsed.isEmpty ? nil : collapsed
+        }
+        return lines.joined(separator: "\n")
     }
 
     func hideContent() {
@@ -307,6 +329,8 @@ class DirectorServer {
         let effective = min(charCount, totalCharCount)
         let isDone = totalCharCount > 0 && effective >= totalCharCount
 
+        let rawUTF16Boundary = parsedMarkup.utf16RawOffset(forPlainCharOffset: effective)
+
         let state = DirectorState(
             highlightedCharCount: effective,
             totalCharCount: totalCharCount,
@@ -324,7 +348,8 @@ class DirectorServer {
             elapsedSeconds: overlayContent?.liveElapsedSeconds,
             retakeCount: speechRecognizer?.retakeCount,
             scriptTitle: TextreamService.shared.activeScriptTitle,
-            scrollSpeed: NotchSettings.shared.scrollSpeed
+            scrollSpeed: NotchSettings.shared.scrollSpeed,
+            directorRawCharCount: rawUTF16Boundary
         )
         broadcast(state)
     }
@@ -544,9 +569,9 @@ class DirectorServer {
           const pct=s.totalCharCount>0?Math.round(s.highlightedCharCount/s.totalCharCount*100):0;
           document.getElementById('progress-text').textContent=pct+'%';
 
-          // Update read boundary
+          // Update read boundary (use UTF-16 raw offset when **bold** or # headings are present)
           lastReadCount=s.highlightedCharCount;
-          updateReadBoundary(s.highlightedCharCount);
+          updateReadBoundary(s.directorRawCharCount!=null?s.directorRawCharCount:s.highlightedCharCount);
 
           // Waveform
           const wf=document.getElementById('waveform'),

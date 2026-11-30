@@ -108,6 +108,32 @@ final class SpeechFollower {
         }
     }
 
+    /// Switches to a new page's `PromptScript` mid-session without tearing down audio capture.
+    func updateSource(_ newSource: PromptScript) {
+        let wasFollowing = shouldFollow
+        cleanupRecognition()
+        source = newSource
+        matcher = PromptMatcher(source: newSource, smartRetakeEnabled: true)
+        recognizedCharacterCount = matcher.recognizedCharacterCount
+        lastMatchEvent = .unchanged
+        spokenAnchorPrefix = ""
+        lastSpokenText = ""
+        voiceActivityDetector.reset()
+        isSpeaking = false
+        if wasFollowing && !newSource.text.isEmpty {
+            switch mode {
+            case .classic:
+                isStarting = false
+                isListening = false
+            case .voiceActivated:
+                isStarting = false
+                isListening = true
+            case .wordTracking:
+                beginRecognition()
+            }
+        }
+    }
+
     func jump(to characterOffset: Int) {
         let previous = recognizedCharacterCount
         recognizedCharacterCount = matcher.jump(to: characterOffset)
@@ -190,11 +216,16 @@ final class SpeechFollower {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
-        let upcoming = String(source.text.dropFirst(matcher.matchStartOffset))
-        let contextualWords = upcoming.split(separator: " ")
-            .map { String($0).lowercased().filter { $0.isLetter || $0.isNumber } }
-            .filter { $0.count >= 5 }
-        request.contextualStrings = Array(Set(contextualWords).prefix(50))
+        var seenContextual = Set<String>()
+        var contextualWords: [String] = []
+        for word in source.words where !word.isAnnotation && word.characterRange.lowerBound >= matcher.matchStartOffset {
+            let cleaned = word.text.lowercased().filter { $0.isLetter || $0.isNumber }
+            if cleaned.count >= 5, seenContextual.insert(cleaned).inserted {
+                contextualWords.append(cleaned)
+                if contextualWords.count >= 50 { break }
+            }
+        }
+        request.contextualStrings = contextualWords
 
         requestLock.lock()
         recognitionRequest = request

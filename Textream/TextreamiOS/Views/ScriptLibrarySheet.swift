@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum IOSLibrarySegment: String, CaseIterable, Identifiable {
     case all
@@ -26,13 +27,21 @@ struct ScriptLibrarySheet: View {
     @State private var presetFilter: CreatorPresetID? = nil
     @State private var renamingScript: DanteScript?
     @State private var renameDraft = ""
+    @State private var editingTagsScript: DanteScript?
+    @State private var tagsDraft = ""
+    @State private var isCreatingFolder = false
+    @State private var newFolderDraft = ""
+    @State private var renamingFolder: DanteFolder?
+    @State private var renameFolderDraft = ""
+    @State private var isShowingImporter = false
+    @State private var importError: String? = nil
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
     }
 
     private var filteredScripts: [DanteScript] {
-        var result = ScriptLibraryPersistence.filtered(model.scripts, query: searchQuery)
+        var result = model.filteredScripts(query: searchQuery)
         if let presetFilter {
             result = result.filter { $0.presetID == presetFilter }
         }
@@ -50,7 +59,7 @@ struct ScriptLibrarySheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Segmented filter + preset filter menu
+                // Segmented filter + sync + tag + preset filter menus
                 HStack(spacing: 8) {
                     HStack(spacing: 2) {
                         ForEach(IOSLibrarySegment.allCases) { item in
@@ -102,6 +111,38 @@ struct ScriptLibrarySheet: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("iCloud Sync: \(model.syncStatus.label)")
 
+                    if !model.availableTags.isEmpty {
+                        Menu {
+                            Button {
+                                model.selectedTagFilter = nil
+                            } label: {
+                                Label("All Tags", systemImage: model.selectedTagFilter == nil ? "checkmark" : "tag")
+                            }
+                            Divider()
+                            ForEach(model.availableTags, id: \.self) { tag in
+                                Button {
+                                    model.selectedTagFilter = tag
+                                } label: {
+                                    Label(
+                                        "#\(tag)",
+                                        systemImage: model.selectedTagFilter?.caseInsensitiveCompare(tag) == .orderedSame ? "checkmark" : "number"
+                                    )
+                                }
+                            }
+                        } label: {
+                            Image(systemName: model.selectedTagFilter == nil ? "tag" : "tag.fill")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(model.selectedTagFilter == nil ? palette.textSecondary : palette.accent)
+                                .frame(width: 32, height: 32)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                                )
+                        }
+                        .accessibilityLabel("Filter by tag")
+                    }
+
                     Menu {
                         Button {
                             presetFilter = nil
@@ -127,25 +168,118 @@ struct ScriptLibrarySheet: View {
                                     .strokeBorder(palette.borderSubtle, lineWidth: 1)
                             )
                     }
+                    .accessibilityLabel("Filter by creator preset")
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
 
-                if let presetFilter {
-                    HStack {
-                        let preset = CreatorPreset.preset(for: presetFilter)
-                        DanteFilterPill(
-                            icon: preset.systemImage,
-                            field: "Preset",
-                            relation: "is",
-                            value: preset.shortName,
-                            palette: palette
+                // Horizontal scrollable Project Folders chip bar
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        folderChip(
+                            title: "All",
+                            icon: "tray.full",
+                            tint: palette.textSecondary,
+                            count: model.scriptCount(for: .all),
+                            isSelected: model.selectedFolderFilter == .all
                         ) {
-                            self.presetFilter = nil
+                            model.selectedFolderFilter = .all
                         }
-                        Spacer()
+
+                        folderChip(
+                            title: "Unfiled",
+                            icon: "tray",
+                            tint: palette.textTertiary,
+                            count: model.scriptCount(for: .unfiled),
+                            isSelected: model.selectedFolderFilter == .unfiled
+                        ) {
+                            model.selectedFolderFilter = .unfiled
+                        }
+
+                        ForEach(model.folders) { folder in
+                            folderChip(
+                                title: folder.name,
+                                icon: folder.iconName,
+                                tint: folder.colorToken.resolvedColor(colorScheme: colorScheme),
+                                count: model.scriptCount(for: .folder(folder.id)),
+                                isSelected: model.selectedFolderFilter == .folder(folder.id)
+                            ) {
+                                model.selectedFolderFilter = .folder(folder.id)
+                            }
+                            .contextMenu {
+                                Button {
+                                    renameFolderDraft = folder.name
+                                    renamingFolder = folder
+                                } label: {
+                                    Label("Rename Project", systemImage: "pencil")
+                                }
+                                Menu {
+                                    ForEach(FolderColorToken.allCases) { token in
+                                        Button {
+                                            model.updateFolder(id: folder.id, colorToken: token)
+                                        } label: {
+                                            Label(token.label, systemImage: folder.colorToken == token ? "checkmark" : "circle.fill")
+                                        }
+                                    }
+                                } label: {
+                                    Label("Project Color", systemImage: "paintpalette")
+                                }
+                                Divider()
+                                Button(role: .destructive) {
+                                    model.deleteFolder(id: folder.id)
+                                } label: {
+                                    Label("Delete Project (Keep Scripts)", systemImage: "trash")
+                                }
+                            }
+                        }
+
+                        Button {
+                            newFolderDraft = ""
+                            isCreatingFolder = true
+                        } label: {
+                            Label("New Project", systemImage: "folder.badge.plus")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.accent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(palette.accentSubtle, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("newProjectFolderButton")
                     }
                     .padding(.horizontal, 16)
+                }
+                .padding(.bottom, 10)
+
+                if presetFilter != nil || model.selectedTagFilter != nil {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            if let activeTag = model.selectedTagFilter {
+                                DanteFilterPill(
+                                    icon: "tag",
+                                    field: "Tag",
+                                    relation: "is",
+                                    value: "#\(activeTag)",
+                                    palette: palette
+                                ) {
+                                    model.selectedTagFilter = nil
+                                }
+                            }
+                            if let presetFilter {
+                                let preset = CreatorPreset.preset(for: presetFilter)
+                                DanteFilterPill(
+                                    icon: preset.systemImage,
+                                    field: "Preset",
+                                    relation: "is",
+                                    value: preset.shortName,
+                                    palette: palette
+                                ) {
+                                    self.presetFilter = nil
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
                     .padding(.bottom, 8)
                 }
 
@@ -227,7 +361,7 @@ struct ScriptLibrarySheet: View {
             .navigationTitle("Scripts")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button {
                         model.createNewScript()
                         dismiss()
@@ -235,12 +369,64 @@ struct ScriptLibrarySheet: View {
                         Label("New Script", systemImage: "square.and.pencil")
                     }
                     .accessibilityIdentifier("newScriptLibraryButton")
+
+                    Button {
+                        isShowingImporter = true
+                    } label: {
+                        Label("Import Document", systemImage: "square.and.arrow.down")
+                    }
+                    .accessibilityIdentifier("importScriptLibraryButton")
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .buttonStyle(.glassProminent)
                 }
+            }
+            .fileImporter(
+                isPresented: $isShowingImporter,
+                allowedContentTypes: ScriptImportFormat.allowedContentTypes,
+                allowsMultipleSelection: true
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard !urls.isEmpty else { return }
+                    let targetFolderID: UUID? = {
+                        if case .folder(let id) = model.selectedFolderFilter { return id }
+                        return nil
+                    }()
+                    Task {
+                        var importedCount = 0
+                        var failures: [String] = []
+                        for url in urls {
+                            do {
+                                _ = try await model.importDocument(
+                                    from: url,
+                                    options: model.defaultImportOptions,
+                                    folderID: targetFolderID
+                                )
+                                importedCount += 1
+                            } catch {
+                                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                            }
+                        }
+                        if failures.isEmpty && importedCount > 0 {
+                            dismiss()
+                        } else if !failures.isEmpty {
+                            importError = failures.joined(separator: "\n")
+                        }
+                    }
+                case .failure(let error):
+                    importError = error.localizedDescription
+                }
+            }
+            .alert("Import Error", isPresented: Binding(
+                get: { importError != nil },
+                set: { if !$0 { importError = nil } }
+            )) {
+                Button("OK") { importError = nil }
+            } message: {
+                Text(importError ?? "")
             }
             .alert("Rename Script", isPresented: Binding(
                 get: { renamingScript != nil },
@@ -255,13 +441,93 @@ struct ScriptLibrarySheet: View {
                     renamingScript = nil
                 }
             }
+            .alert("Edit Tags", isPresented: Binding(
+                get: { editingTagsScript != nil },
+                set: { if !$0 { editingTagsScript = nil } }
+            )) {
+                TextField("e.g. YouTube, Sponsor, Q4", text: $tagsDraft)
+                Button("Cancel", role: .cancel) { editingTagsScript = nil }
+                Button("Save") {
+                    if let script = editingTagsScript {
+                        let parsed = tagsDraft
+                            .split(separator: ",")
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .filter { !$0.isEmpty }
+                        model.updateTags(scriptID: script.id, tags: parsed)
+                    }
+                    editingTagsScript = nil
+                }
+            } message: {
+                Text("Separate tags with commas.")
+            }
+            .alert("New Project Folder", isPresented: $isCreatingFolder) {
+                TextField("Project name", text: $newFolderDraft)
+                Button("Cancel", role: .cancel) { newFolderDraft = "" }
+                Button("Create") {
+                    let trimmed = newFolderDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        let created = model.createFolder(name: trimmed)
+                        model.selectedFolderFilter = .folder(created.id)
+                    }
+                    newFolderDraft = ""
+                }
+            }
+            .alert("Rename Project Folder", isPresented: Binding(
+                get: { renamingFolder != nil },
+                set: { if !$0 { renamingFolder = nil } }
+            )) {
+                TextField("Project name", text: $renameFolderDraft)
+                Button("Cancel", role: .cancel) { renamingFolder = nil }
+                Button("Rename") {
+                    if let folder = renamingFolder {
+                        model.renameFolder(id: folder.id, to: renameFolderDraft)
+                    }
+                    renamingFolder = nil
+                }
+            }
         }
         .preferredColorScheme(model.appAppearance.colorScheme)
+    }
+
+    private func folderChip(
+        title: String,
+        icon: String,
+        tint: Color,
+        count: Int,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(isSelected ? palette.accent : tint)
+                Text(title)
+                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                    .lineLimit(1)
+                Text("\(count)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(palette.textTertiary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                isSelected ? palette.activeTabBackground : palette.surface,
+                in: Capsule()
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(isSelected ? palette.accent.opacity(0.6) : palette.borderSubtle, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private func scriptRow(_ script: DanteScript) -> some View {
         let isSelected = script.id == model.selectedScriptID
         let preset = script.presetID.map { CreatorPreset.preset(for: $0) }
+        let folder = model.folder(for: script)
 
         return Button {
             model.selectScript(script)
@@ -284,12 +550,42 @@ struct ScriptLibrarySheet: View {
                             .font(.subheadline.weight(isSelected ? .semibold : .medium))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
+                        if script.pages.count > 1 {
+                            Text("\(script.pages.count)p")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(palette.textTertiary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(palette.surfaceHover, in: Capsule())
+                        }
                     }
 
-                    Text(script.previewSnippet)
-                        .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
+                    if folder != nil || !script.tags.isEmpty {
+                        HStack(spacing: 6) {
+                            if let folder {
+                                HStack(spacing: 3) {
+                                    Circle()
+                                        .fill(folder.colorToken.resolvedColor(colorScheme: colorScheme))
+                                        .frame(width: 6, height: 6)
+                                    Text(folder.name)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            ForEach(script.tags.prefix(2), id: \.self) { tag in
+                                Text("#\(tag)")
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.textTertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    } else {
+                        Text(script.previewSnippet)
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 8)
@@ -324,6 +620,31 @@ struct ScriptLibrarySheet: View {
             } label: {
                 Label(script.isPinned ? "Unpin" : "Pin Script", systemImage: script.isPinned ? "pin.slash" : "pin")
             }
+            Menu {
+                Button {
+                    model.moveScript(scriptID: script.id, toFolderID: nil)
+                } label: {
+                    Label("Unfiled", systemImage: model.folder(for: script) == nil ? "checkmark" : "tray")
+                }
+                if !model.folders.isEmpty {
+                    Divider()
+                    ForEach(model.folders) { folder in
+                        Button {
+                            model.moveScript(scriptID: script.id, toFolderID: folder.id)
+                        } label: {
+                            Label(folder.name, systemImage: script.folderID == folder.id ? "checkmark" : folder.iconName)
+                        }
+                    }
+                }
+            } label: {
+                Label("Move to Project", systemImage: "folder")
+            }
+            Button {
+                tagsDraft = script.tags.joined(separator: ", ")
+                editingTagsScript = script
+            } label: {
+                Label("Edit Tags", systemImage: "tag")
+            }
             Button {
                 renameDraft = script.displayTitle
                 renamingScript = script
@@ -347,7 +668,7 @@ struct ScriptLibrarySheet: View {
 
     private var emptyRow: some View {
         HStack {
-            Text("No matching scripts. Tap a template below to start.")
+            Text("No matching scripts. Import a document or tap a template below to start.")
                 .font(.caption)
                 .foregroundStyle(palette.textTertiary)
             Spacer()
@@ -399,6 +720,7 @@ struct ScriptLibrarySheet: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(palette.borderSubtle, lineWidth: 1)
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

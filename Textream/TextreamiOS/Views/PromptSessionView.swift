@@ -49,6 +49,39 @@ struct PromptSessionView: View {
                 sessionMode: controller.configuration.sessionMode,
                 viewportSize: geometry.size
             )
+            let stageFontPointSize = responsiveFontSize(
+                isLandscape: stageSize.width > stageSize.height
+            )
+            let promptFont = controller.configuration.fontFamily.uiFont(
+                size: stageFontPointSize,
+                weight: .semibold
+            )
+            let fullViewportWidth = foldLayout == nil
+                ? (geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing)
+                : stageSize.width
+            let fullViewportHeight = foldLayout == nil
+                ? (geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom)
+                : stageSize.height
+            let horizontalInsets = ReadingErgonomicsLayout.horizontalInsets(
+                viewportWidth: fullViewportWidth,
+                marginPercent: displaySettings.readingMarginPercent,
+                baseLeading: max(16, geometry.safeAreaInsets.leading + 12),
+                baseTrailing: max(16, geometry.safeAreaInsets.trailing + 12),
+                minReadableWidth: 180
+            )
+            let topClearance = max(geometry.safeAreaInsets.top, closeControlMaxY)
+            let bottomClearance = foldLayout == nil ? bottomControlOverlayHeight : 0
+            let rawAnchorY = PromptReadingAnchorLayout.effectiveAnchorY(
+                viewportHeight: fullViewportHeight,
+                lineHeight: promptFont.lineHeight,
+                position: displaySettings.readingPosition,
+                topOverlayClearance: topClearance,
+                bottomOverlayClearance: bottomClearance
+            )
+            let guideAnchorY = (isMirrorActive && displaySettings.mirrorAxis.scaleY < 0)
+                ? max(0, fullViewportHeight - rawAnchorY)
+                : rawAnchorY
+
             ZStack {
                 ZStack {
                     stageBackground
@@ -62,12 +95,7 @@ struct PromptSessionView: View {
                     PromptTextView(
                         prompt: controller.prompt,
                         highlightedCharacterCount: controller.effectiveCharacterCount,
-                        font: controller.configuration.fontFamily.uiFont(
-                            size: responsiveFontSize(
-                                isLandscape: stageSize.width > stageSize.height
-                            ),
-                            weight: .semibold
-                        ),
+                        font: promptFont,
                         textColor: controller.configuration.textColor.uiColor,
                         cueColor: controller.configuration.cueColor.uiColor,
                         cueUnreadOpacity: controller.configuration.cueBrightness.unreadOpacity,
@@ -76,17 +104,14 @@ struct PromptSessionView: View {
                         continuousWordProgress: controller.continuousWordProgress,
                         allowsHorizontalSpeedAdjustment: controller.canAdjustScrollSpeed,
                         readingPosition: displaySettings.readingPosition,
-                        topOverlayClearance: max(
-                            geometry.safeAreaInsets.top,
-                            closeControlMaxY
-                        ),
+                        topOverlayClearance: topClearance,
                         // Controls on the far side of a fold never cover the text.
-                        bottomOverlayClearance: foldLayout == nil ? bottomControlOverlayHeight : 0,
+                        bottomOverlayClearance: bottomClearance,
                         horizontalTextInsets: UIEdgeInsets(
                             top: 0,
-                            left: max(16, geometry.safeAreaInsets.leading + 12),
+                            left: horizontalInsets.leading,
                             bottom: 0,
-                            right: max(16, geometry.safeAreaInsets.trailing + 12)
+                            right: horizontalInsets.trailing
                         ),
                         onWordTap: controller.jump,
                         onManualScrollBegan: controller.beginManualScroll,
@@ -102,7 +127,13 @@ struct PromptSessionView: View {
                                 viewWidth: width
                             )
                         },
-                        onSpeedAdjustmentEnded: finishScrollSpeedAdjustment
+                        onSpeedAdjustmentEnded: finishScrollSpeedAdjustment,
+                        emphasizedFont: controller.configuration.fontFamily.emphasizedUIFont(
+                            size: stageFontPointSize
+                        ),
+                        emphasisColor: controller.configuration.resolvedEmphasisUIColor,
+                        isDyslexiaFont: controller.configuration.fontFamily == .dyslexia,
+                        lineSpacingMultiplier: displaySettings.lineSpacingMultiplier
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
@@ -114,6 +145,19 @@ struct PromptSessionView: View {
                     .accessibilityHidden(isShowingMirrorSettings)
                     .accessibilityIdentifier("promptText")
                     .zIndex(0)
+
+                    // Eye-Line Focal Guide sits outside `.mask(verticalFade)` in the exact full-bleed stage coordinates.
+                    EyeLineGuideOverlay(
+                        style: displaySettings.eyeLineIndicatorStyle,
+                        anchorY: guideAnchorY,
+                        bandHeight: promptFont.lineHeight * 1.15,
+                        accentColor: controller.configuration.textColor.color,
+                        leadingInset: max(4, horizontalInsets.leading - 12),
+                        trailingInset: max(4, horizontalInsets.trailing - 12)
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea()
+                    .zIndex(1)
 
                     if controller.isAdjustingScrollSpeed {
                         scrollSpeedIndicator
@@ -175,6 +219,7 @@ struct PromptSessionView: View {
                             }
                         ),
                         canAdjustScrollSpeed: controller.canAdjustScrollSpeed,
+                        isReadMode: controller.configuration.sessionMode == .read,
                         isLandscape: isLandscape,
                         // Half of a book is too narrow for two columns.
                         usesColumns: isLandscape && foldLayout?.posture != .book,
@@ -183,9 +228,8 @@ struct PromptSessionView: View {
                             withAnimation(.snappy) { isShowingMirrorSettings = false }
                         }
                     )
-                    // The panel opens from the top-trailing mirror button, so it
-                    // stays on that side of a fold: within the controls' half
-                    // of a book, and within the stage's half of a tabletop.
+                    // The panel opens from the top-trailing button, so it stays on
+                    // that side of a fold without crossing a tabletop hinge.
                     .frame(
                         width: min(
                             isLandscape ? 680 : 360,
@@ -202,7 +246,7 @@ struct PromptSessionView: View {
                             180,
                             (foldLayout?.posture == .tabletop
                                 ? stageSize.height
-                                : geometry.size.height) - 76
+                                : geometry.size.height) - max(0, closeControlMaxY) - 24
                         )
                     )
                     .padding(.top, max(0, closeControlMaxY) + 6)
@@ -231,10 +275,15 @@ struct PromptSessionView: View {
                             .glassEffect(.regular.tint(.black.opacity(0.28)), in: .capsule)
                         }
                         Spacer(minLength: 0)
-                        if controller.configuration.sessionMode == .read {
-                            mirrorSettingsButton(isMirrorActive: isMirrorActive)
-                        } else if isOuterDisplayAvailable {
-                            outerDisplayButton
+                        HStack(spacing: 4) {
+                            if controller.configuration.sessionMode == .read {
+                                mirrorSettingsButton(isMirrorActive: isMirrorActive)
+                            } else {
+                                if isOuterDisplayAvailable {
+                                    outerDisplayButton
+                                }
+                                displaySettingsButton
+                            }
                         }
                     }
                     .frame(height: 44)
@@ -499,8 +548,101 @@ struct PromptSessionView: View {
         #endif
     }
 
+    private var displaySettingsButton: some View {
+        Button {
+            withAnimation(.snappy) { isShowingMirrorSettings.toggle() }
+        } label: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .glassEffect(
+                    .regular
+                        .tint(
+                            isShowingMirrorSettings
+                                ? Color.accentColor.opacity(0.32)
+                                : Color.black.opacity(0.12)
+                        )
+                        .interactive(),
+                    in: .circle
+                )
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Display ergonomics settings")
+        .accessibilityIdentifier("recordDisplaySettingsButton")
+    }
+
     private func bottomControls(isLandscape: Bool) -> some View {
         VStack(spacing: isLandscape ? 8 : 12) {
+            if controller.pageCount > 1 {
+                HStack(spacing: 8) {
+                    Button {
+                        controller.goToPreviousPage()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white.opacity(controller.hasPreviousPage ? 0.9 : 0.3))
+                            .frame(width: 32, height: 32)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!controller.hasPreviousPage)
+                    .accessibilityLabel("Previous page")
+                    .accessibilityIdentifier("sessionPreviousPageButton")
+
+                    HStack(spacing: 5) {
+                        Text("Page \(controller.currentPageIndex + 1)/\(controller.pageCount)")
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.92))
+                        if let title = controller.currentPageTitle {
+                            Text("· \(title)")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.68))
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Button {
+                        controller.goToNextPage()
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white.opacity(controller.hasNextPage ? 0.9 : 0.3))
+                            .frame(width: 32, height: 32)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!controller.hasNextPage)
+                    .accessibilityLabel("Next page")
+                    .accessibilityIdentifier("sessionNextPageButton")
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 34)
+                .glassEffect(.regular.tint(.black.opacity(0.24)), in: .capsule)
+                .frame(maxWidth: isLandscape ? 500 : .infinity)
+            }
+
+            if controller.isFinished && controller.hasNextPage {
+                Button {
+                    controller.goToNextPage()
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(controller.nextPageTitle.map { "Next: \($0)" } ?? "Next Page")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Image(systemName: "arrow.right")
+                            .font(.caption.weight(.bold))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(Color.accentColor)
+                .accessibilityIdentifier("sessionNextChapterCTA")
+            }
+
             HStack(spacing: 10) {
                 if controller.configuration.audioAnalysisEnabled {
                     AudioMeter(follower: controller.speechFollower)
@@ -846,9 +988,11 @@ struct PromptSessionView: View {
 }
 
 private struct MirrorSessionSettingsPanel: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var settings: PromptDisplaySettings
     let scrollSpeed: Binding<Double>
     let canAdjustScrollSpeed: Bool
+    let isReadMode: Bool
     let isLandscape: Bool
     let usesColumns: Bool
     @Binding var showsSessionControls: Bool
@@ -861,8 +1005,14 @@ private struct MirrorSessionSettingsPanel: View {
 
                 if usesColumns {
                     HStack(alignment: .top, spacing: 16) {
-                        mirrorControls
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                        VStack(alignment: .leading, spacing: 12) {
+                            if isReadMode {
+                                mirrorControls
+                                Divider()
+                            }
+                            ergonomicsControls
+                        }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
 
                         Divider()
 
@@ -870,14 +1020,18 @@ private struct MirrorSessionSettingsPanel: View {
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
                 } else {
-                    mirrorControls
+                    if isReadMode {
+                        mirrorControls
+                        Divider()
+                    }
+                    ergonomicsControls
                     Divider()
                     readingControls
                 }
             }
             .padding(16)
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.visible)
         .scrollBounceBehavior(.basedOnSize)
         .background(.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .glassEffect(
@@ -894,17 +1048,22 @@ private struct MirrorSessionSettingsPanel: View {
 
     private var panelHeader: some View {
         HStack(spacing: 10) {
-            Label("Mirror settings", systemImage: "arrow.left.and.right")
-                .font(.headline)
+            Label(
+                isReadMode ? "Mirror & display" : "Display ergonomics",
+                systemImage: isReadMode ? "arrow.left.and.right" : "slider.horizontal.3"
+            )
+            .font(.headline)
 
             Spacer(minLength: 8)
 
-            Text(isLandscape ? "LANDSCAPE" : "ROTATE")
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(isLandscape ? Color.green : Color.orange)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(.white.opacity(0.08), in: Capsule())
+            if isReadMode {
+                Text(isLandscape ? "LANDSCAPE" : "ROTATE")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(isLandscape ? Color.green : Color.orange)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(.white.opacity(0.08), in: Capsule())
+            }
 
             Button(action: onClose) {
                 Image(systemName: "xmark")
@@ -915,7 +1074,7 @@ private struct MirrorSessionSettingsPanel: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Close mirror settings")
+            .accessibilityLabel("Close display settings")
             .accessibilityIdentifier("closeMirrorSettingsButton")
         }
     }
@@ -947,6 +1106,68 @@ private struct MirrorSessionSettingsPanel: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private var ergonomicsControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    settingLabel("SIDE MARGINS")
+                    Spacer()
+                    Text("\(Int((settings.readingMarginPercent * 100).rounded()))%")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+
+                Slider(
+                    value: $settings.readingMarginPercent,
+                    in: ReadingErgonomicsBounds.minMarginPercent...ReadingErgonomicsBounds.maxMarginPercent,
+                    step: 0.01
+                )
+                .tint(Color.accentColor)
+                .accessibilityIdentifier("sessionReadingMarginSlider")
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    settingLabel("LINE SPACING")
+                    Spacer()
+                    Text(String(format: "%.1f×", settings.lineSpacingMultiplier))
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+
+                Slider(
+                    value: $settings.lineSpacingMultiplier,
+                    in: ReadingErgonomicsBounds.minLineSpacingMultiplier...ReadingErgonomicsBounds.maxLineSpacingMultiplier,
+                    step: 0.1
+                )
+                .tint(Color.accentColor)
+                .accessibilityIdentifier("sessionLineSpacingSlider")
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                settingLabel("EYE-LINE GUIDE")
+
+                if dynamicTypeSize.isAccessibilitySize {
+                    Picker("Eye-line guide", selection: $settings.eyeLineIndicatorStyle) {
+                        ForEach(EyeLineIndicatorStyle.allCases) { style in
+                            Text(style.label).tag(style)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("sessionEyeLineGuidePicker")
+                } else {
+                    Picker("Eye-line guide", selection: $settings.eyeLineIndicatorStyle) {
+                        ForEach(EyeLineIndicatorStyle.allCases) { style in
+                            Text(style.label).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("sessionEyeLineGuidePicker")
                 }
             }
         }

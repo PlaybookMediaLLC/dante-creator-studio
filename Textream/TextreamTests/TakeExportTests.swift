@@ -136,4 +136,46 @@ final class TakeExportTests: XCTestCase {
         store.delete(for: assetKey)
         XCTAssertNil(store.load(for: assetKey))
     }
+
+    func testMultiPageChapterMarkersInlineHeadingsAndPremiereCSVSanitization() {
+        let page1 = PromptScript("# Hook\nWelcome back creators.\n# Deep Dive\nLet us explore chapters.")
+        let page2 = PromptScript("Final call to action today.")
+
+        var recorder = TakeTimelineRecorder(script: page1)
+        recorder.markStart(at: 100.0, chapterTitle: "Opening")
+        let p1Spoken = page1.words.filter { !$0.isAnnotation }
+        recorder.recordProgress(characterOffset: p1Spoken[2].characterRange.upperBound, at: 102.0)
+        // Cross inline "# Deep Dive" heading into spoken word "Let"
+        recorder.recordProgress(characterOffset: p1Spoken[6].characterRange.upperBound, at: 105.0)
+        // Switch to page 2 with explicit chapter title
+        recorder.switchPage(to: page2, pageIndex: 1, chapterTitle: "=SUM(A1) Outro", at: 108.0)
+        let p2Spoken = page2.words.filter { !$0.isAnnotation }
+        recorder.recordProgress(characterOffset: p2Spoken.last!.characterRange.upperBound, at: 111.0)
+
+        let record = recorder.makeRecord(at: 112.0, scriptTitle: "Multi-Page Take", targetWPM: 150)
+        let chapterLabels = record.markers.filter { $0.kind == .chapter }.map(\.label)
+        XCTAssertTrue(chapterLabels.contains("Opening"))
+        XCTAssertTrue(chapterLabels.contains("Deep Dive"))
+        XCTAssertTrue(chapterLabels.contains("=SUM(A1) Outro"))
+        XCTAssertFalse(record.markers.contains { $0.kind == .retake })
+
+        // FCPXML includes posterOffset="0s" on chapter-markers
+        let fcpxml = NLEMarkerExporter.exportFCPXML(from: record, frameRate: 30)
+        XCTAssertTrue(fcpxml.contains("posterOffset=\"0s\""))
+
+        // Premiere CSV neutralizes spreadsheet formula injection on leading '='
+        let csv = NLEMarkerExporter.exportPremiereCSV(from: record, frameRate: 30)
+        XCTAssertTrue(csv.contains("'=SUM(A1) Outro"))
+        XCTAssertFalse(csv.contains("\n=SUM(A1)"))
+
+        // Estimated record from DanteScript generates chapter markers from pageTitles + inline headings
+        let script = DanteScript(
+            title: "Estimated Script",
+            pages: ["Welcome to chapter one.", "Closing remarks here."],
+            targetWPM: 150,
+            pageTitles: ["Intro", "Outro"]
+        )
+        let estimated = TakeTranscriptRecord.estimatedRecord(from: script)
+        XCTAssertEqual(estimated.markers.filter { $0.kind == .chapter }.map(\.label), ["Intro", "Outro"])
+    }
 }

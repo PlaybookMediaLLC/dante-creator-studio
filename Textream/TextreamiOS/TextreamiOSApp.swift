@@ -6,12 +6,20 @@ struct TextreamiOSApp: App {
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            debugRootView
-            #else
-            RootView(model: model)
-                .preferredColorScheme(model.appAppearance.colorScheme)
-            #endif
+            Group {
+                #if DEBUG
+                debugRootView
+                #else
+                RootView(model: model)
+                    .preferredColorScheme(model.appAppearance.colorScheme)
+                #endif
+            }
+            .onOpenURL { url in
+                guard url.isFileURL, ScriptImportFormat.isSupported(url: url) else { return }
+                Task {
+                    _ = try? await model.importDocument(from: url, options: model.defaultImportOptions)
+                }
+            }
         }
     }
 

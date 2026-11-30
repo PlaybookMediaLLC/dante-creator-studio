@@ -46,12 +46,17 @@ class OverlayContent {
     var hasNextPage: Bool = false
     var targetWPM: Int = ScriptMetrics.defaultWPM
 
-    // Page picker
+    // Page picker & chapter titles
     var pageCount: Int = 1
     var currentPageIndex: Int = 0
     var pagePreviews: [String] = []
+    var pageTitles: [String] = []
     var showPagePicker: Bool = false
     var jumpToPageIndex: Int? = nil
+
+    // Monotonic revisions for layout cache & multi-page TakeTimelineRecorder lifecycle
+    var sessionRevision: Int = 0
+    var contentRevision: Int = 0
 
     // Live studio remote telemetry & triggers
     var livePaceWPM: Int = 0
@@ -60,6 +65,24 @@ class OverlayContent {
     var manualMarkerRevision: Int = 0
     var lastMarkerLabel: String = "Studio Marker"
     var externalPauseToggleRevision: Int = 0
+
+    var currentPageTitle: String? {
+        guard currentPageIndex >= 0, currentPageIndex < pageTitles.count else { return nil }
+        let trimmed = pageTitles[currentPageIndex].trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func applyScriptText(_ text: String, hasNextPage: Bool? = nil) {
+        let built = PromptScript(text)
+        promptScript = built
+        words = built.words.map(\.text)
+        paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: text)
+        totalCharCount = built.characterCount
+        if let hasNextPage {
+            self.hasNextPage = hasNextPage
+        }
+        contentRevision &+= 1
+    }
 }
 
 class NotchOverlayController: NSObject {
@@ -95,14 +118,11 @@ class NotchOverlayController: NSObject {
         forceClose()
         observeDismiss()
 
-        // Populate overlay content
-        let normalized = splitTextIntoWords(text)
-        overlayContent.words = normalized
-        overlayContent.promptScript = PromptScript(text)
-        overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: text)
-        overlayContent.totalCharCount = normalized.joined(separator: " ").count
-        overlayContent.hasNextPage = hasNextPage
+        // Populate overlay content & start a new TakeTimelineRecorder session
+        overlayContent.applyScriptText(text, hasNextPage: hasNextPage)
         overlayContent.targetWPM = ScriptMetrics.clampedWPM(targetWPM)
+        overlayContent.sessionRevision &+= 1
+        let normalized = overlayContent.words
 
         let settings = NotchSettings.shared
 
@@ -157,19 +177,13 @@ class NotchOverlayController: NSObject {
     }
 
     func updateContent(text: String, hasNextPage: Bool) {
-        let normalized = splitTextIntoWords(text)
-
-        // Fully reset speech state for new page
+        // Fully reset speech state for new page (sessionRevision is NOT incremented on page flips)
         speechRecognizer.recognizedCharCount = 0
         speechRecognizer.shouldDismiss = false
         speechRecognizer.shouldAdvancePage = false
         speechRecognizer.lastSpokenText = ""
 
-        overlayContent.words = normalized
-        overlayContent.promptScript = PromptScript(text)
-        overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: text)
-        overlayContent.totalCharCount = normalized.joined(separator: " ").count
-        overlayContent.hasNextPage = hasNextPage
+        overlayContent.applyScriptText(text, hasNextPage: hasNextPage)
 
         let settings = NotchSettings.shared
         if settings.listeningMode != .classic {
@@ -855,9 +869,12 @@ struct NotchBlurView: NSViewRepresentable {
         v.blendingMode = .behindWindow
         v.material = .hudWindow
         v.state = .active
+        v.appearance = NSAppearance(named: .darkAqua)
         return v
     }
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.appearance = NSAppearance(named: .darkAqua)
+    }
 }
 
 // MARK: - Dynamic Island Shape (concave top corners, convex bottom corners)
@@ -958,6 +975,7 @@ struct NotchOverlayView: View {
     @State private var pacingEngine: PacingCoachEngine
     @State private var paceSnapshot: PaceSnapshot? = nil
     @State private var timelineRecorder: TakeTimelineRecorder
+    @State private var recordedPageIndex: Int
 
     private let topInset: CGFloat = 16
     private let collapsedInset: CGFloat = 8
@@ -986,7 +1004,13 @@ struct NotchOverlayView: View {
             script: content.promptScript,
             targetWPM: content.targetWPM
         ))
-        _timelineRecorder = State(initialValue: TakeTimelineRecorder(script: content.promptScript))
+        var initialRecorder = TakeTimelineRecorder(script: content.promptScript)
+        initialRecorder.markStart(
+            at: ProcessInfo.processInfo.systemUptime,
+            chapterTitle: content.currentPageTitle
+        )
+        _timelineRecorder = State(initialValue: initialRecorder)
+        _recordedPageIndex = State(initialValue: content.currentPageIndex)
     }
 
     private var listeningMode: ListeningMode {
@@ -1157,23 +1181,39 @@ struct NotchOverlayView: View {
                 }
             }
         }
-        .onChange(of: content.totalCharCount) { _, _ in
+        .onChange(of: content.sessionRevision) { _, _ in
             timerWordProgress = 0
+            isUserScrolling = false
+            recordedPageIndex = content.currentPageIndex
             pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
             timelineRecorder.reset(script: content.promptScript)
+            timelineRecorder.markStart(
+                at: ProcessInfo.processInfo.systemUptime,
+                chapterTitle: content.currentPageTitle
+            )
             paceSnapshot = nil
         }
         .onChange(of: content.currentPageIndex) { _, newPage in
+            let now = ProcessInfo.processInfo.systemUptime
             timerWordProgress = 0
             isUserScrolling = false
+            recordedPageIndex = newPage
             pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
-            timelineRecorder.recordPageBreak(pageNumber: newPage + 1, at: ProcessInfo.processInfo.systemUptime)
-            timelineRecorder.reset(script: content.promptScript)
+            timelineRecorder.switchPage(
+                to: content.promptScript,
+                pageIndex: newPage,
+                chapterTitle: content.currentPageTitle,
+                at: now
+            )
             paceSnapshot = nil
         }
         .onChange(of: effectiveCharCount) { oldOffset, newOffset in
             let now = ProcessInfo.processInfo.systemUptime
-            let isRetake = newOffset < oldOffset
+            let isPageTransitionDrop = newOffset == 0 && recordedPageIndex != content.currentPageIndex
+            if isPageTransitionDrop {
+                return
+            }
+            let isRetake = newOffset < oldOffset && !(newOffset == 0 && oldOffset > 0 && content.currentPageIndex != recordedPageIndex)
             let snapshot = pacingEngine.recordProgress(
                 characterOffset: newOffset,
                 at: now,
@@ -1304,15 +1344,16 @@ struct NotchOverlayView: View {
     }
 
     private var prompterView: some View {
-        VStack(spacing: 0) {
+        let settings = NotchSettings.shared
+        return VStack(spacing: 0) {
             SpeechScrollView(
                 words: words,
                 highlightedCharCount: effectiveCharCount,
-                font: NotchSettings.shared.font,
-                highlightColor: NotchSettings.shared.fontColorPreset.color,
-                cueColor: NotchSettings.shared.cueColorPreset.color,
-                cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
-                cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
+                font: settings.font,
+                highlightColor: settings.fontColorPreset.color,
+                cueColor: settings.cueColorPreset.color,
+                cueUnreadOpacity: settings.cueBrightness.unreadOpacity,
+                cueReadOpacity: settings.cueBrightness.readOpacity,
                 onWordTap: { charOffset in
                     if listeningMode == .wordTracking {
                         speechRecognizer.jumpTo(charOffset: charOffset)
@@ -1329,13 +1370,22 @@ struct NotchOverlayView: View {
                 smoothScroll: listeningMode != .wordTracking,
                 smoothWordProgress: timerWordProgress,
                 isListening: isEffectivelyListening,
-                readingPosition: NotchSettings.shared.readingPosition,
-                paragraphBreakBeforeWordIndices: NotchSettings.shared.showParagraphDividers
+                readingPosition: settings.readingPosition,
+                paragraphBreakBeforeWordIndices: settings.showParagraphDividers
                     ? content.paragraphBreakBeforeWordIndices
-                    : []
+                    : [],
+                promptScript: content.promptScript,
+                contentRevision: content.contentRevision,
+                lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                horizontalMarginPercent: settings.readingMarginPercent,
+                baseHorizontalInset: 12,
+                minTextColumnWidth: 180,
+                eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
+                emphasizedFont: settings.emphasizedFont,
+                emphasisColor: settings.resolvedEmphasisColor(isDarkSurface: true),
+                isDarkSurface: true
             )
             .id(content.currentPageIndex)
-            .padding(.horizontal, 12)
             .padding(.top, 6)
             .mask {
                 VStack(spacing: 0) {
@@ -1588,8 +1638,10 @@ struct NotchOverlayView: View {
 
                 ForEach(0..<content.pageCount, id: \.self) { i in
                     let preview = i < content.pagePreviews.count ? content.pagePreviews[i] : ""
+                    let chapterTitle = (i < content.pageTitles.count && !content.pageTitles[i].isEmpty)
+                        ? content.pageTitles[i] : preview
                     let isCurrent = i == content.currentPageIndex
-                    if !preview.isEmpty {
+                    if !chapterTitle.isEmpty {
                         Button {
                             content.jumpToPageIndex = i
                             content.showPagePicker = false
@@ -1599,7 +1651,7 @@ struct NotchOverlayView: View {
                                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(isCurrent ? palette.accent : palette.textPrimary)
                                     .frame(width: 20)
-                                Text(preview)
+                                Text(chapterTitle)
                                     .font(.system(size: 12, weight: isCurrent ? .medium : .regular))
                                     .foregroundStyle(isCurrent ? palette.textPrimary : palette.textSecondary)
                                     .lineLimit(1)
@@ -1706,7 +1758,7 @@ struct NotchOverlayView: View {
                     }
                     let now = ProcessInfo.processInfo.systemUptime
                     let summary = pacingEngine.makeSummary(at: now)
-                    if summary.spokenWordsCompleted > 0 {
+                    if summary.spokenWordsCompleted > 0 || timelineRecorder.hasRecordedContent {
                         let record = timelineRecorder.makeRecord(
                             at: now,
                             scriptTitle: TextreamService.shared.activeScriptTitle,
@@ -1771,6 +1823,7 @@ struct FloatingOverlayView: View {
     @State private var pacingEngine: PacingCoachEngine
     @State private var paceSnapshot: PaceSnapshot? = nil
     @State private var timelineRecorder: TakeTimelineRecorder
+    @State private var recordedPageIndex: Int
 
     init(
         content: OverlayContent,
@@ -1789,7 +1842,13 @@ struct FloatingOverlayView: View {
             script: content.promptScript,
             targetWPM: content.targetWPM
         ))
-        _timelineRecorder = State(initialValue: TakeTimelineRecorder(script: content.promptScript))
+        var initialRecorder = TakeTimelineRecorder(script: content.promptScript)
+        initialRecorder.markStart(
+            at: ProcessInfo.processInfo.systemUptime,
+            chapterTitle: content.currentPageTitle
+        )
+        _timelineRecorder = State(initialValue: initialRecorder)
+        _recordedPageIndex = State(initialValue: content.currentPageIndex)
     }
 
     private var listeningMode: ListeningMode {
@@ -1942,22 +2001,37 @@ struct FloatingOverlayView: View {
                 }
             }
         }
-        .onChange(of: content.totalCharCount) { _, _ in
+        .onChange(of: content.sessionRevision) { _, _ in
             timerWordProgress = 0
+            isUserScrolling = false
+            recordedPageIndex = content.currentPageIndex
             pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
             timelineRecorder.reset(script: content.promptScript)
+            timelineRecorder.markStart(
+                at: ProcessInfo.processInfo.systemUptime,
+                chapterTitle: content.currentPageTitle
+            )
             paceSnapshot = nil
         }
         .onChange(of: content.currentPageIndex) { _, newPage in
+            let now = ProcessInfo.processInfo.systemUptime
             timerWordProgress = 0
             isUserScrolling = false
+            recordedPageIndex = newPage
             pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
-            timelineRecorder.recordPageBreak(pageNumber: newPage + 1, at: ProcessInfo.processInfo.systemUptime)
-            timelineRecorder.reset(script: content.promptScript)
+            timelineRecorder.switchPage(
+                to: content.promptScript,
+                pageIndex: newPage,
+                chapterTitle: content.currentPageTitle,
+                at: now
+            )
             paceSnapshot = nil
         }
         .onChange(of: effectiveCharCount) { oldOffset, newOffset in
             let now = ProcessInfo.processInfo.systemUptime
+            if newOffset == 0 && recordedPageIndex != content.currentPageIndex {
+                return
+            }
             let isRetake = newOffset < oldOffset
             let snapshot = pacingEngine.recordProgress(
                 characterOffset: newOffset,
@@ -2061,9 +2135,17 @@ struct FloatingOverlayView: View {
                 }
 
                 if content.pageCount > 1 {
-                    Text("Page \(content.currentPageIndex + 1) / \(content.pageCount)")
+                    let badgeTitle: String = {
+                        if let title = content.currentPageTitle {
+                            return "P\(content.currentPageIndex + 1)/\(content.pageCount) · \(title)"
+                        }
+                        return "Page \(content.currentPageIndex + 1) / \(content.pageCount)"
+                    }()
+                    Text(badgeTitle)
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(palette.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(
@@ -2099,15 +2181,16 @@ struct FloatingOverlayView: View {
     }
 
     private var floatingPrompterView: some View {
-        VStack(spacing: 0) {
+        let settings = NotchSettings.shared
+        return VStack(spacing: 0) {
             SpeechScrollView(
                 words: words,
                 highlightedCharCount: effectiveCharCount,
-                font: NotchSettings.shared.font,
+                font: settings.font,
                 highlightColor: adaptiveHighlightColor,
                 cueColor: adaptiveCueColor,
-                cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
-                cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
+                cueUnreadOpacity: settings.cueBrightness.unreadOpacity,
+                cueReadOpacity: settings.cueBrightness.readOpacity,
                 onWordTap: { charOffset in
                     if listeningMode == .wordTracking {
                         speechRecognizer.jumpTo(charOffset: charOffset)
@@ -2124,13 +2207,25 @@ struct FloatingOverlayView: View {
                 smoothScroll: listeningMode != .wordTracking,
                 smoothWordProgress: timerWordProgress,
                 isListening: isEffectivelyListening,
-                readingPosition: NotchSettings.shared.readingPosition,
-                paragraphBreakBeforeWordIndices: NotchSettings.shared.showParagraphDividers
+                readingPosition: settings.readingPosition,
+                paragraphBreakBeforeWordIndices: settings.showParagraphDividers
                     ? content.paragraphBreakBeforeWordIndices
-                    : []
+                    : [],
+                promptScript: content.promptScript,
+                contentRevision: content.contentRevision,
+                lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                horizontalMarginPercent: settings.readingMarginPercent,
+                baseHorizontalInset: 16,
+                minTextColumnWidth: 180,
+                eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
+                emphasizedFont: settings.emphasizedFont,
+                emphasisColor: settings.resolvedEmphasisColor(
+                    isDarkSurface: palette.isDark,
+                    isTranslucentSurface: settings.floatingGlassEffect
+                ),
+                isDarkSurface: palette.isDark
             )
             .id(content.currentPageIndex)
-            .padding(.horizontal, 16)
             .padding(.top, 10)
 
             floatingBottomControlDock
@@ -2366,8 +2461,10 @@ struct FloatingOverlayView: View {
 
                 ForEach(0..<content.pageCount, id: \.self) { i in
                     let preview = i < content.pagePreviews.count ? content.pagePreviews[i] : ""
+                    let chapterTitle = (i < content.pageTitles.count && !content.pageTitles[i].isEmpty)
+                        ? content.pageTitles[i] : preview
                     let isCurrent = i == content.currentPageIndex
-                    if !preview.isEmpty {
+                    if !chapterTitle.isEmpty {
                         Button {
                             content.jumpToPageIndex = i
                             content.showPagePicker = false
@@ -2377,7 +2474,7 @@ struct FloatingOverlayView: View {
                                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(isCurrent ? palette.accent : palette.textPrimary)
                                     .frame(width: 24)
-                                Text(preview)
+                                Text(chapterTitle)
                                     .font(.system(size: 13, weight: isCurrent ? .medium : .regular))
                                     .foregroundStyle(isCurrent ? palette.textPrimary : palette.textSecondary)
                                     .lineLimit(1)
@@ -2462,7 +2559,7 @@ struct FloatingOverlayView: View {
                     }
                     let now = ProcessInfo.processInfo.systemUptime
                     let summary = pacingEngine.makeSummary(at: now)
-                    if summary.spokenWordsCompleted > 0 {
+                    if summary.spokenWordsCompleted > 0 || timelineRecorder.hasRecordedContent {
                         let record = timelineRecorder.makeRecord(
                             at: now,
                             scriptTitle: TextreamService.shared.activeScriptTitle,

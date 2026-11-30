@@ -34,7 +34,8 @@ class ExternalDisplayController {
         words: [String],
         totalCharCount: Int,
         paragraphBreakBeforeWordIndices: Set<Int> = [],
-        hasNextPage: Bool = false
+        hasNextPage: Bool = false,
+        promptScript: PromptScript? = nil
     ) {
         let settings = NotchSettings.shared
         guard settings.externalDisplayMode != .off else { return }
@@ -43,9 +44,12 @@ class ExternalDisplayController {
         dismiss()
 
         overlayContent.words = words
+        overlayContent.promptScript = promptScript ?? PromptScript(words.joined(separator: " "))
         overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
         overlayContent.totalCharCount = totalCharCount
         overlayContent.hasNextPage = hasNextPage
+        overlayContent.contentRevision &+= 1
+        overlayContent.sessionRevision &+= 1
 
         let mirrorAxis = settings.externalDisplayMode == .mirror ? settings.mirrorAxis : nil
         let screenFrame = screen.frame
@@ -130,6 +134,29 @@ struct ExternalDisplayView: View {
     @State private var isUserScrolling: Bool = false
     @State private var countdownRemaining: Int = 0
     @State private var countdownTimer: Timer? = nil
+    @State private var timelineRecorder: TakeTimelineRecorder
+    @State private var recordedPageIndex: Int
+
+    init(
+        content: OverlayContent,
+        speechRecognizer: SpeechRecognizer,
+        mirrorAxis: MirrorAxis?,
+        handlesAutoNextPage: Bool
+    ) {
+        self.content = content
+        self.speechRecognizer = speechRecognizer
+        self.mirrorAxis = mirrorAxis
+        self.handlesAutoNextPage = handlesAutoNextPage
+        var initialRecorder = TakeTimelineRecorder(script: content.promptScript)
+        if handlesAutoNextPage {
+            initialRecorder.markStart(
+                at: ProcessInfo.processInfo.systemUptime,
+                chapterTitle: content.currentPageTitle
+            )
+        }
+        _timelineRecorder = State(initialValue: initialRecorder)
+        _recordedPageIndex = State(initialValue: content.currentPageIndex)
+    }
 
     private var listeningMode: ListeningMode {
         NotchSettings.shared.listeningMode
@@ -209,6 +236,9 @@ struct ExternalDisplayView: View {
                 if listeningMode == .wordTracking {
                     speechRecognizer.stop()
                 }
+                if handlesAutoNextPage && timelineRecorder.hasRecordedContent {
+                    publishLastTakeRecord(at: ProcessInfo.processInfo.systemUptime)
+                }
                 if handlesAutoNextPage && hasNextPage && NotchSettings.shared.autoNextPage {
                     startCountdown()
                 }
@@ -216,7 +246,12 @@ struct ExternalDisplayView: View {
                 cancelCountdown()
             }
         }
-        .onDisappear { cancelCountdown() }
+        .onDisappear {
+            cancelCountdown()
+            if handlesAutoNextPage && timelineRecorder.hasRecordedContent {
+                publishLastTakeRecord(at: ProcessInfo.processInfo.systemUptime)
+            }
+        }
         // Classic and voice-activated scrolling tick every 50 ms, only while they
         // can move: word tracking and pause used to keep a 20 Hz timer running for
         // nothing (benchmarks/PLAN.md #5). Advances by the real elapsed time.
@@ -242,16 +277,67 @@ struct ExternalDisplayView: View {
                 }
             }
         }
-        .onChange(of: content.currentPageIndex) { _, _ in
+        .onChange(of: content.sessionRevision) { _, _ in
             timerWordProgress = 0
             isUserScrolling = false
-            cancelCountdown()
+            recordedPageIndex = content.currentPageIndex
+            if handlesAutoNextPage {
+                timelineRecorder.reset(script: content.promptScript)
+                timelineRecorder.markStart(
+                    at: ProcessInfo.processInfo.systemUptime,
+                    chapterTitle: content.currentPageTitle
+                )
+            }
         }
+        .onChange(of: content.currentPageIndex) { _, newPage in
+            timerWordProgress = 0
+            isUserScrolling = false
+            recordedPageIndex = newPage
+            cancelCountdown()
+            if handlesAutoNextPage {
+                timelineRecorder.switchPage(
+                    to: content.promptScript,
+                    pageIndex: newPage,
+                    chapterTitle: content.currentPageTitle,
+                    at: ProcessInfo.processInfo.systemUptime
+                )
+            }
+        }
+        .onChange(of: effectiveCharCount) { oldOffset, newOffset in
+            guard handlesAutoNextPage else { return }
+            if newOffset == 0 && recordedPageIndex != content.currentPageIndex {
+                return
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            let isRetake = newOffset < oldOffset
+            timelineRecorder.recordProgress(
+                characterOffset: newOffset,
+                at: now,
+                isRetake: isRetake
+            )
+        }
+        .onChange(of: content.manualMarkerRevision) { _, _ in
+            guard handlesAutoNextPage else { return }
+            timelineRecorder.addManualMarker(
+                label: content.lastMarkerLabel,
+                at: ProcessInfo.processInfo.systemUptime
+            )
+        }
+    }
+
+    private func publishLastTakeRecord(at timestamp: TimeInterval) {
+        let record = timelineRecorder.makeRecord(
+            at: timestamp,
+            scriptTitle: TextreamService.shared.activeScriptTitle,
+            targetWPM: content.targetWPM
+        )
+        TextreamService.shared.recordLastTake(record)
     }
 
     private var prompterView: some View {
         GeometryReader { geo in
-            let externalFont = NotchSettings.shared.externalDisplayFont(forWidth: geo.size.width)
+            let settings = NotchSettings.shared
+            let externalFont = settings.externalDisplayFont(forWidth: geo.size.width)
             let hPad = max(40, geo.size.width * 0.08)
 
             VStack(spacing: 0) {
@@ -261,10 +347,10 @@ struct ExternalDisplayView: View {
                     words: words,
                     highlightedCharCount: effectiveCharCount,
                     font: externalFont,
-                    highlightColor: NotchSettings.shared.fontColorPreset.color,
-                    cueColor: NotchSettings.shared.cueColorPreset.color,
-                    cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
-                    cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
+                    highlightColor: settings.fontColorPreset.color,
+                    cueColor: settings.cueColorPreset.color,
+                    cueUnreadOpacity: settings.cueBrightness.unreadOpacity,
+                    cueReadOpacity: settings.cueBrightness.readOpacity,
                     onWordTap: { charOffset in
                         if listeningMode == .wordTracking {
                             speechRecognizer.jumpTo(charOffset: charOffset)
@@ -281,13 +367,22 @@ struct ExternalDisplayView: View {
                     smoothScroll: listeningMode != .wordTracking,
                     smoothWordProgress: timerWordProgress,
                     isListening: isEffectivelyListening,
-                    readingPosition: NotchSettings.shared.readingPosition,
-                paragraphBreakBeforeWordIndices: NotchSettings.shared.showParagraphDividers
-                    ? content.paragraphBreakBeforeWordIndices
-                    : []
-            )
-            .id(content.currentPageIndex)
-            .padding(.horizontal, hPad)
+                    readingPosition: settings.readingPosition,
+                    paragraphBreakBeforeWordIndices: settings.showParagraphDividers
+                        ? content.paragraphBreakBeforeWordIndices
+                        : [],
+                    promptScript: content.promptScript,
+                    contentRevision: content.contentRevision,
+                    lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                    horizontalMarginPercent: settings.readingMarginPercent,
+                    baseHorizontalInset: hPad,
+                    minTextColumnWidth: 260,
+                    eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
+                    emphasizedFont: settings.emphasizedFont(for: externalFont),
+                    emphasisColor: settings.resolvedEmphasisColor(isDarkSurface: true),
+                    isDarkSurface: true
+                )
+                .id(content.currentPageIndex)
 
                 Spacer().frame(height: 20)
 

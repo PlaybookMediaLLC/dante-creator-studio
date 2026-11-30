@@ -15,6 +15,52 @@ extension NSFont {
     }
 }
 
+/// Custom `NSTextView` subclass that forwards dropped script/presentation files
+/// (`.md`, `.docx`, `.rtf`, `.txt`, `.pptx`, `.key`, `.dante`) to SwiftUI instead
+/// of pasting raw file paths into the script body.
+private final class ScriptEditorTextView: NSTextView {
+    private static let importExtensions: Set<String> = [
+        "dante", "md", "markdown", "txt", "docx", "rtf", "pptx", "key"
+    ]
+
+    var onDropImportURLs: (([URL]) -> Void)?
+
+    private func extractSupportedFileURLs(from draggingInfo: NSDraggingInfo) -> [URL] {
+        guard let urls = draggingInfo.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] else {
+            return []
+        }
+        return urls.filter { Self.importExtensions.contains($0.pathExtension.lowercased()) }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if onDropImportURLs != nil && !extractSupportedFileURLs(from: sender).isEmpty {
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if onDropImportURLs != nil && !extractSupportedFileURLs(from: sender).isEmpty {
+            return .copy
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let supported = extractSupportedFileURLs(from: sender)
+        if let handler = onDropImportURLs, !supported.isEmpty {
+            DispatchQueue.main.async {
+                handler(supported)
+            }
+            return true
+        }
+        return super.performDragOperation(sender)
+    }
+}
+
 struct HighlightingTextEditor: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
     @Binding var text: String
@@ -27,6 +73,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
     /// Continuously reported current caret position in the editor
     @Binding var editorCaretPosition: Int
     var onUserSelectionChange: (() -> Void)? = nil
+    var onDropImportURLs: (([URL]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -42,7 +89,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
 
-        let textView = NSTextView()
+        let textView = ScriptEditorTextView()
         textView.isEditable = true
         textView.isSelectable = true
         textView.allowsUndo = true
@@ -59,6 +106,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
+        textView.onDropImportURLs = onDropImportURLs
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
@@ -67,7 +115,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         // Set initial text and apply highlighting
         textView.string = text
-        context.coordinator.applyHighlighting(textView)
+        context.coordinator.applyHighlighting(textView, fullDocument: true)
 
         updateWritingDirection(textView, text: text)
 
@@ -77,6 +125,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
         context.coordinator.parent = self
+        if let scriptTextView = textView as? ScriptEditorTextView {
+            scriptTextView.onDropImportURLs = onDropImportURLs
+        }
         context.coordinator.isUpdating = true
         defer { context.coordinator.isUpdating = false }
         textView.insertionPointColor = .labelColor
@@ -84,20 +135,23 @@ struct HighlightingTextEditor: NSViewRepresentable {
         let appearanceChanged = context.coordinator.lastColorScheme != colorScheme
         let fontChanged = context.coordinator.lastFont != font
         if textView.string != text {
+            guard !textView.hasMarkedText() else { return }
             let selectedRanges = textView.selectedRanges
             textView.string = text
             textView.selectedRanges = selectedRanges
             textView.font = font
-            context.coordinator.applyHighlighting(textView)
+            context.coordinator.applyHighlighting(textView, fullDocument: true)
         } else if appearanceChanged || fontChanged {
             textView.font = font
-            context.coordinator.applyHighlighting(textView)
+            if !textView.hasMarkedText() {
+                context.coordinator.applyHighlighting(textView, fullDocument: true)
+            }
         }
         context.coordinator.lastColorScheme = colorScheme
         context.coordinator.lastFont = font
         updateWritingDirection(textView, text: text)
 
-        // Apply bump highlight on newly dictated range
+        // Apply temporary bump highlight on newly dictated range (non-destructive to undo/storage)
         if let range = highlightRange, Range(range, in: textView.string) != nil {
             context.coordinator.applyBumpHighlight(textView, range: range)
         }
@@ -143,6 +197,14 @@ struct HighlightingTextEditor: NSViewRepresentable {
         var lastFont: NSFont?
         var isUpdating = false
 
+        private var cachedBaseFont: NSFont?
+        private var cachedItalicFont: NSFont?
+        private var cachedBoldFont: NSFont?
+        private var cachedHeadingFont: NSFont?
+        private var bumpTimer: Timer?
+        private var lastBumpRange: NSRange?
+
+        private static let paragraphScopeThreshold = 4_000
         private static let annotationPattern = try! NSRegularExpression(
             pattern: "\\[[^\\]]+\\]",
             options: []
@@ -154,9 +216,11 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
+            guard !textView.hasMarkedText() else { return }
             parent.text = textView.string
             parent.updateWritingDirection(textView, text: textView.string)
-            applyHighlighting(textView)
+            let isLarge = textView.string.utf16.count > Self.paragraphScopeThreshold
+            applyHighlighting(textView, fullDocument: !isLarge)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -170,26 +234,49 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
         }
 
-        private var bumpTimer: Timer?
-
         func applyBumpHighlight(_ textView: NSTextView, range: NSRange) {
-            guard let textStorage = textView.textStorage else { return }
+            guard let layoutManager = textView.layoutManager,
+                  let textStorage = textView.textStorage else { return }
             guard range.length > 0, range.location + range.length <= textStorage.length else { return }
 
-            let bumpColor = NSColor.controlAccentColor.withAlphaComponent(0.15)
-            textStorage.beginEditing()
-            textStorage.addAttribute(.backgroundColor, value: bumpColor, range: range)
-            textStorage.endEditing()
+            if let previous = lastBumpRange,
+               previous.location + previous.length <= textStorage.length {
+                layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: previous)
+            }
 
-            // Fade out after a short delay
+            let bumpColor = NSColor.controlAccentColor.withAlphaComponent(0.16)
+            layoutManager.addTemporaryAttribute(.backgroundColor, value: bumpColor, forCharacterRange: range)
+            lastBumpRange = range
+
             bumpTimer?.invalidate()
             bumpTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self, weak textView] _ in
-                guard let self, let textView else { return }
-                self.applyHighlighting(textView)
+                guard let self, let textView, let layoutManager = textView.layoutManager,
+                      let storage = textView.textStorage, let prev = self.lastBumpRange else { return }
+                let clamped = NSIntersectionRange(prev, NSRange(location: 0, length: storage.length))
+                if clamped.length > 0 {
+                    layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: clamped)
+                }
+                self.lastBumpRange = nil
             }
         }
 
-        func applyHighlighting(_ textView: NSTextView) {
+        private func ensureDerivedFonts(for base: NSFont) -> (italic: NSFont, bold: NSFont, heading: NSFont) {
+            if let cachedBaseFont, cachedBaseFont == base,
+               let italic = cachedItalicFont, let bold = cachedBoldFont, let heading = cachedHeadingFont {
+                return (italic, bold, heading)
+            }
+            let italic = NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+            let bold = NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
+            let heading = NSFont.systemFont(ofSize: base.pointSize + 2, weight: .semibold)
+            cachedBaseFont = base
+            cachedItalicFont = italic
+            cachedBoldFont = bold
+            cachedHeadingFont = heading
+            return (italic, bold, heading)
+        }
+
+        func applyHighlighting(_ textView: NSTextView, fullDocument: Bool = true) {
+            guard !textView.hasMarkedText() else { return }
             let wasUpdating = isUpdating
             isUpdating = true
             defer { isUpdating = wasUpdating }
@@ -197,39 +284,104 @@ struct HighlightingTextEditor: NSViewRepresentable {
             let fullRange = NSRange(location: 0, length: textStorage.length)
             let text = textStorage.string
 
-            // Preserve selection
-            let selectedRanges = textView.selectedRanges
+            let targetRange: NSRange
+            if fullDocument || fullRange.length == 0 {
+                targetRange = fullRange
+            } else {
+                targetRange = enclosingParagraphBlockRange(in: text as NSString, around: textView.selectedRange())
+            }
 
+            let selectedRanges = textView.selectedRanges
+            let undoManager = textView.undoManager
+            undoManager?.disableUndoRegistration()
+            defer { undoManager?.enableUndoRegistration() }
+
+            let derived = ensureDerivedFonts(for: parent.font)
             let paragraphStyle = NSMutableParagraphStyle()
             paragraphStyle.lineSpacing = 5
 
-            textStorage.beginEditing()
-
-            // Reset to default style
             let defaultAttributes: [NSAttributedString.Key: Any] = [
                 .font: parent.font,
                 .foregroundColor: NSColor.labelColor,
                 .paragraphStyle: paragraphStyle
             ]
-            textStorage.setAttributes(defaultAttributes, range: fullRange)
+
+            textStorage.beginEditing()
+            textStorage.setAttributes(defaultAttributes, range: targetRange)
             textView.typingAttributes = defaultAttributes
 
-            // Highlight [bracket] annotations
-            let matches = Self.annotationPattern.matches(in: text, options: [], range: fullRange)
+            // 1. Highlight **bold** vocal emphasis & # Heading chapter lines via shared PromptMarkupParser
+            let sliceText = (text as NSString).substring(with: targetRange)
+            let markupTokens = PromptMarkupParser.editorHighlightTokens(in: sliceText)
+            let isDark = (parent.colorScheme == .dark)
+            let emphasisTint: NSColor = isDark
+                ? NSColor(srgbRed: 1.0, green: 0.84, blue: 0.04, alpha: 1.0)
+                : NSColor(srgbRed: 0.71, green: 0.33, blue: 0.04, alpha: 1.0)
+            let headingTint: NSColor = NSColor.controlAccentColor
+
+            for token in markupTokens {
+                let globalRange = NSRange(
+                    location: targetRange.location + token.nsRange.location,
+                    length: token.nsRange.length
+                )
+                guard globalRange.location + globalRange.length <= textStorage.length else { continue }
+                switch token.kind {
+                case .emphasisDelimiter:
+                    textStorage.addAttributes([
+                        .font: parent.font,
+                        .foregroundColor: NSColor.tertiaryLabelColor,
+                        .paragraphStyle: paragraphStyle
+                    ], range: globalRange)
+                case .emphasisContent:
+                    textStorage.addAttributes([
+                        .font: derived.bold,
+                        .foregroundColor: emphasisTint,
+                        .paragraphStyle: paragraphStyle
+                    ], range: globalRange)
+                case .headingPrefix:
+                    textStorage.addAttributes([
+                        .font: derived.heading,
+                        .foregroundColor: NSColor.tertiaryLabelColor,
+                        .paragraphStyle: paragraphStyle
+                    ], range: globalRange)
+                case .headingContent:
+                    textStorage.addAttributes([
+                        .font: derived.heading,
+                        .foregroundColor: headingTint,
+                        .paragraphStyle: paragraphStyle
+                    ], range: globalRange)
+                }
+            }
+
+            // 2. Highlight [bracket] annotations
+            let matches = Self.annotationPattern.matches(in: text, options: [], range: targetRange)
+            let annotationAttributes: [NSAttributedString.Key: Any] = [
+                .font: derived.italic,
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .backgroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.08),
+                .paragraphStyle: paragraphStyle
+            ]
             for match in matches {
-                let annotationAttributes: [NSAttributedString.Key: Any] = [
-                    .font: NSFontManager.shared.convert(parent.font, toHaveTrait: .italicFontMask),
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                    .backgroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.08),
-                    .paragraphStyle: paragraphStyle
-                ]
                 textStorage.addAttributes(annotationAttributes, range: match.range)
             }
 
             textStorage.endEditing()
-
-            // Restore selection
             textView.selectedRanges = selectedRanges
+        }
+
+        private func enclosingParagraphBlockRange(in nsString: NSString, around selection: NSRange) -> NSRange {
+            let length = nsString.length
+            guard length > 0 else { return NSRange(location: 0, length: 0) }
+            let clampedLoc = max(0, min(selection.location, length))
+            let searchBefore = NSRange(location: 0, length: clampedLoc)
+            let prevBreak = nsString.range(of: "\n\n", options: .backwards, range: searchBefore)
+            let blockStart = prevBreak.location == NSNotFound ? 0 : prevBreak.location + prevBreak.length
+
+            let selEnd = min(length, clampedLoc + selection.length)
+            let searchAfter = NSRange(location: selEnd, length: max(0, length - selEnd))
+            let nextBreak = nsString.range(of: "\n\n", options: [], range: searchAfter)
+            let blockEnd = nextBreak.location == NSNotFound ? length : nextBreak.location
+            return NSRange(location: blockStart, length: max(0, blockEnd - blockStart))
         }
     }
 }

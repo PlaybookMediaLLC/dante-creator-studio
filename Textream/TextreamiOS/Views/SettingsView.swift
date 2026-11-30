@@ -4,6 +4,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var model: AppModel
     @State private var locales: [Locale] = []
 
@@ -63,6 +64,75 @@ struct SettingsView: View {
                     Text("Near Camera keeps the active line just below the camera and controls for better eye contact. Center keeps it in the middle of the screen.")
                 }
 
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Side Margins")
+                            Spacer()
+                            Text("\(Int((model.readingMarginPercent * 100).rounded()))%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: $model.readingMarginPercent,
+                            in: ReadingErgonomicsBounds.minMarginPercent...ReadingErgonomicsBounds.maxMarginPercent,
+                            step: 0.01
+                        )
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsReadingMarginSlider")
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Line Spacing")
+                            Spacer()
+                            Text(String(format: "%.1f×", model.lineSpacingMultiplier))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: $model.lineSpacingMultiplier,
+                            in: ReadingErgonomicsBounds.minLineSpacingMultiplier...ReadingErgonomicsBounds.maxLineSpacingMultiplier,
+                            step: 0.1
+                        )
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsLineSpacingSlider")
+                    }
+
+                    if dynamicTypeSize.isAccessibilitySize {
+                        Picker("Eye-Line Guide", selection: $model.eyeLineIndicatorStyle) {
+                            ForEach(EyeLineIndicatorStyle.allCases) { style in
+                                Text(style.label).tag(style)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("settingsEyeLineGuidePicker")
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Eye-Line Guide")
+                            Picker("Eye-Line Guide", selection: $model.eyeLineIndicatorStyle) {
+                                ForEach(EyeLineIndicatorStyle.allCases) { style in
+                                    Text(style.label).tag(style)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .accessibilityIdentifier("settingsEyeLineGuidePicker")
+                        }
+                    }
+
+                    Picker("Vocal Emphasis (**bold**)", selection: $model.emphasisColorPreset) {
+                        ForEach(EmphasisColorPreset.allCases) { preset in
+                            Text(preset.label).tag(preset)
+                        }
+                    }
+                    .accessibilityIdentifier("settingsEmphasisColorPicker")
+                } header: {
+                    Text("Reading ergonomics")
+                } footer: {
+                    Text("Tighter margins reduce horizontal eye scan near the lens. Wrap phrases in **bold** to make key words stand out while reading.")
+                }
+
                 Section("Font") {
                     Picker("Family", selection: $model.fontFamily) {
                         ForEach(PromptFontFamily.allCases) { family in
@@ -103,6 +173,26 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                             .frame(width: 38, alignment: .trailing)
                     }
+                }
+
+                Section {
+                    Toggle("Split headings into pages", isOn: $model.splitMarkdownOnHeadings)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsSplitMarkdownToggle")
+
+                    if model.splitMarkdownOnHeadings {
+                        Picker("Split level", selection: $model.markdownHeadingSplitLevel) {
+                            ForEach(MarkdownHeadingSplitLevel.allCases) { level in
+                                Text(level.displayName).tag(level)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("settingsMarkdownSplitLevelPicker")
+                    }
+                } header: {
+                    Text("Script import")
+                } footer: {
+                    Text("Applies when importing Markdown (.md) and Word (.docx) files. Also supports Rich Text (.rtf), Plain Text (.txt), PowerPoint (.pptx), and Keynote (.key).")
                 }
 
                 Section {
@@ -320,10 +410,11 @@ private struct AboutLink: View {
 }
 
 private struct ColorPresetPicker: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var selection: PromptColorPreset
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 8) {
             ForEach(PromptColorPreset.allCases) { preset in
                 Button {
                     selection = preset
@@ -332,19 +423,30 @@ private struct ColorPresetPicker: View {
                         Circle()
                             .fill(preset.color)
                             .frame(width: 28, height: 28)
+                            .overlay {
+                                Circle()
+                                    .strokeBorder(
+                                        colorScheme == .light
+                                            ? Color.black.opacity(preset == .white ? 0.28 : 0.12)
+                                            : Color.white.opacity(0.18),
+                                        lineWidth: 1
+                                    )
+                            }
                         if selection == preset {
                             Circle()
-                                .stroke(.white, lineWidth: 2)
+                                .stroke(colorScheme == .light ? Color.primary : Color.white, lineWidth: 2)
                                 .frame(width: 36, height: 36)
                         }
                     }
+                    .frame(minWidth: 44, minHeight: 44)
                     .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(preset.label)
                 .accessibilityAddTraits(selection == preset ? .isSelected : [])
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 }

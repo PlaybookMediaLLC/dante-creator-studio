@@ -1,7 +1,7 @@
 import Foundation
 
 extension Unicode.Scalar {
-    var isPromptCJK: Bool {
+    nonisolated var isPromptCJK: Bool {
         let value = value
         return (value >= 0x4E00 && value <= 0x9FFF)
             || (value >= 0x3400 && value <= 0x4DBF)
@@ -13,60 +13,666 @@ extension Unicode.Scalar {
 }
 
 func splitPromptTextIntoWords(_ text: String) -> [String] {
-    let tokens = text.replacingOccurrences(of: "\n", with: " ")
-        .split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-        .map(String.init)
-
-    var result: [String] = []
-    for token in tokens {
-        guard token.unicodeScalars.contains(where: \.isPromptCJK) else {
-            result.append(token)
-            continue
-        }
-
-        var buffer = ""
-        for character in token {
-            if character.unicodeScalars.first?.isPromptCJK == true {
-                if !buffer.isEmpty {
-                    result.append(buffer)
-                    buffer = ""
-                }
-                result.append(String(character))
-            } else {
-                buffer.append(character)
-            }
-        }
-        if !buffer.isEmpty {
-            result.append(buffer)
-        }
-    }
-    return result
+    PromptMarkupParser.splitWordsWithRanges(text).map(\.word)
 }
 
-enum PromptTextDirection: Equatable {
+// MARK: - Vocal Emphasis & Inline Chapter Heading Parser
+
+struct PromptChapterHeading: Equatable, Hashable, Sendable {
+    let title: String
+    let characterRange: Range<Int>
+
+    nonisolated init(title: String, characterRange: Range<Int>) {
+        self.title = title
+        self.characterRange = characterRange
+    }
+}
+
+enum PromptEditorHighlightKind: Equatable, Hashable, Sendable {
+    case emphasisDelimiter
+    case emphasisContent
+    case headingPrefix
+    case headingContent
+}
+
+struct PromptEditorHighlightToken: Equatable, Hashable, Sendable {
+    let kind: PromptEditorHighlightKind
+    let nsRange: NSRange
+
+    nonisolated init(kind: PromptEditorHighlightKind, nsRange: NSRange) {
+        self.kind = kind
+        self.nsRange = nsRange
+    }
+}
+
+struct ParsedPromptMarkup: Equatable, Sendable {
+    let rawText: String
+    let plainText: String
+    let emphasisRanges: [Range<Int>]
+    let chapterHeadings: [PromptChapterHeading]
+    /// Maps each plain `Character` index `0...plainText.count` to its corresponding raw
+    /// `Character` index in `rawText` (empty when `rawText == plainText` on the fast path).
+    let plainToRawCharOffsets: [Int]
+
+    nonisolated init(
+        rawText: String,
+        plainText: String,
+        emphasisRanges: [Range<Int>],
+        chapterHeadings: [PromptChapterHeading],
+        plainToRawCharOffsets: [Int]
+    ) {
+        self.rawText = rawText
+        self.plainText = plainText
+        self.emphasisRanges = emphasisRanges
+        self.chapterHeadings = chapterHeadings
+        self.plainToRawCharOffsets = plainToRawCharOffsets
+    }
+
+    /// Maps a `Character` offset in `plainText` back to the corresponding `Character` offset in `rawText`.
+    nonisolated func rawOffset(forPlainOffset plainOffset: Int) -> Int {
+        if plainToRawCharOffsets.isEmpty {
+            return max(0, min(plainOffset, rawText.count))
+        }
+        let clamped = max(0, min(plainOffset, plainToRawCharOffsets.count - 1))
+        return plainToRawCharOffsets[clamped]
+    }
+
+    /// Maps a `Character` offset in `rawText` forward to the corresponding `Character` offset in `plainText`.
+    nonisolated func plainOffset(forRawOffset rawOffset: Int) -> Int {
+        if plainToRawCharOffsets.isEmpty {
+            return max(0, min(rawOffset, plainText.count))
+        }
+        let clamped = max(0, min(rawOffset, rawText.count))
+        // Binary search for the largest plain index whose mapped raw offset <= clamped
+        var lo = 0
+        var hi = plainToRawCharOffsets.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if plainToRawCharOffsets[mid] <= clamped {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return lo
+    }
+
+    /// Maps a `Character` offset in `plainText` to a UTF-16 code unit offset in `rawText`
+    /// (suitable for JavaScript `String.prototype.slice` in `DirectorServer`).
+    nonisolated func utf16RawOffset(forPlainCharOffset plainOffset: Int) -> Int {
+        let rawCharIdx = rawOffset(forPlainOffset: plainOffset)
+        let idx = rawText.index(rawText.startIndex, offsetBy: max(0, min(rawCharIdx, rawText.count)))
+        return rawText.utf16.distance(from: rawText.startIndex, to: idx)
+    }
+
+    /// Maps a UTF-16 code unit offset in `rawText` to a `Character` offset in `plainText`.
+    nonisolated func plainCharOffset(forUTF16RawOffset utf16Offset: Int) -> Int {
+        let clampedUTF16 = max(0, min(utf16Offset, rawText.utf16.count))
+        let utf16Index = rawText.utf16.index(rawText.utf16.startIndex, offsetBy: clampedUTF16)
+        let charIndex = utf16Index.samePosition(in: rawText)
+            ?? rawText.index(before: rawText.index(after: utf16Index))
+        let rawCharOffset = rawText.distance(from: rawText.startIndex, to: charIndex)
+        return plainOffset(forRawOffset: rawCharOffset)
+    }
+}
+
+enum PromptMarkupParser {
+    /// Splits prompt text into display/tracking words while preserving each token's exact
+    /// `Character`-index range in `text` (including individual CJK character splits).
+    nonisolated static func splitWordsWithRanges(_ text: String) -> [(word: String, sourceRange: Range<Int>)] {
+        let chars = Array(text)
+        var result: [(word: String, sourceRange: Range<Int>)] = []
+        var i = 0
+        while i < chars.count {
+            while i < chars.count && (chars[i] == "\n" || chars[i].isWhitespace) {
+                i += 1
+            }
+            guard i < chars.count else { break }
+            let tokenStart = i
+            while i < chars.count && chars[i] != "\n" && !chars[i].isWhitespace {
+                i += 1
+            }
+            let tokenEnd = i
+
+            var hasCJK = false
+            for k in tokenStart..<tokenEnd {
+                if chars[k].unicodeScalars.contains(where: \.isPromptCJK) {
+                    hasCJK = true
+                    break
+                }
+            }
+
+            if !hasCJK {
+                result.append((String(chars[tokenStart..<tokenEnd]), tokenStart..<tokenEnd))
+                continue
+            }
+
+            var bufferStart: Int? = nil
+            for k in tokenStart..<tokenEnd {
+                if chars[k].unicodeScalars.first?.isPromptCJK == true {
+                    if let bStart = bufferStart {
+                        result.append((String(chars[bStart..<k]), bStart..<k))
+                        bufferStart = nil
+                    }
+                    result.append((String(chars[k]), k..<(k + 1)))
+                } else if bufferStart == nil {
+                    bufferStart = k
+                }
+            }
+            if let bStart = bufferStart {
+                result.append((String(chars[bStart..<tokenEnd]), bStart..<tokenEnd))
+            }
+        }
+        return result
+    }
+
+    private struct RawLineSpan {
+        let contentStart: Int
+        let contentEnd: Int
+        let newlineIndex: Int? // index of `\n` or `\r\n` Character if present
+    }
+
+    private struct ATXHeadingMatch {
+        let prefixRange: Range<Int>  // leading spaces + `#+` + separating whitespace
+        let titleRange: Range<Int>   // clean title range inside rawChars
+        let trailingRange: Range<Int> // optional closing `#+` + trailing spaces
+        let title: String
+    }
+
+    /// Parses balanced `**bold**` vocal emphasis and line-leading ATX `# Heading` chapter cues
+    /// into clean display/tracking text with exact Character-index mapping back to `rawText`.
+    nonisolated static func parse(_ rawText: String) -> ParsedPromptMarkup {
+        if !rawText.contains("**") && !rawText.contains("#") {
+            return ParsedPromptMarkup(
+                rawText: rawText,
+                plainText: rawText,
+                emphasisRanges: [],
+                chapterHeadings: [],
+                plainToRawCharOffsets: []
+            )
+        }
+
+        let rawChars = Array(rawText)
+        let lineSpans = splitRawLines(rawChars)
+
+        var plainChars: [Character] = []
+        plainChars.reserveCapacity(rawChars.count)
+        var plainToRaw: [Int] = []
+        plainToRaw.reserveCapacity(rawChars.count + 1)
+        var emphasisRanges: [Range<Int>] = []
+        var chapterHeadings: [PromptChapterHeading] = []
+
+        var paragraphLines: [RawLineSpan] = []
+
+        func flushParagraphLines() {
+            guard !paragraphLines.isEmpty else { return }
+            let rangeStart = paragraphLines.first!.contentStart
+            let rangeEnd = paragraphLines.last!.contentEnd
+            let lastNewline = paragraphLines.last!.newlineIndex
+            paragraphLines.removeAll(keepingCapacity: true)
+
+            appendParagraphSpan(
+                rawChars: rawChars,
+                start: rangeStart,
+                end: rangeEnd,
+                plainChars: &plainChars,
+                plainToRaw: &plainToRaw,
+                emphasisRanges: &emphasisRanges
+            )
+            if let nlIdx = lastNewline {
+                plainToRaw.append(nlIdx)
+                plainChars.append(rawChars[nlIdx])
+            }
+        }
+
+        for lineSpan in lineSpans {
+            let isBlank = (lineSpan.contentStart..<lineSpan.contentEnd).allSatisfy {
+                rawChars[$0].isWhitespace
+            }
+
+            if isBlank {
+                flushParagraphLines()
+                for k in lineSpan.contentStart..<lineSpan.contentEnd {
+                    plainToRaw.append(k)
+                    plainChars.append(rawChars[k])
+                }
+                if let nlIdx = lineSpan.newlineIndex {
+                    plainToRaw.append(nlIdx)
+                    plainChars.append(rawChars[nlIdx])
+                }
+                continue
+            }
+
+            if let heading = matchATXHeading(in: rawChars, span: lineSpan) {
+                flushParagraphLines()
+                let headingPlainStart = plainChars.count
+                for k in heading.titleRange {
+                    plainToRaw.append(k)
+                    plainChars.append(rawChars[k])
+                }
+                let headingPlainEnd = plainChars.count
+                if headingPlainEnd > headingPlainStart {
+                    chapterHeadings.append(
+                        PromptChapterHeading(
+                            title: heading.title,
+                            characterRange: headingPlainStart..<headingPlainEnd
+                        )
+                    )
+                }
+                if let nlIdx = lineSpan.newlineIndex {
+                    plainToRaw.append(nlIdx)
+                    plainChars.append(rawChars[nlIdx])
+                }
+                continue
+            }
+
+            paragraphLines.append(lineSpan)
+        }
+        flushParagraphLines()
+
+        // Sentinel entry for end-of-string offset
+        plainToRaw.append(rawChars.count)
+
+        return ParsedPromptMarkup(
+            rawText: rawText,
+            plainText: String(plainChars),
+            emphasisRanges: emphasisRanges,
+            chapterHeadings: chapterHeadings,
+            plainToRawCharOffsets: plainToRaw
+        )
+    }
+
+    /// Produces exact UTF-16 `NSRange` tokens for highlighting `**bold**` and `# Heading` syntax
+    /// inside macOS `HighlightingTextEditor` and iOS `BracketHighlightingTextEditor`.
+    nonisolated static func editorHighlightTokens(in rawText: String) -> [PromptEditorHighlightToken] {
+        guard rawText.contains("**") || rawText.contains("#") else { return [] }
+
+        let rawChars = Array(rawText)
+        let utf16Offsets = buildCharToUTF16Offsets(rawText, charCount: rawChars.count)
+        let lineSpans = splitRawLines(rawChars)
+
+        func makeNSRange(_ charRange: Range<Int>) -> NSRange {
+            let start = utf16Offsets[max(0, min(charRange.lowerBound, rawChars.count))]
+            let end = utf16Offsets[max(0, min(charRange.upperBound, rawChars.count))]
+            return NSRange(location: start, length: max(0, end - start))
+        }
+
+        var tokens: [PromptEditorHighlightToken] = []
+        var paragraphLines: [RawLineSpan] = []
+
+        func flushParagraphTokens() {
+            guard !paragraphLines.isEmpty else { return }
+            let start = paragraphLines.first!.contentStart
+            let end = paragraphLines.last!.contentEnd
+            paragraphLines.removeAll(keepingCapacity: true)
+
+            let matches = findBoldMatches(in: rawChars, start: start, end: end)
+            for match in matches {
+                tokens.append(PromptEditorHighlightToken(
+                    kind: .emphasisDelimiter,
+                    nsRange: makeNSRange(match.openStart..<(match.openStart + 2))
+                ))
+                tokens.append(PromptEditorHighlightToken(
+                    kind: .emphasisContent,
+                    nsRange: makeNSRange((match.openStart + 2)..<match.closeStart)
+                ))
+                tokens.append(PromptEditorHighlightToken(
+                    kind: .emphasisDelimiter,
+                    nsRange: makeNSRange(match.closeStart..<(match.closeStart + 2))
+                ))
+            }
+        }
+
+        for lineSpan in lineSpans {
+            let isBlank = (lineSpan.contentStart..<lineSpan.contentEnd).allSatisfy {
+                rawChars[$0].isWhitespace
+            }
+            if isBlank {
+                flushParagraphTokens()
+                continue
+            }
+            if let heading = matchATXHeading(in: rawChars, span: lineSpan) {
+                flushParagraphTokens()
+                tokens.append(PromptEditorHighlightToken(
+                    kind: .headingPrefix,
+                    nsRange: makeNSRange(heading.prefixRange)
+                ))
+                tokens.append(PromptEditorHighlightToken(
+                    kind: .headingContent,
+                    nsRange: makeNSRange(heading.titleRange)
+                ))
+                if !heading.trailingRange.isEmpty {
+                    tokens.append(PromptEditorHighlightToken(
+                        kind: .headingPrefix,
+                        nsRange: makeNSRange(heading.trailingRange)
+                    ))
+                }
+                continue
+            }
+            paragraphLines.append(lineSpan)
+        }
+        flushParagraphTokens()
+
+        return tokens
+    }
+
+    // MARK: - Internal Scanning Helpers
+
+    private struct BoldMatch {
+        let openStart: Int
+        let closeStart: Int
+    }
+
+    private nonisolated static func splitRawLines(_ chars: [Character]) -> [RawLineSpan] {
+        var spans: [RawLineSpan] = []
+        var lineStart = 0
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "\n" || chars[i] == "\r\n" || chars[i] == "\r" {
+                spans.append(RawLineSpan(contentStart: lineStart, contentEnd: i, newlineIndex: i))
+                lineStart = i + 1
+            }
+            i += 1
+        }
+        if lineStart < chars.count || spans.isEmpty {
+            spans.append(RawLineSpan(contentStart: lineStart, contentEnd: chars.count, newlineIndex: nil))
+        }
+        return spans
+    }
+
+    private nonisolated static func matchATXHeading(
+        in chars: [Character],
+        span: RawLineSpan
+    ) -> ATXHeadingMatch? {
+        var i = span.contentStart
+        var leadingSpaces = 0
+        while i < span.contentEnd && chars[i] == " " && leadingSpaces < 4 {
+            leadingSpaces += 1
+            i += 1
+        }
+        guard leadingSpaces <= 3 else { return nil }
+
+        var hashCount = 0
+        while i < span.contentEnd && chars[i] == "#" {
+            hashCount += 1
+            i += 1
+        }
+        guard hashCount >= 1 && hashCount <= 6 else { return nil }
+        guard i < span.contentEnd && (chars[i] == " " || chars[i] == "\t") else { return nil }
+
+        while i < span.contentEnd && (chars[i] == " " || chars[i] == "\t") {
+            i += 1
+        }
+        let titleStart = i
+        var titleEnd = span.contentEnd
+        while titleEnd > titleStart && (chars[titleEnd - 1] == " " || chars[titleEnd - 1] == "\t") {
+            titleEnd -= 1
+        }
+
+        // CommonMark optional closing hashes preceded by space/tab (preserves `# Intro to C#`)
+        var checkEnd = titleEnd
+        while checkEnd > titleStart && chars[checkEnd - 1] == "#" {
+            checkEnd -= 1
+        }
+        if checkEnd < titleEnd {
+            if checkEnd == titleStart {
+                return nil // Line of only hashes (`# ###`) has empty title
+            }
+            if chars[checkEnd - 1] == " " || chars[checkEnd - 1] == "\t" {
+                var trimmedBeforeClosing = checkEnd
+                while trimmedBeforeClosing > titleStart
+                    && (chars[trimmedBeforeClosing - 1] == " " || chars[trimmedBeforeClosing - 1] == "\t") {
+                    trimmedBeforeClosing -= 1
+                }
+                titleEnd = trimmedBeforeClosing
+            }
+        }
+
+        guard titleEnd > titleStart else { return nil }
+        let title = String(chars[titleStart..<titleEnd])
+        return ATXHeadingMatch(
+            prefixRange: span.contentStart..<titleStart,
+            titleRange: titleStart..<titleEnd,
+            trailingRange: titleEnd..<span.contentEnd,
+            title: title
+        )
+    }
+
+    private nonisolated static func balancedBracketSpans(
+        in chars: [Character],
+        start: Int,
+        end: Int
+    ) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        var openIdx: Int? = nil
+        var i = start
+        while i < end {
+            if chars[i] == "[", openIdx == nil {
+                openIdx = i
+            } else if chars[i] == "]", let open = openIdx {
+                ranges.append(open..<(i + 1))
+                openIdx = nil
+            }
+            i += 1
+        }
+        return ranges
+    }
+
+    private nonisolated static func findBoldMatches(
+        in chars: [Character],
+        start: Int,
+        end: Int
+    ) -> [BoldMatch] {
+        let bracketSpans = balancedBracketSpans(in: chars, start: start, end: end)
+        var bracketCursor = 0
+
+        func containingBracketSpan(at idx: Int) -> Range<Int>? {
+            while bracketCursor < bracketSpans.count && bracketSpans[bracketCursor].upperBound <= idx {
+                bracketCursor += 1
+            }
+            if bracketCursor < bracketSpans.count && bracketSpans[bracketCursor].contains(idx) {
+                return bracketSpans[bracketCursor]
+            }
+            return nil
+        }
+
+        var matches: [BoldMatch] = []
+        var i = start
+
+        while i + 1 < end {
+            if let bSpan = containingBracketSpan(at: i) {
+                i = bSpan.upperBound
+                continue
+            }
+
+            if chars[i] == "*" && chars[i + 1] == "*" {
+                // Skip 4+ consecutive asterisks (`****`) literally
+                var starRunEnd = i
+                while starRunEnd < end && chars[starRunEnd] == "*" {
+                    starRunEnd += 1
+                }
+                let starRunLen = starRunEnd - i
+                if starRunLen >= 4 {
+                    i = starRunEnd
+                    continue
+                }
+
+                // CommonMark flanking opener: content right after `**` cannot be whitespace
+                let contentStart = i + 2
+                guard contentStart < end && !chars[contentStart].isWhitespace else {
+                    i += 2
+                    continue
+                }
+
+                // Search for matching closing `**` outside bracket spans
+                var j = contentStart
+                var scanBracketIdx = bracketCursor
+                var foundClose: Int? = nil
+
+                while j + 1 < end {
+                    while scanBracketIdx < bracketSpans.count && bracketSpans[scanBracketIdx].upperBound <= j {
+                        scanBracketIdx += 1
+                    }
+                    if scanBracketIdx < bracketSpans.count && bracketSpans[scanBracketIdx].contains(j) {
+                        j = bracketSpans[scanBracketIdx].upperBound
+                        continue
+                    }
+
+                    if chars[j] == "*" && chars[j + 1] == "*" {
+                        // Handle `***bold italic***`: if 3 stars close the run, match the last 2
+                        var closeRunEnd = j
+                        while closeRunEnd < end && chars[closeRunEnd] == "*" {
+                            closeRunEnd += 1
+                        }
+                        let closeRunLen = closeRunEnd - j
+                        if closeRunLen >= 4 {
+                            j = closeRunEnd
+                            continue
+                        }
+                        let closePos = closeRunLen == 3 ? (j + 1) : j
+                        if closePos > contentStart && !chars[closePos - 1].isWhitespace {
+                            foundClose = closePos
+                            break
+                        }
+                        j = closeRunEnd
+                        continue
+                    }
+                    j += 1
+                }
+
+                if let closePos = foundClose {
+                    matches.append(BoldMatch(openStart: i, closeStart: closePos))
+                    i = closePos + 2
+                    continue
+                }
+            }
+
+            i += 1
+        }
+
+        return matches
+    }
+
+    private nonisolated static func appendParagraphSpan(
+        rawChars: [Character],
+        start: Int,
+        end: Int,
+        plainChars: inout [Character],
+        plainToRaw: inout [Int],
+        emphasisRanges: inout [Range<Int>]
+    ) {
+        let matches = findBoldMatches(in: rawChars, start: start, end: end)
+        guard !matches.isEmpty else {
+            for k in start..<end {
+                plainToRaw.append(k)
+                plainChars.append(rawChars[k])
+            }
+            return
+        }
+
+        let bracketSpans = balancedBracketSpans(in: rawChars, start: start, end: end)
+        var rawCursor = start
+
+        for match in matches {
+            while rawCursor < match.openStart {
+                plainToRaw.append(rawCursor)
+                plainChars.append(rawChars[rawCursor])
+                rawCursor += 1
+            }
+
+            // Emit inner emphasis characters, excluding any embedded `[bracketed cues]` from emphasisRanges
+            let contentRawStart = match.openStart + 2
+            let contentRawEnd = match.closeStart
+            var empPlainRunStart: Int? = nil
+
+            for k in contentRawStart..<contentRawEnd {
+                let insideBracket = bracketSpans.contains { $0.contains(k) }
+                if insideBracket {
+                    if let runStart = empPlainRunStart, plainChars.count > runStart {
+                        emphasisRanges.append(runStart..<plainChars.count)
+                        empPlainRunStart = nil
+                    }
+                } else if empPlainRunStart == nil {
+                    empPlainRunStart = plainChars.count
+                }
+                plainToRaw.append(k)
+                plainChars.append(rawChars[k])
+            }
+            if let runStart = empPlainRunStart, plainChars.count > runStart {
+                emphasisRanges.append(runStart..<plainChars.count)
+            }
+
+            rawCursor = match.closeStart + 2
+        }
+
+        while rawCursor < end {
+            plainToRaw.append(rawCursor)
+            plainChars.append(rawChars[rawCursor])
+            rawCursor += 1
+        }
+    }
+
+    private nonisolated static func buildCharToUTF16Offsets(_ text: String, charCount: Int) -> [Int] {
+        var offsets: [Int] = []
+        offsets.reserveCapacity(charCount + 1)
+        var utf16Pos = 0
+        for ch in text {
+            offsets.append(utf16Pos)
+            utf16Pos += ch.utf16.count
+        }
+        offsets.append(utf16Pos)
+        return offsets
+    }
+}
+
+// MARK: - Text Direction
+
+enum PromptTextDirection: Equatable, Sendable {
     case leftToRight
     case rightToLeft
 
-    static func inferred(from text: String) -> PromptTextDirection {
+    nonisolated static func inferred(from text: String) -> PromptTextDirection {
+        inferred(from: text, excludingRanges: [])
+    }
+
+    nonisolated static func inferred(
+        from text: String,
+        excludingRanges: [Range<Int>]
+    ) -> PromptTextDirection {
         var insideCue = false
-        for scalar in text.unicodeScalars {
-            if scalar == "[" {
-                insideCue = true
-                continue
+        var charIndex = 0
+        var rangeCursor = 0
+
+        for character in text {
+            while rangeCursor < excludingRanges.count
+                && excludingRanges[rangeCursor].upperBound <= charIndex {
+                rangeCursor += 1
             }
-            if scalar == "]" {
-                insideCue = false
-                continue
+            let inExcluded = rangeCursor < excludingRanges.count
+                && excludingRanges[rangeCursor].contains(charIndex)
+            charIndex += 1
+
+            if inExcluded { continue }
+
+            for scalar in character.unicodeScalars {
+                if scalar == "[" {
+                    insideCue = true
+                    continue
+                }
+                if scalar == "]" {
+                    insideCue = false
+                    continue
+                }
+                guard !insideCue, CharacterSet.letters.contains(scalar) else { continue }
+                return scalar.isStrongRightToLeft ? .rightToLeft : .leftToRight
             }
-            guard !insideCue, CharacterSet.letters.contains(scalar) else { continue }
-            return scalar.isStrongRightToLeft ? .rightToLeft : .leftToRight
         }
         return .leftToRight
     }
 }
 
 private extension Unicode.Scalar {
-    var isStrongRightToLeft: Bool {
+    nonisolated var isStrongRightToLeft: Bool {
         let value = value
         return (value >= 0x0590 && value <= 0x08FF)
             || (value >= 0xFB1D && value <= 0xFDFF)
@@ -76,36 +682,113 @@ private extension Unicode.Scalar {
     }
 }
 
-struct PromptWord: Identifiable, Equatable {
+// MARK: - PromptWord & PromptScript (Single Source of Truth)
+
+struct PromptWord: Identifiable, Equatable, Sendable {
     let id: Int
     let text: String
     let characterRange: Range<Int>
     let isAnnotation: Bool
+    let hasTrailingSpace: Bool
+    let isEmphasized: Bool
+    let emphasisSubranges: [Range<Int>]
+    let isChapterHeading: Bool
+
+    nonisolated init(
+        id: Int,
+        text: String,
+        characterRange: Range<Int>,
+        isAnnotation: Bool,
+        hasTrailingSpace: Bool = true,
+        isEmphasized: Bool = false,
+        emphasisSubranges: [Range<Int>] = [],
+        isChapterHeading: Bool = false
+    ) {
+        self.id = id
+        self.text = text
+        self.characterRange = characterRange
+        self.isAnnotation = isAnnotation
+        self.hasTrailingSpace = hasTrailingSpace
+        self.isEmphasized = isEmphasized
+        self.emphasisSubranges = emphasisSubranges
+        self.isChapterHeading = isChapterHeading
+    }
 }
 
-struct PromptScript: Equatable {
+struct PromptScript: Equatable, Sendable {
     let text: String
     let words: [PromptWord]
     let annotationRanges: [Range<Int>]
     let annotationStyleRanges: [Range<Int>]
+    let emphasisRanges: [Range<Int>]
+    let emphasisNSRanges: [NSRange]
+    let annotationStyleNSRanges: [NSRange]
+    let chapterHeadings: [PromptChapterHeading]
+    let paragraphBreakWordIndices: Set<Int>
     let sentenceStartOffsets: [Int]
     let direction: PromptTextDirection
 
-    init(_ rawText: String) {
-        let rawWords = splitPromptTextIntoWords(rawText)
+    nonisolated init(_ rawText: String) {
+        let parsed = PromptMarkupParser.parse(rawText)
+        let rawWordsWithRanges = PromptMarkupParser.splitWordsWithRanges(parsed.plainText)
+        let rawWords = rawWordsWithRanges.map(\.word)
         let collapsed = rawWords.joined(separator: " ")
-        let balancedAnnotationRanges = SpeechTextAlignment.annotationRanges(in: collapsed)
-        // Split the word ranges at cue boundaries without adding spaces to the displayed text.
-        let cueBoundaries = balancedAnnotationRanges.flatMap { [$0.lowerBound, $0.upperBound] }
-        var styleRanges = balancedAnnotationRanges
+
+        // Project plainText ranges -> collapsed ranges with exact CJK/whitespace preservation
+        let collapsedRawWordOffsets: [Int] = {
+            var offsets: [Int] = []
+            offsets.reserveCapacity(rawWords.count)
+            var cursor = 0
+            for word in rawWords {
+                offsets.append(cursor)
+                cursor += word.count + 1
+            }
+            return offsets
+        }()
+
+        let projectedHeadings: [PromptChapterHeading] = parsed.chapterHeadings.compactMap { heading in
+            guard let projectedRange = Self.projectRange(
+                heading.characterRange,
+                rawWordsWithRanges: rawWordsWithRanges,
+                collapsedOffsets: collapsedRawWordOffsets
+            ) else { return nil }
+            return PromptChapterHeading(title: heading.title, characterRange: projectedRange)
+        }
+        let chapterHeadingRanges = projectedHeadings.map(\.characterRange)
+
+        let projectedEmphasisRanges: [Range<Int>] = Self.coalesceRanges(
+            parsed.emphasisRanges.compactMap { empRange in
+                Self.projectRange(
+                    empRange,
+                    rawWordsWithRanges: rawWordsWithRanges,
+                    collapsedOffsets: collapsedRawWordOffsets
+                )
+            }
+        )
+
+        // Compute bracket cues ONLY outside chapter heading ranges so brackets inside
+        // `# Intro [Draft]` never corrupt non-nesting SpeechTextAlignment.annotationRanges.
+        let bracketAnnotationRanges = Self.bracketAnnotationRanges(
+            in: collapsed,
+            excluding: chapterHeadingRanges
+        )
+        let allAnnotationRanges = Self.mergeAnnotationRanges(
+            bracketAnnotationRanges + chapterHeadingRanges
+        )
+
+        // Split word ranges at cue/chapter boundaries without adding spaces to displayed text.
+        let cueBoundaries = allAnnotationRanges.flatMap { [$0.lowerBound, $0.upperBound] }
+        var styleRanges = allAnnotationRanges
         var boundaryIndex = 0
         var offset = 0
         var builtWords: [PromptWord] = []
         builtWords.reserveCapacity(rawWords.count)
 
-        for word in rawWords {
+        for (rawWordIdx, word) in rawWords.enumerated() {
             let wordEnd = offset + word.count
+            let isLastRawWord = rawWordIdx + 1 == rawWords.count
             var start = word.startIndex
+
             while offset < wordEnd {
                 while boundaryIndex < cueBoundaries.count, cueBoundaries[boundaryIndex] <= offset {
                     boundaryIndex += 1
@@ -115,18 +798,42 @@ struct PromptScript: Equatable {
                 let endOffset = min(nextBoundary, wordEnd)
                 let end = word.index(start, offsetBy: endOffset - offset)
                 let part = String(word[start..<end])
-                let isInsideCue = !boundaryIndex.isMultiple(of: 2)
-                let hasNoReadableCharacters = !part.contains { $0.isLetter || $0.isNumber }
+                let isInsideAnnotationSpan = !boundaryIndex.isMultiple(of: 2)
                 let range = offset..<endOffset
-                if !isInsideCue, hasNoReadableCharacters {
+                let isHeadingWord = chapterHeadingRanges.contains {
+                    $0.lowerBound <= range.lowerBound && $0.upperBound >= range.upperBound
+                }
+                let hasNoReadableCharacters = !part.contains { $0.isLetter || $0.isNumber }
+                let isAnnotation = isInsideAnnotationSpan || isHeadingWord || hasNoReadableCharacters
+                if !isInsideAnnotationSpan && !isHeadingWord && hasNoReadableCharacters {
                     styleRanges.append(range)
                 }
+
+                var localEmphasis: [Range<Int>] = []
+                if !isAnnotation && !projectedEmphasisRanges.isEmpty {
+                    for emp in projectedEmphasisRanges {
+                        if emp.upperBound <= range.lowerBound { continue }
+                        if emp.lowerBound >= range.upperBound { break }
+                        let lo = max(range.lowerBound, emp.lowerBound) - range.lowerBound
+                        let hi = min(range.upperBound, emp.upperBound) - range.lowerBound
+                        if hi > lo {
+                            localEmphasis.append(lo..<hi)
+                        }
+                    }
+                }
+
+                let trailingSpace = (endOffset == wordEnd) && !isLastRawWord
+
                 builtWords.append(
                     PromptWord(
                         id: builtWords.count,
                         text: part,
                         characterRange: range,
-                        isAnnotation: isInsideCue || hasNoReadableCharacters
+                        isAnnotation: isAnnotation,
+                        hasTrailingSpace: trailingSpace,
+                        isEmphasized: !localEmphasis.isEmpty,
+                        emphasisSubranges: localEmphasis,
+                        isChapterHeading: isHeadingWord
                     )
                 )
                 offset = endOffset
@@ -135,20 +842,44 @@ struct PromptScript: Equatable {
             offset = wordEnd + 1
         }
 
-        text = collapsed
-        words = builtWords
-        annotationRanges = balancedAnnotationRanges
-        annotationStyleRanges = styleRanges.sorted { $0.lowerBound < $1.lowerBound }
-        sentenceStartOffsets = Self.computeSentenceStartOffsets(
-            rawText: rawText,
+        // Subtract annotation ranges from final emphasisRanges so cues/headings never render as vocal emphasis
+        let cleanEmphasisRanges = Self.subtractRanges(projectedEmphasisRanges, removing: allAnnotationRanges)
+        let sortedStyleRanges = styleRanges.sorted { $0.lowerBound < $1.lowerBound }
+
+        // Precompute UTF-16 NSRanges in a single O(N) pass
+        let charToUTF16 = Self.buildCharToUTF16Table(for: collapsed)
+        let precomputedEmphasisNSRanges = cleanEmphasisRanges.map { range -> NSRange in
+            let lo = charToUTF16[max(0, min(range.lowerBound, charToUTF16.count - 1))]
+            let hi = charToUTF16[max(0, min(range.upperBound, charToUTF16.count - 1))]
+            return NSRange(location: lo, length: max(0, hi - lo))
+        }
+        let precomputedAnnotationNSRanges = sortedStyleRanges.map { range -> NSRange in
+            let lo = charToUTF16[max(0, min(range.lowerBound, charToUTF16.count - 1))]
+            let hi = charToUTF16[max(0, min(range.upperBound, charToUTF16.count - 1))]
+            return NSRange(location: lo, length: max(0, hi - lo))
+        }
+
+        let (computedSentenceStarts, computedParagraphBreaks) = Self.computeSentenceAndParagraphStructure(
+            plainText: parsed.plainText,
             words: builtWords
         )
-        direction = PromptTextDirection.inferred(from: collapsed)
+
+        text = collapsed
+        words = builtWords
+        annotationRanges = allAnnotationRanges
+        annotationStyleRanges = sortedStyleRanges
+        emphasisRanges = cleanEmphasisRanges
+        emphasisNSRanges = precomputedEmphasisNSRanges
+        annotationStyleNSRanges = precomputedAnnotationNSRanges
+        chapterHeadings = projectedHeadings
+        paragraphBreakWordIndices = computedParagraphBreaks
+        sentenceStartOffsets = computedSentenceStarts
+        direction = PromptTextDirection.inferred(from: collapsed, excludingRanges: chapterHeadingRanges)
     }
 
-    var characterCount: Int { text.count }
+    nonisolated var characterCount: Int { text.count }
 
-    func characterOffset(forWordProgress progress: Double) -> Int {
+    nonisolated func characterOffset(forWordProgress progress: Double) -> Int {
         guard !words.isEmpty else { return 0 }
         let clamped = max(0, min(progress, Double(words.count)))
         let wholeWord = min(Int(clamped), words.count)
@@ -158,7 +889,7 @@ struct PromptScript: Equatable {
         return min(characterCount, word.characterRange.lowerBound + Int(Double(word.text.count) * fraction))
     }
 
-    func wordProgress(forCharacterOffset offset: Int) -> Double {
+    nonisolated func wordProgress(forCharacterOffset offset: Int) -> Double {
         let clamped = max(0, min(offset, characterCount))
         for word in words {
             if clamped <= word.characterRange.upperBound {
@@ -169,7 +900,7 @@ struct PromptScript: Equatable {
         return Double(words.count)
     }
 
-    func activeWord(atCharacterOffset offset: Int) -> PromptWord? {
+    nonisolated func activeWord(atCharacterOffset offset: Int) -> PromptWord? {
         guard let index = words.firstIndex(where: { offset <= $0.characterRange.upperBound }) else {
             return words.last
         }
@@ -180,7 +911,7 @@ struct PromptScript: Equatable {
     }
 
     /// Start character offset of the sentence containing `characterOffset`.
-    func sentenceStartOffset(containing characterOffset: Int) -> Int {
+    nonisolated func sentenceStartOffset(containing characterOffset: Int) -> Int {
         let clamped = max(0, min(characterOffset, characterCount))
         guard let first = sentenceStartOffsets.first else { return 0 }
         var current = first
@@ -196,7 +927,7 @@ struct PromptScript: Equatable {
 
     /// Rewinds to the start of the current sentence if already more than `minProgressIntoSentence`
     /// characters into it; otherwise rewinds to the start of the previous sentence.
-    func previousSentenceStartOffset(
+    nonisolated func previousSentenceStartOffset(
         before characterOffset: Int,
         minProgressIntoSentence: Int = 8
     ) -> Int {
@@ -220,26 +951,143 @@ struct PromptScript: Equatable {
     }
 
     /// Start character offset of the next sentence after `characterOffset`, or `characterCount`.
-    func nextSentenceStartOffset(after characterOffset: Int) -> Int {
+    nonisolated func nextSentenceStartOffset(after characterOffset: Int) -> Int {
         let clamped = max(0, min(characterOffset, characterCount))
         return sentenceStartOffsets.first(where: { $0 > clamped }) ?? characterCount
     }
 
-    private static func computeSentenceStartOffsets(
-        rawText: String,
+    // MARK: - Projection & Structure Helpers
+
+    private nonisolated static func projectRange(
+        _ sourceRange: Range<Int>,
+        rawWordsWithRanges: [(word: String, sourceRange: Range<Int>)],
+        collapsedOffsets: [Int]
+    ) -> Range<Int>? {
+        var projectedLower: Int? = nil
+        var projectedUpper: Int? = nil
+
+        for (idx, item) in rawWordsWithRanges.enumerated() {
+            if item.sourceRange.upperBound <= sourceRange.lowerBound { continue }
+            if item.sourceRange.lowerBound >= sourceRange.upperBound { break }
+            let overlapStart = max(item.sourceRange.lowerBound, sourceRange.lowerBound)
+            let overlapEnd = min(item.sourceRange.upperBound, sourceRange.upperBound)
+            guard overlapEnd > overlapStart else { continue }
+
+            let wordCollapsedStart = collapsedOffsets[idx]
+            let localStart = overlapStart - item.sourceRange.lowerBound
+            let localEnd = overlapEnd - item.sourceRange.lowerBound
+            let cStart = wordCollapsedStart + localStart
+            let cEnd = wordCollapsedStart + localEnd
+            if projectedLower == nil { projectedLower = cStart }
+            projectedUpper = cEnd
+        }
+
+        guard let lo = projectedLower, let hi = projectedUpper, hi > lo else { return nil }
+        return lo..<hi
+    }
+
+    private nonisolated static func bracketAnnotationRanges(
+        in collapsed: String,
+        excluding excludedRanges: [Range<Int>]
+    ) -> [Range<Int>] {
+        if excludedRanges.isEmpty {
+            return SpeechTextAlignment.annotationRanges(in: collapsed)
+        }
+        var ranges: [Range<Int>] = []
+        var openingIndex: Int? = nil
+        var excludedCursor = 0
+        for (index, character) in collapsed.enumerated() {
+            while excludedCursor < excludedRanges.count
+                && excludedRanges[excludedCursor].upperBound <= index {
+                excludedCursor += 1
+            }
+            if excludedCursor < excludedRanges.count
+                && excludedRanges[excludedCursor].contains(index) {
+                openingIndex = nil
+                continue
+            }
+            if character == "[", openingIndex == nil {
+                openingIndex = index
+            } else if character == "]", let start = openingIndex {
+                ranges.append(start..<(index + 1))
+                openingIndex = nil
+            }
+        }
+        return ranges
+    }
+
+    private nonisolated static func mergeAnnotationRanges(_ input: [Range<Int>]) -> [Range<Int>] {
+        guard input.count > 1 else { return input }
+        let sorted = input.sorted { lhs, rhs in
+            if lhs.lowerBound != rhs.lowerBound { return lhs.lowerBound < rhs.lowerBound }
+            return lhs.upperBound < rhs.upperBound
+        }
+        var merged: [Range<Int>] = []
+        for r in sorted where !r.isEmpty {
+            if let last = merged.last, r.lowerBound <= last.upperBound {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, r.upperBound)
+            } else {
+                merged.append(r)
+            }
+        }
+        return merged
+    }
+
+    private nonisolated static func coalesceRanges(_ input: [Range<Int>]) -> [Range<Int>] {
+        mergeAnnotationRanges(input)
+    }
+
+    private nonisolated static func subtractRanges(
+        _ base: [Range<Int>],
+        removing exclusions: [Range<Int>]
+    ) -> [Range<Int>] {
+        guard !base.isEmpty, !exclusions.isEmpty else { return base }
+        var result: [Range<Int>] = []
+        for r in base {
+            var cursor = r.lowerBound
+            for ex in exclusions {
+                if ex.upperBound <= cursor { continue }
+                if ex.lowerBound >= r.upperBound { break }
+                if ex.lowerBound > cursor {
+                    result.append(cursor..<ex.lowerBound)
+                }
+                cursor = max(cursor, ex.upperBound)
+                if cursor >= r.upperBound { break }
+            }
+            if cursor < r.upperBound {
+                result.append(cursor..<r.upperBound)
+            }
+        }
+        return result
+    }
+
+    private nonisolated static func buildCharToUTF16Table(for string: String) -> [Int] {
+        var table: [Int] = []
+        table.reserveCapacity(string.count + 1)
+        var pos = 0
+        for ch in string {
+            table.append(pos)
+            pos += ch.utf16.count
+        }
+        table.append(pos)
+        return table
+    }
+
+    private nonisolated static func computeSentenceAndParagraphStructure(
+        plainText: String,
         words: [PromptWord]
-    ) -> [Int] {
-        guard !words.isEmpty else { return [] }
+    ) -> (sentenceStarts: [Int], paragraphBreaks: Set<Int>) {
+        guard !words.isEmpty else { return ([], []) }
 
         // Track raw-word indices that begin a new paragraph (separated by a blank line)
         var paragraphStartRawWordIndices = Set<Int>()
-        let normalizedRaw = rawText
+        let normalizedRaw = plainText
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         let paragraphs = normalizedRaw.components(separatedBy: "\n\n")
         var rawWordCursor = 0
         for paragraph in paragraphs {
-            let count = splitPromptTextIntoWords(paragraph).count
+            let count = PromptMarkupParser.splitWordsWithRanges(paragraph).count
             if count > 0 {
                 if rawWordCursor > 0 {
                     paragraphStartRawWordIndices.insert(rawWordCursor)
@@ -259,10 +1107,26 @@ struct PromptScript: Equatable {
             rawIndexForWord.append(currentRawIndex)
         }
 
+        var paragraphBreakWordIndices = Set<Int>()
         var starts: [Int] = []
         var expectNewSentence = true
+
         for (idx, word) in words.enumerated() {
-            if paragraphStartRawWordIndices.contains(rawIndexForWord[idx]) {
+            let isParagraphStart = paragraphStartRawWordIndices.contains(rawIndexForWord[idx])
+                && (idx == 0 || rawIndexForWord[idx] != rawIndexForWord[idx - 1])
+            if isParagraphStart {
+                paragraphBreakWordIndices.insert(idx)
+                expectNewSentence = true
+            }
+            if word.isChapterHeading {
+                if idx > 0 && !words[idx - 1].isChapterHeading {
+                    paragraphBreakWordIndices.insert(idx)
+                }
+                expectNewSentence = true
+                continue
+            }
+            if idx > 0 && words[idx - 1].isChapterHeading {
+                paragraphBreakWordIndices.insert(idx)
                 expectNewSentence = true
             }
             if word.isAnnotation {
@@ -281,10 +1145,10 @@ struct PromptScript: Equatable {
                 expectNewSentence = true
             }
         }
-        return starts
+        return (starts, paragraphBreakWordIndices)
     }
 
-    private static func endsSentence(_ text: String) -> Bool {
+    private nonisolated static func endsSentence(_ text: String) -> Bool {
         let closers: Set<Character> = ["\"", "'", "”", "’", ")", "]", "»"]
         var trimmed = text
         while let last = trimmed.last, closers.contains(last) {
@@ -295,13 +1159,13 @@ struct PromptScript: Equatable {
             || finalChar == "。" || finalChar == "！" || finalChar == "？"
     }
 
-    func nsRange(forCharacterRange range: Range<Int>) -> NSRange {
+    nonisolated func nsRange(forCharacterRange range: Range<Int>) -> NSRange {
         let lower = text.index(text.startIndex, offsetBy: max(0, min(range.lowerBound, text.count)))
         let upper = text.index(text.startIndex, offsetBy: max(0, min(range.upperBound, text.count)))
         return NSRange(lower..<upper, in: text)
     }
 
-    func nsRange(upToCharacterOffset offset: Int) -> NSRange {
+    nonisolated func nsRange(upToCharacterOffset offset: Int) -> NSRange {
         nsRange(forCharacterRange: 0..<max(0, min(offset, text.count)))
     }
 }

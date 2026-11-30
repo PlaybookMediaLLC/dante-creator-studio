@@ -134,4 +134,80 @@ final class ScriptSyncTests: XCTestCase {
             XCTFail("Expected unavailable status when transport offline")
         }
     }
+
+    func testFolderMergeNonDestructiveDeleteAndResilientDecoding() throws {
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        let folderID = UUID()
+        let localFolder = DanteFolder(id: folderID, name: "YouTube", colorToken: .blue, updatedAt: t0)
+        let remoteRenamed = DanteFolder(id: folderID, name: "YouTube S4", colorToken: .emerald, updatedAt: t0.addingTimeInterval(30))
+
+        let mergedFolders = DanteFolder.merge(local: [localFolder], remote: [remoteRenamed], now: t0.addingTimeInterval(60))
+        XCTAssertEqual(mergedFolders.first?.name, "YouTube S4")
+        XCTAssertEqual(mergedFolders.first?.colorToken, .emerald)
+
+        // Orphan folderID resolves cleanly as Unfiled when filtering
+        let deletedFolderID = UUID()
+        let scriptInDeletedFolder = DanteScript(
+            title: "Kept Safe",
+            pages: ["Still here"],
+            folderID: deletedFolderID,
+            tags: ["Sponsor", "Q4"]
+        )
+        let unfiled = ScriptLibraryPersistence.filtered(
+            [scriptInDeletedFolder],
+            query: "",
+            folderFilter: .unfiled,
+            validFolderIDs: [folderID]
+        )
+        XCTAssertEqual(unfiled.map(\.id), [scriptInDeletedFolder.id])
+
+        // Unknown future FolderColorToken decodes safely to .blue
+        let futureFolderJSON = """
+        {
+          "id": "22222222-3333-4444-5555-666666666666",
+          "name": "Future Color",
+          "colorToken": "ultraviolet_v99",
+          "iconName": "folder.fill",
+          "sortOrder": 0,
+          "createdAt": "2026-01-01T00:00:00Z",
+          "updatedAt": "2026-01-01T00:00:00Z"
+        }
+        """
+        let decoded = try ScriptLibraryJSONCodec.makeDecoder().decode(DanteFolder.self, from: Data(futureFolderJSON.utf8))
+        XCTAssertEqual(decoded.colorToken, .blue)
+    }
+
+    @MainActor
+    func testTwoDeviceFolderTagsAndPageTitlesSynchronization() async {
+        let sharedCloud = InMemoryScriptSyncTransport()
+        let macSync = ScriptSyncCoordinator(transport: sharedCloud)
+        let iosSync = ScriptSyncCoordinator(transport: sharedCloud)
+
+        let project = DanteFolder(name: "Podcast Season 2", colorToken: .amber)
+        let macScript = DanteScript(
+            title: "Episode 1",
+            pages: ["Intro", "Guest Q&A"],
+            folderID: project.id,
+            tags: ["Audio", "Interview"],
+            pageTitles: ["Opening", "Interview"]
+        )
+
+        let afterMac = await macSync.synchronize(
+            localScripts: [macScript],
+            localFolders: [project],
+            enabled: true
+        )
+        XCTAssertEqual(afterMac.folders.count, 1)
+        XCTAssertEqual(afterMac.scripts.count, 1)
+
+        let afterIOS = await iosSync.synchronize(
+            localScripts: [],
+            localFolders: [],
+            enabled: true
+        )
+        XCTAssertEqual(afterIOS.folders.first?.name, "Podcast Season 2")
+        XCTAssertEqual(afterIOS.scripts.first?.folderID, project.id)
+        XCTAssertEqual(afterIOS.scripts.first?.tags, ["Audio", "Interview"])
+        XCTAssertEqual(afterIOS.scripts.first?.pageTitles, ["Opening", "Interview"])
+    }
 }

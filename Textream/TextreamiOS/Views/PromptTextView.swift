@@ -132,6 +132,10 @@ struct PromptTextView: UIViewRepresentable {
     let onSpeedAdjustmentBegan: () -> Void
     let onSpeedAdjustmentChanged: (CGFloat, CGFloat) -> Void
     let onSpeedAdjustmentEnded: () -> Void
+    var emphasizedFont: UIFont? = nil
+    var emphasisColor: UIColor? = nil
+    var isDyslexiaFont: Bool = false
+    var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacingMultiplier
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -152,6 +156,7 @@ struct PromptTextView: UIViewRepresentable {
         textView.alwaysBounceVertical = true
         textView.decelerationRate = .fast
         textView.isDirectionalLockEnabled = true
+        textView.baseLineHeight = font.lineHeight
         textView.readingPosition = readingPosition
         textView.topOverlayClearance = topOverlayClearance
         textView.bottomOverlayClearance = bottomOverlayClearance
@@ -166,6 +171,7 @@ struct PromptTextView: UIViewRepresentable {
 
     func updateUIView(_ textView: PromptUITextView, context: Context) {
         context.coordinator.parent = self
+        textView.baseLineHeight = font.lineHeight
         textView.readingPosition = readingPosition
         textView.topOverlayClearance = topOverlayClearance
         textView.bottomOverlayClearance = bottomOverlayClearance
@@ -175,7 +181,7 @@ struct PromptTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: PromptTextView
-        private var lastText = ""
+        private var lastPrompt: PromptScript?
         private var lastProgress = -1
         private var lastContinuousProgress: Double?
         private var lastStyleSignature = ""
@@ -192,15 +198,23 @@ struct PromptTextView: UIViewRepresentable {
         }
 
         func update(textView: PromptUITextView, force: Bool) {
+            let resolvedEmphasisColor = parent.emphasisColor ?? parent.textColor
+            let resolvedEmphasizedFont = parent.emphasizedFont ?? parent.font
             let signature = [
                 parent.font.fontName,
                 String(describing: parent.font.pointSize),
+                resolvedEmphasizedFont.fontName,
                 parent.textColor.description,
+                resolvedEmphasisColor.description,
                 parent.cueColor.description,
                 String(parent.cueUnreadOpacity),
                 String(parent.cueReadOpacity),
-                String(parent.wordTracking)
+                String(parent.wordTracking),
+                String(parent.isDyslexiaFont),
+                String(format: "%.3f", parent.lineSpacingMultiplier)
             ].joined(separator: "|")
+            let promptChanged = lastPrompt != parent.prompt
+            let textChanged = lastPrompt?.text != parent.prompt.text
             let progressChanged = lastProgress != parent.highlightedCharacterCount
                 || lastContinuousProgress != parent.continuousWordProgress
             let viewportGeometryChanged = lastReadingPosition != parent.readingPosition
@@ -209,15 +223,17 @@ struct PromptTextView: UIViewRepresentable {
                 || Self.insetsDiffer(lastHorizontalTextInsets, parent.horizontalTextInsets)
                 || Self.sizesDiffer(lastViewportSize, textView.bounds.size)
             let needsTextUpdate = force
-                || lastText != parent.prompt.text
+                || promptChanged
                 || lastStyleSignature != signature
 
             if needsTextUpdate {
                 let previousOffset = textView.contentOffset
                 textView.attributedText = makeAttributedString()
                 textView.invalidateScrollGeometry()
-                if !force || isDragging { textView.contentOffset = previousOffset }
-                lastText = parent.prompt.text
+                if (!force && !textChanged) || isDragging {
+                    textView.contentOffset = previousOffset
+                }
+                lastPrompt = parent.prompt
                 lastStyleSignature = signature
             } else if parent.wordTracking, progressChanged {
                 // Speech recognition can publish several partial results per
@@ -238,6 +254,7 @@ struct PromptTextView: UIViewRepresentable {
 
             guard !isDragging,
                   force || progressChanged || needsTextUpdate || viewportGeometryChanged else { return }
+            let forceJump = force || viewportGeometryChanged || textChanged
             DispatchQueue.main.async { [weak textView, weak self] in
                 guard let textView, let self, !self.isDragging else { return }
                 textView.layoutIfNeeded()
@@ -245,7 +262,7 @@ struct PromptTextView: UIViewRepresentable {
                     prompt: self.parent.prompt,
                     highlightedCharacterCount: self.parent.highlightedCharacterCount,
                     continuousWordProgress: self.parent.continuousWordProgress,
-                    force: force || viewportGeometryChanged
+                    force: forceJump
                 )
                 if self.parent.wordTracking,
                    self.parent.readingPosition == .nearCamera {
@@ -366,7 +383,10 @@ struct PromptTextView: UIViewRepresentable {
             paragraph.baseWritingDirection = parent.prompt.direction == .rightToLeft
                 ? .rightToLeft
                 : .leftToRight
-            paragraph.lineSpacing = max(8, parent.font.pointSize * 0.28)
+            paragraph.lineSpacing = ReadingErgonomicsLayout.iOSLineSpacing(
+                fontSize: parent.font.pointSize,
+                multiplier: parent.lineSpacingMultiplier
+            )
             paragraph.paragraphSpacing = parent.font.pointSize * 0.22
             paragraph.hyphenationFactor = 0
 
@@ -380,11 +400,26 @@ struct PromptTextView: UIViewRepresentable {
                 ]
             )
 
+            // Apply **bold** vocal emphasis fonts
+            let boldFont = parent.emphasizedFont ?? parent.font
+            for emphasisRange in parent.prompt.emphasisNSRanges {
+                guard emphasisRange.location >= 0,
+                      NSMaxRange(emphasisRange) <= result.length else { continue }
+                var attrs: [NSAttributedString.Key: Any] = [.font: boldFont]
+                if parent.isDyslexiaFont {
+                    attrs[.strokeWidth] = -3.0
+                }
+                result.addAttributes(attrs, range: emphasisRange)
+            }
+
+            // Apply italic styling to non-heading bracket cues
             let italicDescriptor = parent.font.fontDescriptor.withSymbolicTraits(.traitItalic)
             let italicFont = italicDescriptor.map {
                 UIFont(descriptor: $0, size: parent.font.pointSize)
             } ?? parent.font
-            for range in parent.prompt.annotationStyleRanges {
+            for cueRange in parent.prompt.annotationStyleNSRanges {
+                guard cueRange.location >= 0,
+                      NSMaxRange(cueRange) <= result.length else { continue }
                 var attributes: [NSAttributedString.Key: Any] = [.font: italicFont]
                 if italicDescriptor == nil {
                     // Some bundled faces do not publish a dedicated italic
@@ -392,11 +427,27 @@ struct PromptTextView: UIViewRepresentable {
                     // without shrinking the cue text.
                     attributes[.obliqueness] = 0.12
                 }
+                result.addAttributes(attributes, range: cueRange)
+            }
+
+            // Apply subtle structural styling to inline # Chapter Headings
+            let headingFont = UIFont.systemFont(
+                ofSize: max(18, parent.font.pointSize * 0.78),
+                weight: .bold
+            )
+            for heading in parent.prompt.chapterHeadings {
+                let nsRange = parent.prompt.nsRange(forCharacterRange: heading.characterRange)
+                guard nsRange.location >= 0,
+                      NSMaxRange(nsRange) <= result.length else { continue }
                 result.addAttributes(
-                    attributes,
-                    range: parent.prompt.nsRange(forCharacterRange: range)
+                    [
+                        .font: headingFont,
+                        .kern: parent.font.pointSize * 0.04
+                    ],
+                    range: nsRange
                 )
             }
+
             applyProgressColors(to: result)
             return result
         }
@@ -411,31 +462,85 @@ struct PromptTextView: UIViewRepresentable {
             result.removeAttribute(.underlineStyle, range: fullRange)
             result.removeAttribute(.underlineColor, range: fullRange)
 
-            if parent.wordTracking, parent.highlightedCharacterCount > 0 {
+            let readNSRange = parent.wordTracking && parent.highlightedCharacterCount > 0
+                ? parent.prompt.nsRange(upToCharacterOffset: parent.highlightedCharacterCount)
+                : NSRange(location: 0, length: 0)
+            let activeWord = parent.wordTracking && parent.highlightedCharacterCount > 0
+                ? parent.prompt.activeWord(atCharacterOffset: parent.highlightedCharacterCount)
+                : nil
+            let activeNSRange: NSRange? = activeWord.flatMap { word in
+                word.isAnnotation ? nil : parent.prompt.nsRange(forCharacterRange: word.characterRange)
+            }
+
+            if readNSRange.length > 0 {
                 result.addAttribute(
                     .foregroundColor,
                     value: parent.textColor.withAlphaComponent(0.3),
-                    range: parent.prompt.nsRange(upToCharacterOffset: parent.highlightedCharacterCount)
+                    range: readNSRange
                 )
-                if let activeWord = parent.prompt.activeWord(atCharacterOffset: parent.highlightedCharacterCount),
-                   !activeWord.isAnnotation {
+                if let activeNSRange {
                     result.addAttributes(
                         [
                             .foregroundColor: parent.textColor.withAlphaComponent(0.7),
                             .underlineStyle: NSUnderlineStyle.single.rawValue,
                             .underlineColor: parent.textColor.withAlphaComponent(0.6)
                         ],
-                        range: parent.prompt.nsRange(forCharacterRange: activeWord.characterRange)
+                        range: activeNSRange
                     )
                 }
             }
 
-            for range in parent.prompt.annotationStyleRanges {
-                let wasRead = range.upperBound <= parent.highlightedCharacterCount
+            // Apply vocal emphasis color split cleanly across read / active / unread boundaries
+            let resolvedEmphasis = parent.emphasisColor ?? parent.textColor
+            let readEnd = NSMaxRange(readNSRange)
+            for emphasisRange in parent.prompt.emphasisNSRanges {
+                guard emphasisRange.location >= 0,
+                      NSMaxRange(emphasisRange) <= result.length else { continue }
+                let emStart = emphasisRange.location
+                let emEnd = NSMaxRange(emphasisRange)
+
+                // Unread portion
+                let unreadStart = max(emStart, readEnd)
+                if unreadStart < emEnd {
+                    result.addAttribute(
+                        .foregroundColor,
+                        value: resolvedEmphasis.withAlphaComponent(1.0),
+                        range: NSRange(location: unreadStart, length: emEnd - unreadStart)
+                    )
+                }
+
+                // Read portion
+                let readOverlapEnd = min(emEnd, readEnd)
+                if emStart < readOverlapEnd {
+                    result.addAttribute(
+                        .foregroundColor,
+                        value: resolvedEmphasis.withAlphaComponent(0.35),
+                        range: NSRange(location: emStart, length: readOverlapEnd - emStart)
+                    )
+                }
+
+                // Active word portion
+                if let activeNSRange {
+                    let actOverlap = NSIntersectionRange(emphasisRange, activeNSRange)
+                    if actOverlap.length > 0 {
+                        result.addAttribute(
+                            .foregroundColor,
+                            value: resolvedEmphasis.withAlphaComponent(0.85),
+                            range: actOverlap
+                        )
+                    }
+                }
+            }
+
+            // Apply bracket cue colors
+            for (index, cueRange) in parent.prompt.annotationStyleNSRanges.enumerated() {
+                guard cueRange.location >= 0,
+                      NSMaxRange(cueRange) <= result.length else { continue }
+                let charRange = parent.prompt.annotationStyleRanges[index]
+                let wasRead = charRange.upperBound <= parent.highlightedCharacterCount
                 let opacity = parent.wordTracking && wasRead
                     ? parent.cueReadOpacity
                     : parent.cueUnreadOpacity
-                let cueRange = parent.prompt.nsRange(forCharacterRange: range)
                 result.addAttributes(
                     [
                         .foregroundColor: parent.cueColor.withAlphaComponent(opacity),
@@ -445,11 +550,35 @@ struct PromptTextView: UIViewRepresentable {
                 )
                 result.removeAttribute(.underlineColor, range: cueRange)
             }
+
+            // Apply distinct legible tint to inline # Chapter Headings (even when cueBrightness == .dim)
+            for heading in parent.prompt.chapterHeadings {
+                let headingNSRange = parent.prompt.nsRange(forCharacterRange: heading.characterRange)
+                guard headingNSRange.location >= 0,
+                      NSMaxRange(headingNSRange) <= result.length else { continue }
+                let wasRead = heading.characterRange.upperBound <= parent.highlightedCharacterCount
+                let opacity = parent.wordTracking && wasRead ? 0.45 : 0.72
+                result.addAttributes(
+                    [
+                        .foregroundColor: parent.cueColor.withAlphaComponent(opacity),
+                        .underlineStyle: 0
+                    ],
+                    range: headingNSRange
+                )
+                result.removeAttribute(.underlineColor, range: headingNSRange)
+            }
         }
     }
 }
 
 final class PromptUITextView: UITextView {
+    var baseLineHeight: CGFloat = 0 {
+        didSet {
+            guard abs(oldValue - baseLineHeight) > 0.5 else { return }
+            invalidateScrollGeometry()
+            setNeedsLayout()
+        }
+    }
     var readingPosition: PromptReadingPosition = .nearCamera {
         didSet {
             guard oldValue != readingPosition else { return }
@@ -492,12 +621,25 @@ final class PromptUITextView: UITextView {
         let centerY: CGFloat
     }
 
-    override func layoutSubviews() {
-        let previousInsets = textContainerInset
+    private var resolvedBaseLineHeight: CGFloat {
+        if baseLineHeight > 0 { return baseLineHeight }
         let attributedFont = attributedText.length > 0
             ? attributedText.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
             : nil
-        let lineHeight = attributedFont?.lineHeight ?? font?.lineHeight ?? 24
+        return attributedFont?.lineHeight ?? font?.lineHeight ?? 24
+    }
+
+    /// Computes the visual vertical center of a TextKit 1 line fragment's glyphs, excluding
+    /// trailing `paragraphStyle.lineSpacing` appended below non-final paragraph lines so the
+    /// active line stays dead-center on the Eye-Line Focal Guide at every spacing multiplier.
+    private func visualGlyphCenterY(for usedRect: CGRect) -> CGFloat {
+        let glyphBandHeight = min(usedRect.height, resolvedBaseLineHeight)
+        return usedRect.minY + glyphBandHeight * 0.5
+    }
+
+    override func layoutSubviews() {
+        let previousInsets = textContainerInset
+        let lineHeight = resolvedBaseLineHeight
         // Keep the viewport full-bleed under the controls. Empty text-container
         // space, rather than SwiftUI view padding, lets the first and final
         // lines reach a readable anchor without clipping the scrolling canvas.
@@ -588,7 +730,7 @@ final class PromptUITextView: UITextView {
         )
         guard glyphRange.location < layoutManager.numberOfGlyphs else { return }
         let rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
-        scroll(toTextContainerY: rect.midY, animated: animated)
+        scroll(toTextContainerY: visualGlyphCenterY(for: rect), animated: animated)
     }
 
     /// Keeps the visual line containing the last spoken readable character at
@@ -625,7 +767,7 @@ final class PromptUITextView: UITextView {
             effectiveRange: nil
         )
         scroll(
-            toTextContainerY: lineRect.midY,
+            toTextContainerY: visualGlyphCenterY(for: lineRect),
             animated: animated,
             preservesExistingTarget: true
         )
@@ -770,7 +912,7 @@ final class PromptUITextView: UITextView {
             anchors.append(
                 LineAnchor(
                     wordProgress: prompt.wordProgress(forCharacterOffset: characterOffset),
-                    centerY: usedRect.midY
+                    centerY: self.visualGlyphCenterY(for: usedRect)
                 )
             )
         }

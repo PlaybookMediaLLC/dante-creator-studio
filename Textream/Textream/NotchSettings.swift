@@ -93,6 +93,17 @@ enum FontFamilyPreset: String, CaseIterable, Identifiable {
             return base
         }
     }
+
+    /// Bold/heavy emphasis font matching the active family. Keeps OpenDyslexic3 intact
+    /// (differentiated via emphasis color & subtle stroke) since only Regular is bundled.
+    func emphasizedFont(size: CGFloat) -> NSFont {
+        switch self {
+        case .sans, .serif, .mono:
+            return font(size: size, weight: .heavy)
+        case .dyslexia:
+            return font(size: size, weight: .bold)
+        }
+    }
 }
 
 // MARK: - Font Color Preset
@@ -643,8 +654,74 @@ class NotchSettings {
         didSet { defaults.set(obsAutoStopTeleprompter, forKey: "dante.mac.obsAutoStopTeleprompter") }
     }
 
+    // MARK: - Reading Ergonomics & Import Settings
+
+    /// Extra horizontal text margin per side as a fraction of viewport width (`0.0...0.35`).
+    var readingMarginPercent: Double {
+        didSet {
+            let clamped = ReadingErgonomicsBounds.clampMargin(readingMarginPercent)
+            if clamped != readingMarginPercent {
+                readingMarginPercent = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.readingMarginPercent")
+        }
+    }
+
+    /// Inter-line spacing multiplier (`1.0...2.2`, default `1.2`).
+    var lineSpacingMultiplier: Double {
+        didSet {
+            let clamped = ReadingErgonomicsBounds.clampLineSpacing(lineSpacingMultiplier)
+            if clamped != lineSpacingMultiplier {
+                lineSpacingMultiplier = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.lineSpacingMultiplier")
+        }
+    }
+
+    var eyeLineIndicatorStyle: EyeLineIndicatorStyle {
+        didSet { defaults.set(eyeLineIndicatorStyle.rawValue, forKey: "dante.mac.eyeLineIndicatorStyle") }
+    }
+
+    var emphasisColorPreset: EmphasisColorPreset {
+        didSet { defaults.set(emphasisColorPreset.rawValue, forKey: "dante.mac.emphasisColorPreset") }
+    }
+
+    var splitMarkdownOnHeadings: Bool {
+        didSet { defaults.set(splitMarkdownOnHeadings, forKey: "dante.mac.splitMarkdownOnHeadings") }
+    }
+
+    var markdownHeadingSplitLevel: MarkdownHeadingSplitLevel {
+        didSet { defaults.set(markdownHeadingSplitLevel.rawValue, forKey: "dante.mac.markdownHeadingSplitLevel") }
+    }
+
     var font: NSFont {
         fontFamilyPreset.font(size: teleprompterFontSize)
+    }
+
+    var emphasizedFont: NSFont {
+        fontFamilyPreset.emphasizedFont(size: teleprompterFontSize)
+    }
+
+    func emphasizedFont(for baseFont: NSFont) -> NSFont {
+        fontFamilyPreset.emphasizedFont(size: baseFont.pointSize)
+    }
+
+    func resolvedEmphasisColor(isDarkSurface: Bool, isTranslucentSurface: Bool = false) -> Color {
+        emphasisColorPreset.resolvedColor(
+            isDarkSurface: isDarkSurface,
+            primaryColorRawValue: fontColorPreset.rawValue,
+            isTranslucentSurface: isTranslucentSurface
+        )
+    }
+
+    var defaultImportOptions: ScriptImportOptions {
+        ScriptImportOptions(
+            splitMarkdownHeadings: splitMarkdownOnHeadings,
+            headingSplitLevel: markdownHeadingSplitLevel,
+            preserveBoldEmphasis: true
+        )
     }
 
     var editorFont: NSFont {
@@ -772,6 +849,30 @@ class NotchSettings {
         self.obsPassword = defaults.string(forKey: "dante.mac.obsPassword") ?? ""
         self.obsAutoStartTeleprompter = defaults.object(forKey: "dante.mac.obsAutoStartTeleprompter") as? Bool ?? true
         self.obsAutoStopTeleprompter = defaults.object(forKey: "dante.mac.obsAutoStopTeleprompter") as? Bool ?? true
+        if defaults.object(forKey: "dante.mac.readingMarginPercent") != nil {
+            self.readingMarginPercent = ReadingErgonomicsBounds.clampMargin(
+                defaults.double(forKey: "dante.mac.readingMarginPercent")
+            )
+        } else {
+            self.readingMarginPercent = ReadingErgonomicsBounds.defaultMargin
+        }
+        if defaults.object(forKey: "dante.mac.lineSpacingMultiplier") != nil {
+            self.lineSpacingMultiplier = ReadingErgonomicsBounds.clampLineSpacing(
+                defaults.double(forKey: "dante.mac.lineSpacingMultiplier")
+            )
+        } else {
+            self.lineSpacingMultiplier = ReadingErgonomicsBounds.defaultLineSpacing
+        }
+        self.eyeLineIndicatorStyle = EyeLineIndicatorStyle(
+            rawValue: defaults.string(forKey: "dante.mac.eyeLineIndicatorStyle") ?? ""
+        ) ?? .off
+        self.emphasisColorPreset = EmphasisColorPreset(
+            rawValue: defaults.string(forKey: "dante.mac.emphasisColorPreset") ?? ""
+        ) ?? .auto
+        self.splitMarkdownOnHeadings = defaults.object(forKey: "dante.mac.splitMarkdownOnHeadings") as? Bool ?? true
+        self.markdownHeadingSplitLevel = MarkdownHeadingSplitLevel(
+            rawValue: defaults.string(forKey: "dante.mac.markdownHeadingSplitLevel") ?? ""
+        ) ?? .h1Only
     }
 
     /// Restores every user-configurable preference to its factory default.
@@ -827,5 +928,11 @@ class NotchSettings {
         obsPassword = ""
         obsAutoStartTeleprompter = true
         obsAutoStopTeleprompter = true
+        readingMarginPercent = ReadingErgonomicsBounds.defaultMargin
+        lineSpacingMultiplier = ReadingErgonomicsBounds.defaultLineSpacing
+        eyeLineIndicatorStyle = .off
+        emphasisColorPreset = .auto
+        splitMarkdownOnHeadings = true
+        markdownHeadingSplitLevel = .h1Only
     }
 }

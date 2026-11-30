@@ -93,6 +93,8 @@ struct StudioRemoteState: Codable, Equatable, Sendable {
     let retakeCount: Int?
     let scriptTitle: String?
     let scrollSpeed: Double?
+    /// UTF-16 character offset in the raw (unparsed) script text for Web Director's live read boundary.
+    let directorRawCharCount: Int?
 
     init(
         highlightedCharCount: Int,
@@ -111,7 +113,8 @@ struct StudioRemoteState: Codable, Equatable, Sendable {
         elapsedSeconds: Int? = nil,
         retakeCount: Int? = nil,
         scriptTitle: String? = nil,
-        scrollSpeed: Double? = nil
+        scrollSpeed: Double? = nil,
+        directorRawCharCount: Int? = nil
     ) {
         self.highlightedCharCount = highlightedCharCount
         self.totalCharCount = totalCharCount
@@ -130,6 +133,7 @@ struct StudioRemoteState: Codable, Equatable, Sendable {
         self.retakeCount = retakeCount
         self.scriptTitle = scriptTitle
         self.scrollSpeed = scrollSpeed
+        self.directorRawCharCount = directorRawCharCount
     }
 
     var progress: Double {

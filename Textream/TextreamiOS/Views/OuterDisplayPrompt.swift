@@ -62,45 +62,83 @@ struct OuterDisplayPromptView: View {
             .accessibilityValue(PromptSessionController.durationString(capture.elapsedRecordingTime))
             .accessibilityHidden(!capture.isActivelyRecording)
 
-            PromptTextView(
-                prompt: controller.prompt,
-                highlightedCharacterCount: controller.effectiveCharacterCount,
-                font: configuration.fontFamily.uiFont(
+            GeometryReader { stageGeo in
+                let promptFont = configuration.fontFamily.uiFont(
                     size: settings.fontSize.pointSize,
                     weight: .semibold
-                ),
-                textColor: configuration.textColor.uiColor,
-                cueColor: configuration.cueColor.uiColor,
-                cueUnreadOpacity: configuration.cueBrightness.unreadOpacity,
-                cueReadOpacity: configuration.cueBrightness.readOpacity,
-                wordTracking: configuration.followMode == .wordTracking,
-                continuousWordProgress: controller.continuousWordProgress,
-                allowsHorizontalSpeedAdjustment: false,
-                readingPosition: settings.readingPosition,
-                topOverlayClearance: 0,
-                bottomOverlayClearance: 0,
-                horizontalTextInsets: UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16),
-                onWordTap: { _ in },
-                onManualScrollBegan: {},
-                onManualScrollEnded: { _ in },
-                onSpeedAdjustmentBegan: {},
-                onSpeedAdjustmentChanged: { _, _ in },
-                onSpeedAdjustmentEnded: {}
-            )
-            .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .white, location: 0.06),
-                        .init(color: .white, location: 0.9),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
                 )
+                let horizontalInsets = ReadingErgonomicsLayout.horizontalInsets(
+                    viewportWidth: stageGeo.size.width,
+                    marginPercent: settings.readingMarginPercent,
+                    baseLeading: 16,
+                    baseTrailing: 16,
+                    minReadableWidth: 160
+                )
+                let anchorY = PromptReadingAnchorLayout.effectiveAnchorY(
+                    viewportHeight: stageGeo.size.height,
+                    lineHeight: promptFont.lineHeight,
+                    position: settings.readingPosition,
+                    topOverlayClearance: 0,
+                    bottomOverlayClearance: 0
+                )
+
+                ZStack {
+                    PromptTextView(
+                        prompt: controller.prompt,
+                        highlightedCharacterCount: controller.effectiveCharacterCount,
+                        font: promptFont,
+                        textColor: configuration.textColor.uiColor,
+                        cueColor: configuration.cueColor.uiColor,
+                        cueUnreadOpacity: configuration.cueBrightness.unreadOpacity,
+                        cueReadOpacity: configuration.cueBrightness.readOpacity,
+                        wordTracking: configuration.followMode == .wordTracking,
+                        continuousWordProgress: controller.continuousWordProgress,
+                        allowsHorizontalSpeedAdjustment: false,
+                        readingPosition: settings.readingPosition,
+                        topOverlayClearance: 0,
+                        bottomOverlayClearance: 0,
+                        horizontalTextInsets: UIEdgeInsets(
+                            top: 0,
+                            left: horizontalInsets.leading,
+                            bottom: 0,
+                            right: horizontalInsets.trailing
+                        ),
+                        onWordTap: { _ in },
+                        onManualScrollBegan: {},
+                        onManualScrollEnded: { _ in },
+                        onSpeedAdjustmentBegan: {},
+                        onSpeedAdjustmentChanged: { _, _ in },
+                        onSpeedAdjustmentEnded: {},
+                        emphasizedFont: configuration.fontFamily.emphasizedUIFont(size: settings.fontSize.pointSize),
+                        emphasisColor: configuration.resolvedEmphasisUIColor,
+                        isDyslexiaFont: configuration.fontFamily == .dyslexia,
+                        lineSpacingMultiplier: settings.lineSpacingMultiplier
+                    )
+                    .mask {
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .white, location: 0.06),
+                                .init(color: .white, location: 0.9),
+                                .init(color: .clear, location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("outerDisplayPromptText")
+
+                    EyeLineGuideOverlay(
+                        style: settings.eyeLineIndicatorStyle,
+                        anchorY: anchorY,
+                        bandHeight: promptFont.lineHeight * 1.15,
+                        accentColor: configuration.textColor.color,
+                        leadingInset: max(4, horizontalInsets.leading - 12),
+                        trailingInset: max(4, horizontalInsets.trailing - 12)
+                    )
+                }
             }
-            .allowsHitTesting(false)
-            .accessibilityIdentifier("outerDisplayPromptText")
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
