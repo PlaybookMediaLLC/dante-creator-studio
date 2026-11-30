@@ -335,6 +335,7 @@ class TextreamService: NSObject, ObservableObject {
                 speechRecognizer: overlayController.speechRecognizer,
                 words: words,
                 totalCharCount: totalCharCount,
+                paragraphBreakBeforeWordIndices: paragraphBreaks,
                 hasNextPage: isAdHocOrExternal ? false : hasNextPage,
                 emphasizedWordIndices: emphasizedIndices,
                 overlayContent: overlayController.overlayContent,
@@ -432,6 +433,7 @@ class TextreamService: NSObject, ObservableObject {
         // Also update external display content in-place
         let promptScript = overlayController.overlayContent.promptScript
         let words = overlayController.overlayContent.words
+        let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
         let totalCharCount = promptScript.characterCount
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
 
@@ -441,6 +443,7 @@ class TextreamService: NSObject, ObservableObject {
             browserServer.updateContent(
                 words: words,
                 totalCharCount: totalCharCount,
+                paragraphBreakBeforeWordIndices: paragraphBreaks,
                 hasNextPage: hasNextPage,
                 emphasizedWordIndices: emphasizedIndices
             )
@@ -1003,6 +1006,7 @@ class TextreamService: NSObject, ObservableObject {
                     speechRecognizer: overlayController.speechRecognizer,
                     words: words,
                     totalCharCount: totalCharCount,
+                    paragraphBreakBeforeWordIndices: paragraphBreaks,
                     hasNextPage: hasNext,
                     emphasizedWordIndices: emphasizedIndices,
                     overlayContent: overlayController.overlayContent,
@@ -1293,6 +1297,7 @@ class TextreamService: NSObject, ObservableObject {
                 speechRecognizer: overlayController.speechRecognizer,
                 words: words,
                 totalCharCount: totalCharCount,
+                paragraphBreakBeforeWordIndices: paragraphBreaks,
                 hasNextPage: false,
                 emphasizedWordIndices: emphasizedIndices,
                 overlayContent: overlayController.overlayContent,
@@ -1317,6 +1322,7 @@ class TextreamService: NSObject, ObservableObject {
 
         let promptScript = overlayController.overlayContent.promptScript
         let words = overlayController.overlayContent.words
+        let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
         let totalCharCount = promptScript.characterCount
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
         overlayController.takeSession.updateLiveScript(promptScript)
@@ -1344,6 +1350,7 @@ class TextreamService: NSObject, ObservableObject {
             browserServer.updateContent(
                 words: words,
                 totalCharCount: totalCharCount,
+                paragraphBreakBeforeWordIndices: paragraphBreaks,
                 hasNextPage: false,
                 emphasizedWordIndices: emphasizedIndices
             )

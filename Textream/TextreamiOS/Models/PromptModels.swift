@@ -313,6 +313,7 @@ struct PromptSessionConfiguration: Equatable {
     var preRollDuration: PreRollCountdownDuration = .off
     var preRollAudioCueEnabled: Bool = true
     var captureRigSettings: CaptureRigSettings = CaptureRigSettings()
+    var smartTextFit: SmartTextFitConfiguration = .defaultForIOS()
 
     var resolvedPages: [String] {
         pages.isEmpty ? [script] : pages
@@ -347,6 +348,7 @@ struct PromptDisplaySettings: Equatable {
     var readingMarginPercent: Double = ReadingErgonomicsBounds.defaultMargin
     var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
     var eyeLineIndicatorStyle: EyeLineIndicatorStyle = .off
+    var smartTextFit: SmartTextFitConfiguration = .default
 
     init(configuration: PromptSessionConfiguration) {
         mirrorEnabled = configuration.mirrorEnabled
@@ -356,5 +358,6 @@ struct PromptDisplaySettings: Equatable {
         readingMarginPercent = ReadingErgonomicsBounds.clampMargin(configuration.readingMarginPercent)
         lineSpacingMultiplier = ReadingErgonomicsBounds.clampLineSpacing(configuration.lineSpacingMultiplier)
         eyeLineIndicatorStyle = configuration.eyeLineIndicatorStyle
+        smartTextFit = configuration.smartTextFit
     }
 }

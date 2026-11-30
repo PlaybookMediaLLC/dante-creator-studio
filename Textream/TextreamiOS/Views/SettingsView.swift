@@ -215,6 +215,243 @@ struct SettingsView: View {
                     Text("Counts down before Read playback or camera recording begins. Optional audio cues play gentle beats and stop a full second before recording starts so nothing bleeds into your clip.")
                 }
 
+                Section {
+                    let previewScript = model.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? SmartTextFitLivePreviewCard.defaultSampleScript
+                        : model.script
+                    let refOrientation: SmartTextFitPreviewOrientation =
+                        model.smartTextFit.lensPreset == .smartphone ? .portrait : .landscape
+                    let refViewport = refOrientation.referenceViewport(for: model.smartTextFit.lensPreset)
+                    let refBounds = refOrientation.referenceBounds(for: model.smartTextFit.lensPreset)
+                    let refBaseFont = refOrientation.referenceBaseFont(
+                        for: model.smartTextFit.lensPreset,
+                        configuredBaseFont: model.fontSize.pointSize,
+                        alreadyFullscreen: true
+                    )
+                    let liveFitResult = SmartTextFitCache.resolve(
+                        script: previewScript,
+                        baseFontSize: refBaseFont,
+                        viewport: refViewport,
+                        configuration: model.smartTextFit,
+                        bounds: refBounds
+                    )
+                    let activeAdjustment = model.smartTextFit.autoFit
+                        ? liveFitResult.effectiveAdjustment
+                        : model.smartTextFit.adjustment
+
+                    SmartTextFitLivePreviewCard(
+                        scriptText: model.script,
+                        configuration: model.smartTextFit,
+                        baseFontSize: model.fontSize.pointSize,
+                        textColor: model.textColor.color,
+                        mirrored: model.mirrorEnabled,
+                        baseFontAlreadyFullscreen: true
+                    )
+                    .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+
+                    Toggle("Enable Smart Text Fit", isOn: $model.smartTextFit.isEnabled)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsSmartFitEnabledToggle")
+
+                    Toggle(
+                        "Automatic fitting",
+                        isOn: Binding(
+                            get: { model.smartTextFit.autoFit },
+                            set: { enabled in
+                                if enabled { model.smartTextFit.isEnabled = true }
+                                model.smartTextFit.autoFit = enabled
+                            }
+                        )
+                    )
+                    .tint(Color.accentColor)
+                    .accessibilityIdentifier("settingsSmartAutoFitToggle")
+
+                    Toggle("Show viewing-area guide", isOn: $model.smartTextFit.showViewingGuide)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsSmartGuideToggle")
+
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button {
+                                let optimal = SmartTextFitEngine.computeOptimalFitAdjustment(
+                                    script: previewScript,
+                                    baseFontSize: refBaseFont,
+                                    viewport: refViewport,
+                                    safeZone: model.smartTextFit.safeZone,
+                                    bounds: refBounds
+                                )
+                                model.smartTextFit.isEnabled = true
+                                model.smartTextFit.autoFit = false
+                                model.smartTextFit.adjustment = optimal
+                            } label: {
+                                Label("Fit Text", systemImage: "sparkles")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.regular)
+                            .accessibilityIdentifier("settingsFitTextButton")
+
+                            Button("Reset") {
+                                model.smartTextFit.resetFormatting()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.regular)
+                            .accessibilityIdentifier("settingsSmartResetButton")
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                model.smartTextFit.stepCompress()
+                            } label: {
+                                Label("Compress", systemImage: "arrow.down.right.and.arrow.up.left")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.regular)
+                            .accessibilityIdentifier("settingsCompressButton")
+
+                            Button {
+                                model.smartTextFit.stepExpand()
+                            } label: {
+                                Label("Expand", systemImage: "arrow.up.left.and.arrow.down.right")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.regular)
+                            .accessibilityIdentifier("settingsExpandButton")
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Compression / Expansion")
+                            Spacer()
+                            Text("\(Int(liveFitResult.fontSize.rounded())) pt · \(Int((activeAdjustment * 100).rounded()))%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { activeAdjustment },
+                                set: { val in
+                                    model.smartTextFit.isEnabled = true
+                                    model.smartTextFit.autoFit = false
+                                    model.smartTextFit.adjustment = val
+                                }
+                            ),
+                            in: SmartTextFitConfiguration.minAdjustment...SmartTextFitConfiguration.maxAdjustment
+                        )
+                        .tint(Color.accentColor)
+                        .accessibilityLabel("Text compression and expansion")
+                        .accessibilityValue("\(Int((activeAdjustment * 100).rounded())) percent")
+                    }
+
+                    Picker(
+                        "Camera / Lens Setup",
+                        selection: Binding(
+                            get: { model.smartTextFit.lensPreset },
+                            set: { preset in
+                                model.smartTextFit.isEnabled = true
+                                model.smartTextFit.applyPreset(preset)
+                            }
+                        )
+                    ) {
+                        ForEach(CameraLensPreset.allCases) { preset in
+                            Text(preset.label).tag(preset)
+                        }
+                    }
+                    .accessibilityIdentifier("settingsLensPresetPicker")
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Horizontal safe zone")
+                            Spacer()
+                            Text("\(Int((model.smartTextFit.safeZone.widthRatio * 100).rounded()))%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { model.smartTextFit.safeZone.widthRatio },
+                                set: { val in
+                                    model.smartTextFit.isEnabled = true
+                                    model.smartTextFit.lensPreset = .custom
+                                    model.smartTextFit.safeZone = CameraSafeZone(
+                                        widthRatio: val,
+                                        heightRatio: model.smartTextFit.safeZone.heightRatio,
+                                        verticalOffsetRatio: model.smartTextFit.safeZone.verticalOffsetRatio
+                                    )
+                                }
+                            ),
+                            in: CameraSafeZone.minWidthRatio...CameraSafeZone.maxWidthRatio
+                        )
+                        .tint(Color.accentColor)
+                        .accessibilityLabel("Horizontal safe zone")
+                        .accessibilityValue("\(Int((model.smartTextFit.safeZone.widthRatio * 100).rounded())) percent")
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Vertical safe zone")
+                            Spacer()
+                            Text("\(Int((model.smartTextFit.safeZone.heightRatio * 100).rounded()))%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { model.smartTextFit.safeZone.heightRatio },
+                                set: { val in
+                                    model.smartTextFit.isEnabled = true
+                                    model.smartTextFit.lensPreset = .custom
+                                    model.smartTextFit.safeZone = CameraSafeZone(
+                                        widthRatio: model.smartTextFit.safeZone.widthRatio,
+                                        heightRatio: val,
+                                        verticalOffsetRatio: model.smartTextFit.safeZone.verticalOffsetRatio
+                                    )
+                                }
+                            ),
+                            in: CameraSafeZone.minHeightRatio...CameraSafeZone.maxHeightRatio
+                        )
+                        .tint(Color.accentColor)
+                        .accessibilityLabel("Vertical safe zone")
+                        .accessibilityValue("\(Int((model.smartTextFit.safeZone.heightRatio * 100).rounded())) percent")
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Lens vertical offset")
+                            Spacer()
+                            Text(String(format: "%+d%%", Int((model.smartTextFit.safeZone.verticalOffsetRatio * 100).rounded())))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { model.smartTextFit.safeZone.verticalOffsetRatio },
+                                set: { val in
+                                    model.smartTextFit.isEnabled = true
+                                    model.smartTextFit.lensPreset = .custom
+                                    model.smartTextFit.safeZone = CameraSafeZone(
+                                        widthRatio: model.smartTextFit.safeZone.widthRatio,
+                                        heightRatio: model.smartTextFit.safeZone.heightRatio,
+                                        verticalOffsetRatio: val
+                                    )
+                                }
+                            ),
+                            in: CameraSafeZone.minVerticalOffsetRatio...CameraSafeZone.maxVerticalOffsetRatio
+                        )
+                        .tint(Color.accentColor)
+                        .accessibilityLabel("Lens vertical offset")
+                        .accessibilityValue(String(format: "%+d percent", Int((model.smartTextFit.safeZone.verticalOffsetRatio * 100).rounded())))
+                    }
+                } header: {
+                    Text("Smart Text Fit")
+                } footer: {
+                    Text("Prioritizes line spacing, paragraph spacing, and safe-zone width before adjusting font size so your eyes stay close to the camera lens.")
+                }
+
                 Section("Font") {
                     Picker("Family", selection: $model.fontFamily) {
                         ForEach(PromptFontFamily.allCases) { family in

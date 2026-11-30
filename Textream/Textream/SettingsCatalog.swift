@@ -426,6 +426,24 @@ enum SettingsSearchIndex {
             icon: "text.alignleft"
         ),
         SettingsSearchItem(
+            id: "reading.smartTextFit",
+            tab: .reading,
+            section: "Smart Text Fit",
+            title: "Smart Text Fit (Compress & Expand)",
+            subtitle: "Adaptively compress or expand script layout inside the camera viewing area.",
+            keywords: ["smart text fit", "fit text", "compress", "expand", "line spacing", "margins", "auto fit", "readability"],
+            icon: "arrow.up.and.down.and.arrow.left.and.right"
+        ),
+        SettingsSearchItem(
+            id: "reading.cameraSafeZone",
+            tab: .reading,
+            section: "Smart Text Fit",
+            title: "Camera & Lens Viewing-Area Guide",
+            subtitle: "Select smartphone, tablet, laptop, monitor, or DSLR lens presets and adjust horizontal/vertical safe zones.",
+            keywords: ["camera", "lens", "safe zone", "viewing area", "guide", "dslr", "mirrorless", "smartphone", "tablet", "eye contact"],
+            icon: "viewfinder"
+        ),
+        SettingsSearchItem(
             id: "reading.dividers",
             tab: .reading,
             section: "Layout & alignment",

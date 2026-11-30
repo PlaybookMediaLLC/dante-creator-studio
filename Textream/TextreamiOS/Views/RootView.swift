@@ -136,6 +136,7 @@ struct RootView: View {
                     model.readingMarginPercent = settings.readingMarginPercent
                     model.lineSpacingMultiplier = settings.lineSpacingMultiplier
                     model.eyeLineIndicatorStyle = settings.eyeLineIndicatorStyle
+                    model.smartTextFit = settings.smartTextFit
                 },
                 onCaptureSettingsChanged: { rigSettings in
                     model.applyCaptureRigSettings(rigSettings)

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import Speech
+import UIKit
 
 struct SyncSummary: Equatable, Sendable {
     let icon: String
@@ -50,6 +51,7 @@ final class AppModel {
         static let preferredAudioInputUID = "ios.preferredAudioInputUID"
         static let showSocialSafeZones = "ios.showSocialSafeZones"
         static let showRuleOfThirdsGrid = "ios.showRuleOfThirdsGrid"
+        static let smartTextFit = "ios.smartTextFit"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -128,6 +130,13 @@ final class AppModel {
     }
     var showRuleOfThirdsGrid: Bool {
         didSet { defaults.set(showRuleOfThirdsGrid, forKey: Key.showRuleOfThirdsGrid) }
+    }
+    var smartTextFit: SmartTextFitConfiguration {
+        didSet {
+            if let encoded = try? JSONEncoder().encode(smartTextFit) {
+                defaults.set(encoded, forKey: Key.smartTextFit)
+            }
+        }
     }
     var iCloudSyncEnabled: Bool {
         didSet {
@@ -287,6 +296,12 @@ final class AppModel {
         }
         showSocialSafeZones = defaults.object(forKey: Key.showSocialSafeZones) as? Bool ?? false
         showRuleOfThirdsGrid = defaults.object(forKey: Key.showRuleOfThirdsGrid) as? Bool ?? false
+        if let savedFitData = defaults.data(forKey: Key.smartTextFit),
+           let decodedFit = try? JSONDecoder().decode(SmartTextFitConfiguration.self, from: savedFitData) {
+            smartTextFit = decodedFit
+        } else {
+            smartTextFit = .defaultForIOS(isTablet: UIDevice.current.userInterfaceIdiom == .pad)
+        }
         iCloudSyncEnabled = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
         lanSyncEnabled = defaults.object(forKey: Key.lanSyncEnabled) as? Bool ?? true
         preRollCountdown = PreRollCountdownDuration(
@@ -1240,7 +1255,8 @@ final class AppModel {
                 preferredAudioInputUID: preferredAudioInputUID,
                 showSocialSafeZones: showSocialSafeZones,
                 showRuleOfThirdsGrid: showRuleOfThirdsGrid
-            )
+            ),
+            smartTextFit: smartTextFit
         )
     }
 

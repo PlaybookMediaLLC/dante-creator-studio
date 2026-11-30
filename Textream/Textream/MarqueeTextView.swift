@@ -154,6 +154,12 @@ struct SpeechScrollView: View {
     var emphasisColor: Color = Color(red: 1.0, green: 0.84, blue: 0.04)
     var isDarkSurface: Bool = true
 
+    // Smart Text Fit overrides (all defaulted for backward compatibility)
+    var showParagraphDividerDots: Bool = true
+    var lineSpacingOverride: CGFloat? = nil
+    var paragraphSpacingOverride: CGFloat? = nil
+    var centeredLines: Bool = false
+
     @State private var scrollOffset: CGFloat = 0
     @State private var manualOffset: CGFloat = 0
     @State private var wordYPositions: [Int: CGFloat] = [:]
@@ -180,6 +186,9 @@ struct SpeechScrollView: View {
     }
 
     private var effectiveLineSpacing: CGFloat {
+        if let override = lineSpacingOverride, override.isFinite {
+            return max(0, override)
+        }
         let intrinsicHeight = font.ascender - font.descender + font.leading
         return ReadingErgonomicsLayout.macOSLineSpacing(
             fontPointSize: font.pointSize,
@@ -239,6 +248,10 @@ struct SpeechScrollView: View {
                     cueReadOpacity: cueReadOpacity,
                     highlightWords: !smoothScroll,
                     paragraphBreakBeforeWordIndices: paragraphBreakBeforeWordIndices,
+                    showParagraphDividerDots: showParagraphDividerDots,
+                    lineSpacingOverride: lineSpacingOverride,
+                    paragraphSpacingOverride: paragraphSpacingOverride,
+                    centeredLines: centeredLines,
                     containerWidth: effectiveTextWidth,
                     onWordTap: { charOffset in
                         let tappedWordIndex = wordIndex(at: charOffset)
@@ -363,6 +376,25 @@ struct SpeechScrollView: View {
             }
             .onChange(of: horizontalMarginPercent) { _, _ in
                 resetAnchorMetricsAndRecalculate()
+            }
+            .onChange(of: lineSpacingOverride) { _, _ in
+                manualOffset = 0
+                stableTopLineCenter = nil
+                stableLineAdvance = nil
+                allowsNextBackwardTrackingUpdate = true
+                hasAppliedTrackingTarget = false
+                anchoredLayoutWidth = 0
+                if highlightedCharCount == 0 && smoothWordProgress == 0 {
+                    scrollOffset = initialScrollOffset(containerHeight: containerHeight)
+                }
+            }
+            .onChange(of: paragraphSpacingOverride) { _, _ in
+                manualOffset = 0
+                stableTopLineCenter = nil
+                stableLineAdvance = nil
+                allowsNextBackwardTrackingUpdate = true
+                hasAppliedTrackingTarget = false
+                anchoredLayoutWidth = 0
             }
             .onChange(of: readingPosition) { _, _ in
                 manualOffset = 0
@@ -679,6 +711,10 @@ struct WordFlowLayout: View {
     var cueReadOpacity: Double = 0.5
     var highlightWords: Bool = true
     var paragraphBreakBeforeWordIndices: Set<Int> = []
+    var showParagraphDividerDots: Bool = true
+    var lineSpacingOverride: CGFloat? = nil
+    var paragraphSpacingOverride: CGFloat? = nil
+    var centeredLines: Bool = false
     let containerWidth: CGFloat
     var onWordTap: ((Int) -> Void)? = nil
     var scrollOffset: CGFloat = 0
@@ -696,6 +732,9 @@ struct WordFlowLayout: View {
     }
 
     private var lineSpacing: CGFloat {
+        if let override = lineSpacingOverride, override.isFinite {
+            return max(0, override)
+        }
         let intrinsicHeight = font.ascender - font.descender + font.leading
         return ReadingErgonomicsLayout.macOSLineSpacing(
             fontPointSize: font.pointSize,
@@ -704,9 +743,17 @@ struct WordFlowLayout: View {
         )
     }
 
+    private var effectiveParagraphExtraSpacing: CGFloat {
+        if let override = paragraphSpacingOverride, override.isFinite {
+            return max(0, override)
+        }
+        return paragraphDividerExtraSpacing
+    }
+
     // Value-type 4-entry LRU cache: avoids per-redraw String allocations & sorted() calls,
-    // omits lineSpacingMultiplier (so Line Spacing slider drags are 0ms), and prevents
-    // simultaneous Notch + External Display overlays from thrashing a single slot.
+    // omits lineSpacingMultiplier / lineSpacingOverride / paragraphSpacingOverride / centeredLines
+    // (so live spacing & Smart Text Fit slider drags are 0ms), and prevents simultaneous
+    // Notch + External Display overlays from thrashing a single slot.
     private struct LayoutCacheKey: Equatable {
         let fontName: String
         let fontSize: CGFloat
@@ -857,6 +904,9 @@ struct WordFlowLayout: View {
         let nextIdx = nextWordIndex(items: items)
         let totalLines = lines.count
         let rtl = isRightToLeft(items: items)
+        let horizontalAlignment: HorizontalAlignment = centeredLines ? .center : (rtl ? .trailing : .leading)
+        let frameAlignment: Alignment = centeredLines ? .center : (rtl ? .trailing : .leading)
+        let paragraphGap = effectiveParagraphExtraSpacing
 
         let baseRowHeight = ceil(font.ascender - font.descender + font.leading)
         let empRowHeight = ceil(
@@ -869,12 +919,12 @@ struct WordFlowLayout: View {
 
         let lineTop: (Int) -> CGFloat = { lineIndex in
             CGFloat(lineIndex) * lineH
-                + CGFloat(paragraphPrefixCounts[lineIndex]) * paragraphDividerExtraSpacing
+                + CGFloat(paragraphPrefixCounts[lineIndex]) * paragraphGap
         }
         let lineRowHeight: (Int) -> CGFloat = { lineIndex in
             let beginsParagraph = paragraphPrefixCounts[lineIndex + 1]
                 > paragraphPrefixCounts[lineIndex]
-            return rowHeight + (beginsParagraph ? paragraphDividerExtraSpacing : 0)
+            return rowHeight + (beginsParagraph ? paragraphGap : 0)
         }
         let totalContentHeight = max(0, lineTop(totalLines) - lineSpacing)
 
@@ -906,7 +956,9 @@ struct WordFlowLayout: View {
             return max(startLine, candidate)
         }()
 
-        VStack(alignment: rtl ? .trailing : .leading, spacing: lineSpacing) {
+        // For RTL scripts (Arabic, Hebrew, Persian, Urdu), flip the layout direction
+        // so words within each line flow right-to-left instead of left-to-right.
+        VStack(alignment: horizontalAlignment, spacing: lineSpacing) {
             if startLine > 0 {
                 Color.clear.frame(
                     height: max(0, lineTop(startLine) - lineSpacing)
@@ -926,11 +978,11 @@ struct WordFlowLayout: View {
                     maxWidth: .infinity,
                     minHeight: rowHeight,
                     maxHeight: rowHeight,
-                    alignment: rtl ? .trailing : .leading
+                    alignment: frameAlignment
                 )
-                .padding(.top, beginsParagraph ? paragraphDividerExtraSpacing : 0)
+                .padding(.top, beginsParagraph ? paragraphGap : 0)
                 .overlay(alignment: .top) {
-                    if beginsParagraph {
+                    if beginsParagraph && showParagraphDividerDots {
                         HStack(spacing: paragraphDividerDotSpacing) {
                             ForEach(0..<3, id: \.self) { _ in
                                 Circle()
@@ -943,7 +995,7 @@ struct WordFlowLayout: View {
                         }
                         .offset(
                             y: (
-                                paragraphDividerExtraSpacing
+                                paragraphGap
                                     - lineSpacing
                                     - paragraphDividerDotSize
                             ) * 0.5
@@ -961,7 +1013,7 @@ struct WordFlowLayout: View {
                 )
             }
         }
-        .frame(maxWidth: .infinity, alignment: rtl ? .trailing : .leading)
+        .frame(maxWidth: .infinity, alignment: frameAlignment)
         .coordinateSpace(name: "flowLayout")
     }
 
