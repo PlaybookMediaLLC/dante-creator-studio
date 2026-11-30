@@ -112,23 +112,35 @@ struct SmartTextFitIOSTests {
         #expect(result.activeStages.isEmpty)
     }
 
+    @MainActor
     @Test
-    func displaySettingsAndNonisolatedTokenizationWorkWithErgonomicsAndSmartTextFit() {
-        var config = PromptSessionConfiguration(script: "**Hook** line one\n# Chapter\nLine two")
-        config.readingMarginPercent = 0.2
-        config.lineSpacingMultiplier = 1.4
-        config.eyeLineIndicatorStyle = .arrowsAndBar
-        config.smartTextFit = .defaultForIOS(isTablet: false)
-        config.smartTextFit.isEnabled = true
+    func displaySettingsAndNonisolatedTokenizationWorkWithErgonomicsAndSmartTextFit() async {
+        let suiteName = "com.dante.ios.tests.smartfit.erg.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
+        let model = AppModel(defaults: defaults)
+        model.readingMarginPercent = 0.2
+        model.lineSpacingMultiplier = 1.4
+        model.eyeLineIndicatorStyle = .arrowsAndBar
+        model.smartTextFit = .defaultForIOS(isTablet: false)
+        model.smartTextFit.isEnabled = true
+
+        let config = model.configuration()
         let display = PromptDisplaySettings(configuration: config)
         #expect(display.smartTextFit.isEnabled)
         #expect(abs(display.readingMarginPercent - 0.2) < 0.001)
         #expect(abs(display.lineSpacingMultiplier - 1.4) < 0.001)
         #expect(display.eyeLineIndicatorStyle == .arrowsAndBar)
 
-        let tokenized = SmartTextFitEngine.tokenizeForLayout("Hello **world** today")
-        #expect(tokenized.words == ["Hello", "**world**", "today"])
-        #expect(splitPromptTextIntoWords("Hello world") == ["Hello", "world"])
+        let offMainActorResult = await Task.detached {
+            let parsed = PromptMarkupParser.parse("# Chapter\nHello **world** today")
+            let tokenized = SmartTextFitEngine.tokenizeForLayout(parsed.plainText)
+            let words = splitPromptTextIntoWords(parsed.plainText)
+            return (parsed.chapterHeadings.map(\.title), tokenized.words, words)
+        }.value
+        #expect(offMainActorResult.0 == ["Chapter"])
+        #expect(offMainActorResult.1 == ["Hello", "world", "today"])
+        #expect(offMainActorResult.2 == ["Hello", "world", "today"])
     }
 }

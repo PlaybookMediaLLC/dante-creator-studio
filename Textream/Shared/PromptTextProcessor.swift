@@ -18,7 +18,7 @@ nonisolated func splitPromptTextIntoWords(_ text: String) -> [String] {
 
 // MARK: - Vocal Emphasis & Inline Chapter Heading Parser
 
-struct PromptChapterHeading: Equatable, Hashable, Sendable {
+nonisolated struct PromptChapterHeading: Equatable, Hashable, Sendable {
     let title: String
     let characterRange: Range<Int>
 
@@ -28,14 +28,14 @@ struct PromptChapterHeading: Equatable, Hashable, Sendable {
     }
 }
 
-enum PromptEditorHighlightKind: Equatable, Hashable, Sendable {
+nonisolated enum PromptEditorHighlightKind: Equatable, Hashable, Sendable {
     case emphasisDelimiter
     case emphasisContent
     case headingPrefix
     case headingContent
 }
 
-struct PromptEditorHighlightToken: Equatable, Hashable, Sendable {
+nonisolated struct PromptEditorHighlightToken: Equatable, Hashable, Sendable {
     let kind: PromptEditorHighlightKind
     let nsRange: NSRange
 
@@ -45,7 +45,7 @@ struct PromptEditorHighlightToken: Equatable, Hashable, Sendable {
     }
 }
 
-struct ParsedPromptMarkup: Equatable, Sendable {
+nonisolated struct ParsedPromptMarkup: Equatable, Sendable {
     let rawText: String
     let plainText: String
     let emphasisRanges: [Range<Int>]

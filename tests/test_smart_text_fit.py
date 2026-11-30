@@ -415,6 +415,7 @@ class SmartTextFitLivePlaywrightTests(unittest.TestCase):
     def test_ergonomics_line_height_and_margins_reconcile_with_smart_text_fit(self) -> None:
         from playwright.sync_api import sync_playwright
 
+        self.harness.set_script(STUDIO_SCRIPT_PARAGRAPHS)
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             context = browser.new_context(viewport={"width": 1280, "height": 720})

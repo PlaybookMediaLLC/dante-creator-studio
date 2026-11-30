@@ -903,6 +903,7 @@ class NotchOverlayController: NSObject {
         guard !isDismissing else { return }
         isDismissing = true
         overlayContent.isClassicPaused = true
+        overlayContent.showSmartFitPopover = false
 
         // Synchronously stop pre-roll, global/local key monitors, and speech capture
         cancelPreRoll()
@@ -1080,6 +1081,7 @@ class NotchOverlayController: NSObject {
         dismissGeneration &+= 1
         pendingDismissWorkItem?.cancel()
         pendingDismissWorkItem = nil
+        overlayContent.showSmartFitPopover = false
         cancelPreRoll()
         MainActor.assumeIsolated {
             AccessibilityPermissionMonitor.shared.stopPolling()
