@@ -1214,7 +1214,7 @@ struct StudioRemoteView: View {
             }
             .foregroundStyle(isLiveOnMac ? palette.textPrimary : .white)
             .padding(.horizontal, 12)
-            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minWidth: 74, minHeight: 44)
+            .frame(minWidth: 74, maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minHeight: 44)
             .background(
                 isLiveOnMac ? palette.canvasBackground : palette.accent,
                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
