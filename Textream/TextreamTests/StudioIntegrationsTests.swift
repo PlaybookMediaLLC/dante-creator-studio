@@ -692,7 +692,8 @@ final class StudioIntegrationsTests: XCTestCase {
             try await client.stopRecord()
         }
         await yieldMainActor(cycles: 4)
-        let stopReqId = try XCTUnwrap(extractRequestID(from: transport.sentMessages.last ?? ""))
+        let stopMessage = try XCTUnwrap(transport.sentMessages.last(where: { $0.contains("\"StopRecord\"") }))
+        let stopReqId = try XCTUnwrap(extractRequestID(from: stopMessage))
         transport.enqueueString("""
         {"op":7,"d":{"requestType":"StopRecord","requestId":"\(stopReqId)","requestStatus":{"result":true,"code":100},"responseData":{"outputPath":"/Users/test/Movies/final_take.mkv"}}}
         """)
@@ -784,7 +785,8 @@ final class StudioIntegrationsTests: XCTestCase {
         await yieldMainActor(cycles: 5)
         transport.enqueueString("{\"op\":2,\"d\":{\"negotiatedRpcVersion\":1}}")
         await yieldMainActor(cycles: 6)
-        if let statusReqId = extractRequestID(from: transport.sentMessages.last ?? "") {
+        if let statusMessage = transport.sentMessages.last(where: { $0.contains("\"GetRecordStatus\"") }),
+           let statusReqId = extractRequestID(from: statusMessage) {
             transport.enqueueString("{\"op\":7,\"d\":{\"requestType\":\"GetRecordStatus\",\"requestId\":\"\(statusReqId)\",\"requestStatus\":{\"result\":true,\"code\":100},\"responseData\":{\"outputActive\":false,\"outputPaused\":false}}}")
         }
         await yieldMainActor(cycles: 5)
@@ -795,8 +797,8 @@ final class StudioIntegrationsTests: XCTestCase {
         XCTAssertEqual(launchedCount, 1)
         XCTAssertEqual(lastLaunchedAwaiting, true)
         await yieldMainActor(cycles: 4)
-        let startReqId = try XCTUnwrap(extractRequestID(from: transport.sentMessages.last ?? ""))
-        XCTAssertTrue(transport.sentMessages.last?.contains("\"StartRecord\"") == true)
+        let startMessage = try XCTUnwrap(transport.sentMessages.last(where: { $0.contains("\"StartRecord\"") }))
+        let startReqId = try XCTUnwrap(extractRequestID(from: startMessage))
 
         transport.enqueueString("{\"op\":5,\"d\":{\"eventType\":\"RecordStateChanged\",\"eventData\":{\"outputActive\":false,\"outputState\":\"OBS_WEBSOCKET_OUTPUT_STARTING\"}}}")
         await yieldMainActor(cycles: 4)

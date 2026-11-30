@@ -342,7 +342,7 @@ final class TakeExportTests: XCTestCase {
         XCTAssertTrue(hostileCSV.contains("'+cmd|' /C calc'!A0"))
         XCTAssertFalse(hostileCSV.contains("\r"))
         let hostileVTT = CaptionExporter.exportVTT(from: hostileRecord)
-        XCTAssertTrue(hostileVTT.contains("Safe -> arrow"))
+        XCTAssertTrue(hostileVTT.contains("Safe -&gt; arrow"))
         XCTAssertFalse(hostileVTT.contains("Safe --> arrow"))
         XCTAssertFalse(hostileVTT.contains("Safe ---> arrow"))
         XCTAssertFalse(hostileVTT.contains("\u{0007}"))

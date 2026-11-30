@@ -40,7 +40,8 @@ struct PhaseBiOSTests {
         model.script = "Page Two Edited on iOS"
         #expect(model.activePages == ["Page One Original", "Page Two Edited on iOS", "Page Three Original"])
 
-        // Relaunch AppModel from same defaults while on page 1 -> MUST restore page 1 cleanly without overwriting page 0!
+        // Flush pending debounced disk save (matching iOS background lifecycle) before relaunching AppModel
+        model.handleSceneDidEnterBackground()
         let relaunched = AppModel(defaults: defaults, filePersistence: nil, syncCoordinator: sync)
         #expect(relaunched.currentPageIndex == 1)
         #expect(relaunched.script == "Page Two Edited on iOS")

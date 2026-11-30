@@ -146,7 +146,18 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     /// strictly commutative when both sides share an identical `syncTimestamp` and deletion state.
     private var canonicalTieBreakerKey: String {
         let joinedPages = pages.joined(separator: "\u{1F}")
-        return "\(title)\u{1E}\(joinedPages)\u{1E}\(targetWPM)\u{1E}\(isPinned ? "1" : "0")\u{1E}\(presetID?.rawValue ?? "")"
+        let assignmentsKey: String = (speakerVoiceAssignments ?? [:])
+            .sorted(by: { $0.key < $1.key })
+            .map { role, assignment in
+                switch assignment {
+                case .humanRole:
+                    return "\(role)=human"
+                case .syntheticStockVoice(let voiceID, let displayName):
+                    return "\(role)=synth:\(voiceID):\(displayName)"
+                }
+            }
+            .joined(separator: "\u{1F}")
+        return "\(title)\u{1E}\(joinedPages)\u{1E}\(targetWPM)\u{1E}\(isPinned ? "1" : "0")\u{1E}\(presetID?.rawValue ?? "")\u{1E}\(folderID?.uuidString ?? "")\u{1E}\(localeIdentifier ?? "")\u{1E}\(assignmentsKey)"
     }
 
     /// Deterministically merges local and remote script snapshots using last-write-wins

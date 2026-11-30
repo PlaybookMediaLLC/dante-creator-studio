@@ -323,7 +323,7 @@ final class AppModel {
     func addPage(text: String = "") {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
         allScripts[idx].pages.append(text)
-        allScripts[idx].updatedAt = Date()
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         let newIndex = allScripts[idx].pages.count - 1
         refreshVisibleScripts()
         selectPage(at: newIndex)
@@ -731,7 +731,7 @@ final class AppModel {
     func setActiveLocaleIdentifier(_ localeIdentifier: String?) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
         allScripts[idx].localeIdentifier = localeIdentifier
-        allScripts[idx].updatedAt = Date()
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         refreshVisibleScripts()
         persistLibrary()
     }
