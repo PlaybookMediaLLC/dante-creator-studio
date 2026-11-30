@@ -1,10 +1,8 @@
 @import "@fontsource-variable/inter/standard.css";
-@import "@fontsource-variable/inter/standard-italic.css";
 @import "@fontsource-variable/geist-mono";
 
 @import "./tokens.css";
 @import "./base.css";
 @import "./frame.css";
 @import "./sections.css";
-@import "./demos.css";
 @import "./responsive.css";

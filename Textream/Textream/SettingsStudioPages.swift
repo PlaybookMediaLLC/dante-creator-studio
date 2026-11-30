@@ -451,15 +451,16 @@ extension SettingsView {
         let browserIsRunning = service.browserServer.isRunning
         let remoteURL = "http://\(localIP):\(settings.browserServerPort)"
         let parsedPort = SettingsNetworkValidator.parseLANPort(browserPortDraft)
+        let directorBridgeActive = settings.directorModeEnabled || settings.lanScriptSyncEnabled
         let hasCollision = parsedPort.map {
-            settings.directorModeEnabled && SettingsNetworkValidator.lanPortsCollide($0, settings.directorServerPort)
+            directorBridgeActive && SettingsNetworkValidator.lanPortsCollide($0, settings.directorServerPort)
         } ?? false
         let portValidationMessage: String? = {
             if parsedPort == nil {
                 return "Enter a port between 1024 and 65534."
             }
             if hasCollision {
-                return "Port collides with Director (\(settings.directorServerPort)–\(settings.directorServerPort + 1))."
+                return "Port collides with Director / Wi-Fi Sync (\(settings.directorServerPort)–\(settings.directorServerPort + 1))."
             }
             return nil
         }()
@@ -563,9 +564,9 @@ extension SettingsView {
 
     var directorTab: some View {
         let directorURL = "http://\(directorLocalIP):\(settings.directorServerPort)"
-        let activePIN = directorPairingCode.isEmpty
-            ? service.directorServer.pairingCode
-            : directorPairingCode
+        let activePIN = service.directorPairingCode
+        let directorBridgeActive = settings.directorModeEnabled || settings.lanScriptSyncEnabled
+        let directorFullyActive = service.directorServer.isHTTPRunning && service.directorServer.isWebSocketRunning
         let obsState = service.obsClient.state
         let parsedPort = SettingsNetworkValidator.parseLANPort(directorPortDraft)
         let hasCollision = parsedPort.map {
@@ -599,10 +600,10 @@ extension SettingsView {
                     HStack(spacing: 12) {
                         SettingsStatusPill(
                             label: settings.directorModeEnabled
-                                ? (service.directorServer.isRunning ? "Active" : "Starting")
+                                ? (directorFullyActive ? "Active" : (service.directorBindError != nil ? "Error" : "Starting"))
                                 : "Off",
                             color: settings.directorModeEnabled
-                                ? (service.directorServer.isRunning ? palette.statusSuccess : palette.statusWarning)
+                                ? (directorFullyActive ? palette.statusSuccess : (service.directorBindError != nil ? palette.statusDanger : palette.statusWarning))
                                 : palette.textTertiary,
                             palette: palette
                         )
@@ -610,6 +611,49 @@ extension SettingsView {
                             .labelsHidden()
                             .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
                             .accessibilityLabel("Enable Director Mode")
+                    }
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Allow Wi-Fi Script Sync Bridge",
+                    subtitle: "Sync scripts over local Wi-Fi (Bonjour) with PIN-paired Dante iOS devices without locking the Mac editor.",
+                    icon: "wifi",
+                    iconColor: settings.lanScriptSyncEnabled ? palette.accent : palette.textSecondary,
+                    palette: palette
+                ) {
+                    HStack(spacing: 12) {
+                        if settings.lanScriptSyncEnabled {
+                            SettingsStatusPill(
+                                label: service.isDirectorLocalNetworkDenied
+                                    ? "Permission Denied"
+                                    : (service.isDirectorBridgeRunning ? "Listening" : (service.directorBindError != nil ? "Error" : "Starting")),
+                                color: service.isDirectorLocalNetworkDenied || service.directorBindError != nil
+                                    ? palette.statusDanger
+                                    : (service.isDirectorBridgeRunning ? palette.statusSuccess : palette.statusWarning),
+                                palette: palette
+                            )
+                        }
+                        Toggle("", isOn: $settings.lanScriptSyncEnabled)
+                            .labelsHidden()
+                            .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
+                            .accessibilityLabel("Allow Wi-Fi Script Sync Bridge")
+                    }
+                }
+
+                if let bindError = service.directorBindError, directorBridgeActive {
+                    SettingsRowDivider(palette: palette)
+                    SettingsRow(
+                        title: service.isDirectorLocalNetworkDenied ? "Local Network access required" : "Network listener error",
+                        subtitle: service.isDirectorLocalNetworkDenied
+                            ? "Allow Dante for Creators in System Settings → Privacy & Security → Local Network, then toggle back on."
+                            : bindError,
+                        icon: "exclamationmark.triangle.fill",
+                        iconColor: palette.statusDanger,
+                        palette: palette
+                    ) {
+                        EmptyView()
                     }
                 }
 
@@ -629,27 +673,29 @@ extension SettingsView {
                             palette: palette
                         )
                     }
+                }
 
-                    if !activePIN.isEmpty {
-                        SettingsRowDivider(palette: palette)
+                if directorBridgeActive && !activePIN.isEmpty {
+                    SettingsRowDivider(palette: palette)
 
-                        SettingsRow(
-                            title: "iOS Studio Remote PIN",
-                            subtitle: "Discovered automatically via Bonjour on the same Wi-Fi network.",
-                            icon: "iphone.radiowaves.left.and.right",
-                            iconColor: palette.accent,
+                    SettingsRow(
+                        title: "iOS Studio Remote PIN",
+                        subtitle: "Discovered automatically via Bonjour on trusted local Wi-Fi (unencrypted LAN ws://).",
+                        icon: "iphone.radiowaves.left.and.right",
+                        iconColor: palette.accent,
+                        palette: palette
+                    ) {
+                        SettingsCopyablePill(
+                            value: activePIN,
+                            accentValue: true,
+                            isSensitive: true,
+                            accessibilityContext: "iOS Studio Remote PIN",
                             palette: palette
-                        ) {
-                            SettingsCopyablePill(
-                                value: activePIN,
-                                accentValue: true,
-                                isSensitive: true,
-                                accessibilityContext: "iOS Studio Remote PIN",
-                                palette: palette
-                            )
-                        }
+                        )
                     }
+                }
 
+                if settings.directorModeEnabled {
                     SettingsRowDivider(palette: palette)
 
                     qrCodeSectionRow(
@@ -660,10 +706,12 @@ extension SettingsView {
                 }
             }
 
-            if settings.directorModeEnabled {
+            if directorBridgeActive {
                 SettingsSection(
                     title: "Network port",
-                    subtitle: "Uses port \(settings.directorServerPort) (HTTP) and \(settings.directorServerPort + 1) (WebSocket).",
+                    subtitle: settings.directorModeEnabled
+                        ? "Uses port \(settings.directorServerPort) (HTTP) and \(settings.directorServerPort + 1) (WebSocket)."
+                        : "Studio Remote & Wi-Fi Sync bridge uses port \(settings.directorServerPort + 1) (WebSocket).",
                     palette: palette
                 ) {
                     SettingsRow(
@@ -1340,7 +1388,8 @@ extension SettingsView {
 
     private func commitBrowserPortAndRestart() {
         guard let port = SettingsNetworkValidator.parseLANPort(browserPortDraft) else { return }
-        if settings.directorModeEnabled && SettingsNetworkValidator.lanPortsCollide(port, settings.directorServerPort) {
+        if (settings.directorModeEnabled || settings.lanScriptSyncEnabled)
+            && SettingsNetworkValidator.lanPortsCollide(port, settings.directorServerPort) {
             return
         }
         settings.browserServerPort = port
@@ -1367,11 +1416,8 @@ extension SettingsView {
         service.directorServer.stop()
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(120))
-            if settings.directorModeEnabled {
-                service.directorServer.start()
-            }
+            service.updateDirectorServer()
             directorLocalIP = BrowserServer.localIPAddress() ?? "localhost"
-            directorPairingCode = service.directorServer.pairingCode
         }
     }
 

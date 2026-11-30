@@ -76,5 +76,9 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_dante-director._tcp</string>
+	</array>
 </dict>
 </plist>

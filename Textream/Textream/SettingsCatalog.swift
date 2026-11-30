@@ -204,6 +204,15 @@ enum SettingsSearchIndex {
             icon: "icloud"
         ),
         SettingsSearchItem(
+            id: "general.lanSync",
+            tab: .general,
+            section: "Studio workflow",
+            title: "Local Wi-Fi Script Sync",
+            subtitle: "Sync scripts directly with Dante on iPhone & iPad over local Wi-Fi (Bonjour) without iCloud.",
+            keywords: ["bonjour", "wifi", "wi-fi", "lan", "sync", "dmg", "direct", "iphone", "ipad", "studio remote", "pin"],
+            icon: "wifi"
+        ),
+        SettingsSearchItem(
             id: "general.awake",
             tab: .general,
             section: "Studio workflow",

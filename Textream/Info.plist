@@ -71,6 +71,10 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_dante-director._tcp</string>
+	</array>
 	<key>SUFeedURL</key>
 	<string>https://creators.usedante.app/appcast.xml</string>
 	<key>SUPublicEDKey</key>

@@ -86,6 +86,9 @@ final class SettingsModernizationTests: XCTestCase {
         let iCloudResults = SettingsSearchIndex.search("iCloud")
         XCTAssertTrue(iCloudResults.contains(where: { $0.id == "general.icloud" }))
 
+        let lanSyncResults = SettingsSearchIndex.search("local wifi bonjour")
+        XCTAssertTrue(lanSyncResults.contains(where: { $0.id == "general.lanSync" }))
+
         let noResults = SettingsSearchIndex.search("nonexistent-xyz-token-12345")
         XCTAssertTrue(noResults.isEmpty)
         XCTAssertTrue(SettingsSearchIndex.matchingTabs(for: "nonexistent-xyz-token-12345").isEmpty)
@@ -216,6 +219,7 @@ final class SettingsModernizationTests: XCTestCase {
         settings.smartRetakeEnabled = false
         settings.showPacingCoach = false
         settings.iCloudSyncEnabled = false
+        settings.lanScriptSyncEnabled = true
         settings.obsWebSocketEnabled = true
         settings.obsHost = "192.168.1.44"
         settings.obsPort = 65535
@@ -228,6 +232,7 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(reloadedBeforeReset.obsPort, 65535)
         XCTAssertEqual(reloadedBeforeReset.teleprompterFontSize, 36)
         XCTAssertEqual(reloadedBeforeReset.editorFontSize, 22)
+        XCTAssertTrue(reloadedBeforeReset.lanScriptSyncEnabled)
 
         settings.resetToDefaults()
 
@@ -276,6 +281,7 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(settings.smartRetakeEnabled)
         XCTAssertTrue(settings.showPacingCoach)
         XCTAssertTrue(settings.iCloudSyncEnabled)
+        XCTAssertFalse(settings.lanScriptSyncEnabled)
         XCTAssertFalse(settings.obsWebSocketEnabled)
         XCTAssertEqual(settings.obsHost, "127.0.0.1")
         XCTAssertEqual(settings.obsPort, 4455)
