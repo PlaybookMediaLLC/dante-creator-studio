@@ -158,7 +158,7 @@ final class RehearsalCoordinator {
     @ObservationIgnored var onPreTurnReadinessSignal: (@MainActor () -> Void)?
 
     /// Swift 6 Sendable teardown box so `deinit` never reads `@MainActor`-isolated stored properties directly.
-    private final class TeardownHandles: @unchecked Sendable {
+    private nonisolated final class TeardownHandles: @unchecked Sendable {
         let routingCoordinator: AudioRoutingCoordinator
         var emergencyHaltToken: UUID?
         var stageCueTimerTask: Task<Void, Never>?

@@ -55,6 +55,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         private var isApplyingHighlighting = false
         private var lastStyleSignature = ""
         private var appliedPlaybackRange: NSRange?
+        private var playbackOverlayViews: [UIView] = []
 
         init(parent: BracketHighlightingTextEditor) {
             self.parent = parent
@@ -94,6 +95,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             guard !isApplyingHighlighting else { return }
+            appliedPlaybackRange = nil
             let newText = textView.text ?? ""
             if parent.text != newText {
                 parent.text = newText
@@ -132,8 +134,9 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             )
         }
 
+        /// Renders non-mutating Table-Read playback highlight overlays on UIKit using `selectionRects(for:)`
+        /// without touching `textStorage` or `selectedRange` (IME- and VoiceOver-safe, `#96`).
         private func applyPlaybackTemporaryHighlight(to textView: UITextView, range: NSRange?) {
-            let layoutManager = textView.layoutManager
             let storageLen = textView.textStorage.length
 
             let sanitizedRange: NSRange?
@@ -147,22 +150,38 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 return
             }
 
-            if storageLen > 0 {
-                let fullRange = NSRange(location: 0, length: storageLen)
-                layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
-                layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: fullRange)
-                layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: fullRange)
+            for overlay in playbackOverlayViews {
+                overlay.removeFromSuperview()
             }
+            playbackOverlayViews.removeAll()
             appliedPlaybackRange = nil
 
-            guard let activeRange = sanitizedRange else { return }
+            guard let activeRange = sanitizedRange,
+                  let startPos = textView.position(from: textView.beginningOfDocument, offset: activeRange.location),
+                  let endPos = textView.position(from: startPos, offset: activeRange.length),
+                  let textRange = textView.textRange(from: startPos, to: endPos) else {
+                return
+            }
 
-            let attrs: [NSAttributedString.Key: Any] = [
-                .backgroundColor: UIColor.tintColor.withAlphaComponent(0.24),
-                .underlineStyle: NSUnderlineStyle.thick.rawValue,
-                .underlineColor: UIColor.tintColor,
-            ]
-            layoutManager.addTemporaryAttributes(attrs, forCharacterRange: activeRange)
+            let rects = textView.selectionRects(for: textRange)
+                .map(\.rect)
+                .filter { $0.width > 0 && $0.height > 0 }
+
+            for rect in rects {
+                let highlight = UIView(frame: rect.insetBy(dx: -2, dy: -1))
+                highlight.backgroundColor = UIColor.tintColor.withAlphaComponent(0.22)
+                highlight.layer.cornerRadius = 4
+                highlight.isUserInteractionEnabled = false
+                highlight.isAccessibilityElement = false
+
+                let underline = UIView(frame: CGRect(x: 0, y: highlight.bounds.height - 2, width: highlight.bounds.width, height: 2))
+                underline.backgroundColor = UIColor.tintColor
+                underline.autoresizingMask = [.flexibleWidth, .flexibleTopMargin]
+                highlight.addSubview(underline)
+
+                textView.insertSubview(highlight, at: 0)
+                playbackOverlayViews.append(highlight)
+            }
             appliedPlaybackRange = activeRange
 
             if UIAccessibility.isReduceMotionEnabled {
