@@ -991,8 +991,8 @@ struct ElapsedTimeView: View {
                 }
             }
         }
-        .onChange(of: isRunning) { oldValue, newValue in
-            if !oldValue && newValue {
+        .onChange(of: holding) { oldValue, newValue in
+            if oldValue && !newValue {
                 startDate = Date()
             }
         }

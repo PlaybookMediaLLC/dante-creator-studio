@@ -314,15 +314,15 @@ class BrowserServer {
             words: nil,
             highlightedCharCount: effective,
             totalCharCount: totalCharCount,
-            audioLevels: isPreRollActive ? [] : (speechRecognizer?.audioLevels ?? []).map { Double($0) },
-            isListening: !isPreRollActive && (speechRecognizer?.isListening ?? false),
+            audioLevels: effectivelyHolding ? [] : (speechRecognizer?.audioLevels ?? []).map { Double($0) },
+            isListening: !effectivelyHolding && (speechRecognizer?.isListening ?? false),
             isDone: isDone,
             fontColor: NotchSettings.shared.fontColorPreset.cssColor,
             cueColor: NotchSettings.shared.cueColorPreset.cssColor,
             hasNextPage: hasNextPage,
             isActive: true,
             highlightWords: highlightWords,
-            lastSpokenText: isPreRollActive ? "" : (speechRecognizer?.lastSpokenText ?? ""),
+            lastSpokenText: effectivelyHolding ? "" : (speechRecognizer?.lastSpokenText ?? ""),
             preRollRemaining: preRollRemaining,
             preRollTotal: preRollTotal
         )

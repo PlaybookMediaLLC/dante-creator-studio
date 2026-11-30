@@ -462,6 +462,9 @@ struct ContentView: View {
         pendingRemoteReload = false
         guard service.currentFileURL == nil,
               let active = library.activeScript else { return }
+        service.activeScriptID = active.id
+        service.activeScriptTitle = active.displayTitle
+        service.activeTargetWPM = active.targetWPM
         service.pages = active.pages
         service.savedPages = active.pages
         if service.currentPageIndex >= active.pages.count {
@@ -2164,6 +2167,11 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .disabled((!isRunning && !hasAnyContent) || isRecording)
             .opacity((!hasAnyContent && !isRunning) || isRecording ? 0.45 : 1)
+            .accessibilityLabel(
+                isRunning
+                    ? "Stop Prompter"
+                    : (isOBSTwoWayArmed ? "Start Prompter and OBS Recording" : "Start Prompter")
+            )
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 9)

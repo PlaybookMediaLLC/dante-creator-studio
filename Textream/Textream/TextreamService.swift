@@ -773,6 +773,14 @@ class TextreamService: NSObject, ObservableObject {
 
     @MainActor
     func startLibraryScript(id: UUID, pageIndex: Int? = nil) -> StudioRemoteCommandResult {
+        if overlayController.takeSession.isAwaitingOBSStart {
+            return StudioRemoteCommandResult(
+                action: .startScript,
+                ok: false,
+                error: "OBS recording is starting. Please wait a moment.",
+                activeScriptID: activeScriptID
+            )
+        }
         if currentFileURL != nil && hasUnsavedChanges {
             let fileName = currentFileURL?.lastPathComponent ?? "current file"
             return StudioRemoteCommandResult(
@@ -804,6 +812,7 @@ class TextreamService: NSObject, ObservableObject {
         onBeforeRemoteScriptLaunch?()
         restoreDirectorListeningModeIfNeeded()
         directorIsReading = false
+        launchedExternally = false
         currentFileURL = nil
         activeAdHocText = nil
 
@@ -867,8 +876,47 @@ class TextreamService: NSObject, ObservableObject {
                 )
             }
 
+            // Preserve OBS two-way recording ownership and frame alignment across remote take restarts.
+            var restartAnchorTimestamp: TimeInterval? = nil
+            var restartOBSAnchored = false
+            if case .syncedRecording(let initiatedByDante, let obsStartedAt) = obsSyncCoordinator.state {
+                let settings = NotchSettings.shared
+                let canCycleOBSRecording = !directorIsReading
+                    && activeAdHocText == nil
+                    && initiatedByDante
+                    && settings.obsWebSocketEnabled
+                    && settings.obsTriggerRecordingOnStart
+                    && settings.obsStopRecordingOnStop
+                    && obsClient.state.isConnected
+                    && obsClient.isOBSRecording
+                if canCycleOBSRecording {
+                    // Finalize Take 1 via OBSSyncCoordinator (.syncedRecording -> .awaitingOBSStop),
+                    // then immediately arm Take 2 (.awaitingOBSStopThenStart) so Take 1 receives
+                    // its OBS output filename and Take 2 anchors cleanly to a fresh 00:00 recording.
+                    overlayController.finalizeForOBSRestartHandoff()
+                    obsSyncCoordinator.beginPrompterLaunch()
+                    if case .awaitingOBSStopThenStart = obsSyncCoordinator.state {
+                        postAccessibilityAnnouncement("Starting OBS recording")
+                    }
+                    return StudioRemoteCommandResult(
+                        action: .restartTake,
+                        ok: true,
+                        error: nil,
+                        activeScriptID: activeScriptID
+                    )
+                }
+                // External OBS recording or stop-sync disabled: keep OBS REC badge & original anchor.
+                restartAnchorTimestamp = obsStartedAt
+                restartOBSAnchored = true
+            }
+
             externalDisplayController.cancelPendingDismiss()
-            overlayController.restartCurrentPage(text: trimmed, hasNextPage: hasNext)
+            overlayController.restartCurrentPage(
+                text: trimmed,
+                hasNextPage: hasNext,
+                anchorTimestamp: restartAnchorTimestamp,
+                obsAnchored: restartOBSAnchored
+            )
             updatePageInfo()
 
             let words = splitTextIntoWords(trimmed)
@@ -887,7 +935,10 @@ class TextreamService: NSObject, ObservableObject {
                     words: words,
                     totalCharCount: totalCharCount,
                     hasNextPage: hasNext,
-                    overlayContent: overlayController.overlayContent
+                    overlayContent: overlayController.overlayContent,
+                    isHolding: { [weak self] in
+                        self?.overlayController.takeSession.isAwaitingOBSStart ?? false
+                    }
                 )
             }
             if directorServer.isRunning {
@@ -930,11 +981,13 @@ class TextreamService: NSObject, ObservableObject {
                 )
             }
             onBeforeRemoteScriptLaunch?()
+            launchedExternally = false
             currentPageIndex = targetPage
             readPages = [targetPage]
             let trimmed = pages[targetPage].trimmingCharacters(in: .whitespacesAndNewlines)
             presentPrompterOverlay(
                 trimmedText: trimmed,
+                pageIndex: targetPage,
                 hasNextPage: hasNextPage,
                 targetWPM: activeTargetWPM,
                 scriptTitle: activeScriptTitle,
@@ -960,13 +1013,16 @@ class TextreamService: NSObject, ObservableObject {
 
         if let targetPage = firstNonEmptyPageIndex(in: pages, preferred: currentPageIndex) {
             onBeforeRemoteScriptLaunch?()
+            launchedExternally = false
             currentPageIndex = targetPage
             readPages = [targetPage]
             let trimmed = pages[targetPage].trimmingCharacters(in: .whitespacesAndNewlines)
             presentPrompterOverlay(
                 trimmedText: trimmed,
+                pageIndex: targetPage,
                 hasNextPage: hasNextPage,
                 targetWPM: activeTargetWPM,
+                scriptID: activeScriptID,
                 scriptTitle: activeScriptTitle,
                 invokeLocalDismissHandler: false
             )
@@ -1312,7 +1368,9 @@ class TextreamService: NSObject, ObservableObject {
         }
 
         // Dismiss any `.screenSaver`-level overlay before presenting NSSavePanel so it is never buried.
-        let needsDismiss = overlayController.isShowing || externalDisplayController.isShowing
+        let needsDismiss = overlayController.isShowing
+            || overlayController.isDismissingSession
+            || externalDisplayController.isShowing
         if needsDismiss {
             if overlayController.isShowing {
                 overlayController.dismiss()

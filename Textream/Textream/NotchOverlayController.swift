@@ -300,6 +300,17 @@ class NotchOverlayController: NSObject {
         overlayContent.liveElapsedSeconds = 0
         overlayContent.liveEffectiveCharCount = 0
 
+        let preRollDuration: PreRollCountdownDuration
+        #if BENCHMARK
+        preRollDuration = .off
+        #else
+        if awaitingOBSStart || bypassPreRoll || !settings.preRollCountdown.isEnabled || SpeechRecognizer.shouldBypassPreRoll(for: settings) {
+            preRollDuration = .off
+        } else {
+            preRollDuration = settings.preRollCountdown
+        }
+        #endif
+
         takeSession.beginSession(
             script: promptScript,
             pageIndex: pageIndex,
@@ -308,7 +319,8 @@ class NotchOverlayController: NSObject {
             targetWPM: clampedWPM,
             anchorTimestamp: anchorTimestamp,
             obsAnchored: obsAnchored,
-            awaitingOBSStart: awaitingOBSStart
+            awaitingOBSStart: awaitingOBSStart,
+            awaitingPreRoll: preRollDuration.isEnabled
         )
 
         let screen: NSScreen
@@ -355,17 +367,6 @@ class NotchOverlayController: NSObject {
         benchAttachProbe(to: panel, label: "overlay") { [weak speechRecognizer] in
             speechRecognizer?.recognizedCharCount ?? 0
         }
-
-        let preRollDuration: PreRollCountdownDuration
-        #if BENCHMARK
-        preRollDuration = .off
-        #else
-        if awaitingOBSStart || bypassPreRoll || !settings.preRollCountdown.isEnabled || SpeechRecognizer.shouldBypassPreRoll(for: settings) {
-            preRollDuration = .off
-        } else {
-            preRollDuration = settings.preRollCountdown
-        }
-        #endif
 
         overlayContent.isEffectivelyListening = !awaitingOBSStart && settings.listeningMode == .classic && !preRollDuration.isEnabled
         pendingTakeText = text
@@ -415,6 +416,8 @@ class NotchOverlayController: NSObject {
         }
         guard let takeText = pendingTakeText else { return }
         pendingTakeText = nil
+
+        takeSession.markLiveStart()
 
         // Word tracking & silence-paused need the microphone; classic does not
         if NotchSettings.shared.listeningMode != .classic {
@@ -492,9 +495,21 @@ class NotchOverlayController: NSObject {
         }
     }
 
+    /// Finalizes the active take and notifies `onSessionEnding` without tearing down the panel
+    /// or unloading the local speech model, enabling `OBSSyncCoordinator` to cycle OBS recording
+    /// cleanly (`.syncedRecording` -> `.awaitingOBSStop` -> `.awaitingOBSStopThenStart`) on restart.
+    func finalizeForOBSRestartHandoff() {
+        _ = finalizeActiveSessionIfNeeded(notifyEnding: true)
+    }
+
     /// Cleanly restarts the current take from character 0 while keeping any loaded
     /// local GGUF speech model warm in memory.
-    func restartCurrentPage(text: String, hasNextPage: Bool) {
+    func restartCurrentPage(
+        text: String,
+        hasNextPage: Bool,
+        anchorTimestamp: TimeInterval? = nil,
+        obsAnchored: Bool = false
+    ) {
         dismissGeneration &+= 1
         pendingDismissWorkItem?.cancel()
         pendingDismissWorkItem = nil
@@ -517,6 +532,8 @@ class NotchOverlayController: NSObject {
         speechRecognizer.retakeCount = 0
         speechRecognizer.lastSpokenText = ""
         speechRecognizer.audioLevels = Array(repeating: 0, count: 30)
+        speechRecognizer.error = nil
+        speechRecognizer.permissionSettingsURL = nil
         speechRecognizer.shouldDismiss = false
         speechRecognizer.shouldAdvancePage = false
 
@@ -542,7 +559,9 @@ class NotchOverlayController: NSObject {
             pageIndex: overlayContent.currentPageIndex,
             scriptID: takeSession.scriptID,
             scriptTitle: takeSession.scriptTitle,
-            targetWPM: takeSession.targetWPM
+            targetWPM: takeSession.targetWPM,
+            anchorTimestamp: anchorTimestamp,
+            obsAnchored: obsAnchored
         )
 
         if settings.listeningMode != .classic {
@@ -1050,6 +1069,11 @@ class NotchOverlayController: NSObject {
             speechRecognizer.stop()
         }
         speechRecognizer.recognizedCharCount = 0
+        speechRecognizer.retakeCount = 0
+        speechRecognizer.lastSpokenText = ""
+        speechRecognizer.audioLevels = Array(repeating: 0, count: 30)
+        speechRecognizer.error = nil
+        speechRecognizer.permissionSettingsURL = nil
         panel?.orderOut(nil)
         panel = nil
         frameTracker = nil
@@ -1194,6 +1218,8 @@ struct StopButtonView: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Stop prompter")
+        .help("Stop prompter (Esc)")
     }
 }
 
@@ -1244,6 +1270,14 @@ private struct StudioPaceBadge: View {
         }
     }
 
+    private var statusAccessibilityName: String {
+        switch snapshot.status {
+        case .onPace: return "On pace"
+        case .slow:   return "Slower than target"
+        case .fast:   return "Faster than target"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 4) {
             Circle()
@@ -1264,6 +1298,8 @@ private struct StudioPaceBadge: View {
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Pace: \(statusAccessibilityName), \(compact ? snapshot.wpmLabel : snapshot.compactReadout)")
     }
 }
 
@@ -1696,6 +1732,8 @@ private struct StudioAccessibilityFallbackBanner: View {
                 Button(ctaTitle, action: onGrantAccess)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
@@ -1735,6 +1773,8 @@ private struct StudioAccessibilityFallbackBanner: View {
                 Button(ctaTitle, action: onGrantAccess)
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(palette.accent, in: Capsule())
@@ -2081,8 +2121,8 @@ struct NotchOverlayView: View {
         // Classic and voice-activated scrolling tick every 50 ms, only while they
         // can move: word tracking, pre-roll, and pause do not spin a 20 Hz timer
         // (benchmarks/PLAN.md #5). Advances by the real elapsed time.
-        .task(id: listeningMode != .wordTracking && !content.isClassicPaused && !content.isPreRollActive) {
-            guard listeningMode != .wordTracking && !content.isClassicPaused && !content.isPreRollActive else { return }
+        .task(id: listeningMode != .wordTracking && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive) {
+            guard listeningMode != .wordTracking && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive else { return }
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
@@ -2311,7 +2351,8 @@ struct NotchOverlayView: View {
     }
 
     private var showsAccessibilityBanner: Bool {
-        !content.isPreRollActive
+        !takeSession.isAwaitingOBSStart
+            && !content.isPreRollActive
             && content.hotkeyMonitorStatus.needsUserAction
             && !content.isAccessibilityBannerDismissed
     }
@@ -2669,7 +2710,7 @@ struct NotchOverlayView: View {
             .buttonStyle(.plain)
             .disabled(armingLocked)
             .opacity(armingLocked ? 0.35 : 1)
-            .accessibilityLabel(speechRecognizer.isListening ? "Mute microphone" : "Unmute microphone")
+            .accessibilityLabel((speechRecognizer.isListening || speechRecognizer.isStarting) ? "Mute microphone" : "Unmute microphone")
         }
 
         Button {
@@ -2993,6 +3034,7 @@ struct FloatingOverlayView: View {
 
     private var showsAccessibilityBanner: Bool {
         !followingCursor
+            && !takeSession.isAwaitingOBSStart
             && !content.isPreRollActive
             && content.hotkeyMonitorStatus.needsUserAction
             && !content.isAccessibilityBannerDismissed
@@ -3063,8 +3105,8 @@ struct FloatingOverlayView: View {
         // Classic and voice-activated scrolling tick every 50 ms, only while they
         // can move: word tracking, pre-roll, and pause do not spin a 20 Hz timer
         // (benchmarks/PLAN.md #5). Advances by the real elapsed time.
-        .task(id: listeningMode != .wordTracking && !content.isClassicPaused && !content.isPreRollActive) {
-            guard listeningMode != .wordTracking && !content.isClassicPaused && !content.isPreRollActive else { return }
+        .task(id: listeningMode != .wordTracking && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive) {
+            guard listeningMode != .wordTracking && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive else { return }
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
@@ -3604,7 +3646,7 @@ struct FloatingOverlayView: View {
                 .buttonStyle(.plain)
                 .disabled(armingLocked)
                 .opacity(armingLocked ? 0.35 : 1)
-                .accessibilityLabel(speechRecognizer.isListening ? "Mute microphone" : "Unmute microphone")
+                .accessibilityLabel((speechRecognizer.isListening || speechRecognizer.isStarting) ? "Mute microphone" : "Unmute microphone")
             }
 
             Button {

@@ -627,6 +627,76 @@ final class StudioIntegrationsTests: XCTestCase {
     }
 
     @MainActor
+    func testTakeSessionPreRollTimerAnchoringAndMidPreRollOBSPrecedence() {
+        var now: TimeInterval = 500.0
+        let controller = TakeSessionController(clock: { now })
+        let script = PromptScript("Hello studio pre-roll world")
+
+        // 1. Pre-roll defers timerAnchorDate until markLiveStart() runs.
+        controller.beginSession(
+            script: script,
+            scriptID: UUID(),
+            scriptTitle: "Pre-Roll Test",
+            targetWPM: 145,
+            awaitingPreRoll: true
+        )
+        XCTAssertNil(controller.timerAnchorDate)
+        XCTAssertFalse(controller.isOBSAnchored)
+
+        controller.markLiveStart()
+        XCTAssertNotNil(controller.timerAnchorDate)
+        XCTAssertFalse(controller.isOBSAnchored)
+
+        // 2. If OBS starts recording mid-pre-roll, markLiveStart() preserves the OBS anchor.
+        controller.beginSession(
+            script: script,
+            scriptID: UUID(),
+            scriptTitle: "Mid-PreRoll OBS Test",
+            targetWPM: 145,
+            awaitingPreRoll: true
+        )
+        XCTAssertNil(controller.timerAnchorDate)
+
+        now = 502.0
+        controller.anchorToOBSStart(at: 500.0)
+        XCTAssertTrue(controller.isOBSAnchored)
+        let obsAnchorDate = controller.timerAnchorDate
+        XCTAssertNotNil(obsAnchorDate)
+
+        now = 505.0
+        controller.markLiveStart()
+        XCTAssertTrue(controller.isOBSAnchored)
+        XCTAssertEqual(controller.timerAnchorDate, obsAnchorDate)
+    }
+
+    @MainActor
+    func testStartLibraryScriptRejectedWhileAwaitingOBSStart() {
+        let service = TextreamService.shared
+        let script = PromptScript("Holding for OBS confirmation")
+        service.overlayController.takeSession.beginSession(
+            script: script,
+            scriptID: nil,
+            scriptTitle: "OBS Arming Guard Test",
+            targetWPM: 145,
+            awaitingOBSStart: true
+        )
+        defer {
+            service.overlayController.takeSession.beginSession(
+                script: script,
+                scriptID: nil,
+                scriptTitle: "Cleanup",
+                targetWPM: 145,
+                awaitingOBSStart: false
+            )
+        }
+
+        let result = service.startLibraryScript(id: UUID())
+        XCTAssertEqual(result.action, .startScript)
+        XCTAssertFalse(result.ok)
+        XCTAssertEqual(result.error, "OBS recording is starting. Please wait a moment.")
+    }
+
+    @MainActor
     private func yieldMainActor(cycles: Int) async {
         for _ in 0..<cycles {
             await Task.yield()

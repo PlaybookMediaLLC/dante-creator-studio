@@ -65,7 +65,8 @@ final class TakeSessionController {
         targetWPM: Int,
         anchorTimestamp: TimeInterval? = nil,
         obsAnchored: Bool = false,
-        awaitingOBSStart: Bool = false
+        awaitingOBSStart: Bool = false,
+        awaitingPreRoll: Bool = false
     ) {
         let safeWPM = ScriptMetrics.clampedWPM(targetWPM)
         self.scriptID = scriptID
@@ -102,11 +103,19 @@ final class TakeSessionController {
             pacingEngine.anchorStart(at: anchorTimestamp)
             self.isOBSAnchored = obsAnchored
             self.timerAnchorDate = Date().addingTimeInterval(anchorTimestamp - clock())
-        } else if awaitingOBSStart {
+        } else if awaitingOBSStart || awaitingPreRoll {
             self.timerAnchorDate = nil
         } else {
             self.timerAnchorDate = Date()
         }
+    }
+
+    /// Stamps the local elapsed-timer anchor when active reading actually starts
+    /// (for example, after a pre-roll countdown completes or is skipped), while
+    /// preserving any OBS-anchored start timestamp that arrived mid-pre-roll.
+    func markLiveStart() {
+        guard !isOBSAnchored else { return }
+        timerAnchorDate = Date()
     }
 
     func anchorToOBSStart(at timestamp: TimeInterval) {

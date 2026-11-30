@@ -158,7 +158,7 @@ final class ScriptLibraryStore {
     }
 
     private func scheduleLANBroadcast() {
-        guard TextreamService.shared.directorServer.isRunning else { return }
+        guard notifyService, TextreamService.shared.directorServer.isRunning else { return }
         lanBroadcastTask?.cancel()
         lanBroadcastTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(1200))

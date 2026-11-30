@@ -302,8 +302,8 @@ struct ExternalDisplayView: View {
         // Classic and voice-activated scrolling tick every 50 ms, only while they
         // can move: word tracking, pre-roll, and pause do not spin a timer
         // (benchmarks/PLAN.md #5). Advances by the real elapsed time.
-        .task(id: listeningMode != .wordTracking && !isPreRollActive && !isClassicPaused) {
-            guard listeningMode != .wordTracking && !isPreRollActive && !isClassicPaused else { return }
+        .task(id: listeningMode != .wordTracking && !isAwaitingOBSStart && !isPreRollActive && !isClassicPaused) {
+            guard listeningMode != .wordTracking && !isAwaitingOBSStart && !isPreRollActive && !isClassicPaused else { return }
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
@@ -495,8 +495,9 @@ struct ExternalDisplayView: View {
                     }
 
                     if listeningMode != .classic {
+                        let isButtonDisabled = isAwaitingOBSStart || (isPreRollActive && onSkipPreRoll == nil)
                         Button {
-                            guard !isAwaitingOBSStart else { return }
+                            guard !isButtonDisabled else { return }
                             if isPreRollActive {
                                 onSkipPreRoll?()
                             } else if speechRecognizer.isListening {
@@ -515,8 +516,8 @@ struct ExternalDisplayView: View {
                                 .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(isAwaitingOBSStart || (isPreRollActive && onSkipPreRoll == nil))
-                        .opacity(isAwaitingOBSStart ? 0.35 : 1)
+                        .disabled(isButtonDisabled)
+                        .opacity(isButtonDisabled ? 0.35 : 1)
                         .accessibilityLabel(
                             isPreRollActive
                                 ? "Start now"
