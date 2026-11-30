@@ -78,12 +78,30 @@ struct CameraRigTests {
         )
         #expect(CMTimeCompare(clamped60, ntscMinDuration) == 0)
 
-        let clamped24 = CaptureFormatSelector.clampedFrameDuration(
+        // 1/24 (24.0 fps) is shorter than 1001/24000 (23.976 fps), so it sits inside [1001/60000, 1001/24000]
+        let exact24 = CaptureFormatSelector.clampedFrameDuration(
             for: .fps24,
             minFrameDuration: ntscMinDuration,
             maxFrameDuration: ntscMaxDuration
         )
-        #expect(CMTimeCompare(clamped24, ntscMaxDuration) == 0)
+        #expect(CMTimeCompare(exact24, CMTime(value: 1, timescale: 24)) == 0)
+
+        // Fixed 23.976 fps range clamps 1/24 up to 1001/24000
+        let clampedFixed23976 = CaptureFormatSelector.clampedFrameDuration(
+            for: .fps24,
+            minFrameDuration: ntscMaxDuration,
+            maxFrameDuration: ntscMaxDuration
+        )
+        #expect(CMTimeCompare(clampedFixed23976, ntscMaxDuration) == 0)
+
+        // Range whose slowest rate is 25 fps (maxFrameDuration = 1/25) clamps 1/24 down to 1/25
+        let max25Duration = CMTime(value: 1, timescale: 25)
+        let clampedUpper = CaptureFormatSelector.clampedFrameDuration(
+            for: .fps24,
+            minFrameDuration: ntscMinDuration,
+            maxFrameDuration: max25Duration
+        )
+        #expect(CMTimeCompare(clampedUpper, max25Duration) == 0)
     }
 
     @Test
