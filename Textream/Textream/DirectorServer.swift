@@ -7,11 +7,17 @@
 
 import Foundation
 import Network
+import SystemConfiguration
 
 // MARK: - Director State & Command Aliases
 
 typealias DirectorState = StudioRemoteState
 typealias DirectorCommand = StudioRemoteCommand
+
+enum DirectorAuthScope: Equatable, Sendable {
+    case webDirector
+    case studioRemotePIN
+}
 
 // MARK: - Director Server
 
@@ -19,15 +25,44 @@ class DirectorServer {
     private var httpListener: NWListener?
     private var wsListener: NWListener?
     private var wsConnections: [NWConnection] = []
-    private var authenticatedConnections: Set<ObjectIdentifier> = []
+    private var httpConnections: [NWConnection] = []
+    private var authenticatedClients: [ObjectIdentifier: DirectorAuthScope] = [:]
+    private var closingConnections: Set<ObjectIdentifier> = []
+    private var partialFrameBuffers: [ObjectIdentifier: Data] = [:]
     private var broadcastTimer: Timer?
+    private var pingTimer: Timer?
 
-    // Connection limit to prevent resource exhaustion (CWE-400)
-    private let maxConnections = 5
+    private var activeHTTPPort: UInt16 = 0
+    private var activeWSPort: UInt16 = 0
+    private var httpIncluded: Bool = false
+    private(set) var lanSyncEnabled: Bool = false
+    private(set) var isHTTPReady: Bool = false
+    private(set) var isWebSocketReady: Bool = false
+    private(set) var lastBindError: String? = nil
+    private(set) var isLocalNetworkDenied: Bool = false
 
-    // Dedicated queue for broadcasting to avoid blocking the main/UI thread
+    // Connection limits to prevent resource exhaustion (CWE-400)
+    private let maxAuthenticatedConnections = 5
+    private let maxUnauthenticatedConnections = 3
+    private let maxHTTPConnections = 16
+
+    // Per-IP PIN brute-force protection + global PIN auto-rotation
+    private struct IPFailureState {
+        var timestamps: [Date] = []
+        var lockoutCount: Int = 0
+        var lockedUntil: Date? = nil
+    }
+    private var failedAuthByIP: [String: IPFailureState] = [:]
+    private var cumulativeFailedPINCount: Int = 0
+    private let maxCumulativePINFailuresBeforeRotate = 25
+
+    // Dedicated queues to avoid blocking the main/UI thread
     private let broadcastQueue = DispatchQueue(label: "com.playbookinteractivemediallc.app.director.broadcast")
-    // Security: shared secret token for WebSocket authentication + 6-digit pairing PIN for iOS Studio Remote
+    private let codecQueue = DispatchQueue(label: "com.playbookinteractivemediallc.app.director.codec")
+    private let stateEncoder = StudioRemoteCodec.makeEncoder()
+    private let cachedBonjourName: String = DirectorServer.resolveComputerName()
+
+    // Security: shared secret token for Web Director + 6-digit pairing PIN for iOS Studio Remote
     private var authToken: String = ""
     private(set) var pairingCode: String = ""
 
@@ -40,6 +75,7 @@ class DirectorServer {
     private var lastBroadcastState: Data?
 
     // Callbacks
+    var onStateChange: (() -> Void)?
     var onSetText: ((String) -> Void)?
     var onUpdateText: ((String, Int) -> Void)?
     var onStop: (() -> Void)?
@@ -51,35 +87,126 @@ class DirectorServer {
     var onPreviousPage: (() -> Void)?
     var onAdjustSpeed: ((Double) -> Void)?
     var onDropMarker: ((String?) -> Void)?
+    var onListScripts: (() -> StudioRemoteScriptListPayload)?
+    var onStartScript: ((UUID, Int?) -> StudioRemoteCommandResult)?
+    var onRestartTake: (() -> StudioRemoteCommandResult)?
+    var onSyncScripts: (([DanteScript], ObjectIdentifier) -> Result<(scripts: [DanteScript], didChange: Bool), Error>)?
 
     var httpPort: UInt16 { NotchSettings.shared.directorServerPort }
-    var wsPort: UInt16 { httpPort + 1 }
-    var isRunning: Bool { httpListener != nil }
-    var connectedClients: Int { wsConnections.count }
+    var wsPort: UInt16 { httpPort < UInt16.max ? httpPort + 1 : httpPort }
+    var isRunning: Bool { wsListener != nil || httpListener != nil }
+    var isHTTPRunning: Bool { httpListener != nil && isHTTPReady }
+    var isWebSocketRunning: Bool { wsListener != nil && isWebSocketReady }
+    var connectedClients: Int { authenticatedClients.count }
 
     // MARK: - Lifecycle
 
-    func start() {
+    func start(includeHTTP: Bool = true, lanSyncEnabled: Bool = false) {
+        guard httpPort < UInt16.max else {
+            lastBindError = "Director port \(httpPort) cannot reserve WebSocket port \(httpPort) + 1."
+            onStateChange?()
+            return
+        }
+
+        let targetHTTPPort = httpPort
+        let targetWSPort = wsPort
+
+        // Hot-update existing server when port has not changed so paired iOS remotes stay connected.
+        if wsListener != nil, activeHTTPPort == targetHTTPPort, activeWSPort == targetWSPort {
+            let wasHTTPIncluded = httpIncluded
+            httpIncluded = includeHTTP
+            self.lanSyncEnabled = lanSyncEnabled
+
+            if includeHTTP && httpListener == nil {
+                authToken = Self.generateToken()
+                startHTTPListener(portNumber: targetHTTPPort)
+            } else if !includeHTTP && (httpListener != nil || wasHTTPIncluded) {
+                httpListener?.cancel()
+                httpListener = nil
+                isHTTPReady = false
+                for conn in httpConnections { conn.cancel() }
+                httpConnections.removeAll()
+                revokeWebDirectorSessions()
+            }
+
+            updateBonjourService(lanSyncEnabled: lanSyncEnabled)
+            onStateChange?()
+            return
+        }
+
         stop()
-        authToken = Self.generateToken()
+        activeHTTPPort = targetHTTPPort
+        activeWSPort = targetWSPort
+        httpIncluded = includeHTTP
+        self.lanSyncEnabled = lanSyncEnabled
+        authToken = includeHTTP ? Self.generateToken() : ""
         pairingCode = Self.generatePairingCode()
-        startHTTPListener()
-        startWSListener()
+        lastBindError = nil
+        isLocalNetworkDenied = false
+
+        if includeHTTP {
+            startHTTPListener(portNumber: targetHTTPPort)
+        }
+        startWSListener(portNumber: targetWSPort, lanSyncEnabled: lanSyncEnabled)
+        startPingTimer()
+        onStateChange?()
     }
 
     func stop() {
         broadcastTimer?.invalidate()
         broadcastTimer = nil
+        pingTimer?.invalidate()
+        pingTimer = nil
 
         httpListener?.cancel()
         httpListener = nil
         wsListener?.cancel()
         wsListener = nil
 
+        for conn in httpConnections { conn.cancel() }
+        httpConnections.removeAll()
+
         for conn in wsConnections { conn.cancel() }
         wsConnections.removeAll()
-        authenticatedConnections.removeAll()
+        authenticatedClients.removeAll()
+        closingConnections.removeAll()
+        partialFrameBuffers.removeAll()
+        failedAuthByIP.removeAll()
+        cumulativeFailedPINCount = 0
+
+        authToken = ""
+        pairingCode = ""
+        activeHTTPPort = 0
+        activeWSPort = 0
+        httpIncluded = false
+        lanSyncEnabled = false
+        isHTTPReady = false
+        isWebSocketReady = false
+        lastBindError = nil
+        isLocalNetworkDenied = false
         contentActive = false
+        lastBroadcastState = nil
+        onStateChange?()
+    }
+
+    func updateBonjourService(lanSyncEnabled: Bool) {
+        self.lanSyncEnabled = lanSyncEnabled
+        guard let listener = wsListener else { return }
+        listener.service = Self.makeBonjourService(
+            name: cachedBonjourName,
+            lanSyncEnabled: lanSyncEnabled
+        )
+    }
+
+    private func revokeWebDirectorSessions() {
+        authToken = ""
+        let webConnections = wsConnections.filter { authenticatedClients[ObjectIdentifier($0)] == .webDirector }
+        for conn in webConnections {
+            let connId = ObjectIdentifier(conn)
+            closingConnections.insert(connId)
+            authenticatedClients.removeValue(forKey: connId)
+            conn.cancel()
+        }
     }
 
     // MARK: - Content Management
@@ -97,12 +224,16 @@ class DirectorServer {
         self.contentActive = true
         lastBroadcastState = nil
         startBroadcasting()
+        broadcastCurrentState()
     }
 
     func updateContent(words: [String], totalCharCount: Int) {
         self.words = words
         self.totalCharCount = totalCharCount
         lastBroadcastState = nil
+        if contentActive {
+            broadcastCurrentState()
+        }
     }
 
     func hideContent() {
@@ -113,28 +244,104 @@ class DirectorServer {
         broadcastInactive()
     }
 
+    /// Notifies connected PIN-authenticated native iOS Studio Remote clients that
+    /// the Mac script library changed (never sent to Web Director browser clients).
+    func notifyScriptLibraryChanged(
+        lanSyncEnabled: Bool,
+        excluding excludedConnId: ObjectIdentifier? = nil
+    ) {
+        let recipients = wsConnections.filter { conn in
+            let id = ObjectIdentifier(conn)
+            guard id != excludedConnId, !closingConnections.contains(id) else { return false }
+            return authenticatedClients[id] == .studioRemotePIN
+        }
+        guard !recipients.isEmpty else { return }
+        let payload = StudioRemoteLibraryChangedPayload(lanSyncEnabled: lanSyncEnabled)
+        broadcastQueue.async {
+            let encoder = StudioRemoteCodec.makeEncoder()
+            guard let data = try? encoder.encode(payload) else { return }
+            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+            let ctx = NWConnection.ContentContext(identifier: "ws", metadata: [meta])
+            for conn in recipients {
+                conn.send(content: data, contentContext: ctx, completion: .contentProcessed { [weak conn] error in
+                    if error != nil {
+                        DispatchQueue.main.async { conn?.cancel() }
+                    }
+                })
+            }
+        }
+    }
+
     // MARK: - HTTP Server
 
-    private func startHTTPListener() {
-        guard let port = NWEndpoint.Port(rawValue: httpPort) else { return }
+    private func startHTTPListener(portNumber: UInt16) {
+        guard let port = NWEndpoint.Port(rawValue: portNumber) else { return }
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        let listener: NWListener
         do {
-            httpListener = try NWListener(using: .tcp, on: port)
-        } catch { return }
-
-        httpListener?.stateUpdateHandler = { [weak self] state in
-            if case .failed = state { self?.httpListener = nil }
+            listener = try NWListener(using: params, on: port)
+        } catch {
+            lastBindError = "Could not bind HTTP port \(portNumber): \(error.localizedDescription)"
+            isHTTPReady = false
+            onStateChange?()
+            return
         }
-        httpListener?.newConnectionHandler = { [weak self] conn in
+        httpListener = listener
+
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            guard let self, let listener, self.httpListener === listener else { return }
+            switch state {
+            case .ready:
+                self.isHTTPReady = true
+                self.onStateChange?()
+            case .waiting(let error):
+                self.isHTTPReady = false
+                self.handleListenerWaitOrFailure(error, port: portNumber, isWebSocket: false)
+            case .failed(let error):
+                self.isHTTPReady = false
+                self.httpListener = nil
+                self.handleListenerWaitOrFailure(error, port: portNumber, isWebSocket: false)
+            case .cancelled:
+                self.isHTTPReady = false
+            default:
+                break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] conn in
             self?.handleHTTPConnection(conn)
         }
-        httpListener?.start(queue: .main)
+        listener.start(queue: .main)
     }
 
     private func handleHTTPConnection(_ conn: NWConnection) {
+        guard httpConnections.count < maxHTTPConnections else {
+            conn.cancel()
+            return
+        }
+        httpConnections.append(conn)
+        conn.stateUpdateHandler = { [weak self, weak conn] state in
+            guard let self, let conn else { return }
+            switch state {
+            case .failed, .cancelled:
+                self.httpConnections.removeAll { $0 === conn }
+            default:
+                break
+            }
+        }
         conn.start(queue: .main)
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, error in
-            guard let self else { conn.cancel(); return }
-            guard error == nil else { conn.cancel(); return }
+
+        // Guard against slowloris / idle HTTP connections
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak conn] in
+            conn?.cancel()
+        }
+
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self, weak conn] _, _, _, error in
+            guard let self, let conn else { return }
+            guard error == nil, self.httpIncluded, !self.authToken.isEmpty else {
+                conn.cancel()
+                return
+            }
 
             let response = self.buildHTTPResponse()
             conn.send(content: response, completion: .contentProcessed { _ in
@@ -144,135 +351,623 @@ class DirectorServer {
     }
 
     private func buildHTTPResponse() -> Data {
-        let html = Self.generateHTML(wsPort: wsPort, authToken: authToken)
+        let html = Self.generateHTML(wsPort: activeWSPort == 0 ? wsPort : activeWSPort, authToken: authToken)
         let body = Data(html.utf8)
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n"
         return Data(header.utf8) + body
     }
 
-    // MARK: - WebSocket Server (with Bonjour Discovery)
+    // MARK: - WebSocket Server (with Bonjour Discovery & TXT Capabilities)
 
-    private func startWSListener() {
-        guard let port = NWEndpoint.Port(rawValue: wsPort) else { return }
-        let params = NWParameters.tcp
+    private func startWSListener(portNumber: UInt16, lanSyncEnabled: Bool) {
+        guard let port = NWEndpoint.Port(rawValue: portNumber) else { return }
+        let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.enableKeepalive = true
+        tcpOptions.keepaliveIdle = 15
+        tcpOptions.keepaliveInterval = 5
+        tcpOptions.keepaliveCount = 3
+
+        let params = NWParameters(tls: nil, tcp: tcpOptions)
+        params.allowLocalEndpointReuse = true
+        params.includePeerToPeer = true
+
         let wsOptions = NWProtocolWebSocket.Options()
+        wsOptions.maximumMessageSize = StudioBonjour.maxWebSocketMessageBytes
+        wsOptions.autoReplyPing = true
+
+        let expectedHTTPPort = activeHTTPPort
+        wsOptions.setClientRequestHandler(.main) { _, headers in
+            if let origin = headers.first(where: { $0.name.caseInsensitiveCompare("Origin") == .orderedSame })?.value {
+                guard Self.isAllowedBrowserOrigin(origin, expectedHTTPPort: expectedHTTPPort) else {
+                    return NWProtocolWebSocket.Response(status: .reject, subprotocol: nil, additionalHeaders: nil)
+                }
+            }
+            return NWProtocolWebSocket.Response(status: .accept, subprotocol: nil, additionalHeaders: nil)
+        }
         params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
+        let listener: NWListener
         do {
-            wsListener = try NWListener(using: params, on: port)
-        } catch { return }
+            listener = try NWListener(using: params, on: port)
+        } catch {
+            lastBindError = "Could not bind WebSocket port \(portNumber): \(error.localizedDescription)"
+            isWebSocketReady = false
+            onStateChange?()
+            return
+        }
+        wsListener = listener
 
-        let serviceName = Host.current().localizedName ?? "Dante Mac"
-        wsListener?.service = NWListener.Service(
-            name: serviceName,
-            type: StudioBonjour.serviceType
+        listener.service = Self.makeBonjourService(
+            name: cachedBonjourName,
+            lanSyncEnabled: lanSyncEnabled
         )
 
-        wsListener?.stateUpdateHandler = { [weak self] state in
-            if case .failed = state { self?.wsListener = nil }
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            guard let self, let listener, self.wsListener === listener else { return }
+            switch state {
+            case .ready:
+                self.isWebSocketReady = true
+                self.isLocalNetworkDenied = false
+                if self.lastBindError?.contains("Local Network") == true {
+                    self.lastBindError = nil
+                }
+                self.onStateChange?()
+            case .waiting(let error):
+                self.isWebSocketReady = false
+                self.handleListenerWaitOrFailure(error, port: portNumber, isWebSocket: true)
+            case .failed(let error):
+                self.isWebSocketReady = false
+                self.wsListener = nil
+                self.handleListenerWaitOrFailure(error, port: portNumber, isWebSocket: true)
+            case .cancelled:
+                self.isWebSocketReady = false
+            default:
+                break
+            }
         }
-        wsListener?.newConnectionHandler = { [weak self] conn in
+        listener.newConnectionHandler = { [weak self] conn in
             self?.handleWSConnection(conn)
         }
-        wsListener?.start(queue: .main)
+        listener.start(queue: .main)
+    }
+
+    private func handleListenerWaitOrFailure(_ error: NWError, port: UInt16, isWebSocket: Bool) {
+        if case .dns(let code) = error, code == -65570 {
+            isLocalNetworkDenied = true
+            lastBindError = "Local Network access denied. Enable Dante in System Settings → Privacy & Security → Local Network."
+        } else if case .posix(let code) = error, code == .EADDRINUSE {
+            let kind = isWebSocket ? "WebSocket" : "HTTP"
+            lastBindError = "\(kind) port \(port) is already in use. Choose another port in Settings → Director."
+        } else if error.localizedDescription.localizedCaseInsensitiveContains("policy") {
+            isLocalNetworkDenied = true
+            lastBindError = "Local Network access blocked by macOS. Check System Settings → Privacy & Security → Local Network."
+        } else {
+            let kind = isWebSocket ? "WebSocket" : "HTTP"
+            lastBindError = "\(kind) server error on port \(port): \(error.localizedDescription)"
+        }
+        onStateChange?()
     }
 
     private func handleWSConnection(_ conn: NWConnection) {
-        guard wsConnections.count < maxConnections else {
+        let unauthCount = wsConnections.filter { authenticatedClients[ObjectIdentifier($0)] == nil }.count
+        guard authenticatedClients.count < maxAuthenticatedConnections,
+              unauthCount < maxUnauthenticatedConnections else {
             conn.cancel()
             return
         }
+        let connId = ObjectIdentifier(conn)
         conn.start(queue: .main)
         wsConnections.append(conn)
         receiveWSMessage(conn)
 
-        // Auto-disconnect unauthenticated connections after 5 seconds
-        let connId = ObjectIdentifier(conn)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-            guard let self else { return }
-            if !self.authenticatedConnections.contains(connId) {
+        // Auto-disconnect unauthenticated connections after 3 seconds
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak conn] in
+            guard let self, let conn else { return }
+            if self.authenticatedClients[connId] == nil {
+                self.closingConnections.insert(connId)
                 conn.cancel()
             }
         }
 
-        conn.stateUpdateHandler = { [weak self] state in
+        conn.stateUpdateHandler = { [weak self, weak conn] state in
+            guard let self, let conn else { return }
             switch state {
-            case .failed, .cancelled:
-                self?.wsConnections.removeAll { $0 === conn }
-                self?.authenticatedConnections.remove(ObjectIdentifier(conn))
-            default: break
+            case .failed:
+                self.cleanupWSConnection(conn)
+                conn.cancel()
+            case .cancelled:
+                self.cleanupWSConnection(conn)
+            default:
+                break
             }
         }
     }
 
+    private func cleanupWSConnection(_ conn: NWConnection) {
+        let connId = ObjectIdentifier(conn)
+        wsConnections.removeAll { $0 === conn }
+        authenticatedClients.removeValue(forKey: connId)
+        closingConnections.remove(connId)
+        partialFrameBuffers.removeValue(forKey: connId)
+    }
+
     private func receiveWSMessage(_ conn: NWConnection) {
-        conn.receiveMessage { [weak self] data, _, _, error in
-            if error != nil { conn.cancel(); return }
-            if let data {
-                self?.handleIncomingMessage(data, from: conn)
+        conn.receiveMessage { [weak self, weak conn] data, context, isComplete, error in
+            guard let self, let conn else { return }
+            let connId = ObjectIdentifier(conn)
+            let wsMeta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+
+            if error != nil
+                || context?.isFinal == true
+                || wsMeta?.opcode == .close
+                || (data == nil && isComplete) {
+                self.closingConnections.insert(connId)
+                conn.cancel()
+                return
             }
-            self?.receiveWSMessage(conn)
+
+            if wsMeta?.opcode == .ping || wsMeta?.opcode == .pong {
+                self.receiveWSMessage(conn)
+                return
+            }
+
+            if let data, !data.isEmpty {
+                if !isComplete {
+                    var buffer = self.partialFrameBuffers[connId] ?? Data()
+                    if buffer.count + data.count > StudioBonjour.maxWebSocketMessageBytes {
+                        self.closingConnections.insert(connId)
+                        conn.cancel()
+                        return
+                    }
+                    buffer.append(data)
+                    self.partialFrameBuffers[connId] = buffer
+                } else {
+                    let payload: Data
+                    if var buffered = self.partialFrameBuffers.removeValue(forKey: connId) {
+                        if buffered.count + data.count > StudioBonjour.maxWebSocketMessageBytes {
+                            self.closingConnections.insert(connId)
+                            conn.cancel()
+                            return
+                        }
+                        buffered.append(data)
+                        payload = buffered
+                    } else {
+                        payload = data
+                    }
+                    self.handleIncomingMessage(payload, from: conn)
+                }
+            }
+
+            if !self.closingConnections.contains(connId) {
+                self.receiveWSMessage(conn)
+            }
         }
     }
 
     private func handleIncomingMessage(_ data: Data, from conn: NWConnection) {
-        guard let command = try? JSONDecoder().decode(DirectorCommand.self, from: data) else { return }
         let connId = ObjectIdentifier(conn)
+        guard !closingConnections.contains(connId) else { return }
 
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+        // First message must be authentication (strictly capped at 4 KB before JSON decode)
+        guard let scope = authenticatedClients[connId] else {
+            guard data.count <= StudioBonjour.maxPreAuthFrameBytes,
+                  let command = try? StudioRemoteCodec.makeDecoder().decode(DirectorCommand.self, from: data) else {
+                rejectAuthAndClose(conn, error: "Invalid authentication request.")
+                return
+            }
+            handleAuthentication(command, from: conn)
+            return
+        }
 
-            // First message must be authentication (full token or 6-digit Studio pairing PIN)
-            if !self.authenticatedConnections.contains(connId) {
-                let candidate = command.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if command.action == .auth,
-                   !candidate.isEmpty,
-                   (candidate == self.authToken || candidate == self.pairingCode) {
-                    self.authenticatedConnections.insert(connId)
-                    self.lastBroadcastState = nil
-                    if self.contentActive {
-                        self.broadcastCurrentState()
-                    } else {
-                        self.broadcastInactive()
+        // Decode large syncScripts payloads off the main thread to avoid UI hitches
+        if data.count > 16_384 {
+            codecQueue.async { [weak self, weak conn] in
+                guard let command = try? StudioRemoteCodec.makeDecoder().decode(DirectorCommand.self, from: data) else {
+                    return
+                }
+                DispatchQueue.main.async {
+                    guard let self, let conn,
+                          !self.closingConnections.contains(connId),
+                          let liveScope = self.authenticatedClients[connId] else { return }
+                    self.dispatchAuthenticatedCommand(command, scope: liveScope, from: conn)
+                }
+            }
+            return
+        }
+
+        guard let command = try? StudioRemoteCodec.makeDecoder().decode(DirectorCommand.self, from: data) else { return }
+        dispatchAuthenticatedCommand(command, scope: scope, from: conn)
+    }
+
+    private func handleAuthentication(_ command: DirectorCommand, from conn: NWConnection) {
+        let connId = ObjectIdentifier(conn)
+        let remoteIP = Self.remoteHostIdentifier(for: conn)
+        let now = Date()
+
+        if let lockedUntil = failedAuthByIP[remoteIP]?.lockedUntil, lockedUntil > now {
+            rejectAuthAndClose(conn, error: "Too many PIN attempts. Try again in a moment.")
+            return
+        }
+
+        let candidate = command.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard command.action == .auth, !candidate.isEmpty else {
+            recordAuthFailure(forIP: remoteIP, now: now)
+            rejectAuthAndClose(conn, error: "Invalid pairing PIN.")
+            return
+        }
+
+        if StudioRemoteSecurity.constantTimeEquals(candidate, pairingCode) {
+            failedAuthByIP.removeValue(forKey: remoteIP)
+            authenticatedClients[connId] = .studioRemotePIN
+            lastBroadcastState = nil
+            sendCurrentState(to: conn)
+            return
+        }
+
+        if httpIncluded,
+           !authToken.isEmpty,
+           StudioRemoteSecurity.constantTimeEquals(candidate, authToken) {
+            failedAuthByIP.removeValue(forKey: remoteIP)
+            authenticatedClients[connId] = .webDirector
+            lastBroadcastState = nil
+            sendCurrentState(to: conn)
+            return
+        }
+
+        recordAuthFailure(forIP: remoteIP, now: now)
+        rejectAuthAndClose(conn, error: "Invalid pairing PIN.")
+    }
+
+    private func recordAuthFailure(forIP ip: String, now: Date) {
+        var state = failedAuthByIP[ip] ?? IPFailureState()
+        let windowStart = now.addingTimeInterval(-60)
+        state.timestamps.removeAll { $0 < windowStart }
+        state.timestamps.append(now)
+
+        if state.timestamps.count >= 5 {
+            state.lockoutCount += 1
+            let backoffSeconds: TimeInterval
+            switch state.lockoutCount {
+            case 1:  backoffSeconds = 15
+            case 2:  backoffSeconds = 60
+            default: backoffSeconds = 300
+            }
+            state.lockedUntil = now.addingTimeInterval(backoffSeconds)
+            state.timestamps.removeAll()
+        }
+        failedAuthByIP[ip] = state
+
+        cumulativeFailedPINCount += 1
+        if cumulativeFailedPINCount >= maxCumulativePINFailuresBeforeRotate {
+            cumulativeFailedPINCount = 0
+            pairingCode = Self.generatePairingCode()
+            onStateChange?()
+        }
+    }
+
+    private func rejectAuthAndClose(_ conn: NWConnection, error: String) {
+        let connId = ObjectIdentifier(conn)
+        closingConnections.insert(connId)
+        let result = StudioRemoteCommandResult(
+            action: StudioRemoteAction.auth.rawValue,
+            ok: false,
+            error: error
+        )
+        sendUnicast(result, to: conn, closeAfterSend: true)
+    }
+
+    private func dispatchAuthenticatedCommand(
+        _ command: DirectorCommand,
+        scope: DirectorAuthScope,
+        from conn: NWConnection
+    ) {
+        let connId = ObjectIdentifier(conn)
+        let requestID = command.requestID
+
+        switch command.action {
+        case .setText:
+            guard httpIncluded else { return }
+            if let text = command.text {
+                onSetText?(text)
+            }
+        case .updateText:
+            guard httpIncluded else { return }
+            if let text = command.text, let readCharCount = command.readCharCount {
+                onUpdateText?(text, readCharCount)
+            }
+        case .stop:
+            onStop?()
+        case .toggleListening:
+            onToggleListening?()
+        case .pause:
+            onPause?()
+        case .resume:
+            onResume?()
+        case .rewindSentence:
+            onRewindSentence?()
+        case .nextPage:
+            onNextPage?()
+        case .previousPage:
+            onPreviousPage?()
+        case .adjustSpeed:
+            if let delta = command.delta {
+                onAdjustSpeed?(delta)
+            }
+        case .dropMarker:
+            onDropMarker?(command.label)
+
+        // PIN-scoped native iOS Studio Remote v2 commands
+        case .listScripts:
+            guard scope == .studioRemotePIN else {
+                sendUnicast(
+                    StudioRemoteCommandResult(
+                        action: StudioRemoteAction.listScripts.rawValue,
+                        ok: false,
+                        error: "Pairing PIN required.",
+                        requestID: requestID
+                    ),
+                    to: conn
+                )
+                return
+            }
+            let payload = onListScripts?() ?? StudioRemoteScriptListPayload(
+                activeScriptID: TextreamService.shared.activeScriptID,
+                isSessionActive: contentActive,
+                scripts: [],
+                lanSyncEnabled: lanSyncEnabled,
+                requestID: requestID
+            )
+            let response = StudioRemoteScriptListPayload(
+                activeScriptID: payload.activeScriptID,
+                isSessionActive: payload.isSessionActive,
+                scripts: payload.scripts,
+                lanSyncEnabled: lanSyncEnabled,
+                requestID: requestID
+            )
+            sendUnicast(response, to: conn)
+
+        case .startScript:
+            guard scope == .studioRemotePIN else {
+                sendUnicast(
+                    StudioRemoteCommandResult(
+                        action: StudioRemoteAction.startScript.rawValue,
+                        ok: false,
+                        error: "Pairing PIN required.",
+                        requestID: requestID
+                    ),
+                    to: conn
+                )
+                return
+            }
+            guard let scriptID = command.scriptID else {
+                sendUnicast(
+                    StudioRemoteCommandResult(
+                        action: StudioRemoteAction.startScript.rawValue,
+                        ok: false,
+                        error: "Missing script identifier.",
+                        requestID: requestID
+                    ),
+                    to: conn
+                )
+                return
+            }
+            let result = (onStartScript?(scriptID, command.pageIndex) ?? StudioRemoteCommandResult(
+                action: StudioRemoteAction.startScript.rawValue,
+                ok: false,
+                error: "Remote script launch is unavailable."
+            )).withRequestID(requestID)
+            sendUnicast(result, to: conn)
+            lastBroadcastState = nil
+            if contentActive {
+                broadcastCurrentState()
+            } else {
+                broadcastInactive()
+            }
+
+        case .restartTake:
+            guard scope == .studioRemotePIN else {
+                sendUnicast(
+                    StudioRemoteCommandResult(
+                        action: StudioRemoteAction.restartTake.rawValue,
+                        ok: false,
+                        error: "Pairing PIN required.",
+                        requestID: requestID
+                    ),
+                    to: conn
+                )
+                return
+            }
+            let result = (onRestartTake?() ?? StudioRemoteCommandResult(
+                action: StudioRemoteAction.restartTake.rawValue,
+                ok: false,
+                error: "Restart take is unavailable."
+            )).withRequestID(requestID)
+            sendUnicast(result, to: conn)
+            lastBroadcastState = nil
+            if contentActive {
+                broadcastCurrentState()
+            } else {
+                broadcastInactive()
+            }
+
+        case .syncScripts:
+            guard scope == .studioRemotePIN else {
+                sendUnicast(
+                    StudioRemoteCommandResult(
+                        action: StudioRemoteAction.syncScripts.rawValue,
+                        ok: false,
+                        error: "Pairing PIN required.",
+                        requestID: requestID
+                    ),
+                    to: conn
+                )
+                return
+            }
+            guard lanSyncEnabled else {
+                sendUnicast(
+                    StudioRemoteCommandResult(
+                        action: StudioRemoteAction.syncScripts.rawValue,
+                        ok: false,
+                        error: "Local Wi-Fi Script Sync is disabled on this Mac. Enable it in Settings → General.",
+                        requestID: requestID
+                    ),
+                    to: conn
+                )
+                return
+            }
+            let incoming = command.scripts ?? []
+            switch StudioRemotePayloadValidator.validateSyncScripts(incoming) {
+            case .failure(let validationError):
+                sendUnicast(
+                    StudioRemoteCommandResult(
+                        action: StudioRemoteAction.syncScripts.rawValue,
+                        ok: false,
+                        error: validationError.localizedDescription,
+                        requestID: requestID
+                    ),
+                    to: conn
+                )
+                return
+            case .success(let sanitized):
+                guard let onSyncScripts else {
+                    sendUnicast(
+                        StudioRemoteCommandResult(
+                            action: StudioRemoteAction.syncScripts.rawValue,
+                            ok: false,
+                            error: "Script sync bridge is unavailable.",
+                            requestID: requestID
+                        ),
+                        to: conn
+                    )
+                    return
+                }
+                switch onSyncScripts(sanitized, connId) {
+                case .success(let outcome):
+                    let reply = StudioRemoteSyncPayload(
+                        scripts: outcome.scripts,
+                        serverTimestamp: Date(),
+                        lanSyncEnabled: true,
+                        requestID: requestID
+                    )
+                    sendUnicast(reply, to: conn)
+                    if outcome.didChange {
+                        notifyScriptLibraryChanged(lanSyncEnabled: true, excluding: connId)
                     }
-                } else {
-                    conn.cancel()
+                case .failure(let error):
+                    sendUnicast(
+                        StudioRemoteCommandResult(
+                            action: StudioRemoteAction.syncScripts.rawValue,
+                            ok: false,
+                            error: error.localizedDescription,
+                            requestID: requestID
+                        ),
+                        to: conn
+                    )
+                }
+            }
+
+        case .auth, .none:
+            break
+        }
+    }
+
+    private func sendUnicast<T: Encodable & Sendable>(
+        _ payload: T,
+        to conn: NWConnection,
+        closeAfterSend: Bool = false
+    ) {
+        broadcastQueue.async {
+            let encoder = StudioRemoteCodec.makeEncoder()
+            guard let data = try? encoder.encode(payload) else {
+                if closeAfterSend {
+                    DispatchQueue.main.async { conn.cancel() }
                 }
                 return
             }
+            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+            let ctx = NWConnection.ContentContext(identifier: "ws", metadata: [meta])
+            conn.send(content: data, contentContext: ctx, completion: .contentProcessed { [weak conn] error in
+                guard let conn else { return }
+                if error != nil {
+                    DispatchQueue.main.async { conn.cancel() }
+                    return
+                }
+                if closeAfterSend {
+                    let closeMeta = NWProtocolWebSocket.Metadata(opcode: .close)
+                    closeMeta.closeCode = .protocolCode(.policyViolation)
+                    let closeCtx = NWConnection.ContentContext(
+                        identifier: "ws-close",
+                        metadata: [closeMeta],
+                        isFinal: true
+                    )
+                    conn.send(content: nil, contentContext: closeCtx, isComplete: true, completion: .contentProcessed { _ in
+                        DispatchQueue.main.async { conn.cancel() }
+                    })
+                }
+            })
+        }
+    }
 
-            switch command.action {
-            case .setText:
-                if let text = command.text {
-                    self.onSetText?(text)
-                }
-            case .updateText:
-                if let text = command.text, let readCharCount = command.readCharCount {
-                    self.onUpdateText?(text, readCharCount)
-                }
-            case .stop:
-                self.onStop?()
-            case .toggleListening:
-                self.onToggleListening?()
-            case .pause:
-                self.onPause?()
-            case .resume:
-                self.onResume?()
-            case .rewindSentence:
-                self.onRewindSentence?()
-            case .nextPage:
-                self.onNextPage?()
-            case .previousPage:
-                self.onPreviousPage?()
-            case .adjustSpeed:
-                if let delta = command.delta {
-                    self.onAdjustSpeed?(delta)
-                }
-            case .dropMarker:
-                self.onDropMarker?(command.label)
-            case .auth, .none:
-                break
+    // MARK: - Helpers & Security
+
+    private static func makeBonjourService(name: String, lanSyncEnabled: Bool) -> NWListener.Service {
+        var txt = NWTXTRecord()
+        txt[StudioBonjour.txtVersionKey] = StudioBonjour.protocolVersion
+        txt[StudioBonjour.txtScriptsKey] = "1"
+        txt[StudioBonjour.txtLANSyncKey] = lanSyncEnabled ? "1" : "0"
+        return NWListener.Service(
+            name: name,
+            type: StudioBonjour.serviceType,
+            domain: nil,
+            txtRecord: txt
+        )
+    }
+
+    private static func resolveComputerName() -> String {
+        if let name = SCDynamicStoreCopyComputerName(nil, nil) as String?, !name.isEmpty {
+            return name
+        }
+        let host = ProcessInfo.processInfo.hostName
+        return host.isEmpty ? "Dante Mac" : host
+    }
+
+    static func isAllowedBrowserOrigin(_ origin: String, expectedHTTPPort: UInt16) -> Bool {
+        guard let url = URL(string: origin),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http",
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        let port = url.port ?? 80
+        guard port == Int(expectedHTTPPort) else { return false }
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+            return true
+        }
+        if let localIP = BrowserServer.localIPAddress()?.lowercased(), host == localIP {
+            return true
+        }
+        // Allow private RFC1918 / link-local LAN IPs and .local Bonjour hostnames on the expected HTTP port
+        if host.hasSuffix(".local")
+            || host.hasPrefix("192.168.")
+            || host.hasPrefix("10.")
+            || host.hasPrefix("169.254.") {
+            return true
+        }
+        if host.hasPrefix("172.") {
+            let parts = host.split(separator: ".")
+            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
+                return true
             }
+        }
+        return false
+    }
+
+    private static func remoteHostIdentifier(for conn: NWConnection) -> String {
+        switch conn.endpoint {
+        case .hostPort(let host, _):
+            return "\(host)"
+        default:
+            return "unknown"
         }
     }
 
@@ -280,18 +975,53 @@ class DirectorServer {
 
     private static func generateToken() -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            var rng = SystemRandomNumberGenerator()
+            for i in 0..<bytes.count {
+                bytes[i] = UInt8.random(in: 0...255, using: &rng)
+            }
+        }
         return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     private static func generatePairingCode() -> String {
-        var bytes = [UInt8](repeating: 0, count: 4)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        let raw = bytes.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-        return String(format: "%06u", raw % 1_000_000)
+        var rng = SystemRandomNumberGenerator()
+        let code = UInt32.random(in: 0..<1_000_000, using: &rng)
+        return String(format: "%06u", code)
     }
 
-    // MARK: - Broadcasting
+    // MARK: - Broadcasting & Keepalive
+
+    private func startPingTimer() {
+        pingTimer?.invalidate()
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 20.0, repeats: true) { [weak self] _ in
+            self?.sendKeepalivePings()
+        }
+    }
+
+    private func sendKeepalivePings() {
+        let activeConnections = wsConnections.filter {
+            let id = ObjectIdentifier($0)
+            return authenticatedClients[id] != nil && !closingConnections.contains(id)
+        }
+        guard !activeConnections.isEmpty else { return }
+        broadcastQueue.async {
+            for conn in activeConnections {
+                let meta = NWProtocolWebSocket.Metadata(opcode: .ping)
+                meta.setPongHandler(.main) { [weak conn] error in
+                    if error != nil {
+                        conn?.cancel()
+                    }
+                }
+                let ctx = NWConnection.ContentContext(identifier: "ws-ping", metadata: [meta])
+                conn.send(content: Data(), contentContext: ctx, completion: .contentProcessed { [weak conn] error in
+                    if error != nil {
+                        DispatchQueue.main.async { conn?.cancel() }
+                    }
+                })
+            }
+        }
+    }
 
     private func startBroadcasting() {
         broadcastTimer?.invalidate()
@@ -300,19 +1030,45 @@ class DirectorServer {
         }
     }
 
-    private func broadcastCurrentState() {
-        guard contentActive, !wsConnections.isEmpty else { return }
+    private func currentDirectorState() -> DirectorState {
+        if !contentActive {
+            return DirectorState(
+                highlightedCharCount: 0,
+                totalCharCount: 0,
+                isActive: false,
+                isDone: false,
+                isListening: false,
+                fontColor: "#ffffff",
+                cueColor: "#ffffff",
+                lastSpokenText: "",
+                audioLevels: [],
+                pageIndex: TextreamService.shared.currentPageIndex,
+                pageCount: TextreamService.shared.pages.count,
+                scriptTitle: TextreamService.shared.activeScriptTitle,
+                scrollSpeed: NotchSettings.shared.scrollSpeed,
+                activeScriptID: TextreamService.shared.activeScriptID
+            )
+        }
 
-        let charCount = speechRecognizer?.recognizedCharCount ?? 0
-        let effective = min(charCount, totalCharCount)
+        let listeningMode = NotchSettings.shared.listeningMode
+        let rawCharCount: Int
+        let isListeningNow: Bool
+        if listeningMode == .wordTracking {
+            rawCharCount = speechRecognizer?.recognizedCharCount ?? 0
+            isListeningNow = speechRecognizer?.isListening ?? false
+        } else {
+            rawCharCount = overlayContent?.liveEffectiveCharCount ?? (speechRecognizer?.recognizedCharCount ?? 0)
+            isListeningNow = overlayContent?.isEffectivelyListening ?? (listeningMode == .classic)
+        }
+        let effective = min(rawCharCount, totalCharCount)
         let isDone = totalCharCount > 0 && effective >= totalCharCount
 
-        let state = DirectorState(
+        return DirectorState(
             highlightedCharCount: effective,
             totalCharCount: totalCharCount,
             isActive: true,
             isDone: isDone,
-            isListening: speechRecognizer?.isListening ?? false,
+            isListening: isListeningNow,
             fontColor: NotchSettings.shared.fontColorPreset.cssColor,
             cueColor: NotchSettings.shared.cueColorPreset.cssColor,
             lastSpokenText: speechRecognizer?.lastSpokenText ?? "",
@@ -323,41 +1079,49 @@ class DirectorServer {
             paceDeltaSeconds: overlayContent?.livePaceDeltaSeconds,
             elapsedSeconds: overlayContent?.liveElapsedSeconds,
             retakeCount: speechRecognizer?.retakeCount,
-            scriptTitle: TextreamService.shared.activeScriptTitle,
-            scrollSpeed: NotchSettings.shared.scrollSpeed
+            scriptTitle: overlayContent?.scriptTitle.isEmpty == false
+                ? overlayContent?.scriptTitle
+                : TextreamService.shared.activeScriptTitle,
+            scrollSpeed: NotchSettings.shared.scrollSpeed,
+            activeScriptID: TextreamService.shared.activeScriptID
         )
-        broadcast(state)
+    }
+
+    private func sendCurrentState(to conn: NWConnection) {
+        sendUnicast(currentDirectorState(), to: conn)
+    }
+
+    private func broadcastCurrentState() {
+        guard contentActive, !wsConnections.isEmpty else { return }
+        broadcast(currentDirectorState())
     }
 
     private func broadcastInactive() {
-        let state = DirectorState(
-            highlightedCharCount: 0, totalCharCount: 0,
-            isActive: false, isDone: false, isListening: false,
-            fontColor: "#ffffff", cueColor: "#ffffff", lastSpokenText: "",
-            audioLevels: [],
-            pageIndex: TextreamService.shared.currentPageIndex,
-            pageCount: TextreamService.shared.pages.count,
-            scriptTitle: TextreamService.shared.activeScriptTitle,
-            scrollSpeed: NotchSettings.shared.scrollSpeed
-        )
-        broadcast(state)
+        broadcast(currentDirectorState())
     }
 
     private func broadcast(_ state: DirectorState) {
-        guard !wsConnections.isEmpty, let data = try? JSONEncoder().encode(state) else { return }
+        guard !wsConnections.isEmpty, let data = try? stateEncoder.encode(state) else { return }
 
         // Skip broadcast if state hasn't changed
         if let last = lastBroadcastState, last == data { return }
         lastBroadcastState = data
 
-        let connections = wsConnections.filter { authenticatedConnections.contains(ObjectIdentifier($0)) }
+        let connections = wsConnections.filter {
+            let id = ObjectIdentifier($0)
+            return authenticatedClients[id] != nil && !closingConnections.contains(id)
+        }
         guard !connections.isEmpty else { return }
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let ctx = NWConnection.ContentContext(identifier: "ws", metadata: [meta])
 
         broadcastQueue.async {
             for conn in connections {
-                conn.send(content: data, contentContext: ctx, completion: .idempotent)
+                conn.send(content: data, contentContext: ctx, completion: .contentProcessed { [weak conn] error in
+                    if error != nil {
+                        DispatchQueue.main.async { conn?.cancel() }
+                    }
+                })
             }
         }
     }
@@ -501,7 +1265,7 @@ class DirectorServer {
             ws.send(JSON.stringify({type:'auth',text:AUTH_TOKEN}));
             document.getElementById('status-dot').className='connected';
             document.getElementById('status-text').textContent='Connected';};
-          ws.onmessage=e=>{try{handleState(JSON.parse(e.data))}catch(x){console.error(x)}};
+          ws.onmessage=e=>{try{const m=JSON.parse(e.data);if(m&&m.messageType&&m.messageType!=='state')return;handleState(m);}catch(x){console.error(x)}};
           ws.onclose=()=>{
             document.getElementById('status-dot').className='';
             document.getElementById('status-text').textContent='Reconnecting…';

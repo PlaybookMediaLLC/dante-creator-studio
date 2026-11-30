@@ -1,17 +1,102 @@
+import CloudKit
 import SwiftUI
+import UIKit
+
+@MainActor
+final class IOSAppDelegate: NSObject, UIApplicationDelegate {
+    private static weak var boundAppModel: AppModel?
+
+    static func bind(model: AppModel) {
+        boundAppModel = model
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else {
+            return true
+        }
+        if CloudKitScriptSyncTransport.hasCloudKitEntitlement()
+            && CloudKitScriptSyncTransport.hasAPNSEntitlement() {
+            application.registerForRemoteNotifications()
+        }
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any]
+    ) async -> UIBackgroundFetchResult {
+        guard CloudKitScriptSyncTransport.isScriptSyncNotification(userInfo),
+              let model = Self.boundAppModel else {
+            return .noData
+        }
+
+        let pullResult = await withTaskGroup(of: BackgroundPullResult.self) { group in
+            group.addTask { @MainActor in
+                await model.handleRemoteCloudKitNotification()
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(25))
+                return .failed
+            }
+            let first = await group.next() ?? .noData
+            group.cancelAll()
+            return first
+        }
+
+        switch pullResult {
+        case .newData:
+            return .newData
+        case .noData:
+            return .noData
+        case .failed:
+            return .failed
+        }
+    }
+}
 
 @main
 struct TextreamiOSApp: App {
-    @State private var model = AppModel()
+    @UIApplicationDelegateAdaptor(IOSAppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var model: AppModel
+
+    init() {
+        let initialModel = AppModel()
+        _model = State(initialValue: initialModel)
+        IOSAppDelegate.bind(model: initialModel)
+    }
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            debugRootView
-            #else
-            RootView(model: model)
-                .preferredColorScheme(model.appAppearance.colorScheme)
-            #endif
+            Group {
+                #if DEBUG
+                debugRootView
+                #else
+                RootView(model: model)
+                    .preferredColorScheme(model.appAppearance.colorScheme)
+                #endif
+            }
+            .task {
+                guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else { return }
+                await model.startCloudSyncOnLaunch()
+                for await _ in NotificationCenter.default.notifications(named: .CKAccountChanged) {
+                    await model.handleCloudAccountChanged()
+                }
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else { return }
+            switch newPhase {
+            case .active:
+                Task { await model.handleSceneDidBecomeActive() }
+            case .background:
+                model.handleSceneDidEnterBackground()
+            default:
+                break
+            }
         }
     }
 
@@ -39,28 +124,23 @@ struct TextreamiOSApp: App {
                 ScriptLibrarySheet(model: model)
             } else if args.contains("-DanteQuickComposerPreview") {
                 QuickComposerSheet(model: model)
+            } else if args.contains("-DanteStudioRemoteScriptsPreview") {
+                StudioRemoteView(
+                    model: model,
+                    previewHostName: "Studio MacBook Pro",
+                    previewState: Self.previewStudioRemoteState(),
+                    previewScripts: Self.previewStudioRemoteScripts(),
+                    previewInitialTab: .scripts,
+                    previewLANSyncEnabled: true
+                )
             } else if args.contains("-DanteStudioRemotePreview") {
                 StudioRemoteView(
+                    model: model,
                     previewHostName: "Studio MacBook Pro",
-                    previewState: StudioRemoteState(
-                        highlightedCharCount: 186,
-                        totalCharCount: 310,
-                        isActive: true,
-                        isDone: false,
-                        isListening: true,
-                        fontColor: "#ffffff",
-                        cueColor: "#38bdf8",
-                        lastSpokenText: "studio videos in a single take",
-                        audioLevels: [0.3, 0.7, 0.5, 0.8],
-                        pageIndex: 0,
-                        pageCount: 3,
-                        currentWPM: 152,
-                        paceDeltaSeconds: 0,
-                        elapsedSeconds: 74,
-                        retakeCount: 1,
-                        scriptTitle: "How I Shoot 4K Studio Videos",
-                        scrollSpeed: 3.0
-                    )
+                    previewState: Self.previewStudioRemoteState(),
+                    previewScripts: Self.previewStudioRemoteScripts(),
+                    previewInitialTab: .controls,
+                    previewLANSyncEnabled: true
                 )
             } else {
                 RootView(model: model)
@@ -85,6 +165,67 @@ struct TextreamiOSApp: App {
                 model.selectScript(shorts)
             }
         }
+    }
+
+    private static func previewStudioRemoteState() -> StudioRemoteState {
+        StudioRemoteState(
+            highlightedCharCount: 186,
+            totalCharCount: 310,
+            isActive: true,
+            isDone: false,
+            isListening: true,
+            fontColor: "#ffffff",
+            cueColor: "#38bdf8",
+            lastSpokenText: "studio videos in a single take",
+            audioLevels: [0.3, 0.7, 0.5, 0.8],
+            pageIndex: 0,
+            pageCount: 3,
+            currentWPM: 152,
+            paceDeltaSeconds: 0,
+            elapsedSeconds: 74,
+            retakeCount: 1,
+            scriptTitle: "How I Shoot 4K Studio Videos",
+            scrollSpeed: 3.0,
+            activeScriptID: UUID(uuidString: "11111111-1111-4111-8111-111111111111")
+        )
+    }
+
+    private static func previewStudioRemoteScripts() -> [StudioRemoteScriptSummary] {
+        [
+            StudioRemoteScriptSummary(
+                id: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
+                title: "How I Shoot 4K Studio Videos",
+                previewText: "Stay locked on the lens while Dante tracks your natural voice across three camera angles.",
+                pageCount: 3,
+                wordCount: 412,
+                targetWPM: 150,
+                presetID: .youtubeStudio,
+                isPinned: true,
+                updatedAt: Date()
+            ),
+            StudioRemoteScriptSummary(
+                id: UUID(uuidString: "22222222-2222-4222-8222-222222222222")!,
+                title: "60-Second Lighting Breakdown",
+                previewText: "One key light, one hair rim, and a subtle studio backdrop — here is the exact layout.",
+                pageCount: 1,
+                wordCount: 148,
+                targetWPM: 165,
+                presetID: .shortsReels,
+                isPinned: true,
+                updatedAt: Date().addingTimeInterval(-3600)
+            ),
+            StudioRemoteScriptSummary(
+                id: UUID(uuidString: "33333333-3333-4333-8333-333333333333")!,
+                title: "Q3 Product Launch Keynote",
+                previewText: "Good morning everyone. Today we are unveiling the fastest creator studio workflow we have ever built.",
+                pageCount: 5,
+                wordCount: 890,
+                targetWPM: 135,
+                presetID: .keynoteLive,
+                isPinned: false,
+                updatedAt: Date().addingTimeInterval(-14_400)
+            )
+        ]
     }
     #endif
 

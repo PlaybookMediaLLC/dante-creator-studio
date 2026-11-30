@@ -191,6 +191,13 @@ struct DantePalette: Sendable {
             : Color(red: 59.0 / 255.0, green: 95.0 / 255.0, blue: 239.0 / 255.0)
     }
 
+    /// High-contrast accent ink for tinted text, icons, and badges on `surface`/`canvasBackground` (WCAG AA).
+    var accentText: Color {
+        isDark
+            ? Color(red: 123.0 / 255.0, green: 152.0 / 255.0, blue: 255.0 / 255.0)
+            : Color(red: 45.0 / 255.0, green: 79.0 / 255.0, blue: 214.0 / 255.0)
+    }
+
     var accentSubtle: Color {
         accent.opacity(isDark ? 0.16 : 0.11)
     }
@@ -208,19 +215,19 @@ struct DantePalette: Sendable {
     var statusSuccess: Color {
         isDark
             ? Color(red: 52.0 / 255.0, green: 211.0 / 255.0, blue: 153.0 / 255.0)
-            : Color(red: 16.0 / 255.0, green: 150.0 / 255.0, blue: 96.0 / 255.0)
+            : Color(red: 14.0 / 255.0, green: 122.0 / 255.0, blue: 78.0 / 255.0)
     }
 
     var statusWarning: Color {
         isDark
             ? Color(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0)
-            : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
+            : Color(red: 180.0 / 255.0, green: 83.0 / 255.0, blue: 9.0 / 255.0)
     }
 
     var statusDanger: Color {
         isDark
             ? Color(red: 248.0 / 255.0, green: 113.0 / 255.0, blue: 113.0 / 255.0)
-            : Color(red: 220.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0)
+            : Color(red: 185.0 / 255.0, green: 28.0 / 255.0, blue: 28.0 / 255.0)
     }
 }
 
@@ -309,10 +316,10 @@ struct DanteSectionHeaderBand: View {
                     .frame(width: 10)
             }
             Text(title)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.textPrimary)
             Text("\(count)")
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .font(.caption2.monospacedDigit().weight(.medium))
                 .foregroundStyle(palette.textTertiary)
             Spacer()
         }

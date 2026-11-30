@@ -16,9 +16,13 @@ final class ScriptLibraryStore {
     private var allScripts: [DanteScript] = []
     private(set) var scripts: [DanteScript] = []
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
+    private(set) var lastLANSyncAt: Date?
+    private(set) var remoteReloadRevision: Int = 0
     var selectedScriptID: UUID
     var searchQuery: String = ""
     @ObservationIgnored private var syncTask: Task<Void, Never>?
+    @ObservationIgnored private var lanBroadcastTask: Task<Void, Never>?
+    @ObservationIgnored private var lastCloudSyncAttemptAt: Date?
 
     init(
         persistence: ScriptLibraryPersistence = ScriptLibraryPersistence(),
@@ -39,8 +43,7 @@ final class ScriptLibraryStore {
         self.allScripts = loaded
         self.scripts = visible
         self.selectedScriptID = visible[0].id
-        TextreamService.shared.activeTargetWPM = visible[0].targetWPM
-        TextreamService.shared.activeScriptTitle = visible[0].displayTitle
+        syncActiveScriptMetadata(visible[0])
 
         coordinator.onStatusChange = { [weak self] status in
             self?.syncStatus = status
@@ -55,12 +58,80 @@ final class ScriptLibraryStore {
         scripts.first { $0.id == selectedScriptID }
     }
 
+    var allScriptsSnapshot: [DanteScript] {
+        allScripts
+    }
+
+    func scriptSummaries() -> [StudioRemoteScriptSummary] {
+        scripts.map(StudioRemoteScriptSummary.init(script:))
+    }
+
+    // MARK: - CloudKit & Real-Time Push Sync
+
+    func startCloudSyncOnLaunch() async {
+        guard NotchSettings.shared.iCloudSyncEnabled else { return }
+        await syncCoordinator.registerSubscriptionIfNeeded(enabled: true)
+        await syncWithCloud()
+    }
+
+    func syncIfStale(minInterval: TimeInterval = 30) async {
+        guard NotchSettings.shared.iCloudSyncEnabled else { return }
+        if let last = lastCloudSyncAttemptAt, Date().timeIntervalSince(last) < minInterval {
+            return
+        }
+        await syncWithCloud()
+    }
+
     func syncWithCloud() async {
+        lastCloudSyncAttemptAt = Date()
         let merged = await syncCoordinator.synchronize(
-            localScripts: allScripts,
+            snapshotProvider: { [weak self] in self?.allScripts ?? [] },
             enabled: NotchSettings.shared.iCloudSyncEnabled
         )
-        applyMergedScripts(merged)
+        let didChange = applyMergedScripts(merged, triggerCloudSync: false, notifyLANPeers: true)
+        if didChange && merged != allScripts {
+            // Live edits arrived while CloudKit was in flight — follow up once.
+            scheduleSync()
+        }
+    }
+
+    func handleRemoteCloudKitNotification() async {
+        guard NotchSettings.shared.iCloudSyncEnabled else { return }
+        lastCloudSyncAttemptAt = Date()
+        let outcome = await syncCoordinator.pullRemoteChanges(
+            snapshotProvider: { [weak self] in self?.allScripts ?? [] },
+            enabled: true
+        )
+        _ = applyMergedScripts(outcome.scripts, triggerCloudSync: false, notifyLANPeers: true)
+    }
+
+    func handleCloudAccountChanged() async {
+        await syncCoordinator.handleAccountChanged()
+        await startCloudSyncOnLaunch()
+    }
+
+    // MARK: - Local Wi-Fi Bonjour Sync Bridge
+
+    /// Merges incoming scripts from a PIN-authenticated iOS/iPadOS peer over LAN Bonjour
+    /// using deterministic LWW + soft-delete tombstones, enforcing post-merge bounds.
+    func mergeFromLAN(
+        remoteScripts: [DanteScript],
+        excluding senderConnID: ObjectIdentifier? = nil
+    ) -> (scripts: [DanteScript], didChange: Bool) {
+        var merged = DanteScript.merge(local: allScripts, remote: remoteScripts)
+        let activeCount = merged.filter { !$0.isDeleted }.count
+        if activeCount > StudioBonjour.maxSyncScriptCount {
+            let activeCapped = Array(merged.filter { !$0.isDeleted }.prefix(StudioBonjour.maxSyncScriptCount))
+            let tombstones = merged.filter(\.isDeleted)
+            merged = ScriptLibraryPersistence.sorted(activeCapped + tombstones)
+        }
+        let didChange = applyMergedScripts(
+            merged,
+            triggerCloudSync: true,
+            notifyLANPeers: false
+        )
+        lastLANSyncAt = Date()
+        return (allScripts, didChange)
     }
 
     private func scheduleSync() {
@@ -72,24 +143,71 @@ final class ScriptLibraryStore {
         }
     }
 
-    private func applyMergedScripts(_ merged: [DanteScript]) {
-        var nextAll = ScriptLibraryPersistence.sorted(merged)
+    private func scheduleLANBroadcast() {
+        guard TextreamService.shared.directorServer.isRunning else { return }
+        lanBroadcastTask?.cancel()
+        lanBroadcastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled, self != nil else { return }
+            TextreamService.shared.directorServer.notifyScriptLibraryChanged(
+                lanSyncEnabled: NotchSettings.shared.lanScriptSyncEnabled
+            )
+        }
+    }
+
+    @discardableResult
+    private func applyMergedScripts(
+        _ incoming: [DanteScript],
+        triggerCloudSync: Bool,
+        notifyLANPeers: Bool
+    ) -> Bool {
+        // Re-merge against live local scripts so edits typed during async I/O are never lost.
+        let previousAll = allScripts
+        let previousActive = activeScript
+        var nextAll = DanteScript.merge(local: allScripts, remote: incoming)
         var visible = nextAll.filter { !$0.isDeleted }
         if visible.isEmpty {
             let welcome = DanteScript.welcomeScript(forMac: true)
+            nextAll.removeAll { $0.id == welcome.id }
             nextAll.append(welcome)
             nextAll = ScriptLibraryPersistence.sorted(nextAll)
             visible = nextAll.filter { !$0.isDeleted }
         }
+        guard nextAll != previousAll else { return false }
+
         allScripts = nextAll
         scripts = visible
-        if !visible.contains(where: { $0.id == selectedScriptID }), let first = visible.first {
+
+        if let active = visible.first(where: { $0.id == selectedScriptID }) {
+            syncActiveScriptMetadata(active)
+            if previousActive?.pages != active.pages
+                || previousActive?.title != active.title
+                || previousActive?.targetWPM != active.targetWPM {
+                remoteReloadRevision &+= 1
+            }
+        } else if let first = visible.first {
             selectedScriptID = first.id
-            TextreamService.shared.activeTargetWPM = first.targetWPM
-            TextreamService.shared.activeScriptTitle = first.displayTitle
+            syncActiveScriptMetadata(first)
+            remoteReloadRevision &+= 1
         }
+
         persistence.save(allScripts)
+        if triggerCloudSync {
+            scheduleSync()
+        }
+        if notifyLANPeers {
+            scheduleLANBroadcast()
+        }
+        return true
     }
+
+    private func syncActiveScriptMetadata(_ script: DanteScript) {
+        TextreamService.shared.activeScriptID = script.id
+        TextreamService.shared.activeTargetWPM = script.targetWPM
+        TextreamService.shared.activeScriptTitle = script.displayTitle
+    }
+
+    // MARK: - Local Mutations
 
     @discardableResult
     func createScript(
@@ -108,17 +226,16 @@ final class ScriptLibraryStore {
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
         selectedScriptID = script.id
-        TextreamService.shared.activeTargetWPM = script.targetWPM
-        TextreamService.shared.activeScriptTitle = script.displayTitle
+        syncActiveScriptMetadata(script)
         persistence.save(allScripts)
         scheduleSync()
+        scheduleLANBroadcast()
         return script
     }
 
     func selectScript(_ script: DanteScript) {
         selectedScriptID = script.id
-        TextreamService.shared.activeTargetWPM = script.targetWPM
-        TextreamService.shared.activeScriptTitle = script.displayTitle
+        syncActiveScriptMetadata(script)
     }
 
     func updateActivePages(_ pages: [String]) {
@@ -126,11 +243,12 @@ final class ScriptLibraryStore {
         let normalized = pages.isEmpty ? [""] : pages
         guard allScripts[idx].pages != normalized else { return }
         allScripts[idx].pages = normalized
-        allScripts[idx].updatedAt = Date()
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
         persistence.save(allScripts)
         scheduleSync()
+        scheduleLANBroadcast()
     }
 
     /// Final speech may arrive after navigation; never write it into a different or edited page.
@@ -141,11 +259,12 @@ final class ScriptLibraryStore {
               allScripts[idx].pages == expectedPages else { return false }
         guard expectedPages[page] != text else { return true }
         allScripts[idx].pages[page] = text
-        allScripts[idx].updatedAt = Date()
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
         persistence.save(allScripts)
         scheduleSync()
+        scheduleLANBroadcast()
         return true
     }
 
@@ -163,11 +282,12 @@ final class ScriptLibraryStore {
         if let presetID {
             allScripts[idx].presetID = presetID
         }
-        allScripts[idx].updatedAt = Date()
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
         persistence.save(allScripts)
         scheduleSync()
+        scheduleLANBroadcast()
     }
 
     func renameScript(id: UUID, to newTitle: String) {
@@ -176,21 +296,23 @@ final class ScriptLibraryStore {
         if id == selectedScriptID {
             TextreamService.shared.activeScriptTitle = allScripts[idx].displayTitle
         }
-        allScripts[idx].updatedAt = Date()
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
         persistence.save(allScripts)
         scheduleSync()
+        scheduleLANBroadcast()
     }
 
     func togglePin(id: UUID) {
         guard let idx = allScripts.firstIndex(where: { $0.id == id }) else { return }
         allScripts[idx].isPinned.toggle()
-        allScripts[idx].updatedAt = Date()
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
         persistence.save(allScripts)
         scheduleSync()
+        scheduleLANBroadcast()
     }
 
     @discardableResult
@@ -207,25 +329,27 @@ final class ScriptLibraryStore {
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
         selectedScriptID = copy.id
+        syncActiveScriptMetadata(copy)
         persistence.save(allScripts)
         scheduleSync()
+        scheduleLANBroadcast()
         return copy
     }
 
     func deleteScript(id: UUID) {
         guard scripts.count > 1 else { return }
         guard let idx = allScripts.firstIndex(where: { $0.id == id }) else { return }
-        let now = Date()
+        let now = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts[idx].deletedAt = now
         allScripts[idx].updatedAt = now
         scripts = allScripts.filter { !$0.isDeleted }
         if selectedScriptID == id, let first = scripts.first {
             selectedScriptID = first.id
-            TextreamService.shared.activeTargetWPM = first.targetWPM
-            TextreamService.shared.activeScriptTitle = first.displayTitle
+            syncActiveScriptMetadata(first)
         }
         persistence.save(allScripts)
         scheduleSync()
+        scheduleLANBroadcast()
     }
 }
 

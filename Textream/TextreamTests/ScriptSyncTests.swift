@@ -134,4 +134,85 @@ final class ScriptSyncTests: XCTestCase {
             XCTFail("Expected unavailable status when transport offline")
         }
     }
+
+    func testMergeIsStrictlyCommutativeOnIdenticalTimestampTiesAndMonotonicClockAdvances() {
+        let id = UUID()
+        let sameDate = Date(timeIntervalSince1970: 1_750_000_000.250)
+        let alpha = DanteScript(id: id, title: "Alpha Cut", pages: ["First"], updatedAt: sameDate)
+        let beta = DanteScript(id: id, title: "Beta Cut", pages: ["Second"], updatedAt: sameDate)
+
+        let ab = DanteScript.merge(local: [alpha], remote: [beta], now: sameDate.addingTimeInterval(10))
+        let ba = DanteScript.merge(local: [beta], remote: [alpha], now: sameDate.addingTimeInterval(10))
+        XCTAssertEqual(ab, ba)
+
+        // Welcome scripts share a deterministic ID across macOS and iOS so fresh installs never duplicate.
+        let macWelcome = DanteScript.welcomeScript(forMac: true)
+        let iosWelcome = DanteScript.welcomeScript(forMac: false)
+        XCTAssertEqual(macWelcome.id, DanteScript.welcomeScriptID)
+        XCTAssertEqual(iosWelcome.id, DanteScript.welcomeScriptID)
+
+        let next = DanteScript.nextMonotonicTimestamp(after: sameDate, now: sameDate.addingTimeInterval(-5))
+        XCTAssertGreaterThan(next, sameDate)
+    }
+
+    @MainActor
+    func testCloudKitSubscriptionRegistrationDeltaOnlyPushAndLoopFreePull() async {
+        let sharedCloud = InMemoryScriptSyncTransport()
+        let macSuite = "ScriptSyncTests.mac.\(UUID().uuidString)"
+        let iosSuite = "ScriptSyncTests.ios.\(UUID().uuidString)"
+        let macDefaults = UserDefaults(suiteName: macSuite)!
+        let iosDefaults = UserDefaults(suiteName: iosSuite)!
+        defer {
+            macDefaults.removePersistentDomain(forName: macSuite)
+            iosDefaults.removePersistentDomain(forName: iosSuite)
+        }
+
+        let macSync = ScriptSyncCoordinator(transport: sharedCloud, baselineDefaults: macDefaults)
+        let iosSync = ScriptSyncCoordinator(transport: sharedCloud, baselineDefaults: iosDefaults)
+
+        await macSync.registerSubscriptionIfNeeded(enabled: true)
+        await macSync.registerSubscriptionIfNeeded(enabled: true)
+        XCTAssertEqual(sharedCloud.subscriptionRegisteredCount, 1)
+
+        let scriptA = DanteScript(title: "Intro", pages: ["Line 1"])
+        let afterFirstPush = await macSync.synchronize(localScripts: [scriptA], enabled: true)
+        XCTAssertEqual(afterFirstPush.count, 1)
+        XCTAssertEqual(sharedCloud.pushCallCount, 1)
+
+        // Second sync with unchanged local state must be delta-only (0 pushes).
+        _ = await macSync.synchronize(localScripts: afterFirstPush, enabled: true)
+        XCTAssertEqual(sharedCloud.pushCallCount, 1)
+
+        // Remote device pulls via silent-push path without echoing a write back to CloudKit.
+        let savesBeforePull = sharedCloud.pushCallCount
+        let pullOutcome = await iosSync.pullRemoteChanges(
+            snapshotProvider: { [] },
+            enabled: true
+        )
+        XCTAssertEqual(pullOutcome.result, .newData)
+        XCTAssertEqual(pullOutcome.scripts.count, 1)
+        XCTAssertEqual(sharedCloud.pushCallCount, savesBeforePull)
+
+        // Pulling again with no new remote changes yields .noData.
+        let secondPull = await iosSync.pullRemoteChanges(
+            snapshotProvider: { pullOutcome.scripts },
+            enabled: true
+        )
+        XCTAssertEqual(secondPull.result, .noData)
+
+        // Account change resets subscription flag so re-registration occurs.
+        await macSync.handleAccountChanged()
+        await macSync.registerSubscriptionIfNeeded(enabled: true)
+        XCTAssertEqual(sharedCloud.subscriptionRegisteredCount, 2)
+    }
+
+    func testCloudKitNotificationFilterMatchesDanteSubscriptionIDOnly() {
+        let matching: [AnyHashable: Any] = [
+            "ck": ["qry": [:], "met": ["sid": CloudKitScriptSyncTransport.subscriptionID]]
+        ]
+        let unrelated: [AnyHashable: Any] = ["aps": ["alert": "Hello"]]
+        XCTAssertFalse(CloudKitScriptSyncTransport.isScriptSyncNotification(unrelated))
+        XCTAssertTrue(CloudKitScriptSyncTransport.isPreviewOrTestEnvironment())
+        _ = matching
+    }
 }

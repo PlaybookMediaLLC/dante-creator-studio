@@ -19,15 +19,24 @@ class TextreamService: NSObject, ObservableObject {
     let directorServer = DirectorServer()
     let obsClient = OBSWebSocketClient()
     var onOverlayDismissed: (() -> Void)?
+    var onBeforeRemoteScriptLaunch: (() -> Void)?
     var launchedExternally = false
     @Published var directorIsReading = false
+    @Published private(set) var isPrompterActive = false
+    @Published private(set) var directorPairingCode: String = ""
+    @Published private(set) var isDirectorBridgeRunning: Bool = false
+    @Published private(set) var directorBindError: String? = nil
+    @Published private(set) var isDirectorLocalNetworkDenied: Bool = false
 
     @Published var pages: [String] = [""]
     @Published var currentPageIndex: Int = 0
     @Published var readPages: Set<Int> = []
     @Published var lastTakeRecord: TakeTranscriptRecord? = nil
+    var activeScriptID: UUID? = nil
     var activeTargetWPM: Int = ScriptMetrics.defaultWPM
     var activeScriptTitle: String = "Untitled Script"
+    private var activeAdHocText: String? = nil
+    private var savedDirectorListeningMode: ListeningMode? = nil
 
     var hasNextPage: Bool {
         for i in (currentPageIndex + 1)..<pages.count {
@@ -43,27 +52,64 @@ class TextreamService: NSObject, ObservableObject {
         return pages[currentPageIndex]
     }
 
-    func readText(_ text: String) {
+    func firstNonEmptyPageIndex(in sourcePages: [String], preferred: Int? = nil) -> Int? {
+        if let preferred,
+           sourcePages.indices.contains(preferred),
+           !sourcePages[preferred].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return preferred
+        }
+        return sourcePages.firstIndex { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    func readText(_ text: String, isExternalTrigger: Bool = true) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        launchedExternally = true
-        hideMainWindow()
+        if isExternalTrigger {
+            launchedExternally = true
+            hideMainWindow()
+        }
+        presentPrompterOverlay(
+            trimmedText: trimmed,
+            hasNextPage: hasNextPage,
+            targetWPM: activeTargetWPM,
+            scriptTitle: activeScriptTitle,
+            invokeLocalDismissHandler: isExternalTrigger
+        )
+    }
 
-        overlayController.show(text: trimmed, hasNextPage: hasNextPage, targetWPM: activeTargetWPM) { [weak self] in
-            self?.externalDisplayController.dismiss()
-            self?.browserServer.hideContent()
-            if self?.directorServer.isRunning == true {
-                self?.directorServer.hideContent()
+    private func presentPrompterOverlay(
+        trimmedText: String,
+        hasNextPage: Bool,
+        targetWPM: Int,
+        scriptTitle: String,
+        invokeLocalDismissHandler: Bool
+    ) {
+        isPrompterActive = true
+        overlayController.show(
+            text: trimmedText,
+            hasNextPage: hasNextPage,
+            targetWPM: targetWPM,
+            scriptTitle: scriptTitle
+        ) { [weak self] in
+            guard let self else { return }
+            self.isPrompterActive = false
+            self.readPages.removeAll()
+            self.externalDisplayController.dismiss()
+            self.browserServer.hideContent()
+            if self.directorServer.isRunning {
+                self.directorServer.hideContent()
             }
-            self?.onOverlayDismissed?()
+            if invokeLocalDismissHandler {
+                self.onOverlayDismissed?()
+            }
         }
         updatePageInfo()
 
         // Also show on external display if configured (same parsing as overlay)
-        let words = splitTextIntoWords(trimmed)
+        let words = splitTextIntoWords(trimmedText)
         let totalCharCount = words.joined(separator: " ").count
-        let paragraphBreaks = paragraphBreakWordIndices(in: trimmed)
+        let paragraphBreaks = paragraphBreakWordIndices(in: trimmedText)
         externalDisplayController.show(
             speechRecognizer: overlayController.speechRecognizer,
             words: words,
@@ -93,6 +139,7 @@ class TextreamService: NSObject, ObservableObject {
     func readCurrentPage() {
         let trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        activeAdHocText = nil
         readPages.insert(currentPageIndex)
         readText(trimmed)
     }
@@ -329,12 +376,16 @@ class TextreamService: NSObject, ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
                 let notes = try PresentationNotesExtractor.extractNotes(from: url)
+                let title = url.deletingPathExtension().lastPathComponent
                 DispatchQueue.main.async {
                     self?.pages = notes
                     self?.savedPages = notes
                     self?.currentPageIndex = 0
                     self?.readPages.removeAll()
                     self?.currentFileURL = nil
+                    self?.activeScriptID = nil
+                    self?.activeAdHocText = nil
+                    self?.activeScriptTitle = title
                     self?.rememberDocumentURL(url)
                 }
             } catch {
@@ -422,6 +473,9 @@ class TextreamService: NSObject, ObservableObject {
             currentPageIndex = 0
             readPages.removeAll()
             currentFileURL = url
+            activeScriptID = nil
+            activeAdHocText = nil
+            activeScriptTitle = url.deletingPathExtension().lastPathComponent
             rememberDocumentURL(url)
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
         } catch {
@@ -444,21 +498,249 @@ class TextreamService: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Director Server
+    // MARK: - Director Server & Studio Remote Bridge
+
+    private func syncDirectorPublishedState() {
+        directorPairingCode = directorServer.pairingCode
+        isDirectorBridgeRunning = directorServer.isWebSocketRunning
+        directorBindError = directorServer.lastBindError
+        isDirectorLocalNetworkDenied = directorServer.isLocalNetworkDenied
+    }
+
+    private func restoreDirectorListeningModeIfNeeded() {
+        if let saved = savedDirectorListeningMode {
+            NotchSettings.shared.listeningMode = saved
+            savedDirectorListeningMode = nil
+        }
+    }
 
     func updateDirectorServer() {
-        if NotchSettings.shared.directorModeEnabled {
-            if !directorServer.isRunning {
-                directorServer.start()
-                wireDirectorCallbacks()
+        let wantsHTTP = NotchSettings.shared.directorModeEnabled
+        let wantsBridge = NotchSettings.shared.lanScriptSyncEnabled
+
+        if wantsHTTP || wantsBridge {
+            wireDirectorCallbacks()
+            directorServer.onStateChange = { [weak self] in
+                self?.syncDirectorPublishedState()
+            }
+            directorServer.start(includeHTTP: wantsHTTP, lanSyncEnabled: wantsBridge)
+            syncDirectorPublishedState()
+            if !wantsHTTP && directorIsReading {
+                stopDirectorReading()
             }
         } else {
             directorServer.stop()
+            syncDirectorPublishedState()
+            restoreDirectorListeningModeIfNeeded()
             if directorIsReading {
                 overlayController.dismiss()
                 directorIsReading = false
+                isPrompterActive = false
             }
         }
+    }
+
+    @MainActor
+    func startLibraryScript(id: UUID, pageIndex: Int? = nil) -> StudioRemoteCommandResult {
+        if currentFileURL != nil && hasUnsavedChanges {
+            let fileName = currentFileURL?.lastPathComponent ?? "current file"
+            return StudioRemoteCommandResult(
+                action: .startScript,
+                ok: false,
+                message: "Mac has unsaved changes in \(fileName). Save or close it on Mac before launching another script.",
+                activeScriptID: activeScriptID
+            )
+        }
+
+        guard let script = ScriptLibraryStore.shared.scripts.first(where: { $0.id == id && !$0.isDeleted }) else {
+            return StudioRemoteCommandResult(
+                action: .startScript,
+                ok: false,
+                message: "Script not found in Mac library.",
+                activeScriptID: activeScriptID
+            )
+        }
+
+        guard let targetPage = firstNonEmptyPageIndex(in: script.pages, preferred: pageIndex) else {
+            return StudioRemoteCommandResult(
+                action: .startScript,
+                ok: false,
+                message: "\"\(script.displayTitle)\" has no readable text.",
+                activeScriptID: activeScriptID
+            )
+        }
+
+        onBeforeRemoteScriptLaunch?()
+        restoreDirectorListeningModeIfNeeded()
+        directorIsReading = false
+        currentFileURL = nil
+        activeAdHocText = nil
+
+        ScriptLibraryStore.shared.selectScript(script)
+        pages = script.pages
+        savedPages = script.pages
+        currentPageIndex = targetPage
+        readPages = [targetPage]
+        NotchSettings.shared.hasCompletedFirstSession = true
+
+        let trimmed = pages[targetPage].trimmingCharacters(in: .whitespacesAndNewlines)
+        presentPrompterOverlay(
+            trimmedText: trimmed,
+            hasNextPage: hasNextPage,
+            targetWPM: script.targetWPM,
+            scriptTitle: script.displayTitle,
+            invokeLocalDismissHandler: false
+        )
+
+        return StudioRemoteCommandResult(
+            action: .startScript,
+            ok: true,
+            message: nil,
+            activeScriptID: script.id
+        )
+    }
+
+    @MainActor
+    func restartActiveTake() -> StudioRemoteCommandResult {
+        if overlayController.isShowing {
+            let trimmed: String
+            let hasNext: Bool
+            if directorIsReading {
+                trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
+                hasNext = false
+            } else if let adHoc = activeAdHocText?.trimmingCharacters(in: .whitespacesAndNewlines), !adHoc.isEmpty {
+                trimmed = adHoc
+                hasNext = false
+            } else {
+                trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
+                hasNext = hasNextPage
+            }
+
+            guard !trimmed.isEmpty else {
+                return StudioRemoteCommandResult(
+                    action: .restartTake,
+                    ok: false,
+                    message: "No active script text to restart.",
+                    activeScriptID: activeScriptID
+                )
+            }
+
+            externalDisplayController.cancelPendingDismiss()
+            overlayController.restartCurrentPage(text: trimmed, hasNextPage: hasNext)
+            updatePageInfo()
+
+            let words = splitTextIntoWords(trimmed)
+            let totalCharCount = words.joined(separator: " ").count
+            let paragraphBreaks = paragraphBreakWordIndices(in: trimmed)
+
+            externalDisplayController.overlayContent.words = words
+            externalDisplayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreaks
+            externalDisplayController.overlayContent.totalCharCount = totalCharCount
+            externalDisplayController.overlayContent.hasNextPage = hasNext
+            externalDisplayController.overlayContent.takeRestartRevision &+= 1
+
+            if browserServer.isRunning {
+                browserServer.showContent(
+                    speechRecognizer: overlayController.speechRecognizer,
+                    words: words,
+                    totalCharCount: totalCharCount,
+                    hasNextPage: hasNext
+                )
+            }
+            if directorServer.isRunning {
+                directorServer.updateContent(words: words, totalCharCount: totalCharCount)
+            }
+
+            return StudioRemoteCommandResult(
+                action: .restartTake,
+                ok: true,
+                message: nil,
+                activeScriptID: activeScriptID
+            )
+        }
+
+        // Inactive session: relaunch the active ad-hoc text, open document, or library script.
+        if let adHoc = activeAdHocText?.trimmingCharacters(in: .whitespacesAndNewlines), !adHoc.isEmpty {
+            onBeforeRemoteScriptLaunch?()
+            presentPrompterOverlay(
+                trimmedText: adHoc,
+                hasNextPage: false,
+                targetWPM: activeTargetWPM,
+                scriptTitle: activeScriptTitle,
+                invokeLocalDismissHandler: false
+            )
+            return StudioRemoteCommandResult(
+                action: .restartTake,
+                ok: true,
+                message: nil,
+                activeScriptID: nil
+            )
+        }
+
+        if currentFileURL != nil {
+            guard let targetPage = firstNonEmptyPageIndex(in: pages, preferred: currentPageIndex) else {
+                return StudioRemoteCommandResult(
+                    action: .restartTake,
+                    ok: false,
+                    message: "Current document has no readable text to restart.",
+                    activeScriptID: nil
+                )
+            }
+            onBeforeRemoteScriptLaunch?()
+            currentPageIndex = targetPage
+            readPages = [targetPage]
+            let trimmed = pages[targetPage].trimmingCharacters(in: .whitespacesAndNewlines)
+            presentPrompterOverlay(
+                trimmedText: trimmed,
+                hasNextPage: hasNextPage,
+                targetWPM: activeTargetWPM,
+                scriptTitle: activeScriptTitle,
+                invokeLocalDismissHandler: false
+            )
+            return StudioRemoteCommandResult(
+                action: .restartTake,
+                ok: true,
+                message: nil,
+                activeScriptID: nil
+            )
+        }
+
+        if let targetID = activeScriptID ?? ScriptLibraryStore.shared.activeScript?.id {
+            let started = startLibraryScript(id: targetID, pageIndex: currentPageIndex)
+            return StudioRemoteCommandResult(
+                action: .restartTake,
+                ok: started.ok,
+                message: started.message,
+                activeScriptID: started.activeScriptID
+            )
+        }
+
+        if let targetPage = firstNonEmptyPageIndex(in: pages, preferred: currentPageIndex) {
+            onBeforeRemoteScriptLaunch?()
+            currentPageIndex = targetPage
+            readPages = [targetPage]
+            let trimmed = pages[targetPage].trimmingCharacters(in: .whitespacesAndNewlines)
+            presentPrompterOverlay(
+                trimmedText: trimmed,
+                hasNextPage: hasNextPage,
+                targetWPM: activeTargetWPM,
+                scriptTitle: activeScriptTitle,
+                invokeLocalDismissHandler: false
+            )
+            return StudioRemoteCommandResult(
+                action: .restartTake,
+                ok: true,
+                message: nil,
+                activeScriptID: activeScriptID
+            )
+        }
+
+        return StudioRemoteCommandResult(
+            action: .restartTake,
+            ok: false,
+            message: "No script available on Mac to restart.",
+            activeScriptID: nil
+        )
     }
 
     private func wireDirectorCallbacks() {
@@ -499,6 +781,55 @@ class TextreamService: NSObject, ObservableObject {
         }
         directorServer.onDropMarker = { [weak self] label in
             self?.overlayController.triggerDropMarker(label: label ?? "Studio Marker")
+        }
+        directorServer.onListScripts = { [weak self] in
+            MainActor.assumeIsolated {
+                StudioRemoteScriptListPayload(
+                    scripts: ScriptLibraryStore.shared.scriptSummaries(),
+                    activeScriptID: self?.activeScriptID,
+                    lanSyncEnabled: NotchSettings.shared.lanScriptSyncEnabled
+                )
+            }
+        }
+        directorServer.onStartScript = { [weak self] scriptID, pageIndex in
+            MainActor.assumeIsolated {
+                guard let self else {
+                    return StudioRemoteCommandResult(
+                        action: .startScript,
+                        ok: false,
+                        message: "Mac studio service is unavailable."
+                    )
+                }
+                return self.startLibraryScript(id: scriptID, pageIndex: pageIndex)
+            }
+        }
+        directorServer.onRestartTake = { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else {
+                    return StudioRemoteCommandResult(
+                        action: .restartTake,
+                        ok: false,
+                        message: "Mac studio service is unavailable."
+                    )
+                }
+                return self.restartActiveTake()
+            }
+        }
+        directorServer.onSyncScripts = { remoteScripts, senderConnID in
+            MainActor.assumeIsolated {
+                guard NotchSettings.shared.lanScriptSyncEnabled else {
+                    return .failure(NSError(
+                        domain: "DanteDirectorSync",
+                        code: 403,
+                        userInfo: [NSLocalizedDescriptionKey: "Local Wi-Fi Script Sync is off on Mac."]
+                    ))
+                }
+                let result = ScriptLibraryStore.shared.mergeFromLAN(
+                    remoteScripts: remoteScripts,
+                    excluding: senderConnID
+                )
+                return .success(result)
+            }
         }
     }
 
@@ -542,20 +873,33 @@ class TextreamService: NSObject, ObservableObject {
         pages = [trimmed]
         currentPageIndex = 0
         readPages.removeAll()
+        activeScriptID = nil
+        activeAdHocText = trimmed
+        activeScriptTitle = "Director Script"
 
-        // Force word tracking mode for director
-        let savedMode = NotchSettings.shared.listeningMode
+        // Force word tracking mode for director without losing the original user preference
+        // if multiple director scripts arrive back-to-back.
+        if savedDirectorListeningMode == nil {
+            savedDirectorListeningMode = NotchSettings.shared.listeningMode
+        }
         NotchSettings.shared.listeningMode = .wordTracking
 
         directorIsReading = true
+        isPrompterActive = true
 
-        overlayController.show(text: trimmed, hasNextPage: false, targetWPM: activeTargetWPM) { [weak self] in
-            self?.directorIsReading = false
-            self?.directorServer.hideContent()
-            self?.externalDisplayController.dismiss()
-            self?.browserServer.hideContent()
-            // Restore listening mode
-            NotchSettings.shared.listeningMode = savedMode
+        overlayController.show(
+            text: trimmed,
+            hasNextPage: false,
+            targetWPM: activeTargetWPM,
+            scriptTitle: "Director Script"
+        ) { [weak self] in
+            guard let self else { return }
+            self.isPrompterActive = false
+            self.directorIsReading = false
+            self.directorServer.hideContent()
+            self.externalDisplayController.dismiss()
+            self.browserServer.hideContent()
+            self.restoreDirectorListeningModeIfNeeded()
         }
 
         // Feed director server with speech recognizer
@@ -593,6 +937,7 @@ class TextreamService: NSObject, ObservableObject {
         guard !trimmed.isEmpty else { return }
 
         pages = [trimmed]
+        activeAdHocText = trimmed
 
         let words = splitTextIntoWords(trimmed)
         let totalCharCount = words.joined(separator: " ").count
@@ -636,6 +981,8 @@ class TextreamService: NSObject, ObservableObject {
         guard directorIsReading else { return }
         overlayController.dismiss()
         directorIsReading = false
+        isPrompterActive = false
+        restoreDirectorListeningModeIfNeeded()
     }
 
     func updateKeepAwakeActivity(enabled: Bool) {
@@ -648,6 +995,9 @@ class TextreamService: NSObject, ObservableObject {
             error.pointee = "No text found on pasteboard" as NSString
             return
         }
+        activeScriptID = nil
+        activeAdHocText = text
+        activeScriptTitle = "Quick Read"
         readText(text)
     }
 
@@ -682,6 +1032,9 @@ class TextreamService: NSObject, ObservableObject {
         if url.host == "read" || url.path == "/read" {
             if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                let textParam = components.queryItems?.first(where: { $0.name == "text" })?.value {
+                activeScriptID = nil
+                activeAdHocText = textParam
+                activeScriptTitle = "Quick Read"
                 readText(textParam)
             }
         }

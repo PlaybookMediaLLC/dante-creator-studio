@@ -614,6 +614,15 @@ class NotchSettings {
         didSet { defaults.set(iCloudSyncEnabled, forKey: "dante.mac.iCloudSyncEnabled") }
     }
 
+    var lanScriptSyncEnabled: Bool {
+        didSet {
+            defaults.set(lanScriptSyncEnabled, forKey: "dante.mac.lanScriptSyncEnabled")
+            if notifyServices {
+                TextreamService.shared.updateDirectorServer()
+            }
+        }
+    }
+
     var obsWebSocketEnabled: Bool {
         didSet {
             defaults.set(obsWebSocketEnabled, forKey: "dante.mac.obsWebSocketEnabled")
@@ -765,6 +774,7 @@ class NotchSettings {
         self.smartRetakeEnabled = defaults.object(forKey: "dante.mac.smartRetakeEnabled") as? Bool ?? true
         self.showPacingCoach = defaults.object(forKey: "dante.mac.showPacingCoach") as? Bool ?? true
         self.iCloudSyncEnabled = defaults.object(forKey: "dante.mac.iCloudSyncEnabled") as? Bool ?? true
+        self.lanScriptSyncEnabled = defaults.bool(forKey: "dante.mac.lanScriptSyncEnabled")
         self.obsWebSocketEnabled = defaults.bool(forKey: "dante.mac.obsWebSocketEnabled")
         self.obsHost = defaults.string(forKey: "dante.mac.obsHost") ?? "127.0.0.1"
         let savedOBSPort = defaults.integer(forKey: "dante.mac.obsPort")
@@ -821,6 +831,7 @@ class NotchSettings {
         smartRetakeEnabled = true
         showPacingCoach = true
         iCloudSyncEnabled = true
+        lanScriptSyncEnabled = false
         obsWebSocketEnabled = false
         obsHost = "127.0.0.1"
         obsPort = 4455

@@ -21,6 +21,7 @@ struct ScriptLibrarySheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Bindable var model: AppModel
+    var onOpenStudioRemote: (() -> Void)? = nil
     @State private var searchQuery = ""
     @State private var segment: IOSLibrarySegment = .all
     @State private var presetFilter: CreatorPresetID? = nil
@@ -84,24 +85,6 @@ struct ScriptLibrarySheet: View {
 
                     Spacer()
 
-                    Button {
-                        Task {
-                            await model.syncWithCloud()
-                        }
-                    } label: {
-                        Image(systemName: model.syncStatus.systemImage)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(model.syncStatus == .syncing ? palette.accent : palette.textSecondary)
-                            .frame(width: 32, height: 32)
-                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("iCloud Sync: \(model.syncStatus.label)")
-
                     Menu {
                         Button {
                             presetFilter = nil
@@ -119,14 +102,15 @@ struct ScriptLibrarySheet: View {
                     } label: {
                         Image(systemName: presetFilter == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(presetFilter == nil ? palette.textSecondary : palette.accent)
-                            .frame(width: 32, height: 32)
+                            .foregroundStyle(presetFilter == nil ? palette.textSecondary : palette.accentText)
+                            .frame(width: 34, height: 34)
                             .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .strokeBorder(palette.borderSubtle, lineWidth: 1)
                             )
                     }
+                    .accessibilityLabel("Filter by creator preset")
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -151,6 +135,10 @@ struct ScriptLibrarySheet: View {
 
                 ScrollView {
                     VStack(spacing: 0) {
+                        syncStatusStrip
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 10)
+
                         // Read-Time Estimator inline strip
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -160,7 +148,7 @@ struct ScriptLibrarySheet: View {
                                 Spacer()
                                 Text("\(model.activeTargetWPM) WPM")
                                     .font(.caption.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(palette.accent)
+                                    .foregroundStyle(palette.accentText)
                             }
                             Slider(
                                 value: Binding(
@@ -221,6 +209,7 @@ struct ScriptLibrarySheet: View {
                         .padding(16)
                     }
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
             .background(palette.canvasBackground.ignoresSafeArea())
             .searchable(text: $searchQuery, prompt: "Search scripts")
@@ -259,6 +248,79 @@ struct ScriptLibrarySheet: View {
         .preferredColorScheme(model.appAppearance.colorScheme)
     }
 
+    private var syncStatusStrip: some View {
+        let summary = model.syncSummary
+        let isSyncing = model.isSyncingLAN || model.syncStatus == .syncing
+
+        return HStack(spacing: 10) {
+            if isSyncing {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: summary.icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(
+                        summary.isError
+                            ? palette.statusDanger
+                            : (summary.isActive ? palette.statusSuccess : palette.textSecondary)
+                    )
+                    .accessibilityHidden(true)
+            }
+
+            Text(summary.shortLabel)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+
+            Spacer(minLength: 6)
+
+            if !model.isLANSyncReady && model.lanSyncEnabled && onOpenStudioRemote != nil {
+                Button {
+                    onOpenStudioRemote?()
+                    dismiss()
+                } label: {
+                    Text("Pair Mac")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accentText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                Task {
+                    await model.syncScripts()
+                }
+            } label: {
+                Text("Sync")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(isSyncing)
+            .accessibilityLabel("Sync scripts now")
+            .accessibilityIdentifier("librarySyncNowButton")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(summary.accessibilityLabel)
+    }
+
     private func scriptRow(_ script: DanteScript) -> some View {
         let isSelected = script.id == model.selectedScriptID
         let preset = script.presetID.map { CreatorPreset.preset(for: $0) }
@@ -270,7 +332,7 @@ struct ScriptLibrarySheet: View {
             HStack(spacing: 10) {
                 Image(systemName: preset?.systemImage ?? "doc.text")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
+                    .foregroundStyle(isSelected ? palette.accentText : palette.textSecondary)
                     .frame(width: 20)
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -278,7 +340,7 @@ struct ScriptLibrarySheet: View {
                         if script.isPinned {
                             Image(systemName: "pin.fill")
                                 .font(.caption2)
-                                .foregroundStyle(palette.accent)
+                                .foregroundStyle(palette.accentText)
                         }
                         Text(script.displayTitle)
                             .font(.subheadline.weight(isSelected ? .semibold : .medium))
@@ -298,9 +360,16 @@ struct ScriptLibrarySheet: View {
                     Text(script.metrics.formattedDuration)
                         .font(.caption.monospacedDigit().weight(.medium))
                         .foregroundStyle(palette.textSecondary)
-                    Text("\(script.metrics.spokenWordCount)w")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(palette.textTertiary)
+                    HStack(spacing: 4) {
+                        if script.pages.count > 1 {
+                            Text("\(script.pages.count)p")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(palette.accentText)
+                        }
+                        Text("\(script.metrics.spokenWordCount)w")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(palette.textTertiary)
+                    }
                 }
 
                 if isSelected {
