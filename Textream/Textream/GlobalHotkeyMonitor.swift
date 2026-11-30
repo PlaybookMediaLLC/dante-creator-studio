@@ -394,10 +394,10 @@ final class StudioKeyMonitor {
     private(set) var isStarted = false
 
     private let defaults: UserDefaults
-    private let isTrusted: () -> Bool
-    private let isSecureInputEnabled: () -> Bool
-    private let isLocalControlFocused: () -> Bool
-    private let isForegroundTextInputFocused: () -> Bool
+    private let isTrusted: @MainActor () -> Bool
+    private let isSecureInputEnabled: @MainActor () -> Bool
+    private let isLocalControlFocused: @MainActor () -> Bool
+    private let isForegroundTextInputFocused: @MainActor () -> Bool
     private let installLocalMonitor: LocalMonitorInstaller
     private let installGlobalMonitor: GlobalMonitorInstaller
     nonisolated(unsafe) private let removeMonitor: MonitorRemover
@@ -412,10 +412,10 @@ final class StudioKeyMonitor {
 
     init(
         defaults: UserDefaults = .standard,
-        isTrusted: @escaping () -> Bool = { AccessibilityPermissionMonitor.shared.refresh() },
-        isSecureInputEnabled: @escaping () -> Bool = { IsSecureEventInputEnabled() },
-        isLocalControlFocused: @escaping () -> Bool = { StudioKeyMonitor.defaultIsLocalControlFocused() },
-        isForegroundTextInputFocused: @escaping () -> Bool = { AccessibilityPermissionMonitor.isForegroundAXTextInputFocused() },
+        isTrusted: (@MainActor () -> Bool)? = nil,
+        isSecureInputEnabled: (@MainActor () -> Bool)? = nil,
+        isLocalControlFocused: (@MainActor () -> Bool)? = nil,
+        isForegroundTextInputFocused: (@MainActor () -> Bool)? = nil,
         installLocalMonitor: @escaping LocalMonitorInstaller = { handler in
             NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: handler)
         },
@@ -427,10 +427,10 @@ final class StudioKeyMonitor {
         }
     ) {
         self.defaults = defaults
-        self.isTrusted = isTrusted
-        self.isSecureInputEnabled = isSecureInputEnabled
-        self.isLocalControlFocused = isLocalControlFocused
-        self.isForegroundTextInputFocused = isForegroundTextInputFocused
+        self.isTrusted = isTrusted ?? { AccessibilityPermissionMonitor.shared.refresh() }
+        self.isSecureInputEnabled = isSecureInputEnabled ?? { IsSecureEventInputEnabled() }
+        self.isLocalControlFocused = isLocalControlFocused ?? { StudioKeyMonitor.defaultIsLocalControlFocused() }
+        self.isForegroundTextInputFocused = isForegroundTextInputFocused ?? { AccessibilityPermissionMonitor.isForegroundAXTextInputFocused() }
         self.installLocalMonitor = installLocalMonitor
         self.installGlobalMonitor = installGlobalMonitor
         self.removeMonitor = removeMonitor
