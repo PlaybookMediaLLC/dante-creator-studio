@@ -29,7 +29,7 @@ This ADR records independent **Retain / Extend / Replace** decisions for all fiv
 | # | Domain | Current Production Stack | Evaluated FluidAudio Candidates | Decision | Production Change in `#106`? |
 | :---: | :--- | :--- | :--- | :---: | :---: |
 | **1** | **ASR (Smart Follow)** | `TranscribeCpp` (`LocalSpeechEngine`) + Apple Speech (`SpeechRecognizer` / `SpeechFollower`) | `Parakeet`, `NemotronTranscribeLite` | **Retain** | **None** |
-| **2** | **VAD & Quiet Gaps** | `AudioLevelCoalescer` RMS + `PromptMatcher` quiet-gap restart | `VadManager` | **Retain** | **None** |
+| **2** | **VAD & Quiet Gaps** | `VoiceActivityDetector` (RMS + hangover) + `RecognitionRestartPolicy` (quiet-gap restart) | `VadManager` | **Retain** | **None** |
 | **3** | **Diarization** | `SpeakerScriptParser` raw-line-start role tags (`#46` / `#102`) | `Sortformer`, `LS-EEND`, `OfflineDiarizer` | **Extend** *(Deferred Opt-In Post-Take)* | **None** |
 | **4** | **Enhancement / AEC** | `AudioInputGate` + `AudioRoutingCoordinator` (`.turnBasedRehearsal` + `.dataPlayedBack` tail drain + secondary-device routing) | `Enhancement/LocalVQE` | **Retain** *(Experimental `#101b` Study)* | **None** |
 | **5** | **TTS Backends & SPM 6.2 Traits** | `FluidAudioSpeechEngine` (Kokoro v3 `.enV3GPU` / `.enV3CPUBase`) + `AppleSpeechEngine` fallback | Kokoro `.v3` folded vs. base, `.legacy`, `PocketTTS` / `PocketTtsSmall` / `Paradee-8M`, SwiftPM 6.2 traits *(strictly rejecting `LuxTTS`)* | **Retain** *(Lightweight & Trait Benchmark Track)* | **None** |
@@ -47,7 +47,7 @@ This ADR records independent **Retain / Extend / Replace** decisions for all fiv
 - **Promotion Gate:** Requires zero regressions across all 145 speech-tracking assertions + measurable improvement on L2-accent or noisy-room latency + dedicated implementation PR.
 
 ### Domain 2 — Voice Activity Detection (VAD): **RETAIN**
-- **Current Production Baseline:** Deterministic `AudioLevelCoalescer` RMS speech-activity thresholding + `PromptMatcher` quiet-gap restart timers, with zero extra neural runtime memory footprint and zero iOS `AVAudioSession` mutation during active camera capture.
+- **Current Production Baseline:** Deterministic `VoiceActivityDetector` (RMS thresholding + hangover on macOS and iOS) paired with `RecognitionRestartPolicy` (quiet-gap restart), with zero extra neural runtime memory footprint and zero iOS `AVAudioSession` mutation during active camera capture.
 - **Rationale for Retain:**
   - Deterministic RMS + `AudioInputGate` costs `< 0.1%` CPU and `0 MB` extra model RAM, keeping capture rock-solid on iPhones and Intel/Apple Silicon Macs.
   - Neural VAD (`VadManager`) may reduce false triggers under heavy babble or TV background noise (`noise-babble-5`, `noise-tv-5`, `noise-hvac-5`), but requires measured proof that added onset latency and ANE contention never delay live teleprompter scroll starts.
@@ -76,13 +76,13 @@ This ADR records independent **Retain / Extend / Replace** decisions for all fiv
 - **Rationale for Retain + Benchmark Track:**
   - Kokoro v3 delivers broadcast-grade 24 kHz Apache-2.0 stock voices with deterministic phoneme/token timings (`DanteTimingProvenance.providerTokenDurations`).
   - Evaluating smaller permissive backends (`PocketTTS`, `PocketTtsSmall`, `Paradee-8M`) and Kokoro `.v3` folded vs. base variants establishes objective data for future low-RAM iPhone graduation (`< 100 MB` pack footprint).
-  - Adopting **SwiftPM 6.2 package traits** (`Package@swift-6.2.swift`) once Xcode toolchain support stabilizes across CI will allow `DanteSynthesisKit` to depend strictly on FluidAudio's TTS trait without compiling unused ASR/diarization symbols, reducing `.app`/`.ipa` binary footprint.
+  - **SwiftPM 6.2 package traits** are **already checked in** via `Textream/Vendor/DanteSynthesisKit/Package@swift-6.2.swift` (pinning `a522d9ad9a4f2222a7a9a172873840e122c5d6e8` with `traits: ["TTS", "NemoTextProcessing"]`); this benchmark track measures `.app`/`.ipa` binary-size deltas between Swift 6.0 and Swift 6.2 trait builds and evaluates further trait narrowing before retiring the `Package.swift` fallback.
 - **Hardware Graduation Thresholds (Inherited from ADR-001):** `100/100` crash-free soak, `RTF < 1.0`, cold `TTFA < 1500 ms`, warm `TTFA < 350 ms`, peak RSS delta `<= 450 MB`, sustained thermal `< .serious`, and `100%` permissive license verification.
 
 ---
 
 ## 4. Consequences
 
-1. **Production Stability Preserved:** `TranscribeCpp`, `PromptMatcher`, `AudioInputGate`, `FluidAudioSpeechEngine` (Kokoro v3), and `AppleSpeechEngine` remain untouched by `#106`.
-2. **Reproducible CI Verification:** `benchmarks/speech-synthesis/run.go` validates `evaluation_matrix.json` on every PR (`go run run.go -check micro` / `go run run.go -check evaluate`), ensuring all 5 domains, `Package.swift` pin parity, license exclusions, and speech-tracking fixture references stay in lockstep.
-3. **Clear Upgrade Path:** Future issues targeting ASR, VAD, post-take diarization, `#101b` AEC, lightweight TTS packs, or SwiftPM 6.2 traits now have unambiguous numerical exit criteria instead of ad-hoc experiments.
+1. **Production Stability Preserved:** `TranscribeCpp`, `VoiceActivityDetector`, `RecognitionRestartPolicy`, `PromptMatcher`, `AudioInputGate`, `FluidAudioSpeechEngine` (Kokoro v3), and `AppleSpeechEngine` remain untouched by `#106`.
+2. **Reproducible CI Verification:** `benchmarks/speech-synthesis/run.go` validates `evaluation_matrix.json` via `go run run.go -check micro` / `go run run.go -check evaluate` (exercised in `python-tests` CI on code/benchmark/test PRs), verifying all 5 domains, `Package.swift` and `Package@swift-6.2.swift` pin parity, license exclusions, and speech-tracking fixture integrity.
+3. **Clear Upgrade Path:** Future issues targeting ASR, VAD, post-take diarization, `#101b` AEC, lightweight TTS packs, or SwiftPM 6.2 trait trimming now have unambiguous numerical exit criteria instead of ad-hoc experiments.

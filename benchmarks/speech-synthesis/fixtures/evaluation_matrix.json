@@ -65,7 +65,7 @@
     {
       "id": "vad",
       "title": "Voice Activity Detection & Quiet-Gap Handling",
-      "current_production_stack": "AudioLevelCoalescer RMS/silence-gap detection + PromptMatcher quiet-gap restart",
+      "current_production_stack": "VoiceActivityDetector (RMS thresholding + hangover) + RecognitionRestartPolicy (quiet-gap restart)",
       "evaluated_fluidaudio_candidates": [
         "VadManager"
       ],
@@ -178,7 +178,7 @@
         "LuxTTS"
       ],
       "decision": "Retain",
-      "status": "Implemented Kokoro v3 + Apple Fallback / Lightweight Backend & Trait Study",
+      "status": "Implemented Kokoro v3 + Apple Fallback / Lightweight Backend & Trait Footprint Study",
       "fixture_source_dir": "benchmarks/speech-tracking/fixtures",
       "required_fixtures": [
         "baseline-us",
@@ -195,8 +195,11 @@
       },
       "swiftpm_traits_plan": {
         "target_swift_tools_version": "6.2",
-        "objective": "Isolate TTS-only targets in FluidAudio via Package@swift-6.2.swift traits to trim unused ASR/diarization symbols and binary footprint inside DanteSynthesisKit",
-        "current_pin_file": "Textream/Vendor/DanteSynthesisKit/Package.swift"
+        "current_status": "Implemented in Package@swift-6.2.swift with traits [\"TTS\", \"NemoTextProcessing\"]; benchmark track measures .app/.ipa binary-size savings and evaluates retiring the Swift 6.0 Package.swift fallback",
+        "current_pin_files": [
+          "Textream/Vendor/DanteSynthesisKit/Package.swift",
+          "Textream/Vendor/DanteSynthesisKit/Package@swift-6.2.swift"
+        ]
       },
       "metrics": [
         "rtf",

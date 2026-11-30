@@ -38,6 +38,7 @@ flowchart TB
         SL["ScriptLibrary + DanteScript\n(localeIdentifier · folderID · speakerVoiceAssignments)"]
         SQ["ScriptQueue + ScriptQueuePersistence"]
         SC["StageCueMetadata + StageCueParser\n(.insertSilence vs .overlaySpan vs .nonTimed)"]
+        PD["PronunciationDictionary (#97)"]
         SP["SpeakerScriptParser (HOST/GUEST/[AD:])"]
         AM["AudioInformedScriptMetrics + SpeakabilityAnalyzer"]
         DP["DeliveryProfile (Log-Pace Student-t / Conformal 80% PI)"]
@@ -57,7 +58,7 @@ flowchart TB
 
     subgraph T3["Tier 3 · Textream/SharedSynthesis/ (Cross-Platform macOS + iOS App Layer)"]
         RT["AudioRoutingCoordinator + AudioRoutePolicy + RecordingCueScheduler (#101a)"]
-        PL["SpeechSynthesisPlanner + PronunciationDictionary (#97)"]
+        PL["SpeechSynthesisPlanner (#97)"]
         TR["NarrationTimeline + NarrationAudioPlayer + TableReadController (#96)"]
         RH["RehearsalCoordinator + RehearsalMetricsAnalyzer + RehearsalSessionStore (#98)"]
         MS["MultiSpeakerRehearsalEngine + FreeformSpeechTranscriber (#102)"]
@@ -77,9 +78,13 @@ flowchart TB
     ZIP --> VO
     ZIP --> BQ
     SC --> PL
+    PD --> PL
     PL --> TR
     PL --> VO
     SL --> AM
+    SL --> LC
+    LC --> TR
+    LC --> VO
     DP --> TS
     SP --> MS
     SP --> VO
@@ -109,7 +114,7 @@ Every row below explicitly marks its real engineering maturity status:
 
 | Platform / Hardware | Build Target | Kokoro v3 Core ML Runtime | Default Fallback | Status |
 | :--- | :--- | :--- | :--- | :---: |
-| **macOS 15.0–26.x Apple Silicon (`arm64`)** *(excl. 26.4–26.5 BNNS crash window)* | Universal (`Textream` / `TextreamAppStore`) | Opt-in `en-v3-gpu` (~425 MB, `.aneTailGpu`, `foldedGenerator: false`); `.enV3CPUBase` (~149 MB) if `< 12 GB` RAM + large local ASR | Explicit `AppleSpeechEngine` when pack absent or OS-gated | **Implemented** *(Hardware soak graduation tracked via `benchmarks/speech-synthesis hardware -check`)* |
+| **macOS 15.0–26.x Apple Silicon (`arm64`)** *(excl. 26.4–26.5 BNNS crash window)* | Universal (`Textream` / `TextreamAppStore`) | Opt-in `en-v3-gpu` (~425 MB, `.aneTailGpu`, `foldedGenerator: false`); `.enV3CPUBase` (~149 MB) if `< 12 GB` RAM + large local ASR | Explicit `AppleSpeechEngine` when pack absent or OS-gated | **Implemented** *(Hardware soak graduation tracked via `go run run.go -check hardware`; fails closed until physical soak runner executes)* |
 | **macOS 27.0+ Apple Silicon (`arm64`)** | Universal (`Textream` / `TextreamAppStore`) | Opt-in `en-v3-cpu-base` (~149 MB, `.aneTailCpu`) | Explicit `AppleSpeechEngine` | **Implemented** *(Pending OS 27 physical soak)* |
 | **macOS 26.4–26.5 (libBNNS regression window)** | Universal | **Blocked (Fail-Closed)** | Explicit `AppleSpeechEngine` | **Implemented** |
 | **macOS Intel (`x86_64`)** | Universal (`Textream`) | **Disabled** (Apple Silicon ANE only) | Explicit `AppleSpeechEngine` | **Implemented & CI-Compiled** |
@@ -134,7 +139,7 @@ Dante's core value proposition is **zero cloud lock-in and zero unconsented netw
 | Capability Area | Local-First On-Device (Available in Pillar 06) | Future Opt-In Cloud / Analytics Boundary (Pillars 03 & 04) |
 | :--- | :--- | :--- |
 | **Speech Synthesis & Model Packs** | 100% offline inference after explicit user-initiated pack download (SHA-256 verified, `offlineOnly: true`, excluded from iCloud Backup). | Never uploads user scripts or synthesized voice audio to third-party TTS clouds. |
-| **Pronunciation Dictionary & Script Metadata** | Local JSON persistence (Developer ID) + optional Apple CloudKit private DB sync (`#43`/`#97` in App Store builds). | Team-shared glossaries and brand pronunciation packs in **Dante Studio Cloud** (Pillar 03, explicit team workspace opt-in). |
+| **Pronunciation Dictionary & Script Metadata** | Local JSON persistence for `PronunciationDictionary`; `ScriptSyncEngine` syncs `DanteScript` metadata (`folderID`, `localeIdentifier`, `speakerVoiceAssignments`) via local storage or Apple CloudKit private DB in App Store builds. | Team-shared glossaries and brand pronunciation packs in **Dante Studio Cloud** (Pillar 03, explicit team workspace opt-in). |
 | **Rehearsal & Personal Delivery Profile** | Strictly local under `Application Support/Dante for Creators/Rehearsals/` with per-session & bulk delete, cascade-deleted with script. | Optional opt-in correlation against creator's own YouTube retention curves in **Pillar 04** (never shared cross-user). |
 | **Voiceover Mastering & NLE Handoff** | Local `Accelerate/vDSP` BS.1770-4 mastering, WAV/RF64/M4A, ZIP64, captions, and FCPXML v1.10 directly to local disk. | Direct Frame.io / Studio Cloud review links in **Pillar 03** (explicit publish action only). |
 | **Telemetry & App Privacy Label** | **Data Not Collected** (zero analytics SDKs, zero tracking, zero accounts). | Any future diagnostic or retention integration must remain strictly opt-in and update `PrivacyInfo.xcprivacy` transparently. |
@@ -166,7 +171,7 @@ Every release shipping Pillar 06 capabilities must pass four hard automated and 
 
 To measure whether Pillar 06 genuinely improves creator workflows **without** compromising Dante's **App Privacy: Data Not Collected** label:
 
-- **100% On-Device Opt-In Counters & Diagnostics:** Any longitudinal metrics (rehearsal completion rate, personal delivery forecast MAE / MAPE / empirical 80% prediction-interval coverage, retake reduction per script, voiceover export usage) are computed and stored **strictly on the user's device**, inspectable and deletable with one click in Settings.
+- **100% On-Device Opt-In Counters & Diagnostics:** Any longitudinal metrics—including **time from script to usable take**, **time spent rehearsing vs. recording**, **pronunciation corrections**, **audio generation real-time factor (RTF)**, **segment cache hit rate**, **export success rate**, **personal delivery forecast MAE / MAPE / empirical 80% prediction-interval coverage**, and **retake count per script**—are computed and stored **strictly on the user's device**, inspectable and deletable with one click in Settings.
 - **No Silent Telemetry Uploads:** Zero background analytics beacons, zero third-party SDKs, and zero account requirements. Optional future bug reports or benchmark shares require explicit user export of a sanitized JSON summary.
 - **Statistical & Causal Discipline (Confounder Caveats):**
   - Observed reductions in retakes or changes in WPM are **correlational workflow indicators**, not causal proof of audience retention or video quality—topic difficulty, camera comfort, lighting/rig changes, and script edits all confound performance across takes.
@@ -183,12 +188,12 @@ To measure whether Pillar 06 genuinely improves creator workflows **without** co
 | **3** | **Pinned Clean `FluidAudioSpeechEngine` (`offlineOnly: true`, Zero GPL)** | `DanteSynthesisKit/Core/FluidAudioSpeechEngine.swift` | **Implemented** (`#94`) |
 | **4** | **First-Class `AppleSpeechEngine` Fallback (Intel, iOS Sim, Gated Windows)** | `DanteSynthesisKit/Core/AppleSpeechEngine.swift` | **Implemented** (`#94`) |
 | **5** | **Curated 28-Voice Apache-2.0 `SpeechVoiceCatalog` (Zero Cloning)** | `DanteSynthesisKit/Core/SpeechVoiceCatalog.swift` | **Implemented** (`#94`) |
-| **6** | **SHA-256 Verified `SynthesisModelCatalog` & Atomic `SynthesisModelManager`** | `DanteSynthesisKit/Storage/SynthesisModelManager.swift` | **Implemented** (`#95`) |
+| **6** | **SHA-256 Verified `SynthesisModelCatalog` & Atomic `SynthesisModelManager`** | `DanteSynthesisKit/Models/SynthesisModelManager.swift`, `SynthesisPackManifest.swift`, `SynthesisStorageController.swift` | **Implemented** (`#95`) |
 | **7** | **`SpeechResourceArbiter` Priority Leasing & Memory/Thermal Watchdogs** | `DanteSynthesisKit/Core/SpeechResourceArbiter.swift` | **Implemented** (`#94`/`#101`) |
 | **8** | **Atomic `AudioInputGate` & Dynamic `.dataPlayedBack` Tail Drain** | `DanteSynthesisKit/Audio/AudioInputGate.swift`, `AudioRoutingCoordinator.swift` | **Implemented** (`#101a`) |
 | **9** | **Secondary-Device Cue Routing & 3-State OBS Desktop-Audio Safety** | `AudioRoutePolicy.swift`, `RecordingCueScheduler.swift` | **Implemented** (`#101a`) |
 | **10** | **Authenticated 6-Digit PIN LAN Producer Cues (Zero `dante://` Injection)** | `DirectorServer.swift` | **Implemented** (`#101a`) |
-| **11** | **Synchronized Table Read (`⌥Space`) & Non-Mutating Editor Highlights** | `TableReadController.swift`, `NarrationTimeline.swift`, `BracketHighlightingTextEditor.swift` | **Implemented** (`#96`) |
+| **11** | **Synchronized Table Read (`⌥Space`) & Non-Mutating Editor Highlights** | `TableReadController.swift`, `NarrationTimeline.swift`, `HighlightingTextEditor.swift` (macOS), `BracketHighlightingTextEditor.swift` (iOS) | **Implemented** (`#96`) |
 | **12** | **Structured Stage Cue Semantics (`.insertSilence` vs `.overlaySpan` vs `.nonTimed`)** | `StageCueMetadata.swift` | **Implemented** (`#97`) |
 | **13** | **Pre-G2P `SpeechSynthesisPlanner` & Strict Misaki IPA / XML Bomb Validation** | `SpeechSynthesisPlanner.swift` | **Implemented** (`#97`) |
 | **14** | **Per-Script `PronunciationDictionary` & Speakability Quick-Fix (`⇧⌘P`)** | `PronunciationDictionary.swift`, `PronunciationEditorSheet.swift` | **Implemented** (`#97`) |
@@ -204,7 +209,7 @@ To measure whether Pillar 06 genuinely improves creator workflows **without** co
 | **24** | **Multi-Speaker Table Reads, Podcast Practice & Interview Q&A Simulation** | `SpeakerScriptParser.swift`, `MultiSpeakerRehearsalEngine.swift`, `FreeformSpeechTranscriber.swift` | **Implemented** (`#102`) |
 | **25** | **License- & Hardware-Gated `LocalizedNarrationCoordinator` & Code-Switching Guard** | `LocalizedNarrationCoordinator.swift` | **Implemented (Wave 1) / Gated (Waves 2–3)** (`#103`) |
 | **26** | **CJK 2-Column, Korean-Spaced & RTL Bidi-Isolated Caption Wrapping** | `TakeExporters.swift` (`CaptionWrapPolicy`) | **Implemented** (`#103`) |
-| **27** | **Unified `ScriptQueue`, Crash-Safe `SynthesisJobQueue` & Streaming `Zip64ArchiveWriter`** | `ScriptQueue.swift`, `SynthesisJobQueue.swift`, `Zip64ArchiveWriter.swift` | **Implemented** (`#104`) |
+| **27** | **Unified `ScriptQueue`, Crash-Safe `SynthesisJobQueue` & Streaming `Zip64ArchiveWriter`** | `ScriptQueue.swift`, `SynthesisJobQueue.swift`, `DanteSynthesisKit/DSP/Zip64ArchiveWriter.swift` | **Implemented** (`#104`) |
 | **28** | **Accessible `ListeningPlaylistController` with Resume Cursor & Capture Teardown** | `ListeningPlaylistController.swift` | **Implemented** *(iOS background audio mode deferred until UI surfaces)* (`#104`) |
 | **29** | **Rational `VideoTimebase`, DTD-Valid FCPXML v1.10 (`lane -1`/`-2`), DF EDL & `[AD:]` Stems** | `TakeExporters.swift`, `VoiceoverExporter.swift` | **Implemented** (`#105`) |
 | **30** | **5-Domain FluidAudio Benchmark Suite (`benchmarks/speech-synthesis/`) & ADR-002** | `benchmarks/speech-synthesis/run.go`, `docs/adr/ADR-002-broader-fluidaudio-evaluation.md` | **Implemented** (`#106`) |

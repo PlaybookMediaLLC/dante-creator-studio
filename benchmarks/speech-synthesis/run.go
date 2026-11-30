@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -21,17 +22,17 @@ type FluidAudioForkSpec struct {
 }
 
 type DomainSpec struct {
-	ID                   string   `json:"id"`
-	Title                string   `json:"title"`
-	CurrentStack         string   `json:"current_production_stack"`
-	EvaluatedCandidates  []string `json:"evaluated_fluidaudio_candidates"`
-	RejectedCandidates   []string `json:"rejected_candidates,omitempty"`
-	Decision             string   `json:"decision"`
-	Status               string   `json:"status"`
-	FixtureSourceDir     string   `json:"fixture_source_dir"`
-	RequiredFixtures     []string `json:"required_fixtures"`
-	Metrics              []string `json:"metrics"`
-	PromotionGates       []string `json:"promotion_gates"`
+	ID                  string   `json:"id"`
+	Title               string   `json:"title"`
+	CurrentStack        string   `json:"current_production_stack"`
+	EvaluatedCandidates []string `json:"evaluated_fluidaudio_candidates"`
+	RejectedCandidates  []string `json:"rejected_candidates,omitempty"`
+	Decision            string   `json:"decision"`
+	Status              string   `json:"status"`
+	FixtureSourceDir    string   `json:"fixture_source_dir"`
+	RequiredFixtures    []string `json:"required_fixtures"`
+	Metrics             []string `json:"metrics"`
+	PromotionGates      []string `json:"promotion_gates"`
 }
 
 type EvaluationMatrix struct {
@@ -61,10 +62,13 @@ type EvaluationReport struct {
 	MatrixSchemaVersion         string              `json:"matrix_schema_version"`
 	FluidAudioRevision          string              `json:"fluidaudio_revision"`
 	PackagePinMatches           bool                `json:"package_pin_matches"`
+	Swift62PinMatches           bool                `json:"swift_62_pin_matches"`
+	LuxTTSResourceExcluded      bool                `json:"luxtts_resource_excluded"`
 	ADRPresent                  bool                `json:"adr_present"`
 	ZeroProductionReplacements  bool                `json:"zero_production_replacements"`
 	TotalSpeechTrackingFixtures int                 `json:"total_speech_tracking_fixtures"`
 	Domains                     []DomainAuditResult `json:"domains"`
+	Errors                      []string            `json:"errors,omitempty"`
 	Passed                      bool                `json:"passed"`
 	DurationMs                  float64             `json:"duration_ms"`
 	Note                        string              `json:"note,omitempty"`
@@ -101,7 +105,46 @@ func repoRoot() string {
 	}
 }
 
-func loadAndAuditMatrix(root string) (EvaluationReport, error) {
+func isHexSHA40(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPathContainedWithin(root, candidate string) bool {
+	absRoot, err1 := filepath.Abs(root)
+	absCand, err2 := filepath.Abs(candidate)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absCand)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
+}
+
+func isSafeSingleSegmentName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	return true
+}
+
+func loadAndAuditMatrix(root string, matrixPath string) (EvaluationReport, error) {
 	start := time.Now()
 	report := EvaluationReport{
 		Mode:     "evaluate",
@@ -109,32 +152,74 @@ func loadAndAuditMatrix(root string) (EvaluationReport, error) {
 		HostArch: runtime.GOARCH,
 	}
 
-	matrixPath := filepath.Join(root, "benchmarks", "speech-synthesis", "fixtures", "evaluation_matrix.json")
+	if matrixPath == "" {
+		matrixPath = filepath.Join(root, "benchmarks", "speech-synthesis", "fixtures", "evaluation_matrix.json")
+	}
 	raw, err := os.ReadFile(matrixPath)
 	if err != nil {
-		return report, fmt.Errorf("read evaluation_matrix.json: %w", err)
+		return report, fmt.Errorf("read evaluation matrix: %w", err)
 	}
 
 	var matrix EvaluationMatrix
 	if err := json.Unmarshal(raw, &matrix); err != nil {
-		return report, fmt.Errorf("parse evaluation_matrix.json: %w", err)
+		return report, fmt.Errorf("parse evaluation matrix: %w", err)
 	}
 
 	report.MatrixSchemaVersion = matrix.SchemaVersion
 	report.FluidAudioRevision = matrix.FluidAudioFork.Revision
 	report.ZeroProductionReplacements = matrix.ZeroProdReplacements106
 
-	// Verify Package.swift pins the exact same FluidAudio revision.
-	pkgPath := filepath.Join(root, "Textream", "Vendor", "DanteSynthesisKit", "Package.swift")
-	if pkgBytes, err := os.ReadFile(pkgPath); err == nil {
-		report.PackagePinMatches = matrix.FluidAudioFork.Revision != "" &&
-			strings.Contains(string(pkgBytes), matrix.FluidAudioFork.Revision)
+	var errs []string
+	if !matrix.ZeroProdReplacements106 {
+		errs = append(errs, "zero_production_replacements_in_issue_106 must be true")
 	}
 
-	// Verify ADR-002 exists on disk.
-	adrPath := filepath.Join(root, filepath.FromSlash(matrix.ADR))
-	if _, err := os.Stat(adrPath); err == nil {
-		report.ADRPresent = true
+	validSHA := isHexSHA40(matrix.FluidAudioFork.Revision)
+	if !validSHA {
+		errs = append(errs, fmt.Sprintf("invalid 40-char lowercase hex FluidAudio revision: %q", matrix.FluidAudioFork.Revision))
+	}
+
+	// Verify BOTH Package.swift AND Package@swift-6.2.swift pin the exact FluidAudio revision.
+	pkgPath := filepath.Join(root, "Textream", "Vendor", "DanteSynthesisKit", "Package.swift")
+	if validSHA {
+		if pkgBytes, err := os.ReadFile(pkgPath); err == nil {
+			report.PackagePinMatches = strings.Contains(string(pkgBytes), `revision: "`+matrix.FluidAudioFork.Revision+`"`)
+		}
+		if !report.PackagePinMatches {
+			errs = append(errs, "Package.swift FluidAudio revision pin mismatch")
+		}
+
+		pkg62Path := filepath.Join(root, "Textream", "Vendor", "DanteSynthesisKit", "Package@swift-6.2.swift")
+		if pkg62Bytes, err := os.ReadFile(pkg62Path); err == nil {
+			report.Swift62PinMatches = strings.Contains(string(pkg62Bytes), `revision: "`+matrix.FluidAudioFork.Revision+`"`)
+		}
+		if !report.Swift62PinMatches {
+			errs = append(errs, "Package@swift-6.2.swift FluidAudio revision pin mismatch")
+		}
+	}
+
+	for _, ex := range matrix.FluidAudioFork.ExcludedResources {
+		if ex == "LuxTtsG2pResources" {
+			report.LuxTTSResourceExcluded = true
+			break
+		}
+	}
+	if !report.LuxTTSResourceExcluded {
+		errs = append(errs, "fluidaudio_fork.excluded_resources must contain LuxTtsG2pResources")
+	}
+
+	// Verify ADR path is non-empty, contained within repo root, and a regular file.
+	trimmedADR := strings.TrimSpace(matrix.ADR)
+	if trimmedADR != "" {
+		adrPath := filepath.Join(root, filepath.FromSlash(trimmedADR))
+		if isPathContainedWithin(root, adrPath) {
+			if st, err := os.Stat(adrPath); err == nil && st.Mode().IsRegular() {
+				report.ADRPresent = true
+			}
+		}
+	}
+	if !report.ADRPresent {
+		errs = append(errs, fmt.Sprintf("adr file missing or invalid: %q", matrix.ADR))
 	}
 
 	// Count total real speech-tracking fixtures available for cross-domain benchmarking.
@@ -154,17 +239,19 @@ func loadAndAuditMatrix(root string) (EvaluationReport, error) {
 		"aec":         false,
 		"tts":         false,
 	}
-	validDecisions := map[string]bool{
-		"Retain":  true,
-		"Extend":  true,
-		"Replace": true,
-	}
+	forbiddenTokens := []string{"luxtts", "espeak", "gpl", "agpl", "lgpl", "cc-by-sa", "cloning"}
 
-	allOK := report.PackagePinMatches && report.ADRPresent && report.ZeroProductionReplacements
+	seenDomains := map[string]bool{}
 	for _, d := range matrix.Domains {
-		if _, exists := requiredDomains[d.ID]; exists {
+		if _, known := requiredDomains[d.ID]; !known {
+			errs = append(errs, fmt.Sprintf("unknown evaluation domain: %q", d.ID))
+		} else if seenDomains[d.ID] {
+			errs = append(errs, fmt.Sprintf("duplicate evaluation domain: %q", d.ID))
+		} else {
 			requiredDomains[d.ID] = true
+			seenDomains[d.ID] = true
 		}
+
 		res := DomainAuditResult{
 			ID:                  d.ID,
 			Decision:            d.Decision,
@@ -173,50 +260,85 @@ func loadAndAuditMatrix(root string) (EvaluationReport, error) {
 			GPLOrCloningSafe:    true,
 		}
 
-		if !validDecisions[d.Decision] || d.Decision == "Replace" {
-			// #106 enforces zero production replacements!
-			allOK = false
+		if d.Decision != "Retain" && d.Decision != "Extend" {
+			errs = append(errs, fmt.Sprintf("domain %q has disallowed decision %q (must be Retain or Extend in #106)", d.ID, d.Decision))
+		}
+		if len(d.EvaluatedCandidates) == 0 {
+			errs = append(errs, fmt.Sprintf("domain %q has empty evaluated_fluidaudio_candidates", d.ID))
 		}
 		for _, cand := range d.EvaluatedCandidates {
 			low := strings.ToLower(cand)
-			if strings.Contains(low, "luxtts") || strings.Contains(low, "espeak") || strings.Contains(low, "gpl") {
-				res.GPLOrCloningSafe = false
-				allOK = false
+			for _, tok := range forbiddenTokens {
+				if strings.Contains(low, tok) {
+					res.GPLOrCloningSafe = false
+					errs = append(errs, fmt.Sprintf("domain %q evaluated candidate %q violates copyleft/cloning exclusion (%s)", d.ID, cand, tok))
+				}
 			}
 		}
 
-		baseDir := filepath.Join(root, filepath.FromSlash(d.FixtureSourceDir))
+		if len(d.RequiredFixtures) == 0 {
+			errs = append(errs, fmt.Sprintf("domain %q has empty required_fixtures", d.ID))
+		}
+		trimmedFixtureDir := strings.TrimSpace(d.FixtureSourceDir)
+		baseDir := filepath.Join(root, filepath.FromSlash(trimmedFixtureDir))
+		baseDirSafe := trimmedFixtureDir != "" && isPathContainedWithin(root, baseDir)
+		if !baseDirSafe {
+			errs = append(errs, fmt.Sprintf("domain %q has invalid fixture_source_dir %q", d.ID, d.FixtureSourceDir))
+		}
+
 		for _, fx := range d.RequiredFixtures {
+			if !isSafeSingleSegmentName(fx) {
+				res.FixturesMissing = append(res.FixturesMissing, fx)
+				errs = append(errs, fmt.Sprintf("domain %q has unsafe fixture name %q", d.ID, fx))
+				continue
+			}
+			if !baseDirSafe {
+				res.FixturesMissing = append(res.FixturesMissing, fx)
+				continue
+			}
 			fxPath := filepath.Join(baseDir, fx)
 			if st, err := os.Stat(fxPath); err == nil && st.IsDir() {
 				res.FixturesVerified++
 			} else {
 				res.FixturesMissing = append(res.FixturesMissing, fx)
-				allOK = false
+				errs = append(errs, fmt.Sprintf("domain %q missing fixture %q", d.ID, fx))
 			}
 		}
 		report.Domains = append(report.Domains, res)
 	}
 
+	var missingDomains []string
 	for id, seen := range requiredDomains {
 		if !seen {
-			allOK = false
-			report.Note = fmt.Sprintf("missing required evaluation domain: %s", id)
+			missingDomains = append(missingDomains, id)
 		}
 	}
+	sort.Strings(missingDomains)
+	if len(missingDomains) > 0 {
+		errs = append(errs, "missing required evaluation domains: "+strings.Join(missingDomains, ", "))
+	}
 
+	report.Errors = errs
+	report.Passed = len(errs) == 0
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
-		if report.Note == "" {
-			report.Note = "Linux/non-arm64 host verified matrix schema, fixture integrity, license exclusions, and Package.swift pin parity; Core ML RTF/TTFA/RSS measurements require Apple Silicon hardware mode."
-		}
+		report.Note = "Linux/non-arm64 host verified matrix schema, fixture integrity, license exclusions, and Package.swift / Package@swift-6.2.swift pin parity; Core ML RTF/TTFA/RSS measurements require Apple Silicon hardware mode."
 	}
 
-	report.Passed = allOK
 	report.DurationMs = float64(time.Since(start).Microseconds()) / 1000.0
 	return report, nil
 }
 
-func runMicro(root string, check bool) int {
+func emitJSON(v any) int {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "json marshal failed: %v\n", err)
+		return 1
+	}
+	fmt.Println(string(data))
+	return 0
+}
+
+func runMicro(root string, matrixPath string, check bool, skipSwift bool) int {
 	start := time.Now()
 	report := MicroReport{
 		Mode:     "micro",
@@ -231,27 +353,29 @@ func runMicro(root string, check bool) int {
 	if syncErr != nil {
 		fmt.Fprintf(os.Stderr, "catalog sync failed:\n%s\n", string(syncOut))
 		report.CatalogSyncOK = false
-		emit(report, start)
+		report.DurationMs = float64(time.Since(start).Microseconds()) / 1000.0
+		_ = emitJSON(report)
 		return 1
 	}
 	report.CatalogSyncOK = true
 
 	// 2. Deterministic multi-capability evaluation matrix & fixture integrity audit (#106).
-	evalReport, evalErr := loadAndAuditMatrix(root)
+	evalReport, evalErr := loadAndAuditMatrix(root, matrixPath)
 	if evalErr != nil || !evalReport.Passed {
 		if evalErr != nil {
 			fmt.Fprintf(os.Stderr, "evaluation matrix audit error: %v\n", evalErr)
 		} else {
-			fmt.Fprintf(os.Stderr, "evaluation matrix audit failed: %+v\n", evalReport)
+			fmt.Fprintf(os.Stderr, "evaluation matrix audit failed: %s\n", strings.Join(evalReport.Errors, "; "))
 		}
 		report.EvaluationMatrixOK = false
-		emit(report, start)
+		report.DurationMs = float64(time.Since(start).Microseconds()) / 1000.0
+		_ = emitJSON(report)
 		return 1
 	}
 	report.EvaluationMatrixOK = true
 
-	// 3. Run DanteSynthesisKit Swift unit tests when on macOS with `swift` toolchain.
-	if runtime.GOOS == "darwin" {
+	// 3. Run DanteSynthesisKit Swift unit tests when on macOS with `swift` toolchain (unless skipped).
+	if runtime.GOOS == "darwin" && !skipSwift {
 		if _, err := exec.LookPath("swift"); err == nil {
 			report.SwiftTestsRan = true
 			kitPath := filepath.Join(root, "Textream", "Vendor", "DanteSynthesisKit")
@@ -261,73 +385,78 @@ func runMicro(root string, check bool) int {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "swift test DanteSynthesisKit failed:\n%s\n", string(out))
 				report.SwiftTestsPassed = false
-				emit(report, start)
+				report.DurationMs = float64(time.Since(start).Microseconds()) / 1000.0
+				_ = emitJSON(report)
 				return 1
 			}
 			report.SwiftTestsPassed = true
 		} else {
 			report.Note = "swift CLI not found on darwin host"
 		}
+	} else if skipSwift {
+		report.Note = "Swift package tests skipped via -skip-swift; verified via ci-apple.yml on macos-26."
 	} else {
 		report.Note = "Swift package tests require macOS/Xcode 26; verified via ci-apple.yml on macos-26."
 	}
 
-	emit(report, start)
+	report.DurationMs = float64(time.Since(start).Microseconds()) / 1000.0
+	if rc := emitJSON(report); rc != 0 {
+		return rc
+	}
 	if check {
 		if !report.CatalogSyncOK || !report.EvaluationMatrixOK {
 			return 1
 		}
-		if runtime.GOOS == "darwin" && !report.SwiftTestsPassed {
+		if runtime.GOOS == "darwin" && !skipSwift && !report.SwiftTestsPassed {
 			return 1
 		}
 	}
 	return 0
 }
 
-func runEvaluate(root string, check bool) int {
-	report, err := loadAndAuditMatrix(root)
+func runEvaluate(root string, matrixPath string, check bool) int {
+	report, err := loadAndAuditMatrix(root, matrixPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "evaluate failed: %v\n", err)
 		return 1
 	}
-	data, _ := json.MarshalIndent(report, "", "  ")
-	fmt.Println(string(data))
+	if rc := emitJSON(report); rc != 0 {
+		return rc
+	}
 	if check && !report.Passed {
 		return 1
 	}
 	return 0
 }
 
-func runHardware(root string, check bool) int {
+func runHardware(root string, matrixPath string, check bool, skipSwift bool) int {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
-		fmt.Fprintf(os.Stderr, "hardware mode requires Apple Silicon macOS (got %s/%s); run micro or evaluate mode on CI VMs.\n", runtime.GOOS, runtime.GOARCH)
+		fmt.Fprintf(os.Stderr, "hardware mode requires Apple Silicon macOS (got %s/%s); run `go run run.go -check micro` or `go run run.go -check evaluate` on CI VMs.\n", runtime.GOOS, runtime.GOARCH)
 		if check {
 			return 2
 		}
 		return 0
 	}
-	fmt.Println("Hardware FluidAudio multi-capability & Kokoro Core ML soak harness (ADR-002 / #106):")
-	fmt.Println("  - Requires pre-installed offline Kokoro pack under Application Support/Dante for Creators/SynthesisModels/")
-	fmt.Println("  - Thresholds: RTF < 1.0, cold TTFA < 1500 ms, warm TTFA < 350 ms, peak RSS delta <= 450 MB, 100/100 crash-free soak.")
-	if check {
-		modelsDir := filepath.Join(os.Getenv("HOME"), "Library", "Application Support", "Dante for Creators", "SynthesisModels")
-		entries, err := os.ReadDir(modelsDir)
-		if err != nil || len(entries) == 0 {
-			fmt.Fprintf(os.Stderr, "hardware -check requires installed offline model packs under %s; use micro -check on clean CI runners.\n", modelsDir)
-			return 2
-		}
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		homeDir = "."
 	}
-	return runMicro(root, check)
-}
-
-func emit(r MicroReport, start time.Time) {
-	r.DurationMs = float64(time.Since(start).Microseconds()) / 1000.0
-	data, _ := json.MarshalIndent(r, "", "  ")
-	fmt.Println(string(data))
+	modelsDir := filepath.Join(homeDir, "Library", "Application Support", "Dante for Creators", "SynthesisModels")
+	fmt.Fprintln(os.Stderr, "Hardware FluidAudio multi-capability & Kokoro Core ML soak harness (ADR-002 / #106):")
+	fmt.Fprintf(os.Stderr, "  - Model root: %s\n", modelsDir)
+	fmt.Fprintln(os.Stderr, "  - Required graduation thresholds: RTF < 1.0, cold TTFA < 1500 ms, warm TTFA < 350 ms, peak RSS delta <= 450 MB, 100/100 crash-free soak.")
+	if check {
+		// Fail closed until an automated Core ML RTF/TTFA/RSS/100-pass soak executable enforces all thresholds.
+		fmt.Fprintln(os.Stderr, "hardware -check fails closed (exit 2): automated Core ML RTF/TTFA/RSS 100-pass soak enforcement is not yet wired into run.go; run `go run run.go -check micro` or `go run run.go -check evaluate` on CI.")
+		return 2
+	}
+	return runMicro(root, matrixPath, false, skipSwift)
 }
 
 func main() {
 	checkFlag := flag.Bool("check", false, "enforce exit code on benchmark gate failures")
+	matrixFlag := flag.String("matrix", "", "optional path to evaluation_matrix.json override")
+	skipSwiftFlag := flag.Bool("skip-swift", false, "skip running `swift test` inside micro mode")
 	flag.Parse()
 
 	mode := "micro"
@@ -338,13 +467,13 @@ func main() {
 	root := repoRoot()
 	switch mode {
 	case "micro":
-		os.Exit(runMicro(root, *checkFlag))
+		os.Exit(runMicro(root, *matrixFlag, *checkFlag, *skipSwiftFlag))
 	case "evaluate":
-		os.Exit(runEvaluate(root, *checkFlag))
+		os.Exit(runEvaluate(root, *matrixFlag, *checkFlag))
 	case "hardware":
-		os.Exit(runHardware(root, *checkFlag))
+		os.Exit(runHardware(root, *matrixFlag, *checkFlag, *skipSwiftFlag))
 	default:
-		fmt.Fprintf(os.Stderr, "usage: go run run.go [-check] [micro|evaluate|hardware]\n")
+		fmt.Fprintf(os.Stderr, "usage: go run run.go [-check] [-matrix path] [-skip-swift] [micro|evaluate|hardware]\n")
 		os.Exit(2)
 	}
 }
