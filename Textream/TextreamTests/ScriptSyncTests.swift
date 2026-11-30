@@ -207,7 +207,7 @@ final class ScriptSyncTests: XCTestCase {
     }
 
     func testCloudKitNotificationFilterMatchesDanteSubscriptionIDOnly() {
-        XCTAssertEqual(CloudKitScriptSyncTransport.databaseSubscriptionID, "dante-scripts-private-db-sub")
+        XCTAssertEqual(CloudKitScriptSyncTransport.databaseSubscriptionID, "dante-private-db-changes")
         let unrelated: [AnyHashable: Any] = ["aps": ["alert": "Hello"]]
         XCTAssertFalse(CloudKitScriptSyncTransport.isScriptSyncNotification(unrelated))
         XCTAssertTrue(CloudKitScriptSyncTransport.isPreviewOrTestEnvironment())
@@ -285,12 +285,18 @@ final class ScriptSyncTests: XCTestCase {
         sharedCloud.onBeforeFetch = {
             guard !triggerOnce else { return }
             triggerOnce = true
-            // Queue a coalesced sync while Pass 1 is still fetching, and seed a newer
-            // server version of conflictID after fetch so push encounters a server winner.
+            // Queue a coalesced sync while Pass 1 is still fetching.
             coalescedTask = Task { @MainActor in
                 await sync.synchronize(localScripts: [localOlder, concurrentEdit], enabled: true)
             }
             await Task.yield()
+        }
+        // Seed a strictly newer server version right before push so pushWithResult
+        // exercises the resolvedServerWinners conflict propagation path.
+        var seededConflict = false
+        sharedCloud.onBeforePush = {
+            guard !seededConflict else { return }
+            seededConflict = true
             sharedCloud.seedRemote([serverNewer], markAsDelta: false)
         }
 
@@ -320,9 +326,18 @@ final class ScriptSyncTests: XCTestCase {
             title: "From iPhone over Wi-Fi",
             pages: ["Line 1", "Line 2"]
         )
-        let merged = store.mergeFromLAN(remoteScripts: [remoteScript])
-        XCTAssertTrue(merged.contains(where: { $0.id == remoteScript.id }))
+        let firstMerge = store.mergeFromLAN(remoteScripts: [remoteScript])
+        XCTAssertTrue(firstMerge.didChange)
+        XCTAssertTrue(firstMerge.scripts.contains(where: { $0.id == remoteScript.id }))
         XCTAssertTrue(store.scripts.contains(where: { $0.id == remoteScript.id }))
+
+        // Editing the currently selected active script from LAN must bump remoteReloadRevision.
+        var editedActive = store.activeScript
+        editedActive.pages = ["Updated active page from iPhone"]
+        editedActive.updatedAt = DanteScript.nextMonotonicTimestamp(after: editedActive.syncTimestamp)
+        let secondMerge = store.mergeFromLAN(remoteScripts: [editedActive])
+        XCTAssertTrue(secondMerge.didChange)
         XCTAssertGreaterThan(store.remoteReloadRevision, initialRevision)
+        XCTAssertEqual(store.activeScript.pages, ["Updated active page from iPhone"])
     }
 }

@@ -4,6 +4,25 @@ import SwiftUI
 import UIKit
 
 @MainActor
+private final class BackgroundFetchGate {
+    private var didComplete = false
+    private let completionHandler: (UIBackgroundFetchResult) -> Void
+    var timeoutTask: Task<Void, Never>?
+
+    init(completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        self.completionHandler = completionHandler
+    }
+
+    func finish(_ result: UIBackgroundFetchResult) {
+        guard !didComplete else { return }
+        didComplete = true
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        completionHandler(result)
+    }
+}
+
+@MainActor
 final class IOSAppDelegate: NSObject, UIApplicationDelegate {
     private static weak var boundAppModel: AppModel?
 
@@ -30,7 +49,7 @@ final class IOSAppDelegate: NSObject, UIApplicationDelegate {
     func application(
         _ application: UIApplication,
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
-        fetchCompletionHandler completionHandler: @escaping @MainActor @Sendable (UIBackgroundFetchResult) -> Void
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         guard CloudKitScriptSyncTransport.isScriptSyncNotification(userInfo),
               let model = Self.boundAppModel else {
@@ -38,32 +57,22 @@ final class IOSAppDelegate: NSObject, UIApplicationDelegate {
             return
         }
 
-        var didComplete = false
-        var timeoutTask: Task<Void, Never>?
-
-        let finish: @MainActor (UIBackgroundFetchResult) -> Void = { result in
-            guard !didComplete else { return }
-            didComplete = true
-            timeoutTask?.cancel()
-            timeoutTask = nil
-            completionHandler(result)
-        }
-
-        timeoutTask = Task { @MainActor in
+        let gate = BackgroundFetchGate(completionHandler: completionHandler)
+        gate.timeoutTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(25))
             guard !Task.isCancelled else { return }
-            finish(.failed)
+            gate.finish(.failed)
         }
 
         Task { @MainActor in
             let pullResult = await model.handleRemoteCloudKitNotification()
             switch pullResult {
             case .newData:
-                finish(.newData)
+                gate.finish(.newData)
             case .noData:
-                finish(.noData)
+                gate.finish(.noData)
             case .failed:
-                finish(.failed)
+                gate.finish(.failed)
             }
         }
     }

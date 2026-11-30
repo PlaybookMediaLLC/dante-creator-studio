@@ -163,6 +163,7 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
     var simulateChangeTokenExpiryOnce = false
     var failingPushIDs: Set<UUID> = []
     var onBeforeFetch: (() async -> Void)?
+    var onBeforePush: (() -> Void)?
 
     private(set) var subscriptionRegisteredCount = 0
     private(set) var pushCallCount = 0
@@ -282,6 +283,7 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
     }
 
     func pushWithResult(scripts: [DanteScript]) async throws -> ScriptPushResult {
+        onBeforePush?()
         guard await isAvailable() else {
             throw NSError(domain: "DanteSync", code: 1, userInfo: [NSLocalizedDescriptionKey: "Sync offline"])
         }
