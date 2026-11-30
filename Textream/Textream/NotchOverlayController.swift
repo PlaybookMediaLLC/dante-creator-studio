@@ -869,6 +869,7 @@ class NotchOverlayController: NSObject {
         ) else { return }
 
         overlayContent.showPagePicker = false
+        overlayContent.showSmartFitPopover = false
         overlayContent.inlineEditError = nil
         overlayContent.inlineEditContext = context
         overlayContent.isInlineEditing = true

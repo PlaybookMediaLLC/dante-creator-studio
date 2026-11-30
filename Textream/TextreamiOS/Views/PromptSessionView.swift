@@ -324,7 +324,7 @@ struct PromptSessionView: View {
                             .zIndex(1.8)
                     }
 
-                    if let displaySafeZoneResult, displaySettings.smartTextFit.showViewingGuide, !controller.isPreRollActive {
+                    if let displaySafeZoneResult, displaySettings.smartTextFit.showViewingGuide, !controller.isPreRollActive, !controller.isTalkingPoints {
                         CameraSafeZoneGuideOverlay(
                             result: displaySafeZoneResult,
                             preset: displaySettings.smartTextFit.lensPreset,

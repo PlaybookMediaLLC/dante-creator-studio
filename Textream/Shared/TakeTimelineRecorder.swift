@@ -9,7 +9,7 @@
 
 import Foundation
 
-nonisolated enum TakeMarkerKind: String, Codable, Equatable, Sendable {
+nonisolated enum TakeMarkerKind: String, Codable, Equatable, Hashable, Sendable {
     case goodTakeStart
     case retake
     case pageBreak
@@ -33,7 +33,7 @@ nonisolated enum TakeMarkerKind: String, Codable, Equatable, Sendable {
     }
 }
 
-nonisolated struct TakeMarker: Identifiable, Codable, Equatable, Sendable {
+nonisolated struct TakeMarker: Identifiable, Codable, Equatable, Hashable, Sendable {
     let id: UUID
     let kind: TakeMarkerKind
     let timestampSeconds: Double
@@ -55,7 +55,7 @@ nonisolated struct TakeMarker: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-nonisolated struct WordTimingSample: Codable, Equatable, Sendable {
+nonisolated struct WordTimingSample: Codable, Equatable, Hashable, Sendable {
     let wordIndex: Int
     let text: String
     let startSeconds: Double
@@ -64,7 +64,7 @@ nonisolated struct WordTimingSample: Codable, Equatable, Sendable {
     let passIndex: Int
 }
 
-nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Sendable {
+nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Hashable, Sendable {
     let id: UUID
     let scriptID: UUID?
     let scriptTitle: String
