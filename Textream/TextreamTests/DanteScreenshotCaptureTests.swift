@@ -458,9 +458,10 @@ final class DanteScreenshotCaptureTests: XCTestCase {
         NotchSettings.shared.notchWidth = NotchSettings.minWidth
         NotchSettings.shared.textAreaHeight = 160
 
-        let notchScript = PromptScript("Here is the exact desk setup I use every week to film crisp 4K studio videos.")
+        let notchText = "Here is the exact desk setup I use every week to film crisp 4K studio videos."
+        let notchScript = PromptScript(notchText)
         let notchContent = OverlayContent()
-        notchContent.words = splitTextIntoWords(notchScript.rawText)
+        notchContent.words = splitTextIntoWords(notchText)
         notchContent.promptScript = notchScript
         notchContent.totalCharCount = notchContent.words.joined(separator: " ").count
         notchContent.pageCount = 2

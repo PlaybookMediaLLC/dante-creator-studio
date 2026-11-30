@@ -550,7 +550,7 @@ final class TakeExportTests: XCTestCase {
         TakeHistoryPersistence.pruneOrphanSidecars(
             in: prunedPersistence.sidecarPersistence.directoryURL,
             knownIDs: [newestID],
-            minimumAge: 60
+            olderThan: 60
         )
         XCTAssertFalse(FileManager.default.fileExists(atPath: orphanFile.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: iosAssetFile.path))
