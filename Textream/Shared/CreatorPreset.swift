@@ -5,7 +5,7 @@
 
 import Foundation
 
-enum CreatorPresetID: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
+nonisolated enum CreatorPresetID: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
     case youtubeStudio
     case shortsReels
     case podcastInterview

@@ -1,0 +1,125 @@
+name: Build & Test (macOS & iOS)
+
+on:
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-build-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-checks:
+    name: Python Signing, Entitlements & Tooling Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Python unit tests
+        run: python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+
+  macos-and-ios-tests:
+    name: macOS & iOS Build + Unit Tests + Speech Benchmark
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Run speech-tracking benchmark gate
+        working-directory: benchmarks/speech-tracking
+        run: go run run.go -check
+
+      - name: Detect Xcode version
+        id: xcode
+        run: |
+          XCODE_INFO="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_INFO"
+          XCODE_KEY="$(printf '%s' "$XCODE_INFO" | tr '\n' '-' | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+          echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM source packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-source-packages
+          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', '**/Package.resolved') }}
+
+      - name: Resolve SwiftPM dependencies
+        working-directory: Textream
+        run: |
+          ./scripts/resolve-spm.sh \
+            --project Textream.xcodeproj \
+            --scheme Textream \
+            --source-packages-dir "${{ runner.temp }}/spm-source-packages"
+
+      - name: Run macOS unit tests (TextreamTests)
+        working-directory: Textream
+        run: |
+          xcodebuild test \
+            -project Textream.xcodeproj \
+            -scheme Textream \
+            -destination 'platform=macOS' \
+            -only-testing:TextreamTests \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual
+
+      - name: Build macOS App Store scheme (TextreamAppStore)
+        working-directory: Textream
+        run: |
+          xcodebuild build \
+            -project Textream.xcodeproj \
+            -scheme TextreamAppStore \
+            -configuration AppStore \
+            -destination 'platform=macOS' \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual
+
+      - name: Run iOS unit tests (TextreamiOSTests)
+        working-directory: Textream
+        run: |
+          SIM_UDID=$(python3 - <<'PY'
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          if not candidates:
+              sys.exit("No available iPhone simulator found")
+          candidates.sort(key=lambda x: (x[0], "Pro" in x[1], x[1]), reverse=True)
+          print(candidates[0][2])
+          PY
+          )
+          echo "Using Simulator UDID: $SIM_UDID"
+          xcodebuild test \
+            -project Textream.xcodeproj \
+            -scheme TextreamiOS \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -only-testing:TextreamiOSTests \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual

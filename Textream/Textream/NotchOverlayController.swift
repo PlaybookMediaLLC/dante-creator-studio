@@ -45,6 +45,7 @@ class OverlayContent {
     var totalCharCount: Int = 0
     var hasNextPage: Bool = false
     var targetWPM: Int = ScriptMetrics.defaultWPM
+    var scriptTitle: String = ""
 
     // Page picker
     var pageCount: Int = 1
@@ -57,9 +58,12 @@ class OverlayContent {
     var livePaceWPM: Int = 0
     var livePaceDeltaSeconds: Int = 0
     var liveElapsedSeconds: Int = 0
+    var liveEffectiveCharCount: Int = 0
+    var isEffectivelyListening: Bool = false
     var manualMarkerRevision: Int = 0
     var lastMarkerLabel: String = "Studio Marker"
     var externalPauseToggleRevision: Int = 0
+    var takeRestartRevision: Int = 0
 }
 
 class NotchOverlayController: NSObject {
@@ -72,7 +76,9 @@ class NotchOverlayController: NSObject {
     var onComplete: (() -> Void)?
     var onNextPage: (() -> Void)?
     private var cancellables = Set<AnyCancellable>()
-    private var isDismissing = false
+    private(set) var isDismissing = false
+    private var dismissWorkItem: DispatchWorkItem?
+    private var presentationGeneration: Int = 0
     private var frameTracker: NotchFrameTracker?
     private var mouseTrackingTimer: AnyCancellable?
     private var cursorTrackingTimer: AnyCancellable?
@@ -85,14 +91,18 @@ class NotchOverlayController: NSObject {
         text: String,
         hasNextPage: Bool = false,
         targetWPM: Int = ScriptMetrics.defaultWPM,
+        scriptTitle: String? = nil,
         onComplete: (() -> Void)? = nil
     ) {
+        let settings = NotchSettings.shared
+        let keepWarmLocalModel = settings.listeningMode == .wordTracking && settings.speechEngine == .local
         self.onComplete = onComplete
         self.onNextPage = {
             TextreamService.shared.advanceToNextPage()
         }
         self.isDismissing = false
-        forceClose()
+        forceClose(releaseLocalModel: !keepWarmLocalModel)
+        presentationGeneration &+= 1
         observeDismiss()
 
         // Populate overlay content
@@ -103,8 +113,14 @@ class NotchOverlayController: NSObject {
         overlayContent.totalCharCount = normalized.joined(separator: " ").count
         overlayContent.hasNextPage = hasNextPage
         overlayContent.targetWPM = ScriptMetrics.clampedWPM(targetWPM)
-
-        let settings = NotchSettings.shared
+        overlayContent.scriptTitle = scriptTitle ?? TextreamService.shared.activeScriptTitle
+        overlayContent.showPagePicker = false
+        overlayContent.jumpToPageIndex = nil
+        overlayContent.livePaceWPM = 0
+        overlayContent.livePaceDeltaSeconds = 0
+        overlayContent.liveElapsedSeconds = 0
+        overlayContent.liveEffectiveCharCount = 0
+        overlayContent.isEffectivelyListening = settings.listeningMode == .classic
 
         let screen: NSScreen
         switch settings.notchDisplayMode {
@@ -170,8 +186,51 @@ class NotchOverlayController: NSObject {
         overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: text)
         overlayContent.totalCharCount = normalized.joined(separator: " ").count
         overlayContent.hasNextPage = hasNextPage
+        overlayContent.showPagePicker = false
+        overlayContent.jumpToPageIndex = nil
 
         let settings = NotchSettings.shared
+        if settings.listeningMode != .classic {
+            speechRecognizer.start(with: text)
+        }
+    }
+
+    /// Cleanly restarts the current take from character 0 while keeping any loaded
+    /// local GGUF speech model warm in memory.
+    func restartCurrentPage(text: String, hasNextPage: Bool) {
+        dismissWorkItem?.cancel()
+        dismissWorkItem = nil
+        isDismissing = false
+
+        let settings = NotchSettings.shared
+        if settings.listeningMode == .classic {
+            speechRecognizer.forceStop()
+        } else {
+            speechRecognizer.stop()
+        }
+
+        speechRecognizer.recognizedCharCount = 0
+        speechRecognizer.retakeCount = 0
+        speechRecognizer.lastSpokenText = ""
+        speechRecognizer.audioLevels = Array(repeating: 0, count: 30)
+        speechRecognizer.shouldDismiss = false
+        speechRecognizer.shouldAdvancePage = false
+
+        let normalized = splitTextIntoWords(text)
+        overlayContent.words = normalized
+        overlayContent.promptScript = PromptScript(text)
+        overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: text)
+        overlayContent.totalCharCount = normalized.joined(separator: " ").count
+        overlayContent.hasNextPage = hasNextPage
+        overlayContent.showPagePicker = false
+        overlayContent.jumpToPageIndex = nil
+        overlayContent.livePaceWPM = 0
+        overlayContent.livePaceDeltaSeconds = 0
+        overlayContent.liveElapsedSeconds = 0
+        overlayContent.liveEffectiveCharCount = 0
+        overlayContent.isEffectivelyListening = settings.listeningMode == .classic
+        overlayContent.takeRestartRevision &+= 1
+
         if settings.listeningMode != .classic {
             speechRecognizer.start(with: text)
         }
@@ -433,14 +492,16 @@ class NotchOverlayController: NSObject {
     func dismiss() {
         guard !isDismissing else { return }
         isDismissing = true
+        dismissWorkItem?.cancel()
 
         // Trigger the shrink animation
         speechRecognizer.shouldDismiss = true
         speechRecognizer.forceStop()
 
-        // Wait for animation, then remove panel
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self else { return }
+        let expectedGeneration = presentationGeneration
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, self.presentationGeneration == expectedGeneration else { return }
+            self.dismissWorkItem = nil
             self.stopMouseTracking()
             self.stopCursorTracking()
             self.removeStopButton()
@@ -454,6 +515,9 @@ class NotchOverlayController: NSObject {
             self.isDismissing = false
             self.onComplete?()
         }
+        dismissWorkItem = workItem
+        // Wait for animation, then remove panel
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: workItem)
     }
 
     func triggerRewindSentence() {
@@ -467,6 +531,7 @@ class NotchOverlayController: NSObject {
     func triggerTogglePause() {
         if NotchSettings.shared.listeningMode == .classic {
             overlayContent.externalPauseToggleRevision &+= 1
+            TextreamService.shared.externalDisplayController.overlayContent.externalPauseToggleRevision &+= 1
         } else if speechRecognizer.isListening {
             speechRecognizer.stop()
         } else {
@@ -476,7 +541,10 @@ class NotchOverlayController: NSObject {
 
     func triggerPause() {
         if NotchSettings.shared.listeningMode == .classic {
-            overlayContent.externalPauseToggleRevision &+= 1
+            if overlayContent.isEffectivelyListening {
+                overlayContent.externalPauseToggleRevision &+= 1
+                TextreamService.shared.externalDisplayController.overlayContent.externalPauseToggleRevision &+= 1
+            }
         } else if speechRecognizer.isListening {
             speechRecognizer.stop()
         }
@@ -484,7 +552,10 @@ class NotchOverlayController: NSObject {
 
     func triggerResume() {
         if NotchSettings.shared.listeningMode == .classic {
-            overlayContent.externalPauseToggleRevision &+= 1
+            if !overlayContent.isEffectivelyListening {
+                overlayContent.externalPauseToggleRevision &+= 1
+                TextreamService.shared.externalDisplayController.overlayContent.externalPauseToggleRevision &+= 1
+            }
         } else if !speechRecognizer.isListening && !speechRecognizer.isStarting {
             speechRecognizer.resume()
         }
@@ -545,13 +616,20 @@ class NotchOverlayController: NSObject {
         }
     }
 
-    private func forceClose() {
+    private func forceClose(releaseLocalModel: Bool = true) {
+        dismissWorkItem?.cancel()
+        dismissWorkItem = nil
+        isDismissing = false
         stopMouseTracking()
         stopCursorTracking()
         removeStopButton()
         removeEscMonitor()
         cancellables.removeAll()
-        speechRecognizer.forceStop()
+        if releaseLocalModel {
+            speechRecognizer.forceStop()
+        } else {
+            speechRecognizer.stop()
+        }
         speechRecognizer.recognizedCharCount = 0
         panel?.orderOut(nil)
         panel = nil
@@ -582,21 +660,7 @@ class NotchOverlayController: NSObject {
 
                 // Check for dismiss
                 if self.speechRecognizer.shouldDismiss, !self.isDismissing {
-                    self.isDismissing = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                        guard let self else { return }
-                        self.stopMouseTracking()
-                        self.stopCursorTracking()
-                        self.removeStopButton()
-                        self.removeEscMonitor()
-                        self.cancellables.removeAll()
-                        self.panel?.orderOut(nil)
-                        self.panel = nil
-                        self.frameTracker = nil
-                        self.endKeepAwakeActivity()
-                        self.speechRecognizer.shouldDismiss = false
-                        self.onComplete?()
-                    }
+                    self.dismiss()
                 }
             }
             .store(in: &cancellables)
@@ -629,7 +693,7 @@ class NotchOverlayController: NSObject {
     }
 
     var isShowing: Bool {
-        panel != nil
+        panel != nil && !isDismissing
     }
 
     // MARK: - Floating Stop Button
@@ -954,6 +1018,9 @@ struct NotchOverlayView: View {
     // Auto next page countdown
     @State private var countdownRemaining: Int = 0
     @State private var countdownTimer: Timer? = nil
+    @State private var autoDismissWorkItem: DispatchWorkItem? = nil
+    @State private var lastHandledRestartRevision: Int = 0
+    @State private var suppressNextZeroOffsetTelemetry: Bool = false
     @State private var showRetakeBadge: Bool = false
     @State private var pacingEngine: PacingCoachEngine
     @State private var paceSnapshot: PaceSnapshot? = nil
@@ -1081,6 +1148,8 @@ struct NotchOverlayView: View {
             frameTracker.visibleWidth = newWidth
         }
         .onAppear {
+            content.liveEffectiveCharCount = effectiveCharCount
+            content.isEffectivelyListening = isEffectivelyListening
             guard !startExpanded else { return }
             // Phase 1: Expand container with smooth easing
             withAnimation(.easeOut(duration: 0.4)) {
@@ -1119,14 +1188,23 @@ struct NotchOverlayView: View {
                     // talking after the auto-scroll finishes, so keep the text
                     // visible and let them dismiss manually (X button or Esc).
                     if listeningMode == .wordTracking {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                        autoDismissWorkItem?.cancel()
+                        let restartRev = content.takeRestartRevision
+                        let workItem = DispatchWorkItem {
+                            guard content.takeRestartRevision == restartRev,
+                                  isDone,
+                                  listeningMode == .wordTracking else { return }
                             speechRecognizer.shouldDismiss = true
                         }
+                        autoDismissWorkItem = workItem
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: workItem)
                     }
                 } else if NotchSettings.shared.autoNextPage {
                     startCountdown()
                 }
             } else {
+                autoDismissWorkItem?.cancel()
+                autoDismissWorkItem = nil
                 cancelCountdown()
             }
         }
@@ -1171,7 +1249,37 @@ struct NotchOverlayView: View {
             timelineRecorder.reset(script: content.promptScript)
             paceSnapshot = nil
         }
+        .onChange(of: content.takeRestartRevision) { _, newRevision in
+            autoDismissWorkItem?.cancel()
+            autoDismissWorkItem = nil
+            cancelCountdown()
+            lastHandledRestartRevision = newRevision
+            suppressNextZeroOffsetTelemetry = true
+            timerWordProgress = 0
+            isPaused = false
+            isUserScrolling = false
+            showRetakeBadge = false
+            pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
+            timelineRecorder.reset(script: content.promptScript)
+            paceSnapshot = nil
+            content.livePaceWPM = 0
+            content.livePaceDeltaSeconds = 0
+            content.liveElapsedSeconds = 0
+            content.liveEffectiveCharCount = 0
+            content.isEffectivelyListening = isEffectivelyListening
+        }
+        .onChange(of: isEffectivelyListening) { _, listening in
+            content.isEffectivelyListening = listening
+        }
         .onChange(of: effectiveCharCount) { oldOffset, newOffset in
+            content.liveEffectiveCharCount = newOffset
+            if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
+                suppressNextZeroOffsetTelemetry = false
+                return
+            }
+            if newOffset > 0 {
+                suppressNextZeroOffsetTelemetry = false
+            }
             let now = ProcessInfo.processInfo.systemUptime
             let isRetake = newOffset < oldOffset
             let snapshot = pacingEngine.recordProgress(
@@ -1202,6 +1310,9 @@ struct NotchOverlayView: View {
             isPaused.toggle()
         }
         .onDisappear {
+            autoDismissWorkItem?.cancel()
+            autoDismissWorkItem = nil
+            cancelCountdown()
             if timelineRecorder.hasRecordedContent {
                 publishLastTakeRecord(at: ProcessInfo.processInfo.systemUptime)
             }
@@ -1236,9 +1347,12 @@ struct NotchOverlayView: View {
     }
 
     private func publishLastTakeRecord(at timestamp: TimeInterval) {
+        let resolvedTitle = content.scriptTitle.isEmpty
+            ? TextreamService.shared.activeScriptTitle
+            : content.scriptTitle
         let record = timelineRecorder.makeRecord(
             at: timestamp,
-            scriptTitle: TextreamService.shared.activeScriptTitle,
+            scriptTitle: resolvedTitle,
             targetWPM: content.targetWPM
         )
         TextreamService.shared.recordLastTake(record)
@@ -1288,6 +1402,7 @@ struct NotchOverlayView: View {
 
             if NotchSettings.shared.showElapsedTime {
                 ElapsedTimeView(fontSize: 11, color: palette.textSecondary)
+                    .id(content.takeRestartRevision)
                     .padding(.trailing, 10)
             }
         }
@@ -1334,7 +1449,7 @@ struct NotchOverlayView: View {
                     ? content.paragraphBreakBeforeWordIndices
                     : []
             )
-            .id(content.currentPageIndex)
+            .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
             .padding(.horizontal, 12)
             .padding(.top, 6)
             .mask {
@@ -1707,9 +1822,12 @@ struct NotchOverlayView: View {
                     let now = ProcessInfo.processInfo.systemUptime
                     let summary = pacingEngine.makeSummary(at: now)
                     if summary.spokenWordsCompleted > 0 {
+                        let resolvedTitle = content.scriptTitle.isEmpty
+                            ? TextreamService.shared.activeScriptTitle
+                            : content.scriptTitle
                         let record = timelineRecorder.makeRecord(
                             at: now,
-                            scriptTitle: TextreamService.shared.activeScriptTitle,
+                            scriptTitle: resolvedTitle,
                             targetWPM: content.targetWPM
                         )
                         StudioTakeSummaryView(summary: summary, takeRecord: record, palette: palette)
@@ -1762,6 +1880,9 @@ struct FloatingOverlayView: View {
     // Auto-advance countdown for follow-cursor mode (where buttons can't be clicked)
     @State private var countdownRemaining: Int = 0
     @State private var countdownTimer: Timer? = nil
+    @State private var autoDismissWorkItem: DispatchWorkItem? = nil
+    @State private var lastHandledRestartRevision: Int = 0
+    @State private var suppressNextZeroOffsetTelemetry: Bool = false
 
     // Timer-based scroll for classic & silence-paused modes
     @State private var timerWordProgress: Double = 0
@@ -1884,6 +2005,8 @@ struct FloatingOverlayView: View {
         .opacity(appeared ? 1 : 0)
         .scaleEffect(appeared ? 1 : 0.94)
         .onAppear {
+            content.liveEffectiveCharCount = effectiveCharCount
+            content.isEffectivelyListening = isEffectivelyListening
             guard !startExpanded else { return }
             withAnimation(.easeOut(duration: 0.3)) {
                 appeared = true
@@ -1904,14 +2027,23 @@ struct FloatingOverlayView: View {
                 }
                 if !hasNextPage {
                     if listeningMode == .wordTracking {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                        autoDismissWorkItem?.cancel()
+                        let restartRev = content.takeRestartRevision
+                        let workItem = DispatchWorkItem {
+                            guard content.takeRestartRevision == restartRev,
+                                  isDone,
+                                  listeningMode == .wordTracking else { return }
                             speechRecognizer.shouldDismiss = true
                         }
+                        autoDismissWorkItem = workItem
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: workItem)
                     }
                 } else if followingCursor || NotchSettings.shared.autoNextPage {
                     startCountdown()
                 }
             } else {
+                autoDismissWorkItem?.cancel()
+                autoDismissWorkItem = nil
                 cancelCountdown()
             }
         }
@@ -1956,7 +2088,37 @@ struct FloatingOverlayView: View {
             timelineRecorder.reset(script: content.promptScript)
             paceSnapshot = nil
         }
+        .onChange(of: content.takeRestartRevision) { _, newRevision in
+            autoDismissWorkItem?.cancel()
+            autoDismissWorkItem = nil
+            cancelCountdown()
+            lastHandledRestartRevision = newRevision
+            suppressNextZeroOffsetTelemetry = true
+            timerWordProgress = 0
+            isPaused = false
+            isUserScrolling = false
+            showRetakeBadge = false
+            pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
+            timelineRecorder.reset(script: content.promptScript)
+            paceSnapshot = nil
+            content.livePaceWPM = 0
+            content.livePaceDeltaSeconds = 0
+            content.liveElapsedSeconds = 0
+            content.liveEffectiveCharCount = 0
+            content.isEffectivelyListening = isEffectivelyListening
+        }
+        .onChange(of: isEffectivelyListening) { _, listening in
+            content.isEffectivelyListening = listening
+        }
         .onChange(of: effectiveCharCount) { oldOffset, newOffset in
+            content.liveEffectiveCharCount = newOffset
+            if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
+                suppressNextZeroOffsetTelemetry = false
+                return
+            }
+            if newOffset > 0 {
+                suppressNextZeroOffsetTelemetry = false
+            }
             let now = ProcessInfo.processInfo.systemUptime
             let isRetake = newOffset < oldOffset
             let snapshot = pacingEngine.recordProgress(
@@ -1987,6 +2149,9 @@ struct FloatingOverlayView: View {
             isPaused.toggle()
         }
         .onDisappear {
+            autoDismissWorkItem?.cancel()
+            autoDismissWorkItem = nil
+            cancelCountdown()
             if timelineRecorder.hasRecordedContent {
                 publishLastTakeRecord(at: ProcessInfo.processInfo.systemUptime)
             }
@@ -2021,9 +2186,12 @@ struct FloatingOverlayView: View {
     }
 
     private func publishLastTakeRecord(at timestamp: TimeInterval) {
+        let resolvedTitle = content.scriptTitle.isEmpty
+            ? TextreamService.shared.activeScriptTitle
+            : content.scriptTitle
         let record = timelineRecorder.makeRecord(
             at: timestamp,
-            scriptTitle: TextreamService.shared.activeScriptTitle,
+            scriptTitle: resolvedTitle,
             targetWPM: content.targetWPM
         )
         TextreamService.shared.recordLastTake(record)
@@ -2086,6 +2254,7 @@ struct FloatingOverlayView: View {
 
                 if NotchSettings.shared.showElapsedTime {
                     ElapsedTimeView(fontSize: 11, color: palette.textSecondary)
+                        .id(content.takeRestartRevision)
                 }
             }
             .padding(.horizontal, 14)
@@ -2129,7 +2298,7 @@ struct FloatingOverlayView: View {
                     ? content.paragraphBreakBeforeWordIndices
                     : []
             )
-            .id(content.currentPageIndex)
+            .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
             .padding(.horizontal, 16)
             .padding(.top, 10)
 
@@ -2463,9 +2632,12 @@ struct FloatingOverlayView: View {
                     let now = ProcessInfo.processInfo.systemUptime
                     let summary = pacingEngine.makeSummary(at: now)
                     if summary.spokenWordsCompleted > 0 {
+                        let resolvedTitle = content.scriptTitle.isEmpty
+                            ? TextreamService.shared.activeScriptTitle
+                            : content.scriptTitle
                         let record = timelineRecorder.makeRecord(
                             at: now,
-                            scriptTitle: TextreamService.shared.activeScriptTitle,
+                            scriptTitle: resolvedTitle,
                             targetWPM: content.targetWPM
                         )
                         StudioTakeSummaryView(summary: summary, takeRecord: record, palette: palette)
