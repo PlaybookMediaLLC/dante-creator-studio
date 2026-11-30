@@ -1,3 +1,10 @@
+# [1.12.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.11.0...v1.12.0) (2026-11-30)
+
+
+### Features
+
+* global macOS hotkeys/clickers/foot-pedals & 3-2-1 pre-roll countdown ([#23](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/23)) ([#107](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/107)) ([e4691c3](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/e4691c35ba05eceeb4c64a0bc20577511f1c522b)), closes [#111](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/111)
+
 # [1.11.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.10.0...v1.11.0) (2026-11-30)
 
 
