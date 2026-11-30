@@ -71,14 +71,6 @@ nonisolated enum MultiTakeComposeError: LocalizedError, Sendable {
     }
 }
 
-private nonisolated final class ExportSessionBox: @unchecked Sendable {
-    nonisolated(unsafe) let session: AVAssetExportSession
-
-    init(_ session: AVAssetExportSession) {
-        self.session = session
-    }
-}
-
 @MainActor
 final class MultiTakeVideoComposer {
     private nonisolated static let maxRenderDimension: CGFloat = 1920
@@ -499,9 +491,8 @@ final class MultiTakeVideoComposer {
 
         onProgress?(0.08)
 
-        // 7. Execute export safely across Swift 6 concurrency via ExportSessionBox.
-        let box = ExportSessionBox(exportSession)
-        try await executeExport(box: box, outputURL: outputURL) { fraction in
+        // 7. Execute export with structured progress observation (Apple-documented states + export pair).
+        try await executeExport(session: exportSession, outputURL: outputURL) { fraction in
             let scaled = 0.08 + min(1.0, max(0.0, fraction)) * 0.92
             onProgress?(scaled)
         }
@@ -551,18 +542,19 @@ final class MultiTakeVideoComposer {
         throw MultiTakeComposeError.exportSessionUnavailable
     }
 
-    private nonisolated static func executeExport(
-        box: ExportSessionBox,
+    private static func executeExport(
+        session: AVAssetExportSession,
         outputURL: URL,
         onProgress: @escaping @MainActor (Double) -> Void
     ) async throws {
-        let progressTask = Task {
-            for await state in box.session.states(updateInterval: 0.1) {
+        nonisolated(unsafe) let exportSession = session
+        let progressTask = Task { @MainActor in
+            for await state in exportSession.states(updateInterval: 0.1) {
                 switch state {
                 case .pending, .waiting:
-                    await onProgress(0.02)
+                    onProgress(0.02)
                 case .exporting(let progress):
-                    await onProgress(progress.fractionCompleted)
+                    onProgress(progress.fractionCompleted)
                 @unknown default:
                     break
                 }
@@ -571,7 +563,7 @@ final class MultiTakeVideoComposer {
         defer { progressTask.cancel() }
 
         do {
-            try await box.session.export(to: outputURL, as: .mp4)
+            try await exportSession.export(to: outputURL, as: .mp4)
         } catch is CancellationError {
             throw MultiTakeComposeError.exportCancelled
         } catch {
