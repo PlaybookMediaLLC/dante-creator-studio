@@ -62,50 +62,67 @@ struct OuterDisplayPromptView: View {
             .accessibilityValue(PromptSessionController.durationString(capture.elapsedRecordingTime))
             .accessibilityHidden(!capture.isActivelyRecording)
 
-            ZStack {
-                PromptTextView(
-                    prompt: controller.prompt,
-                    highlightedCharacterCount: controller.effectiveCharacterCount,
-                    font: configuration.fontFamily.uiFont(
-                        size: settings.fontSize.pointSize,
-                        weight: .semibold
-                    ),
-                    textColor: configuration.textColor.uiColor,
-                    cueColor: configuration.cueColor.uiColor,
-                    cueUnreadOpacity: configuration.cueBrightness.unreadOpacity,
-                    cueReadOpacity: configuration.cueBrightness.readOpacity,
-                    wordTracking: configuration.followMode == .wordTracking,
-                    continuousWordProgress: controller.continuousWordProgress,
-                    allowsHorizontalSpeedAdjustment: false,
-                    readingPosition: settings.readingPosition,
-                    topOverlayClearance: 0,
-                    bottomOverlayClearance: 0,
-                    horizontalTextInsets: UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16),
-                    onWordTap: { _ in },
-                    onManualScrollBegan: {},
-                    onManualScrollEnded: { _ in },
-                    onSpeedAdjustmentBegan: {},
-                    onSpeedAdjustmentChanged: { _, _ in },
-                    onSpeedAdjustmentEnded: {}
-                )
-                .opacity(controller.isPreRollActive ? 0.25 : 1)
-                .mask {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: .white, location: 0.06),
-                            .init(color: .white, location: 0.9),
-                            .init(color: .clear, location: 1)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
+            GeometryReader { geo in
+                let baseFontPt = settings.fontSize.pointSize
+                let fitResult: SmartTextFitResult? = settings.smartTextFit.isEnabled
+                    ? SmartTextFitCache.resolve(
+                        script: configuration.script,
+                        baseFontSize: baseFontPt,
+                        viewport: geo.size,
+                        configuration: settings.smartTextFit,
+                        bounds: .ios(isTablet: false)
                     )
-                }
-                .allowsHitTesting(false)
-                .accessibilityIdentifier("outerDisplayPromptText")
+                    : nil
+                let horizontalInset = max(16, fitResult?.horizontalInset ?? 16)
+                let topClearance = fitResult?.safeZoneRect.minY ?? 0
+                let bottomClearance = fitResult.map { max(0, geo.size.height - $0.safeZoneRect.maxY) } ?? 0
 
-                if controller.isPreRollActive {
-                    GeometryReader { geo in
+                ZStack {
+                    PromptTextView(
+                        prompt: controller.prompt,
+                        highlightedCharacterCount: controller.effectiveCharacterCount,
+                        font: configuration.fontFamily.uiFont(
+                            size: fitResult?.fontSize ?? baseFontPt,
+                            weight: .semibold
+                        ),
+                        textColor: configuration.textColor.uiColor,
+                        cueColor: configuration.cueColor.uiColor,
+                        cueUnreadOpacity: configuration.cueBrightness.unreadOpacity,
+                        cueReadOpacity: configuration.cueBrightness.readOpacity,
+                        wordTracking: configuration.followMode == .wordTracking,
+                        continuousWordProgress: controller.continuousWordProgress,
+                        allowsHorizontalSpeedAdjustment: false,
+                        readingPosition: settings.readingPosition,
+                        topOverlayClearance: topClearance,
+                        bottomOverlayClearance: bottomClearance,
+                        horizontalTextInsets: UIEdgeInsets(top: 0, left: horizontalInset, bottom: 0, right: horizontalInset),
+                        lineSpacingOverride: fitResult?.extraLineSpacing,
+                        paragraphSpacingOverride: fitResult?.paragraphSpacing,
+                        centerText: fitResult != nil && settings.smartTextFit.centerTextInSafeZone,
+                        onWordTap: { _ in },
+                        onManualScrollBegan: {},
+                        onManualScrollEnded: { _ in },
+                        onSpeedAdjustmentBegan: {},
+                        onSpeedAdjustmentChanged: { _, _ in },
+                        onSpeedAdjustmentEnded: {}
+                    )
+                    .opacity(controller.isPreRollActive ? 0.25 : 1)
+                    .mask {
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .white, location: 0.06),
+                                .init(color: .white, location: 0.9),
+                                .init(color: .clear, location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("outerDisplayPromptText")
+
+                    if controller.isPreRollActive {
                         let minSide = min(geo.size.width, geo.size.height)
                         let ringSize = min(132, max(64, minSide * 0.42))
                         let progress = controller.preRollState.progress
@@ -140,9 +157,9 @@ struct OuterDisplayPromptView: View {
                                 .stroke(.white.opacity(0.18), lineWidth: 1)
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("outerDisplayPreRollBadge")
                     }
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("outerDisplayPreRollBadge")
                 }
             }
         }

@@ -295,6 +295,7 @@ struct PromptSessionConfiguration: Equatable {
     var preRollDuration: PreRollCountdownDuration = .off
     var preRollAudioCueEnabled: Bool = true
     var captureRigSettings: CaptureRigSettings = CaptureRigSettings()
+    var smartTextFit: SmartTextFitConfiguration = .defaultForIOS()
 
     var usesCamera: Bool { cameraEnabled || sessionMode == .record }
     var requiresAudioCapture: Bool { followMode.requiresMicrophone || sessionMode == .record }
@@ -313,11 +314,13 @@ struct PromptDisplaySettings: Equatable {
     var mirrorAxis: PromptMirrorAxis
     var readingPosition: PromptReadingPosition
     var fontSize: PromptFontSize
+    var smartTextFit: SmartTextFitConfiguration
 
     init(configuration: PromptSessionConfiguration) {
         mirrorEnabled = configuration.mirrorEnabled
         mirrorAxis = configuration.mirrorAxis
         readingPosition = configuration.readingPosition
         fontSize = configuration.fontSize
+        smartTextFit = configuration.smartTextFit
     }
 }

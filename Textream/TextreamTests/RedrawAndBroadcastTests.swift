@@ -59,7 +59,9 @@ final class RedrawAndBroadcastTests: XCTestCase {
             words: nil, highlightedCharCount: 5, totalCharCount: 10, audioLevels: [], isListening: true, isDone: false,
             fontColor: "#fff", cueColor: "#fff", hasNextPage: false, isActive: true, highlightWords: true, lastSpokenText: ""
         )
-        XCTAssertFalse(String(decoding: try JSONEncoder().encode(browser), as: UTF8.self).contains("\"words\""))
+        let browserJSON = String(decoding: try JSONEncoder().encode(browser), as: UTF8.self)
+        XCTAssertFalse(browserJSON.contains("\"words\""))
+        XCTAssertFalse(browserJSON.contains("\"paragraphBreaks\""))
     }
 
     // MARK: - Performance (50k words, highlight near the end: the worst case before the fix)
