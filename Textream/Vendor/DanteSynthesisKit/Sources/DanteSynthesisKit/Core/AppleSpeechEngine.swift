@@ -15,7 +15,7 @@ import os
 /// - Never calls `AVSpeechUtterance(ssmlRepresentation:)` (uses `NSAttributedString` +
 ///   `AVSpeechSynthesisIPANotationAttribute` programmatically).
 /// - Reuses a single `AVAudioConverter` per render for matching input formats to avoid FIR seam clicks.
-public final class AppleSpeechEngine: NSObject, LiveUtterancePlaybackEngine, @unchecked Sendable {
+public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, LiveUtterancePlaybackEngine, @unchecked Sendable {
     public nonisolated let providerID: SpeechSynthesisProviderID = .appleSystemSpeech
 
     public static let canonicalSampleRateHz: Int = 24_000
