@@ -95,7 +95,7 @@ export function PrivacyPage() {
               Core ML model packs are downloaded on demand over HTTPS from
               pinned public Hugging Face commits, verified via SHA-256, stored
               inside <code>Application Support/Dante for Creators/SynthesisModels/</code>,
-              excluded from Time Machine and iCloud backups, and run strictly
+              excluded from automatic system and device backups, and run strictly
               offline once installed.
             </li>
             <li>
