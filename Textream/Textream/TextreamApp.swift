@@ -8,6 +8,9 @@
 import SwiftUI
 import OSLog
 import TranscribeCpp
+#if canImport(CloudKit)
+import CloudKit
+#endif
 
 extension Notification.Name {
     static let openSettings = Notification.Name("openSettings")
@@ -23,6 +26,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         subsystem: Bundle.main.bundleIdentifier ?? DanteAppLinks.bundleIdentifier,
         category: "AppLifecycle"
     )
+    private var accountChangedObserver: NSObjectProtocol?
+    private var becomeActiveObserver: NSObjectProtocol?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -73,13 +78,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         TextreamService.shared.updateBrowserServer()
         benchLog("launch.step", ["name": "browserServer"])
 
-        // Start director server if enabled
+        // Start director server / LAN Bonjour sync bridge if enabled
         TextreamService.shared.updateDirectorServer()
         benchLog("launch.step", ["name": "directorServer"])
 
         // Connect to OBS Studio WebSocket if enabled
         TextreamService.shared.updateOBSConnection()
         benchLog("launch.step", ["name": "obsWebSocket"])
+
+        configureCloudKitPushSyncIfEligible()
 
         // Set window delegate to intercept close, disable tabs, and make titlebar seamless
         DispatchQueue.main.async {
@@ -95,6 +102,57 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         #if BENCHMARK
         Bench.didFinishLaunchingEnded()
+        #endif
+    }
+
+    private func configureCloudKitPushSyncIfEligible() {
+        #if APP_STORE && !BENCHMARK && canImport(CloudKit)
+        guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else { return }
+        if CloudKitScriptSyncTransport.hasCloudKitEntitlement() && CloudKitScriptSyncTransport.hasAPNSEntitlement() {
+            NSApplication.shared.registerForRemoteNotifications()
+        }
+        accountChangedObserver = NotificationCenter.default.addObserver(
+            forName: .CKAccountChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                if CloudKitScriptSyncTransport.hasCloudKitEntitlement() && CloudKitScriptSyncTransport.hasAPNSEntitlement() {
+                    NSApplication.shared.registerForRemoteNotifications()
+                }
+                await ScriptLibraryStore.shared.handleCloudAccountChanged()
+                self?.lifecycleLogger.info("Re-evaluated iCloud script sync after account change")
+            }
+        }
+        becomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                await ScriptLibraryStore.shared.syncIfStale(minInterval: 30)
+            }
+        }
+        Task { @MainActor in
+            await ScriptLibraryStore.shared.startCloudSyncOnLaunch()
+        }
+        #endif
+    }
+
+    func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        lifecycleLogger.info("Registered macOS app for CloudKit silent push notifications")
+    }
+
+    func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        lifecycleLogger.warning("CloudKit push notification registration unavailable: \(error.localizedDescription, privacy: .public)")
+    }
+
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        #if canImport(CloudKit)
+        guard CloudKitScriptSyncTransport.isScriptSyncNotification(userInfo) else { return }
+        Task { @MainActor in
+            await ScriptLibraryStore.shared.handleRemoteCloudKitNotification()
+        }
         #endif
     }
 

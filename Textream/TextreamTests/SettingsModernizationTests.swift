@@ -92,6 +92,9 @@ final class SettingsModernizationTests: XCTestCase {
         let globalHotkeyResults = SettingsSearchIndex.search("accessibility")
         XCTAssertTrue(globalHotkeyResults.contains(where: { $0.id == "shortcuts.globalHotkeys" }))
 
+        let lanSyncResults = SettingsSearchIndex.search("local wifi bonjour")
+        XCTAssertTrue(lanSyncResults.contains(where: { $0.id == "general.lanSync" }))
+
         let noResults = SettingsSearchIndex.search("nonexistent-xyz-token-12345")
         XCTAssertTrue(noResults.isEmpty)
         XCTAssertTrue(SettingsSearchIndex.matchingTabs(for: "nonexistent-xyz-token-12345").isEmpty)
@@ -215,6 +218,7 @@ final class SettingsModernizationTests: XCTestCase {
         settings.smartRetakeEnabled = false
         settings.showPacingCoach = false
         settings.iCloudSyncEnabled = false
+        settings.lanScriptSyncEnabled = true
         settings.obsWebSocketEnabled = true
         settings.obsHost = "192.168.1.44"
         settings.obsPort = 65535
@@ -233,6 +237,7 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(reloadedBeforeReset.preRollCountdown, .fiveSeconds)
         XCTAssertTrue(reloadedBeforeReset.preRollAudioCueEnabled)
         XCTAssertEqual(reloadedBeforeReset.globalHotkeysEnabled, !NotchSettings.defaultGlobalHotkeysEnabled)
+        XCTAssertTrue(reloadedBeforeReset.lanScriptSyncEnabled)
 
         settings.resetToDefaults()
 
@@ -281,6 +286,7 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(settings.smartRetakeEnabled)
         XCTAssertTrue(settings.showPacingCoach)
         XCTAssertTrue(settings.iCloudSyncEnabled)
+        XCTAssertFalse(settings.lanScriptSyncEnabled)
         XCTAssertFalse(settings.obsWebSocketEnabled)
         XCTAssertEqual(settings.obsHost, "127.0.0.1")
         XCTAssertEqual(settings.obsPort, 4455)

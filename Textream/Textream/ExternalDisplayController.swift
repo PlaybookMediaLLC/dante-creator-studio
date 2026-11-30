@@ -12,6 +12,7 @@ import Combine
 class ExternalDisplayController {
     private var panel: NSPanel?
     private var cancellables = Set<AnyCancellable>()
+    private var dismissWorkItem: DispatchWorkItem?
     let overlayContent = OverlayContent()
 
     /// Find the target external screen based on saved screen ID, or first non-main screen
@@ -44,6 +45,7 @@ class ExternalDisplayController {
         dismiss()
 
         overlayContent.words = words
+        overlayContent.promptScript = PromptScript(words.joined(separator: " "))
         overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
         overlayContent.totalCharCount = totalCharCount
         overlayContent.hasNextPage = hasNextPage
@@ -86,16 +88,23 @@ class ExternalDisplayController {
         Timer.publish(every: 0.1, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
-                guard let self, speechRecognizer.shouldDismiss else { return }
-                self.cancellables.removeAll()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    self.dismiss()
+                guard let self, speechRecognizer.shouldDismiss, self.dismissWorkItem == nil else { return }
+                let workItem = DispatchWorkItem { [weak self] in
+                    self?.dismiss()
                 }
+                self.dismissWorkItem = workItem
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: workItem)
             }
             .store(in: &cancellables)
     }
 
+    func cancelPendingDismiss() {
+        dismissWorkItem?.cancel()
+        dismissWorkItem = nil
+    }
+
     func dismiss() {
+        cancelPendingDismiss()
         panel?.orderOut(nil)
         panel = nil
         cancellables.removeAll()
@@ -149,6 +158,7 @@ struct ExternalDisplayView: View {
 
     // Timer-based scroll for classic & silence-paused modes
     @State private var timerWordProgress: Double = 0
+    @State private var isPaused: Bool = false
     @State private var isUserScrolling: Bool = false
     @State private var countdownRemaining: Int = 0
     @State private var countdownTimer: Timer? = nil
@@ -204,7 +214,7 @@ struct ExternalDisplayView: View {
         case .wordTracking, .silencePaused:
             return speechRecognizer.isListening
         case .classic:
-            return !isClassicPaused
+            return !isPaused && !isClassicPaused
         }
     }
 
@@ -233,6 +243,7 @@ struct ExternalDisplayView: View {
         .overlay(alignment: .topTrailing) {
             if NotchSettings.shared.showElapsedTime {
                 ElapsedTimeView(fontSize: 24, isRunning: !isPreRollActive)
+                    .id(content.takeRestartRevision)
                     .padding(.top, 20)
                     .padding(.trailing, 40)
             }
@@ -253,22 +264,25 @@ struct ExternalDisplayView: View {
         }
         .onDisappear { cancelCountdown() }
         // Classic and voice-activated scrolling tick every 50 ms, only while they
-        // can move: word tracking, pre-roll, and pause do not spin a timer.
-        .task(id: listeningMode != .wordTracking && !isPreRollActive && !isClassicPaused) {
-            guard listeningMode != .wordTracking && !isPreRollActive && !isClassicPaused else { return }
+        // can move: word tracking, pre-roll, and pause do not spin a timer
+        // (benchmarks/PLAN.md #5). Advances by the real elapsed time.
+        .task(id: listeningMode != .wordTracking && !isPreRollActive && !isPaused && !isClassicPaused) {
+            guard listeningMode != .wordTracking && !isPreRollActive && !isPaused && !isClassicPaused else { return }
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
                 let now = ContinuousClock.now
                 let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
                 last = now
-                guard !isDone, !isUserScrolling, !isPreRollActive, !isClassicPaused else { continue }
+                guard !isDone, !isUserScrolling, !isPreRollActive, !isPaused, !isClassicPaused else { continue }
                 let speed = NotchSettings.shared.scrollSpeed // words per second
                 switch listeningMode {
                 case .classic:
-                    timerWordProgress += speed * dt
+                    if !isPaused {
+                        timerWordProgress += speed * dt
+                    }
                 case .silencePaused:
-                    if speechRecognizer.isListening && speechRecognizer.isSpeaking {
+                    if !isPaused && speechRecognizer.isListening && speechRecognizer.isSpeaking {
                         timerWordProgress += speed * dt
                     }
                 case .wordTracking:
@@ -276,10 +290,57 @@ struct ExternalDisplayView: View {
                 }
             }
         }
+        .onAppear {
+            if handlesAutoNextPage {
+                content.liveEffectiveCharCount = effectiveCharCount
+                content.isEffectivelyListening = isEffectivelyListening
+            }
+        }
+        .onChange(of: isEffectivelyListening) { _, listening in
+            if handlesAutoNextPage {
+                content.isEffectivelyListening = listening
+            }
+        }
+        .onChange(of: content.takeRestartRevision) { _, _ in
+            timerWordProgress = 0
+            isPaused = false
+            isUserScrolling = false
+            cancelCountdown()
+            if handlesAutoNextPage {
+                content.liveEffectiveCharCount = 0
+                content.isEffectivelyListening = isEffectivelyListening
+            }
+        }
         .onChange(of: content.currentPageIndex) { _, _ in
             timerWordProgress = 0
             isUserScrolling = false
             cancelCountdown()
+        }
+        .onChange(of: content.externalPauseToggleRevision) { _, _ in
+            isPaused.toggle()
+            if handlesAutoNextPage {
+                content.isEffectivelyListening = isEffectivelyListening
+            }
+        }
+        .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
+            if listeningMode == .wordTracking {
+                if handlesAutoNextPage {
+                    speechRecognizer.rewindSentence()
+                }
+            } else {
+                let targetOffset = content.promptScript.previousSentenceStartOffset(before: effectiveCharCount)
+                timerWordProgress = wordProgressForCharOffset(targetOffset)
+                if handlesAutoNextPage {
+                    speechRecognizer.retakeCount += 1
+                    speechRecognizer.retakeBannerRevision &+= 1
+                }
+            }
+        }
+        .onChange(of: effectiveCharCount) { _, newOffset in
+            if handlesAutoNextPage {
+                content.liveEffectiveCharCount = newOffset
+                content.isEffectivelyListening = isEffectivelyListening
+            }
         }
     }
 
@@ -322,7 +383,7 @@ struct ExternalDisplayView: View {
                         ? content.paragraphBreakBeforeWordIndices
                         : []
                 )
-                .id(content.currentPageIndex)
+                .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
                 .opacity(isPreRollActive ? 0.28 : 1.0)
                 .allowsHitTesting(!isPreRollActive)
                 .padding(.horizontal, hPad)
