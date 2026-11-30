@@ -3,13 +3,14 @@
 //  Dante for Creators
 //
 //  Synchronized Table-Read & Audition controller (`#96`):
-//  - Synthesizes whole script, editor selection, A/B loop, hook A/B/C variants, or speaker notes
-//    using Kokoro ANE v3 (or verified Apple Speech fallback).
-//  - Uses content-addressed `NarrationSegmentCache` so partial edits reuse unchanged segments (`0`
-//    re-synthesis of untouched sentences).
-//  - Publishes non-mutating `activeHighlightRange: NSRange?` & `activePageIndex: Int`.
-//  - Implements deterministic Table-Read -> Teleprompter human-read handshake: stops playback,
-//    drains via `#101a` `AudioRoutingCoordinator`, and resets cursor cleanly without advancing Smart Follow.
+//  - Uses exact Phase A `DanteSynthesisKit` APIs (`SpeechResourcePriority.interactiveAudition`,
+//    `SpeechSynthesisCapabilityRegistry.evaluate(hardware: .current(), ...)`, exact
+//    `SpeechSynthesisRequest` argument order, `TimingProvenance -> DanteTimingProvenance` mapping).
+//  - Calls `engine.initialize()`, resamples non-24 kHz audio cleanly, preserves `.selection`
+//    `(pageIndex, rawUTF16Location)`, cancels in-flight `activeRequestID` on stop/handoff,
+//    holds `activeLease` through playback, and keeps `AudioInputGate` closed through acoustic
+//    drain during `handoffToTeleprompter`.
+//  - Exposes `onPlaybackStarted` and `onPlaybackFinishedAndDrained` hooks for `RehearsalCoordinator`.
 //
 
 import CryptoKit
@@ -44,11 +45,18 @@ final class TableReadController {
     var speakingRate: Double = 1.0
     var localeIdentifier: String = "en-US"
 
+    /// Lifecycle hooks consumed by `RehearsalCoordinator` (`#98`).
+    @ObservationIgnored var onPlaybackStarted: (@MainActor () -> Void)?
+    @ObservationIgnored var onPlaybackFinishedAndDrained: (@MainActor () -> Void)?
+    @ObservationIgnored var onSynthesisFailed: (@MainActor (String) -> Void)?
+
     @ObservationIgnored private let player: NarrationAudioPlayer
     @ObservationIgnored private let cache: NarrationSegmentCache
     @ObservationIgnored private let routingCoordinator: AudioRoutingCoordinator
     @ObservationIgnored private let arbiter: SpeechResourceArbiter
+    @ObservationIgnored private let injectedEngine: (any SpeechSynthesisEngine)?
     @ObservationIgnored private var activeEngine: (any SpeechSynthesisEngine)?
+    @ObservationIgnored private var activeRequestID: UUID?
     @ObservationIgnored private var activeLease: SpeechResourceLease?
     @ObservationIgnored private var synthesisTask: Task<Void, Never>?
     @ObservationIgnored private var assembledPCM: [Float] = []
@@ -59,6 +67,7 @@ final class TableReadController {
         routingCoordinator: AudioRoutingCoordinator = .shared,
         arbiter: SpeechResourceArbiter = .shared
     ) {
+        self.injectedEngine = engine
         self.activeEngine = engine
         self.cache = cache
         self.routingCoordinator = routingCoordinator
@@ -97,32 +106,20 @@ final class TableReadController {
         errorMessage = nil
         statusMessage = "Preparing narration…"
 
-        let effectivePages: [String]
-        switch selection {
-        case .wholeScript, .abLoop:
-            effectivePages = pages
-        case .selection(let pageIdx, let range):
-            if pageIdx >= 0 && pageIdx < pages.count {
-                let ns = pages[pageIdx] as NSString
-                let clampedLoc = max(0, min(range.location, ns.length))
-                let clampedLen = max(0, min(range.length, ns.length - clampedLoc))
-                let snippet = clampedLen > 0 ? ns.substring(with: NSRange(location: clampedLoc, length: clampedLen)) : pages[pageIdx]
-                effectivePages = [snippet]
-            } else {
-                effectivePages = pages
-            }
-        }
-
+        // Clear any stale A/B loop when starting a non-loop read
         if case .abLoop(let s0, let s1) = selection, s1 > s0 {
             abLoopRange = s0...s1
+        } else {
+            abLoopRange = nil
         }
 
         synthesisTask = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.buildTimelineAndOptionallyPlay(
                 scriptID: scriptID,
-                pages: effectivePages,
+                pages: pages,
                 dictionary: dictionary,
+                selection: selection,
                 autoPlay: autoPlay
             )
         }
@@ -139,6 +136,7 @@ final class TableReadController {
                 try player.play(fromCanonicalSample: startSample)
                 isPlaying = true
                 isPaused = false
+                onPlaybackStarted?()
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -153,8 +151,6 @@ final class TableReadController {
         try? player.seek(toCanonicalSample: currentSampleOffset)
     }
 
-    /// Marks the active timeline stale when the user edits the script text without destroying
-    /// cached untouched segments.
     func markTimelineStaleIfSourceChanged(pages: [String]) {
         guard var current = timeline else { return }
         let newHash = Self.sourceRevisionHash(pages: pages)
@@ -165,8 +161,7 @@ final class TableReadController {
     }
 
     func stop() {
-        synthesisTask?.cancel()
-        synthesisTask = nil
+        cancelInFlightSynthesis()
         player.stopImmediately(notifyReason: nil)
         isSynthesizing = false
         isPlaying = false
@@ -177,21 +172,25 @@ final class TableReadController {
     }
 
     /// Deterministic Table-Read -> Teleprompter human-read handshake (`#96`, `#101a`):
-    /// stops playback immediately, drains the audio gate cleanly, clears editor playback highlight,
-    /// and invokes `onReadyForTeleprompter` only after isolation is guaranteed (zero Smart Follow creep).
+    /// stops playback while keeping `AudioInputGate` CLOSED, drains the hardware acoustic tail,
+    /// clears editor highlight, releases the lease, and invokes `onReadyForTeleprompter` ONLY
+    /// after isolation drain completes (zero Smart Follow creep).
     func handoffToTeleprompter(onReadyForTeleprompter: @escaping @MainActor () -> Void) {
-        synthesisTask?.cancel()
-        synthesisTask = nil
+        cancelInFlightSynthesis()
         isSynthesizing = false
-        let wasPlaying = isPlaying
-        player.stopImmediately(notifyReason: nil)
+        let needsDrain = isPlaying || isPaused
+        if needsDrain {
+            player.stopForDrain()
+        } else {
+            player.stopImmediately(notifyReason: nil)
+        }
         isPlaying = false
         isPaused = false
         activeHighlightRange = nil
         currentSampleOffset = 0
         releaseLeaseIfHeld()
 
-        if wasPlaying {
+        if needsDrain {
             routingCoordinator.finishSynthesisPlaybackAndDrain {
                 onReadyForTeleprompter()
             }
@@ -206,59 +205,156 @@ final class TableReadController {
         scriptID: UUID,
         pages: [String],
         dictionary: PronunciationDictionary,
+        selection: TableReadSelectionMode,
         autoPlay: Bool
     ) async {
         isSynthesizing = true
         synthesisProgress = 0
         cacheHitsLastRun = 0
         cacheMissesLastRun = 0
-        defer {
-            isSynthesizing = false
-            releaseLeaseIfHeld()
-        }
 
-        // Acquire `.tableReadAudition` lease (yields cleanly if recording is active)
-        guard arbiter.canStartSynthesis(priority: .tableReadAudition) else {
-            errorMessage = "Table Read is paused while recording or live speech tracking is active."
+        // Acquire `.interactiveAudition` lease (returns nil if recording or live ASR holds priority)
+        releaseLeaseIfHeld()
+        guard let lease = arbiter.acquireLease(priority: .interactiveAudition, label: "table-read") else {
+            isSynthesizing = false
+            let msg = "Table Read is paused while recording or live speech tracking is active."
+            errorMessage = msg
+            onSynthesisFailed?(msg)
             return
         }
-        activeLease = arbiter.acquireLease(priority: .tableReadAudition, label: "table-read")
+        activeLease = lease
 
-        let engine = resolveEngine()
-        let vocabMap: [Character: Int32] = [:]
+        let (engine, routeProfileTag) = resolveEngine()
+        do {
+            try await engine.initialize()
+        } catch {
+            isSynthesizing = false
+            releaseLeaseIfHeld()
+            if !Task.isCancelled {
+                errorMessage = error.localizedDescription
+                onSynthesisFailed?(error.localizedDescription)
+            }
+            return
+        }
+
+        // Load vocabulary scalars from Kokoro when available (for IPA validation & Mandarin delimiters)
+        var allowedVocab: Set<Character>? = nil
+        var vocabMap: [Character: Int32] = [:]
+        if let inspectable = engine as? any PhonemeInspectableEngine,
+           let scalars = try? await inspectable.validVocabularyScalars(for: localeIdentifier) {
+            allowedVocab = scalars
+            if scalars.contains(" ") { vocabMap[" "] = 16 }
+            if scalars.contains("/") { vocabMap["/"] = 17 }
+        }
+
+        // Plan units preserving exact `(pageIndex, rawUTF16Location)` even in `.selection` mode!
         let plannedUnits: [PlannedSynthesisUnit]
         do {
-            plannedUnits = try SpeechSynthesisPlanner.plan(
-                pages: pages,
-                scriptID: scriptID,
-                localeIdentifier: localeIdentifier,
-                speakingRate: speakingRate,
-                dictionary: dictionary,
-                allowedVocabulary: nil
-            )
+            switch selection {
+            case .wholeScript, .abLoop:
+                plannedUnits = try SpeechSynthesisPlanner.plan(
+                    pages: pages,
+                    scriptID: scriptID,
+                    localeIdentifier: localeIdentifier,
+                    speakingRate: speakingRate,
+                    dictionary: dictionary,
+                    allowedVocabulary: allowedVocab
+                )
+            case .selection(let pageIdx, let requestedRange):
+                if pageIdx >= 0 && pageIdx < pages.count {
+                    let pageStr = pages[pageIdx]
+                    let ns = pageStr as NSString
+                    let safeLoc = max(0, min(requestedRange.location, ns.length))
+                    let safeEnd = max(safeLoc, min(requestedRange.location + requestedRange.length, ns.length))
+                    let composedRange = safeEnd > safeLoc
+                        ? ns.rangeOfComposedCharacterSequences(for: NSRange(location: safeLoc, length: safeEnd - safeLoc))
+                        : NSRange(location: 0, length: ns.length)
+                    let snippet = ns.substring(with: composedRange)
+                    plannedUnits = try SpeechSynthesisPlanner.planPage(
+                        rawText: snippet,
+                        pageIndex: pageIdx,
+                        scriptID: scriptID,
+                        localeIdentifier: localeIdentifier,
+                        speakingRate: speakingRate,
+                        dictionary: dictionary,
+                        allowedVocabulary: allowedVocab,
+                        baseUTF16Offset: composedRange.location
+                    )
+                } else {
+                    plannedUnits = try SpeechSynthesisPlanner.plan(
+                        pages: pages,
+                        scriptID: scriptID,
+                        localeIdentifier: localeIdentifier,
+                        speakingRate: speakingRate,
+                        dictionary: dictionary,
+                        allowedVocabulary: allowedVocab
+                    )
+                }
+            }
         } catch {
+            isSynthesizing = false
+            releaseLeaseIfHeld()
             errorMessage = error.localizedDescription
+            onSynthesisFailed?(error.localizedDescription)
             return
         }
 
         guard !plannedUnits.isEmpty else {
-            errorMessage = "Add spoken text before starting Table Read."
+            isSynthesizing = false
+            releaseLeaseIfHeld()
+            let msg = "Add spoken text before starting Table Read."
+            errorMessage = msg
+            onSynthesisFailed?(msg)
             return
         }
 
-        let sampleRateHz = 24_000
+        let canonicalSampleRateHz = 24_000
         var pcmOut: [Float] = []
         var builtSegments: [NarrationSegment] = []
         var overallProvenance: DanteTimingProvenance = .providerTokenDurations
         let rateMilli = Int((speakingRate * 1000.0).rounded())
 
         for (idx, unit) in plannedUnits.enumerated() {
-            if Task.isCancelled { return }
+            if Task.isCancelled {
+                isSynthesizing = false
+                releaseLeaseIfHeld()
+                return
+            }
+
+            let leadingSilenceSamples = Int64((unit.explicitLeadingSilenceSeconds * Double(canonicalSampleRateHz)).rounded())
+            let trailingSilenceSamples = Int64((unit.explicitTrailingSilenceSeconds * Double(canonicalSampleRateHz)).rounded())
+
+            // Silence-only unit (e.g. `[demo 15s]` slide)
+            if unit.synthesisText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let totalSil = max(0, leadingSilenceSamples + trailingSilenceSamples)
+                let startSample = Int64(pcmOut.count)
+                if totalSil > 0 {
+                    pcmOut.append(contentsOf: repeatElement(Float(0), count: Int(totalSil)))
+                }
+                builtSegments.append(NarrationSegment(
+                    id: unit.id,
+                    pageIndex: unit.pageIndex,
+                    rawUTF16Location: unit.rawUTF16Location,
+                    rawUTF16Length: unit.rawUTF16Length,
+                    spokenText: "",
+                    explicitLeadingSilenceSamples: leadingSilenceSamples,
+                    explicitTrailingSilenceSamples: trailingSilenceSamples,
+                    leadingSilenceTrimSamples: 0,
+                    audioStartSample: startSample + leadingSilenceSamples,
+                    audioSampleCount: 0,
+                    contentKey: "silence-\(totalSil)",
+                    wordAlignments: nil,
+                    speakerRole: unit.speakerRole,
+                    timingProvenance: .segmentEstimated
+                ))
+                synthesisProgress = Double(idx + 1) / Double(plannedUnits.count)
+                continue
+            }
 
             let keyInput = SegmentCacheKeyInput(
                 providerID: engine.providerID.rawValue,
                 modelRevision: engine.providerID == .fluidAudioKokoroV3 ? "kokoro-v3-pinned" : "apple-system",
-                routeProfile: SpeechSynthesisCapabilityRegistry.evaluateCurrentDevice().routeProfile.rawValue,
+                routeProfile: routeProfileTag,
                 vocoderPrecision: "automatic",
                 foldedGenerator: false,
                 localeVariant: localeIdentifier,
@@ -278,49 +374,76 @@ final class TableReadController {
             let predDurations: [Int32]?
             let normText: String?
             let segProvenance: DanteTimingProvenance
+            let droppedLeadingSamples: Int
 
             if let cached = await cache.load(contentKey: contentKey) {
                 cacheHitsLastRun += 1
-                segPCM = cached.pcmSamples
+                segPCM = cached.sampleRateHz == canonicalSampleRateHz
+                    ? cached.pcmSamples
+                    : NarrationAudioPlayer.resampleSamples(cached.pcmSamples, fromSampleRateHz: cached.sampleRateHz, toSampleRateHz: canonicalSampleRateHz)
                 tokenIDs = cached.metadata.tokenIDs
                 predDurations = cached.metadata.predictedDurations
                 normText = cached.metadata.normalizedText
                 segProvenance = cached.metadata.timingProvenance
+                droppedLeadingSamples = cached.metadata.droppedLeadingSilenceSamples
             } else {
                 cacheMissesLastRun += 1
                 let lexicon = engine.providerID == .fluidAudioKokoroV3
                     ? unit.englishLexiconOverrides
                     : unit.appleLexiconOverrides
+                let requestID = UUID()
+                activeRequestID = requestID
                 let request = SpeechSynthesisRequest(
+                    id: requestID,
                     input: .plainText(unit.synthesisText),
-                    voiceID: selectedVoiceID,
                     localeIdentifier: localeIdentifier,
+                    voiceID: selectedVoiceID,
                     speakingRate: speakingRate,
-                    chunkPolicy: .sentencePerChunk,
-                    lexiconOverrides: lexicon
+                    punctuationPauses: [:],
+                    lexiconOverrides: lexicon,
+                    chunkPolicy: .sentencePerChunk
                 )
                 do {
                     let result = try await engine.synthesize(request)
-                    segPCM = result.pcmSamples
-                    let firstChunk = result.chunks.first
-                    tokenIDs = firstChunk?.tokenIDs
-                    predDurations = firstChunk?.predictedDurations
-                    normText = firstChunk?.normalizedText ?? unit.synthesisText
-                    segProvenance = result.timingProvenance
+                    activeRequestID = nil
+                    let normalizedSamples = result.sampleRateHz == canonicalSampleRateHz
+                        ? result.pcmSamples
+                        : NarrationAudioPlayer.resampleSamples(result.pcmSamples, fromSampleRateHz: result.sampleRateHz, toSampleRateHz: canonicalSampleRateHz)
+                    segPCM = normalizedSamples
+
+                    // Only apply single-chunk token durations directly; multi-chunk results fall back cleanly to `.segmentEstimated`
+                    if result.chunks.count == 1, let onlyChunk = result.chunks.first {
+                        tokenIDs = onlyChunk.tokenIDs.isEmpty ? nil : onlyChunk.tokenIDs
+                        predDurations = onlyChunk.predictedDurations.isEmpty ? nil : onlyChunk.predictedDurations
+                        normText = onlyChunk.normalizedText ?? unit.synthesisText
+                        droppedLeadingSamples = onlyChunk.droppedLeadingSilenceFrames
+                        segProvenance = Self.mapTimingProvenance(result.timingProvenance)
+                    } else {
+                        tokenIDs = nil
+                        predDurations = nil
+                        normText = unit.synthesisText
+                        droppedLeadingSamples = 0
+                        segProvenance = .segmentEstimated
+                    }
 
                     let meta = CachedSegmentAudio(
                         contentKey: contentKey,
-                        sampleRateHz: result.sampleRateHz,
+                        sampleRateHz: canonicalSampleRateHz,
                         pcmSampleCount: segPCM.count,
                         tokenIDs: tokenIDs,
                         predictedDurations: predDurations,
                         normalizedText: normText,
-                        timingProvenance: segProvenance
+                        timingProvenance: segProvenance,
+                        droppedLeadingSilenceSamples: droppedLeadingSamples
                     )
                     await cache.store(metadata: meta, pcmSamples: segPCM)
                 } catch {
+                    activeRequestID = nil
+                    isSynthesizing = false
+                    releaseLeaseIfHeld()
                     if !Task.isCancelled {
                         errorMessage = error.localizedDescription
+                        onSynthesisFailed?(error.localizedDescription)
                     }
                     return
                 }
@@ -329,9 +452,6 @@ final class TableReadController {
             if segProvenance != .providerTokenDurations {
                 overallProvenance = .segmentEstimated
             }
-
-            let leadingSilenceSamples = Int64((unit.explicitLeadingSilenceSeconds * Double(sampleRateHz)).rounded())
-            let trailingSilenceSamples = Int64((unit.explicitTrailingSilenceSeconds * Double(sampleRateHz)).rounded())
 
             if leadingSilenceSamples > 0 {
                 pcmOut.append(contentsOf: repeatElement(Float(0), count: Int(leadingSilenceSamples)))
@@ -350,7 +470,8 @@ final class TableReadController {
                 chunkStartSample: audioStartSample,
                 wordMappings: unit.wordMappings,
                 vocabularyMap: vocabMap,
-                isMandarin: localeIdentifier.lowercased().hasPrefix("zh")
+                isMandarin: localeIdentifier.lowercased().hasPrefix("zh"),
+                droppedLeadingSilenceSamples: droppedLeadingSamples
             )
 
             builtSegments.append(NarrationSegment(
@@ -361,7 +482,7 @@ final class TableReadController {
                 spokenText: unit.originalSpokenText,
                 explicitLeadingSilenceSamples: leadingSilenceSamples,
                 explicitTrailingSilenceSamples: trailingSilenceSamples,
-                leadingSilenceTrimSamples: 0,
+                leadingSilenceTrimSamples: Int64(droppedLeadingSamples),
                 audioStartSample: audioStartSample,
                 audioSampleCount: Int64(segPCM.count),
                 contentKey: contentKey,
@@ -376,7 +497,7 @@ final class TableReadController {
         let builtTimeline = NarrationTimeline(
             scriptID: scriptID,
             sourceRevisionHash: Self.sourceRevisionHash(pages: pages),
-            sampleRateHz: sampleRateHz,
+            sampleRateHz: canonicalSampleRateHz,
             segments: builtSegments,
             totalSamples: Int64(pcmOut.count),
             timingProvenance: overallProvenance,
@@ -385,8 +506,9 @@ final class TableReadController {
 
         self.assembledPCM = pcmOut
         self.timeline = builtTimeline
+        self.isSynthesizing = false
         self.statusMessage = nil
-        player.load(canonicalPCM: pcmOut, sampleRateHz: sampleRateHz)
+        player.load(canonicalPCM: pcmOut, sampleRateHz: canonicalSampleRateHz)
 
         if autoPlay && !pcmOut.isEmpty {
             do {
@@ -394,40 +516,69 @@ final class TableReadController {
                 try player.play(fromCanonicalSample: startSample)
                 isPlaying = true
                 isPaused = false
+                onPlaybackStarted?()
             } catch {
+                releaseLeaseIfHeld()
                 errorMessage = error.localizedDescription
+                onSynthesisFailed?(error.localizedDescription)
+            }
+        } else {
+            releaseLeaseIfHeld()
+            if autoPlay {
+                onPlaybackFinishedAndDrained?()
             }
         }
     }
 
-    private func resolveEngine() -> any SpeechSynthesisEngine {
-        if let activeEngine { return activeEngine }
-        let capability = SpeechSynthesisCapabilityRegistry.evaluateCurrentDevice()
-        if capability.isFluidAudioEligible,
+    private func resolveEngine() -> (any SpeechSynthesisEngine, String) {
+        if let injectedEngine {
+            return (injectedEngine, injectedEngine.providerID.rawValue)
+        }
+        let capability = SpeechSynthesisCapabilityRegistry.evaluate(
+            hardware: .current(),
+            isKokoroPackInstalled: true
+        )
+        if capability.kokoroEligible,
+           let routeProfile = capability.routeProfile,
            SynthesisStorageController.shared.isOfflineClosureComplete(
-               routeProfile: capability.routeProfile,
+               routeProfile: routeProfile,
                voiceID: selectedVoiceID,
                catalog: .bundled
            ) {
+            if let existingKokoro = activeEngine as? FluidAudioSpeechEngine,
+               existingKokoro.routeProfile == routeProfile {
+                return (existingKokoro, routeProfile.rawValue)
+            }
             let kokoro = FluidAudioSpeechEngine(
                 storage: .shared,
-                routeProfile: capability.routeProfile,
+                routeProfile: routeProfile,
                 catalog: .bundled,
                 offlineOnly: true
             )
             activeEngine = kokoro
-            return kokoro
+            return (kokoro, routeProfile.rawValue)
+        }
+        if let existingApple = activeEngine as? AppleSpeechEngine {
+            return (existingApple, "apple-system")
         }
         let apple = AppleSpeechEngine()
         activeEngine = apple
-        return apple
+        return (apple, "apple-system")
+    }
+
+    private func cancelInFlightSynthesis() {
+        if let reqID = activeRequestID {
+            activeRequestID = nil
+            activeEngine?.cancel(requestID: reqID)
+        }
+        synthesisTask?.cancel()
+        synthesisTask = nil
     }
 
     private func handleSampleProgress(_ sample: Int64) {
         currentSampleOffset = sample
         updateHighlight(forSample: sample)
 
-        // Enforce A/B loop boundary cleanly
         if let loop = abLoopRange, sample >= loop.upperBound, isPlaying {
             try? player.seek(toCanonicalSample: loop.lowerBound)
         }
@@ -450,6 +601,8 @@ final class TableReadController {
         isPlaying = false
         isPaused = false
         activeHighlightRange = nil
+        releaseLeaseIfHeld()
+        onPlaybackFinishedAndDrained?()
     }
 
     private func handlePlaybackHalted(_ reason: String) {
@@ -457,12 +610,24 @@ final class TableReadController {
         isPaused = false
         activeHighlightRange = nil
         statusMessage = reason
+        releaseLeaseIfHeld()
     }
 
     private func releaseLeaseIfHeld() {
         if let lease = activeLease {
             activeLease = nil
             arbiter.releaseLease(lease)
+        }
+    }
+
+    static func mapTimingProvenance(_ kitProvenance: TimingProvenance) -> DanteTimingProvenance {
+        switch kitProvenance {
+        case .providerTokenDurations:
+            return .providerTokenDurations
+        case .forcedAlignment:
+            return .forcedAlignment
+        case .segmentEstimated:
+            return .segmentEstimated
         }
     }
 

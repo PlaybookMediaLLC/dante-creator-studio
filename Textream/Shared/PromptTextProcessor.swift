@@ -104,18 +104,29 @@ enum PromptTextDirection: Equatable, Sendable {
     case rightToLeft
 
     static func inferred(from text: String) -> PromptTextDirection {
-        var insideCue = false
-        for scalar in text.unicodeScalars {
+        let scalars = Array(text.unicodeScalars)
+        var cueDepth = 0
+        var i = 0
+        while i < scalars.count {
+            let scalar = scalars[i]
+            if scalar == "\\", i + 1 < scalars.count, (scalars[i + 1] == "[" || scalars[i + 1] == "]") {
+                i += 2
+                continue
+            }
             if scalar == "[" {
-                insideCue = true
+                cueDepth += 1
+                i += 1
                 continue
             }
             if scalar == "]" {
-                insideCue = false
+                if cueDepth > 0 { cueDepth -= 1 }
+                i += 1
                 continue
             }
-            guard !insideCue, CharacterSet.letters.contains(scalar) else { continue }
-            return scalar.isStrongRightToLeft ? .rightToLeft : .leftToRight
+            if cueDepth == 0, CharacterSet.letters.contains(scalar) {
+                return scalar.isStrongRightToLeft ? .rightToLeft : .leftToRight
+            }
+            i += 1
         }
         return .leftToRight
     }
@@ -168,7 +179,8 @@ struct PromptScript: Equatable, Sendable {
     let words: [PromptWord]
     let annotationRanges: [Range<Int>]
     let annotationStyleRanges: [Range<Int>]
-    /// Balanced `[...]` cue ranges in original uncollapsed raw UTF-16 coordinates (`#96`).
+    /// Balanced `[...]` cue ranges in original uncollapsed raw UTF-16 coordinates (`#96`),
+    /// honoring `\[` escapes and balanced nested cues via `StageCueParser`.
     let rawAnnotationUTF16Ranges: [NSRange]
     let sentenceStartOffsets: [Int]
     let direction: PromptTextDirection
@@ -224,31 +236,16 @@ struct PromptScript: Equatable, Sendable {
             offset = wordEnd + 1
         }
 
-        // Compute balanced annotation ranges directly in raw UTF-16 coordinates
-        var rawCues: [NSRange] = []
-        var openUTF16: Int?
-        var scanUTF16 = 0
-        for ch in rawText {
-            let len = ch.utf16.count
-            if ch == "[", openUTF16 == nil {
-                openUTF16 = scanUTF16
-            } else if ch == "]", let startLoc = openUTF16 {
-                rawCues.append(NSRange(location: startLoc, length: (scanUTF16 + len) - startLoc))
-                openUTF16 = nil
-            }
-            scanUTF16 += len
-        }
-
         text = collapsed
         words = builtWords
         annotationRanges = balancedAnnotationRanges
         annotationStyleRanges = styleRanges.sorted { $0.lowerBound < $1.lowerBound }
-        rawAnnotationUTF16Ranges = rawCues
+        rawAnnotationUTF16Ranges = StageCueParser.parse(rawText).map(\.rawUTF16Range)
         sentenceStartOffsets = Self.computeSentenceStartOffsets(
             rawText: rawText,
             words: builtWords
         )
-        direction = PromptTextDirection.inferred(from: collapsed)
+        direction = PromptTextDirection.inferred(from: rawText)
     }
 
     var characterCount: Int { text.count }

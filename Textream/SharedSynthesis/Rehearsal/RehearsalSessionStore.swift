@@ -140,7 +140,11 @@ nonisolated struct RehearsalSessionStore: Sendable {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(records)
+            #if os(iOS)
+            try data.write(to: indexURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
             try data.write(to: indexURL, options: .atomic)
+            #endif
             return true
         } catch {
             return false

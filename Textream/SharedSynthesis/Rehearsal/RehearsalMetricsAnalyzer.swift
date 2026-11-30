@@ -93,6 +93,16 @@ nonisolated struct RehearsalTurnMetrics: Equatable, Codable, Sendable {
 }
 
 enum RehearsalMetricsAnalyzer {
+    /// Normalizes a token into lowercase alphanumeric sub-tokens so contractions (`don't`)
+    /// and hyphenated words (`real-time`) match identically on both transcript and script sides.
+    private static func normalizedSubTokens(_ text: String) -> [String] {
+        text.lowercased()
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+    }
+
     /// Analyzes a human rehearsal turn against the target passage using `PromptScript` +
     /// optional `PronunciationDictionary` OOV awareness + opt-in `#54` telemetry.
     static func analyze(
@@ -123,43 +133,63 @@ enum RehearsalMetricsAnalyzer {
         )
         let oovTerms = Set(speakability.unconfiguredPronunciationTerms.map { $0.lowercased() })
 
-        // Tokenize transcript normalized lowercase alphanumeric
-        let spokenTokens = recognizedTranscript
-            .lowercased()
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { !$0.isEmpty }
+        // Tokenize transcript into lowercase alphanumeric sub-tokens
+        let spokenTokens = normalizedSubTokens(recognizedTranscript)
 
-        // Build multiset + alias lookup for matching recognized words without penalizing pronunciation differences
+        // Build multiset + normalized alias lookup for matching recognized words without penalizing pronunciation differences
         var remainingTokenCounts: [String: Int] = [:]
         for tok in spokenTokens {
             remainingTokenCounts[tok, default: 0] += 1
+        }
+
+        // Pre-normalize alias map keyed by both normalized joined key and lowercased trimmed key
+        var normalizedAliasLookup: [String: [[String]]] = [:]
+        for (term, aliases) in asrAliases {
+            let termKey = normalizedSubTokens(term).joined(separator: " ")
+            let parsedAliases = aliases.map(normalizedSubTokens).filter { !$0.isEmpty }
+            if !termKey.isEmpty && !parsedAliases.isEmpty {
+                normalizedAliasLookup[termKey, default: []].append(contentsOf: parsedAliases)
+            }
+        }
+
+        func consumeSubTokens(_ subTokens: [String]) -> Bool {
+            guard !subTokens.isEmpty else { return false }
+            var needed: [String: Int] = [:]
+            for t in subTokens {
+                needed[t, default: 0] += 1
+            }
+            for (t, req) in needed {
+                if (remainingTokenCounts[t] ?? 0) < req {
+                    return false
+                }
+            }
+            for (t, req) in needed {
+                remainingTokenCounts[t, default: 0] -= req
+            }
+            return true
         }
 
         var matchedCount = 0
         var unmatched: [UnmatchedScriptWord] = []
 
         for (idx, word) in spokenWords.enumerated() {
-            let cleaned = word.text
-                .lowercased()
-                .trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-            guard !cleaned.isEmpty else {
+            let subTokens = normalizedSubTokens(word.text)
+            guard !subTokens.isEmpty else {
                 matchedCount += 1
                 continue
             }
 
-            if let count = remainingTokenCounts[cleaned], count > 0 {
-                remainingTokenCounts[cleaned] = count - 1
+            if consumeSubTokens(subTokens) {
                 matchedCount += 1
                 continue
             }
 
-            // Check custom ASR recognition aliases (`#39`)
-            let aliasList = asrAliases.first(where: { $0.key.lowercased() == cleaned })?.value ?? []
+            // Check single-word and multi-word custom ASR recognition aliases (`#39`)
+            let termKey = subTokens.joined(separator: " ")
+            let aliasTokenLists = normalizedAliasLookup[termKey] ?? []
             var matchedViaAlias = false
-            for alias in aliasList {
-                let aliasNorm = alias.lowercased().trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-                if let count = remainingTokenCounts[aliasNorm], count > 0 {
-                    remainingTokenCounts[aliasNorm] = count - 1
+            for aliasTokens in aliasTokenLists {
+                if consumeSubTokens(aliasTokens) {
                     matchedCount += 1
                     matchedViaAlias = true
                     break
@@ -167,7 +197,13 @@ enum RehearsalMetricsAnalyzer {
             }
             if matchedViaAlias { continue }
 
-            let isLikelyOOV = oovTerms.contains(cleaned) || customTerms.contains(cleaned) || word.text.allSatisfy(\.isUppercase)
+            let cleanedSingle = word.text
+                .lowercased()
+                .trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+            let isLikelyOOV = oovTerms.contains(cleanedSingle)
+                || customTerms.contains(cleanedSingle)
+                || customTerms.contains(termKey)
+                || (word.text.count >= 2 && word.text.allSatisfy { !$0.isLetter || $0.isUppercase } && word.text.contains(where: \.isLetter))
             unmatched.append(UnmatchedScriptWord(
                 id: "u-\(idx)-\(word.rawUTF16Location)",
                 wordIndex: idx,
@@ -208,7 +244,8 @@ enum RehearsalMetricsAnalyzer {
     }
 
     /// Marks an unmatched word as spoken by the creator and returns an updated `PronunciationEntry`
-    /// candidate for one-tap ASR alias addition (`#39`, `#98`).
+    /// candidate ONLY when a non-empty ASR recognition alias is available (preventing empty
+    /// overwriting entries in `PronunciationDictionary`, `#39`, `#98`).
     static func markWordSpoken(
         wordID: String,
         in metrics: RehearsalTurnMetrics,
@@ -224,11 +261,11 @@ enum RehearsalMetricsAnalyzer {
             words[idx].markedSpokenByUser = true
             addedConfirmed = 1
             let term = words[idx].text.trimmingCharacters(in: .punctuationCharacters)
-            if !term.isEmpty {
-                let alias = spokenAlias?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanedAlias = spokenAlias?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !term.isEmpty, let alias = cleanedAlias, !alias.isEmpty {
                 suggestion = PronunciationEntry(
                     term: term,
-                    asrRecognitionAliases: (alias?.isEmpty == false) ? [alias!] : [],
+                    asrRecognitionAliases: [alias],
                     synthesisSpokenAlias: nil,
                     localeIdentifier: localeIdentifier,
                     scope: scriptID.map { .project($0) } ?? .personal

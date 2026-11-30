@@ -144,7 +144,10 @@ struct TimedScrollSchedule: Equatable, Sendable {
         if trailingSilence > 0 {
             keyframes.append(TimedScrollKeyframe(elapsedSeconds: cursorTime, characterOffset: lastOffset, isSilenceHold: true))
             cursorTime += trailingSilence
-            keyframes.append(TimedScrollKeyframe(elapsedSeconds: cursorTime, characterOffset: prompt.characterCount, isSilenceHold: false))
+            keyframes.append(TimedScrollKeyframe(elapsedSeconds: cursorTime, characterOffset: lastOffset, isSilenceHold: false))
+            if lastOffset < prompt.characterCount {
+                keyframes.append(TimedScrollKeyframe(elapsedSeconds: cursorTime, characterOffset: prompt.characterCount, isSilenceHold: false))
+            }
         } else if lastOffset < prompt.characterCount {
             keyframes.append(TimedScrollKeyframe(elapsedSeconds: cursorTime, characterOffset: prompt.characterCount, isSilenceHold: false))
         }

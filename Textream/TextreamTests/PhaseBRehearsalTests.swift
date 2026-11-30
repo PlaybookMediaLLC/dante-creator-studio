@@ -90,6 +90,10 @@ final class PhaseBRehearsalTests: XCTestCase {
     func testKokoroAlignmentHandlesCurrencyExpansionAndDuplicatePhrases() {
         let vocab: [Character: Int32] = [" ": 16]
         // "$1,200" expands to 5 normalized spoken words ("one thousand two hundred dollars")
+        // Frames: [BOS:2, Costs:8, sp:2, one:6, sp:2, thousand:6, sp:2, two:6, sp:2, hundred:6, sp:2, dollars:6, EOS:2]
+        // Total = 52 frames -> 52,000 samples (1,000 samples/frame)
+        // "Costs": frames 2..10 -> samples 2,000..10,000
+        // "$1,200": frames 12..50 -> samples 12,000..50,000
         let mappings = [
             PlannedWordMapping(spokenWordIndex: 0, originalText: "Costs", rewrittenText: "Costs", rawUTF16Location: 0, rawUTF16Length: 5),
             PlannedWordMapping(spokenWordIndex: 1, originalText: "$1,200", rewrittenText: "$1,200", rawUTF16Location: 6, rawUTF16Length: 6),
@@ -104,11 +108,58 @@ final class PhaseBRehearsalTests: XCTestCase {
             vocabularyMap: vocab
         )
         XCTAssertEqual(spans?.count, 2)
+        XCTAssertEqual(spans?[0].startSample, 2_000)
+        XCTAssertEqual(spans?[0].endSample, 10_000)
         XCTAssertEqual(spans?[1].rawUTF16Range, NSRange(location: 6, length: 6))
+        XCTAssertEqual(spans?[1].startSample, 12_000)
+        XCTAssertEqual(spans?[1].endSample, 50_000)
+    }
+
+    func testNarrationSegmentCacheEvictsCompleteMetaAndPCMPairsAtomically() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-lru-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        // Tiny budget allowing ~1 segment (~4 KB PCM + metadata) so second store evicts the first pair completely
+        let cache = NarrationSegmentCache(rootDirectory: tempDir, maxBytes: 5_000)
+
+        let samples = [Float](repeating: 0.25, count: 1_000) // 4,000 bytes
+        let meta1 = CachedSegmentAudio(
+            contentKey: "seg-one",
+            voiceID: "af_heart",
+            speakingRate: 1.0,
+            sampleRateHz: 24_000,
+            pcmSampleCount: samples.count,
+            provider: .kokoroCoreML,
+            modelRevision: "test",
+            timingProvenance: .kokoroPredictedDuration,
+            relativeWordSpans: []
+        )
+        cache.store(metadata: meta1, pcmSamples: samples)
+        XCTAssertNotNil(cache.load(contentKey: "seg-one"))
+
+        Thread.sleep(forTimeInterval: 0.05)
+
+        let meta2 = CachedSegmentAudio(
+            contentKey: "seg-two",
+            voiceID: "af_heart",
+            speakingRate: 1.0,
+            sampleRateHz: 24_000,
+            pcmSampleCount: samples.count,
+            provider: .kokoroCoreML,
+            modelRevision: "test",
+            timingProvenance: .kokoroPredictedDuration,
+            relativeWordSpans: []
+        )
+        cache.store(metadata: meta2, pcmSamples: samples)
+
+        // seg-one must be completely evicted (neither .f32 nor .meta.json orphan left behind)
+        XCTAssertNil(cache.load(contentKey: "seg-one"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("seg-one.f32").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("seg-one.meta.json").path))
+        XCTAssertNotNil(cache.load(contentKey: "seg-two"))
     }
 
     @MainActor
-    func testTableReadPartialEditReusesCachedUnchangedSegmentsAndHandoffDrainsGate() async throws {
+    func testTableReadPartialEditSelectionOffsetsResampleAndHandoffDrain() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-cache-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let cache = NarrationSegmentCache(rootDirectory: tempDir)
@@ -136,6 +187,25 @@ final class PhaseBRehearsalTests: XCTestCase {
         XCTAssertEqual(controller.cacheHitsLastRun, 1)
         XCTAssertEqual(controller.cacheMissesLastRun, 1)
 
+        // Selection mode preserves pageIndex and baseUTF16Offset in original document coordinates
+        let twoPages = ["Intro page zero.", "Prefix before SELECTED target word."]
+        let page1NS = twoPages[1] as NSString
+        let selRange = page1NS.range(of: "SELECTED target")
+        controller.startTableRead(
+            scriptID: scriptID,
+            pages: twoPages,
+            selection: .selection(pageIndex: 1, rawUTF16Range: selRange),
+            autoPlay: false
+        )
+        try await waitUntil { !controller.isSynthesizing && controller.timeline?.segments.first?.pageIndex == 1 }
+        let firstSpan = try XCTUnwrap(controller.timeline?.segments.first?.wordSpans.first)
+        XCTAssertEqual(firstSpan.pageIndex, 1)
+        XCTAssertEqual(page1NS.substring(with: firstSpan.rawUTF16Range), "SELECTED")
+
+        // Non-24kHz engine resampling maintains exact canonical 24 kHz sample count
+        let resampled = NarrationAudioPlayer.resampleSamples([Float](repeating: 0.5, count: 4_800), fromSampleRate: 48_000, toSampleRate: 24_000)
+        XCTAssertEqual(resampled.count, 2_400)
+
         // Table-Read -> Teleprompter handshake completes cleanly
         var handoffFired = false
         controller.handoffToTeleprompter { handoffFired = true }
@@ -145,7 +215,7 @@ final class PhaseBRehearsalTests: XCTestCase {
 
     // MARK: - #97 Stage Cues, SpeechSynthesisPlanner & PronunciationDictionary
 
-    func testStageCueParserEscapedBracketsNestedCuesAndTimingSemantics() {
+    func testStageCueParserEscapedBracketsNestedCuesInlineOverlayAndSilenceOnlySlide() {
         let raw = "Show \\[literal\\] text. [pause 3s] [B-ROLL: show [chart] 5s] [smile] [hold product 2.5s] [SCREEN: code 10s]"
         let cues = StageCueParser.parse(raw)
         XCTAssertEqual(cues.count, 5)
@@ -162,9 +232,22 @@ final class PhaseBRehearsalTests: XCTestCase {
         XCTAssertEqual(slices.count, 1)
         XCTAssertEqual(slices[0].text, "Show [literal] text.")
         XCTAssertEqual(slices[0].trailingSilenceSeconds, 5.5, accuracy: 0.001)
+
+        // Inline overlay/non-timed cues stay within one continuous spoken slice (never chopping sentences)
+        let inlineOverlay = "Keep talking [B-ROLL: dashboard 5s] smoothly without breaking."
+        let inlineSlices = StageCueParser.extractSpokenSlices(from: inlineOverlay)
+        XCTAssertEqual(inlineSlices.count, 1)
+        XCTAssertTrue(inlineSlices[0].text.contains("Keep talking"))
+        XCTAssertTrue(inlineSlices[0].text.contains("smoothly without breaking."))
+
+        // Silence-only slide produces a silence-only slice preserving [demo 15s]
+        let demoOnly = StageCueParser.extractSpokenSlices(from: "[demo 15s]")
+        XCTAssertEqual(demoOnly.count, 1)
+        XCTAssertTrue(demoOnly[0].text.isEmpty)
+        XCTAssertEqual(demoOnly[0].trailingSilenceSeconds, 15.0, accuracy: 0.001)
     }
 
-    func testSpeechSynthesisPlannerGoldenFixturesAndSecurityGuards() throws {
+    func testSpeechSynthesisPlannerGoldenFixturesAndEdgeCases() throws {
         let scriptID = UUID()
         let otherScriptID = UUID()
         let dict = PronunciationDictionary(entries: [
@@ -192,6 +275,14 @@ final class PhaseBRehearsalTests: XCTestCase {
         XCTAssertTrue(spoken.contains("Node J S"))
         XCTAssertTrue(spoken.contains("version 1 point 9 point 4"))
 
+        // Words ending in -st. / -ms. MUST split sentences (not confused with St./Ms. abbreviations!)
+        let splitUnits = try SpeechSynthesisPlanner.plan(pages: ["That was the best. Next sentence with items. Final line."])
+        XCTAssertEqual(splitUnits.count, 3)
+
+        // Benign math comparisons (`a < b`) survive markup sanitizer while real XML tags are stripped
+        let mathAndTags = try SpeechSynthesisPlanner.sanitizePastedMarkup("If x < 5 and y > 2 then <b>bold</b>.")
+        XCTAssertEqual(mathAndTags, "If x < 5 and y > 2 then bold.")
+
         // Per-segment selective cache invalidation: editing an unrelated term does NOT change hash
         let hashBefore = dict.segmentLexiconHash(for: "Hello plain sentence.", scriptID: scriptID)
         var dict2 = dict
@@ -202,21 +293,32 @@ final class PhaseBRehearsalTests: XCTestCase {
         // XML bomb rejection
         XCTAssertThrowsError(try SpeechSynthesisPlanner.sanitizePastedMarkup("<!DOCTYPE lolz [<!ENTITY a 'boom'>]><speak>&a;</speak>"))
 
-        // IPA validation: normalizes standard IPA -> Misaki, rejects dots and OOV characters
+        // IPA validation: normalizes standard IPA -> Misaki, supports combining marks, rejects dots and OOV
         let normalized = try SpeechSynthesisPlanner.validateAndNormalizeIPA("/dʒɪf/", allowedVocabulary: Set("ʤɪfɡʧ"))
         XCTAssertEqual(normalized, "ʤɪf")
+        let combiningVocab = Set("ɑ\u{0303}n".unicodeScalars.map(Character.init))
+        let nasalized = try SpeechSynthesisPlanner.validateAndNormalizeIPA("ɑ\u{0303}n", allowedVocabulary: combiningVocab)
+        XCTAssertEqual(nasalized, "ɑ\u{0303}n")
         XCTAssertThrowsError(try SpeechSynthesisPlanner.validateAndNormalizeIPA("ʤ.ɪf"))
         XCTAssertThrowsError(try SpeechSynthesisPlanner.validateAndNormalizeIPA("ʤɪf$", allowedVocabulary: Set("ʤɪf")))
     }
 
     @MainActor
-    func testPronunciationPersistenceAndInMemoryCloudSyncRoundTrip() async throws {
+    func testPronunciationPersistenceUpsertAndInMemoryCloudSyncRoundTrip() async throws {
         let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent("dante-pron-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tempFile) }
 
-        let entryA = PronunciationEntry(term: "Dante", asrRecognitionAliases: ["donte", "danti"], synthesisSpokenAlias: "Dahn tay")
+        let entryA = PronunciationEntry(term: "Dante", asrRecognitionAliases: ["donte"], synthesisSpokenAlias: "Dahn tay")
+        var dict = PronunciationDictionary(entries: [entryA])
+        // Alias-only merge preserves UUID and synthesisSpokenAlias!
+        dict.upsert(PronunciationEntry(term: "Dante", asrRecognitionAliases: ["danti"]), mergeAliasesOnly: true)
+        XCTAssertEqual(dict.entries.count, 1)
+        XCTAssertEqual(dict.entries[0].id, entryA.id)
+        XCTAssertEqual(dict.entries[0].synthesisSpokenAlias, "Dahn tay")
+        XCTAssertEqual(dict.entries[0].asrRecognitionAliases, ["donte", "danti"])
+
         let persistence = PronunciationDictionaryPersistence(fileURL: tempFile)
-        XCTAssertTrue(persistence.save(PronunciationDictionary(entries: [entryA])))
+        XCTAssertTrue(persistence.save(dict))
         let loaded = persistence.load()
         XCTAssertEqual(loaded.entries.count, 1)
         XCTAssertEqual(loaded.asrAliasMap(for: nil)["Dante"], ["donte", "danti"])
@@ -236,7 +338,19 @@ final class PhaseBRehearsalTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let store = RehearsalSessionStore(directoryURL: tempDir)
         let coord = AudioRoutingCoordinator()
-        let coordinator = RehearsalCoordinator(routingCoordinator: coord, sessionStore: store)
+        let arbiter = SpeechResourceArbiter()
+        let mockTableRead = TableReadController(
+            engine: PhaseBMockSynthesisEngine(),
+            cache: NarrationSegmentCache(rootDirectory: tempDir.appendingPathComponent("cache")),
+            routingCoordinator: coord,
+            arbiter: arbiter
+        )
+        let coordinator = RehearsalCoordinator(
+            tableRead: mockTableRead,
+            routingCoordinator: coord,
+            arbiter: arbiter,
+            sessionStore: store
+        )
         coordinator.telemetryOptInEnabled = true
 
         // Launch gate blocks empty scripts
@@ -271,8 +385,11 @@ final class PhaseBRehearsalTests: XCTestCase {
         XCTAssertTrue(coordinator.startSession(
             scriptID: scriptID,
             scriptTitle: "Keynote",
-            pages: ["Hello creators welcome to Dante Studio."],
-            mode: .fullRead
+            pages: ["Don't skip real-time Kubernetes workflows."],
+            mode: .fullRead,
+            dictionary: PronunciationDictionary(entries: [
+                PronunciationEntry(term: "Kubernetes", asrRecognitionAliases: ["kube er net ease"])
+            ])
         ))
         coordinator.markReferencePlaybackStarted()
         XCTAssertEqual(coordinator.state, .referencePlaying)
@@ -298,15 +415,23 @@ final class PhaseBRehearsalTests: XCTestCase {
         XCTAssertEqual(coordinator.state, .listening)
         XCTAssertFalse(coordinator.state.allowsVoiceOverSpeechAnnouncement)
 
+        // Contractions ("Don't"), hyphenated ("real-time"), and multi-word ASR alias ("kube er net ease") all match!
         coordinator.completeHumanTurn(
-            recognizedTranscript: "Hello creators welcome to Dante",
+            recognizedTranscript: "don't skip real time kube er net ease",
             overrideDurationSeconds: 2.0,
             audioRMSFrames: [0.05, 0.1, 0.2, 0.4, 0.15]
         )
         XCTAssertEqual(coordinator.state, .review)
-        XCTAssertEqual(coordinator.currentMetrics?.recognizedMatchLabel, "Recognized Script Match (83%)")
+        XCTAssertEqual(coordinator.currentMetrics?.recognizedMatchLabel, "Recognized Script Match (80%)")
+        XCTAssertEqual(coordinator.currentMetrics?.unmatchedWords.map(\.text), ["workflows."])
         XCTAssertNotNil(coordinator.currentMetrics?.optInTelemetry)
         XCTAssertEqual(store.sessions(forScriptID: scriptID).count, 1)
+
+        // Mark unmatched word spoken without alias returns nil (never creates empty overwriting entry)
+        let unmatchedID = coordinator.currentMetrics!.unmatchedWords[0].id
+        let noAliasEntry = coordinator.markUnmatchedWordSpoken(wordID: unmatchedID, spokenAlias: nil)
+        XCTAssertNil(noAliasEntry)
+        XCTAssertEqual(coordinator.currentMetrics?.recognizedMatchLabel, "Recognized Script Match (100%)")
 
         // Cascade delete removes isolated rehearsal records cleanly
         XCTAssertTrue(store.deleteSessions(forScriptID: scriptID))
@@ -336,7 +461,27 @@ final class PhaseBRehearsalTests: XCTestCase {
 
     // MARK: - #99 DeliveryProfile, AudioInformedScriptMetrics, TimedScrollSchedule & Speakability
 
-    func testDeliveryProfileTiersAnd80PercentEmpiricalCoverage() {
+    func testDeliveryProfileTiersPauseDeductionAndEmpiricalCoverage() throws {
+        // Verify extractObservation never double-subtracts long [demo 15s] pauses
+        let words = (0..<6).map { i -> WordTimingSample in
+            let offset: Double = i >= 3 ? 15.0 : 0.0 // 15-second demo gap between word 2 and 3
+            let start = Double(i) * 0.4 + offset
+            return WordTimingSample(wordIndex: i, text: "word\(i)", startSeconds: start, endSeconds: start + 0.35, passIndex: 0)
+        }
+        let record = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Demo Take",
+            createdAt: Date(),
+            durationSeconds: 18.0,
+            targetWPM: 150,
+            wordTimings: words,
+            markers: []
+        )
+        let obs = try XCTUnwrap(DeliveryProfile.extractObservation(from: record, explicitCueSilenceSeconds: 15.0))
+        // Active speaking time is ~2.1s (6 * 0.35s) + 4 short gaps (0.2s) minus at most 0.2s = ~2.1s (NOT collapsed to floor!)
+        XCTAssertGreaterThan(obs.activeSpeakingSeconds, 1.8)
+        XCTAssertLessThan(obs.activeSpeakingSeconds, 3.0)
+
         var profile = DeliveryProfile()
 
         // Tier 1: n < 5 -> insufficientData (isReliable == false)
@@ -371,8 +516,8 @@ final class PhaseBRehearsalTests: XCTestCase {
         XCTAssertLessThan(f10.lowerSeconds, f10.pointEstimateSeconds)
         XCTAssertGreaterThan(f10.upperSeconds, f10.pointEstimateSeconds)
 
-        // Tier 3: n >= 15 -> Split/LOO Conformal 80% PI
-        for i in 10..<20 {
+        // Tier 3: n >= 15 -> Split/LOO Conformal 80% PI + empirical coverage check on held-out draws
+        for i in 10..<25 {
             profile.append(DeliveryObservation(
                 id: UUID(),
                 recordedAt: Date().addingTimeInterval(Double(i)),
@@ -382,10 +527,15 @@ final class PhaseBRehearsalTests: XCTestCase {
                 synthesizedReferenceSeconds: nil
             ))
         }
-        let f20 = profile.forecastDuration(spokenWordCount: 150, presetID: .youtubeStudio)
-        XCTAssertEqual(f20.intervalMethod, .splitConformal)
-        XCTAssertTrue(f20.isReliable)
-        XCTAssertEqual(f20.coverageLevel, 0.80, accuracy: 0.001)
+        let f25 = profile.forecastDuration(spokenWordCount: 150, presetID: .youtubeStudio)
+        XCTAssertEqual(f25.intervalMethod, .splitConformal)
+        XCTAssertTrue(f25.isReliable)
+        XCTAssertEqual(f25.coverageLevel, 0.80, accuracy: 0.001)
+
+        // Held-out values from same distribution must achieve >= 80% empirical coverage
+        let heldOut: [Double] = [55.5, 57.0, 59.0, 61.0, 63.0, 64.5, 56.0, 58.0, 60.0, 62.0]
+        let covered = heldOut.filter { $0 >= f25.lowerSeconds && $0 <= f25.upperSeconds }.count
+        XCTAssertGreaterThanOrEqual(Double(covered) / Double(heldOut.count), 0.80)
     }
 
     func testAudioInformedScriptMetricsCJKAndTimedScrollScheduleHierarchy() {
@@ -421,6 +571,14 @@ final class PhaseBRehearsalTests: XCTestCase {
         XCTAssertEqual(synthSched.source, .synthesizedAudioPlusSilence)
         XCTAssertEqual(synthSched.totalDurationSeconds, 10.0, accuracy: 0.05)
 
+        // Trailing [pause 5s] holds cursor at end offset with isInSilenceHold == true
+        let trailingPauseSched = TimedScrollSchedule.build(
+            rawText: "Short outro line [pause 5s]",
+            synthesizedAudioSeconds: 2.0,
+            synthesizedIsStale: false
+        )
+        XCTAssertTrue(trailingPauseSched.isInSilenceHold(at: 4.5))
+
         // Manual speed drag exits timed mode cleanly without mutating global scrollSpeed
         var session = TimedScrollSessionState()
         session.activate(schedule: synthSched)
@@ -429,12 +587,17 @@ final class PhaseBRehearsalTests: XCTestCase {
         XCTAssertFalse(session.isTimedModeActive)
     }
 
-    func testSpeakabilityAnalyzerPerformanceAndDetection() {
-        let sample = "Edit FCPXML with DaVinci and C++ using 24/7 workflows. " + String(repeating: "word ", count: 32) + "end."
+    func testSpeakabilityAnalyzerPerformanceAndSentenceFinalAcronymDetection() {
+        let sample = "Edit FCPXML with DaVinci and C++ using NVENC. " + String(repeating: "word ", count: 32) + "end."
         let report = SpeakabilityAnalyzer.analyze(rawText: sample)
         XCTAssertTrue(report.unconfiguredPronunciationTerms.contains("FCPXML"))
+        XCTAssertTrue(report.unconfiguredPronunciationTerms.contains("NVENC"))
         XCTAssertEqual(report.longSentenceCount, 1)
-        XCTAssertLessThan(report.elapsedMilliseconds, 250.0)
+
+        // 5,000-word script completes fast (well under UI frame budget)
+        let fiveThousandWords = String(repeating: "Creators record crisp audio every morning. ", count: 834)
+        let bigReport = SpeakabilityAnalyzer.analyze(rawText: fiveThousandWords)
+        XCTAssertLessThan(bigReport.elapsedMilliseconds, 250.0)
     }
 
     // MARK: - Helpers

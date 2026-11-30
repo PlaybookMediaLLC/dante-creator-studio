@@ -14,9 +14,11 @@
 //  - Simultaneous headset shadowing stays strictly feature-flagged OFF until `#101b` passes.
 //
 
+import AVFoundation
 import DanteSynthesisKit
 import Foundation
 import Observation
+import os
 
 nonisolated enum RehearsalState: Equatable, Sendable {
     case idle
@@ -107,9 +109,9 @@ enum AcousticIsolationVerifier {
         gate: AudioInputGate = AudioInputGate()
     ) -> (acceptedSamplesWhileClosed: Int, falseMatcherAdvances: Int) {
         let hold = gate.close()
-        defer { gate.reopen(token: hold.token) }
+        defer { gate.open(token: hold.token) }
 
-        var matcher = PromptMatcher(script: PromptScript(scriptText))
+        var matcher = PromptMatcher(source: PromptScript(scriptText))
         let baselineChars = matcher.recognizedCharacterCount
         var acceptedSamples = 0
 
@@ -118,7 +120,7 @@ enum AcousticIsolationVerifier {
             let snap = gate.snapshot()
             if snap.isOpen {
                 acceptedSamples += 480
-                matcher.match(transcript: simulatedCueTranscript)
+                _ = matcher.match(transcript: simulatedCueTranscript)
             }
         }
 
@@ -148,11 +150,25 @@ final class RehearsalCoordinator {
     var localeIdentifier: String = "en-US"
 
     /// Injectable microphone permission requester (defaults to lazy OS authorization request).
-    @ObservationIgnored var requestMicrophonePermission: @MainActor () async -> Bool = { true }
+    @ObservationIgnored var requestMicrophonePermission: @MainActor () async -> Bool = {
+        await RehearsalCoordinator.defaultRequestMicrophonePermission()
+    }
 
     /// Optional earcon/haptic hook invoked BEFORE acoustic drain finishes (VoiceOver-safe `#98`).
     @ObservationIgnored var onPreTurnReadinessSignal: (@MainActor () -> Void)?
 
+    /// Swift 6 Sendable teardown box so `deinit` never reads `@MainActor`-isolated stored properties directly.
+    private final class TeardownHandles: @unchecked Sendable {
+        let routingCoordinator: AudioRoutingCoordinator
+        var emergencyHaltToken: UUID?
+        var stageCueTimerTask: Task<Void, Never>?
+
+        init(routingCoordinator: AudioRoutingCoordinator) {
+            self.routingCoordinator = routingCoordinator
+        }
+    }
+
+    @ObservationIgnored private let teardownLock: OSAllocatedUnfairLock<TeardownHandles>
     @ObservationIgnored private let tableRead: TableReadController
     @ObservationIgnored private let routingCoordinator: AudioRoutingCoordinator
     @ObservationIgnored private let arbiter: SpeechResourceArbiter
@@ -162,8 +178,6 @@ final class RehearsalCoordinator {
     @ObservationIgnored private var activeDictionary: PronunciationDictionary = PronunciationDictionary()
     @ObservationIgnored private var turnStartDate: Date?
     @ObservationIgnored private var activeLease: SpeechResourceLease?
-    @ObservationIgnored private var stageCueTimerTask: Task<Void, Never>?
-    @ObservationIgnored private var emergencyHaltToken: UUID?
 
     init(
         tableRead: TableReadController? = nil,
@@ -174,29 +188,87 @@ final class RehearsalCoordinator {
         self.routingCoordinator = routingCoordinator
         self.arbiter = arbiter
         self.sessionStore = sessionStore
+        self.teardownLock = OSAllocatedUnfairLock(initialState: TeardownHandles(routingCoordinator: routingCoordinator))
         self.tableRead = tableRead ?? TableReadController(
             routingCoordinator: routingCoordinator,
             arbiter: arbiter
         )
 
-        emergencyHaltToken = routingCoordinator.registerEmergencyHaltHandler { [weak self] reason in
+        self.tableRead.onPlaybackStarted = { [weak self] in
+            self?.markReferencePlaybackStarted()
+        }
+        self.tableRead.onPlaybackFinishedAndDrained = { [weak self] in
+            self?.handleReferencePlaybackCompletedAndDrained()
+        }
+        self.tableRead.onSynthesisFailed = { [weak self] message in
+            self?.cancelGeneration(reason: message)
+        }
+
+        let token = routingCoordinator.registerEmergencyHaltHandler { [weak self] reason in
             self?.handleBackgroundOrShutdown(reason: reason)
         }
+        teardownLock.withLock { $0.emergencyHaltToken = token }
     }
 
     deinit {
-        if let token = emergencyHaltToken {
-            let coord = routingCoordinator
+        let (coord, token, timerTask) = teardownLock.withLock { handles -> (AudioRoutingCoordinator, UUID?, Task<Void, Never>?) in
+            let t = handles.emergencyHaltToken
+            let task = handles.stageCueTimerTask
+            handles.emergencyHaltToken = nil
+            handles.stageCueTimerTask = nil
+            return (handles.routingCoordinator, t, task)
+        }
+        timerTask?.cancel()
+        if let token {
             Task { @MainActor in
                 coord.unregisterEmergencyHaltHandler(token)
             }
         }
-        stageCueTimerTask?.cancel()
+    }
+
+    /// Lazy OS microphone permission request invoked only when the creator enters a speaking turn.
+    static func defaultRequestMicrophonePermission() async -> Bool {
+        #if os(iOS)
+        return await AVAudioApplication.requestRecordPermission()
+        #elseif os(macOS)
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            return true
+        case .notDetermined:
+            return await AVCaptureDevice.requestAccess(for: .audio)
+        case .denied, .restricted:
+            return false
+        @unknown default:
+            return false
+        }
+        #else
+        return false
+        #endif
     }
 
     var currentPassage: RehearsalPassage? {
         guard currentPassageIndex >= 0 && currentPassageIndex < passages.count else { return nil }
         return passages[currentPassageIndex]
+    }
+
+    /// Seeds script metadata before rehearsal starts so early "Start Production Shoot" carries the true script ID & WPM.
+    func configureContext(
+        scriptID: UUID,
+        scriptTitle: String,
+        targetWPM: Int,
+        dictionary: PronunciationDictionary? = nil
+    ) {
+        self.activeScriptID = scriptID
+        self.activeScriptTitle = scriptTitle
+        self.targetWPM = ScriptMetrics.clampedWPM(targetWPM)
+        if let dictionary {
+            self.activeDictionary = dictionary
+        }
+    }
+
+    /// Keeps the active rehearsal dictionary in sync when the creator adds an ASR alias mid-session.
+    func updateDictionary(_ dictionary: PronunciationDictionary) {
+        self.activeDictionary = dictionary
     }
 
     /// Evaluates `#98` launch gate: requires `spokenWordCount > 0 || timedSilentCueCount > 0`.
@@ -320,13 +392,23 @@ final class RehearsalCoordinator {
         self.currentMetrics = nil
         self.statusBanner = nil
 
+        _ = try? routingCoordinator.setMode(.turnBasedRehearsal)
         enterCurrentPassage()
         return true
     }
 
+    private func setStageCueTimerTask(_ task: Task<Void, Never>?) {
+        let previous = teardownLock.withLock { handles -> Task<Void, Never>? in
+            let prev = handles.stageCueTimerTask
+            handles.stageCueTimerTask = task
+            return prev
+        }
+        previous?.cancel()
+    }
+
     private func enterCurrentPassage() {
-        stageCueTimerTask?.cancel()
-        stageCueTimerTask = nil
+        setStageCueTimerTask(nil)
+        releaseLeaseIfHeld()
         tableRead.stop()
 
         guard let passage = currentPassage else {
@@ -338,7 +420,7 @@ final class RehearsalCoordinator {
         if passage.isStageCueOnly {
             let duration = max(1.0, passage.timedSilentCueSeconds)
             state = .stageCueOnly(cueLabel: passage.rawText, remainingSeconds: duration)
-            stageCueTimerTask = Task { @MainActor [weak self] in
+            let task = Task { @MainActor [weak self] in
                 var remaining = duration
                 while remaining > 0 && !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(250))
@@ -349,11 +431,12 @@ final class RehearsalCoordinator {
                 guard let self, !Task.isCancelled else { return }
                 self.completeStageCueOnly()
             }
+            setStageCueTimerTask(task)
             return
         }
 
         state = .generating
-        activeLease = arbiter.acquireLease(priority: .rehearsalReference, label: "rehearsal-ref")
+        activeLease = arbiter.acquireLease(priority: .rehearsalTurn, label: "rehearsal-ref")
         tableRead.selectedVoiceID = selectedVoiceID
         tableRead.speakingRate = speakingRate
         tableRead.localeIdentifier = localeIdentifier
@@ -378,10 +461,27 @@ final class RehearsalCoordinator {
         state = .referencePlaying
     }
 
+    /// Interrupts active reference playback cleanly through the `#101a` dynamic acoustic drain
+    /// (keeping `AudioInputGate` closed until drain finishes) before transitioning to `.awaitingHuman`
+    /// and launching the human speaking turn.
+    func interruptReferenceAndDrainForHumanTurn() {
+        guard state == .referencePlaying || state == .generating else { return }
+        statusBanner = "Draining reference audio before microphone opens…"
+        tableRead.handoffToTeleprompter { [weak self] in
+            guard let self else { return }
+            self.statusBanner = nil
+            self.handleReferencePlaybackCompletedAndDrained()
+            Task { @MainActor [weak self] in
+                await self?.beginHumanTurn()
+            }
+        }
+    }
+
     /// Transitions `referencePlaying -> awaitingHuman` after `.dataPlayedBack` + `#101a` dynamic drain.
     /// Signals VoiceOver-safe non-speech readiness BEFORE entering `.listening`.
     func handleReferencePlaybackCompletedAndDrained() {
         guard state == .referencePlaying || state == .generating else { return }
+        releaseLeaseIfHeld()
         onPreTurnReadinessSignal?()
         state = .awaitingHuman
     }
@@ -406,6 +506,7 @@ final class RehearsalCoordinator {
         }
 
         listenOnlyMode = false
+        statusBanner = nil
         turnStartDate = Date()
         state = .listening
     }
@@ -463,13 +564,19 @@ final class RehearsalCoordinator {
             localeIdentifier: localeIdentifier
         )
         currentMetrics = updated
+        if let suggested {
+            activeDictionary.upsert(suggested, mergeAliasesOnly: true)
+        }
         return suggested
     }
 
     func replayReference() {
         guard state == .review || state == .awaitingHuman else { return }
         state = .referencePlaying
-        tableRead.togglePlayPause()
+        tableRead.seek(toSeconds: 0)
+        if !tableRead.isPlaying {
+            tableRead.togglePlayPause()
+        }
     }
 
     func repeatHumanTurn() {
@@ -489,20 +596,18 @@ final class RehearsalCoordinator {
 
     func completeStageCueOnly() {
         guard case .stageCueOnly = state else { return }
-        stageCueTimerTask?.cancel()
-        stageCueTimerTask = nil
+        setStageCueTimerTask(nil)
         if currentPassageIndex + 1 < passages.count {
             currentPassageIndex += 1
             enterCurrentPassage()
         } else {
-            state = .idle
+            finishSession()
         }
     }
 
     func cancelGeneration(reason: String) {
         tableRead.stop()
-        stageCueTimerTask?.cancel()
-        stageCueTimerTask = nil
+        setStageCueTimerTask(nil)
         releaseLeaseIfHeld()
         state = .cancelled(reason: reason)
         statusBanner = reason
@@ -516,9 +621,9 @@ final class RehearsalCoordinator {
 
     func handleBackgroundOrShutdown(reason: String) {
         tableRead.stop()
-        stageCueTimerTask?.cancel()
-        stageCueTimerTask = nil
+        setStageCueTimerTask(nil)
         releaseLeaseIfHeld()
+        _ = try? routingCoordinator.setMode(.idle)
         if state.isActiveSession {
             state = .idle
             statusBanner = reason
@@ -527,9 +632,9 @@ final class RehearsalCoordinator {
 
     func finishSession() {
         tableRead.stop()
-        stageCueTimerTask?.cancel()
-        stageCueTimerTask = nil
+        setStageCueTimerTask(nil)
         releaseLeaseIfHeld()
+        _ = try? routingCoordinator.setMode(.idle)
         state = .idle
     }
 

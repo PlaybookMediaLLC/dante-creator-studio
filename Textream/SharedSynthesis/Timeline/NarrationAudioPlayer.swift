@@ -3,11 +3,14 @@
 //  Dante for Creators
 //
 //  Fixed-format 48 kHz output-only `AVAudioEngine` + `AVAudioPlayerNode` narration player (`#96`):
-//  - Maintains explicit `anchorSampleOffset: Int64` updated cleanly on seek, pause, and
-//    `AVAudioEngineConfigurationChange` so UI highlight cursors never drift or jump.
-//  - Guards `nodeTime.isSampleTimeValid` and converts via `Double(sampleTime) / playerTime.sampleRate`.
-//  - Coordinates strictly with `AudioRoutingCoordinator` (`#101a`) so mic capture is gated during
-//    playback and reopened only after `.dataPlayedBack` + hardware-aware acoustic tail drain.
+//  - Swift 6 strict-concurrency-safe teardown box (`OSAllocatedUnfairLock`) for `deinit`.
+//  - Releases `AudioInputGate` immediately on `engine.start()` failure (zero permanent mic lockout).
+//  - Exposes `stopForDrain()` so `TableReadController.handoffToTeleprompter` and Rehearsal turn
+//    transitions keep `AudioInputGate` CLOSED until `finishSynthesisPlaybackAndDrain` finishes!
+//  - Guards `.dataPlayedBack` and drain completion callbacks by `playbackGeneration` (preventing
+//    post-Stop A/B-loop restart races).
+//  - Tracks `lastKnownCanonicalSampleOffset` and checks `!routingCoordinator.isCaptureRecordingActive`
+//    before handling `.AVAudioEngineConfigurationChange`.
 //
 
 @preconcurrency import AVFoundation
@@ -19,24 +22,32 @@ import os
 final class NarrationAudioPlayer {
     static let outputSampleRateHz: Double = 48_000
 
+    private struct TeardownState: @unchecked Sendable {
+        var configChangeObserver: NSObjectProtocol?
+        var emergencyHaltToken: UUID?
+        var playbackTickTask: Task<Void, Never>?
+        let engine: AVAudioEngine
+        let playerNode: AVAudioPlayerNode
+    }
+
     private let engine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
     private let outputFormat: AVAudioFormat
     private let routingCoordinator: AudioRoutingCoordinator
+    private let teardownLock: OSAllocatedUnfairLock<TeardownState>
 
-    private var configChangeObserver: NSObjectProtocol?
-    private var emergencyHaltToken: UUID?
     private var playbackGeneration: UInt64 = 0
+    private var isDraining: Bool = false
 
     /// Canonical 24 kHz sample offset corresponding to `playerNode` sample time 0 after last schedule/seek.
     private(set) var anchorSampleOffset: Int64 = 0
+    private var lastKnownCanonicalSampleOffset: Int64 = 0
     private(set) var totalCanonicalSamples: Int64 = 0
     private(set) var canonicalSampleRateHz: Int = 24_000
     private(set) var isPlaying: Bool = false
     private(set) var isPaused: Bool = false
 
     private var fullCanonicalPCM: [Float] = []
-    private var playbackTickTask: Task<Void, Never>?
 
     var onSampleProgress: ((Int64) -> Void)?
     var onPlaybackFinished: (() -> Void)?
@@ -50,11 +61,18 @@ final class NarrationAudioPlayer {
             channels: 1,
             interleaved: false
         )!
+        self.teardownLock = OSAllocatedUnfairLock(initialState: TeardownState(
+            configChangeObserver: nil,
+            emergencyHaltToken: nil,
+            playbackTickTask: nil,
+            engine: engine,
+            playerNode: playerNode
+        ))
 
         engine.attach(playerNode)
         engine.connect(playerNode, to: engine.mainMixerNode, format: outputFormat)
 
-        configChangeObserver = NotificationCenter.default.addObserver(
+        let observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
             queue: .main
@@ -64,33 +82,48 @@ final class NarrationAudioPlayer {
             }
         }
 
-        emergencyHaltToken = routingCoordinator.registerEmergencyHaltHandler { [weak self] reason in
+        let haltToken = routingCoordinator.registerEmergencyHaltHandler { [weak self] reason in
             self?.stopImmediately(notifyReason: reason)
+        }
+
+        teardownLock.withLockUnchecked { st in
+            st.configChangeObserver = observer
+            st.emergencyHaltToken = haltToken
         }
     }
 
     deinit {
-        if let observer = configChangeObserver {
+        let extracted = teardownLock.withLockUnchecked { st -> (NSObjectProtocol?, UUID?, Task<Void, Never>?, AVAudioPlayerNode, AVAudioEngine) in
+            let o = st.configChangeObserver
+            let t = st.emergencyHaltToken
+            let k = st.playbackTickTask
+            st.configChangeObserver = nil
+            st.emergencyHaltToken = nil
+            st.playbackTickTask = nil
+            return (o, t, k, st.playerNode, st.engine)
+        }
+        if let observer = extracted.0 {
             NotificationCenter.default.removeObserver(observer)
         }
-        if let token = emergencyHaltToken {
+        if let token = extracted.1 {
             let coord = routingCoordinator
             Task { @MainActor in
                 coord.unregisterEmergencyHaltHandler(token)
             }
         }
-        playbackTickTask?.cancel()
-        playerNode.stop()
-        engine.stop()
+        extracted.2?.cancel()
+        extracted.3.stop()
+        extracted.4.stop()
     }
 
-    /// Loads assembled canonical PCM (e.g. 24 kHz mono Float32) ready for playback or seeking.
+    /// Loads assembled canonical PCM (24 kHz mono Float32) ready for playback or seeking.
     func load(canonicalPCM: [Float], sampleRateHz: Int = 24_000) {
         stopImmediately(notifyReason: nil)
         fullCanonicalPCM = canonicalPCM
         canonicalSampleRateHz = max(8_000, sampleRateHz)
         totalCanonicalSamples = Int64(canonicalPCM.count)
         anchorSampleOffset = 0
+        lastKnownCanonicalSampleOffset = 0
     }
 
     /// Starts or resumes playback from `sampleOffset` (in canonical `canonicalSampleRateHz` samples).
@@ -98,22 +131,28 @@ final class NarrationAudioPlayer {
         guard !fullCanonicalPCM.isEmpty else { return }
 
         let targetOffset = max(0, min(totalCanonicalSamples, sampleOffset ?? anchorSampleOffset))
-        if targetOffset >= totalCanonicalSamples {
-            anchorSampleOffset = 0
-        } else {
-            anchorSampleOffset = targetOffset
-        }
+        anchorSampleOffset = targetOffset >= totalCanonicalSamples ? 0 : targetOffset
+        lastKnownCanonicalSampleOffset = anchorSampleOffset
 
         playbackGeneration &+= 1
         let expectedGeneration = playbackGeneration
+        isDraining = false
 
         // Atomically close AudioInputGate before opening output playback (#101a)
         _ = routingCoordinator.beginSynthesisPlayback()
 
         playerNode.stop()
-        if !engine.isRunning {
-            engine.prepare()
-            try engine.start()
+        do {
+            if !engine.isRunning {
+                engine.prepare()
+                try engine.start()
+            }
+        } catch {
+            // Never leave AudioInputGate locked closed if engine.start() throws!
+            routingCoordinator.abortSynthesisPlaybackImmediately()
+            isPlaying = false
+            isPaused = false
+            throw error
         }
 
         let startIndex = Int(anchorSampleOffset)
@@ -135,13 +174,16 @@ final class NarrationAudioPlayer {
                 guard let self, self.playbackGeneration == expectedGeneration else { return }
                 self.isPlaying = false
                 self.isPaused = false
-                self.playbackTickTask?.cancel()
-                self.playbackTickTask = nil
+                self.isDraining = true
+                self.cancelTickTask()
                 self.anchorSampleOffset = self.totalCanonicalSamples
+                self.lastKnownCanonicalSampleOffset = self.totalCanonicalSamples
                 self.onSampleProgress?(self.totalCanonicalSamples)
                 // Reopen AudioInputGate ONLY after `.dataPlayedBack` + hardware acoustic drain
                 self.routingCoordinator.finishSynthesisPlaybackAndDrain { [weak self] in
-                    self?.onPlaybackFinished?()
+                    guard let self, self.playbackGeneration == expectedGeneration else { return }
+                    self.isDraining = false
+                    self.onPlaybackFinished?()
                 }
             }
         }
@@ -151,39 +193,63 @@ final class NarrationAudioPlayer {
 
     func pause() {
         guard isPlaying else { return }
-        anchorSampleOffset = currentCanonicalSampleOffset()
+        let current = currentCanonicalSampleOffset()
+        anchorSampleOffset = current
+        lastKnownCanonicalSampleOffset = current
         playbackGeneration &+= 1
-        playbackTickTask?.cancel()
-        playbackTickTask = nil
+        cancelTickTask()
         playerNode.stop()
         isPlaying = false
         isPaused = true
-        routingCoordinator.finishSynthesisPlaybackAndDrain()
+        isDraining = true
+        let gen = playbackGeneration
+        routingCoordinator.finishSynthesisPlaybackAndDrain { [weak self] in
+            guard let self, self.playbackGeneration == gen else { return }
+            self.isDraining = false
+        }
     }
 
     func seek(toCanonicalSample targetSample: Int64) throws {
         let clamped = max(0, min(totalCanonicalSamples, targetSample))
         let wasPlaying = isPlaying
         anchorSampleOffset = clamped
+        lastKnownCanonicalSampleOffset = clamped
         onSampleProgress?(clamped)
         if wasPlaying {
             try play(fromCanonicalSample: clamped)
         }
     }
 
-    func stopImmediately(notifyReason: String?) {
+    /// Stops audio output while keeping `AudioInputGate` CLOSED so the caller can run
+    /// `routingCoordinator.finishSynthesisPlaybackAndDrain` as the sole gate opener (`#101a`).
+    func stopForDrain() {
         playbackGeneration &+= 1
-        playbackTickTask?.cancel()
-        playbackTickTask = nil
-        let wasActive = isPlaying || isPaused
+        cancelTickTask()
         playerNode.stop()
         if engine.isRunning {
             engine.stop()
         }
         isPlaying = false
         isPaused = false
+        isDraining = true
         anchorSampleOffset = 0
-        if wasActive {
+        lastKnownCanonicalSampleOffset = 0
+    }
+
+    func stopImmediately(notifyReason: String?) {
+        playbackGeneration &+= 1
+        cancelTickTask()
+        let wasActiveOrDraining = isPlaying || isPaused || isDraining
+        playerNode.stop()
+        if engine.isRunning {
+            engine.stop()
+        }
+        isPlaying = false
+        isPaused = false
+        isDraining = false
+        anchorSampleOffset = 0
+        lastKnownCanonicalSampleOffset = 0
+        if wasActiveOrDraining {
             routingCoordinator.abortSynthesisPlaybackImmediately()
         }
         if let notifyReason {
@@ -199,16 +265,18 @@ final class NarrationAudioPlayer {
               nodeTime.isSampleTimeValid,
               let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
               playerTime.sampleRate > 0 else {
-            return anchorSampleOffset
+            return lastKnownCanonicalSampleOffset
         }
         let elapsedSeconds = max(0, Double(playerTime.sampleTime) / playerTime.sampleRate)
         let deltaCanonical = Int64((elapsedSeconds * Double(canonicalSampleRateHz)).rounded())
-        return max(0, min(totalCanonicalSamples, anchorSampleOffset + deltaCanonical))
+        let computed = max(0, min(totalCanonicalSamples, anchorSampleOffset + deltaCanonical))
+        lastKnownCanonicalSampleOffset = computed
+        return computed
     }
 
     private func startProgressTicker(generation: UInt64) {
-        playbackTickTask?.cancel()
-        playbackTickTask = Task { @MainActor [weak self] in
+        cancelTickTask()
+        let task = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(33))
                 guard !Task.isCancelled,
@@ -219,13 +287,27 @@ final class NarrationAudioPlayer {
                 self.onSampleProgress?(sample)
             }
         }
+        teardownLock.withLockUnchecked { $0.playbackTickTask = task }
+    }
+
+    private func cancelTickTask() {
+        let task = teardownLock.withLockUnchecked { st -> Task<Void, Never>? in
+            let t = st.playbackTickTask
+            st.playbackTickTask = nil
+            return t
+        }
+        task?.cancel()
     }
 
     private func handleAudioConfigurationChange() {
         guard isPlaying else { return }
-        let savedOffset = currentCanonicalSampleOffset()
+        // Never resume playback into an active recording or after an emergency halt
+        guard !routingCoordinator.isCaptureRecordingActive else {
+            stopImmediately(notifyReason: "Playback halted because recording is active.")
+            return
+        }
+        let savedOffset = lastKnownCanonicalSampleOffset
         anchorSampleOffset = savedOffset
-        // Re-anchor cleanly on route/sample-rate change without drifting highlight cursor
         do {
             try play(fromCanonicalSample: savedOffset)
         } catch {
@@ -284,5 +366,31 @@ final class NarrationAudioPlayer {
         }
         guard convErr == nil, outBuf.frameLength > 0 else { return nil }
         return outBuf
+    }
+
+    /// Resamples arbitrary mono Float32 PCM to `targetSampleRateHz` for canonical timeline assembly.
+    static func resampleSamples(
+        _ samples: [Float],
+        fromSampleRateHz: Int,
+        toSampleRateHz: Int
+    ) -> [Float] {
+        guard !samples.isEmpty, fromSampleRateHz > 0, toSampleRateHz > 0 else { return samples }
+        guard fromSampleRateHz != toSampleRateHz else { return samples }
+        guard let targetFmt = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: Double(toSampleRateHz),
+            channels: 1,
+            interleaved: false
+        ),
+        let buf = resampleTo48kHzMonoBuffer(
+            canonicalSamples: samples,
+            sourceSampleRateHz: Double(fromSampleRateHz),
+            targetFormat: targetFmt
+        ),
+        let ptr = buf.floatChannelData?[0],
+        buf.frameLength > 0 else {
+            return samples
+        }
+        return Array(UnsafeBufferPointer(start: ptr, count: Int(buf.frameLength)))
     }
 }

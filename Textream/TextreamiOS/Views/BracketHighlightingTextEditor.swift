@@ -6,7 +6,6 @@ import UIKit
 /// view; the bound value remains an ordinary `String`.
 struct BracketHighlightingTextEditor: UIViewRepresentable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Binding var text: String
     @Binding var isFocused: Bool
@@ -137,36 +136,41 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             let layoutManager = textView.layoutManager
             let storageLen = textView.textStorage.length
 
-            if let prev = appliedPlaybackRange, prev.location < storageLen {
-                let clampedPrev = NSRange(
-                    location: prev.location,
-                    length: min(prev.length, storageLen - prev.location)
-                )
-                if clampedPrev.length > 0 {
-                    layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: clampedPrev)
-                    layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: clampedPrev)
-                    layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: clampedPrev)
-                }
+            let sanitizedRange: NSRange?
+            if let range, range.location >= 0, range.length > 0, range.location + range.length <= storageLen {
+                sanitizedRange = range
+            } else {
+                sanitizedRange = nil
+            }
+
+            if sanitizedRange == appliedPlaybackRange {
+                return
+            }
+
+            if storageLen > 0 {
+                let fullRange = NSRange(location: 0, length: storageLen)
+                layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
+                layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: fullRange)
+                layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: fullRange)
             }
             appliedPlaybackRange = nil
 
-            guard let range,
-                  range.location >= 0,
-                  range.length > 0,
-                  range.location + range.length <= storageLen else {
-                return
-            }
+            guard let activeRange = sanitizedRange else { return }
 
             let attrs: [NSAttributedString.Key: Any] = [
                 .backgroundColor: UIColor.tintColor.withAlphaComponent(0.24),
                 .underlineStyle: NSUnderlineStyle.thick.rawValue,
                 .underlineColor: UIColor.tintColor,
             ]
-            layoutManager.addTemporaryAttributes(attrs, forCharacterRange: range)
-            appliedPlaybackRange = range
+            layoutManager.addTemporaryAttributes(attrs, forCharacterRange: activeRange)
+            appliedPlaybackRange = activeRange
 
-            if !parent.reduceMotion {
-                textView.scrollRangeToVisible(range)
+            if UIAccessibility.isReduceMotionEnabled {
+                UIView.performWithoutAnimation {
+                    textView.scrollRangeToVisible(activeRange)
+                }
+            } else {
+                textView.scrollRangeToVisible(activeRange)
             }
         }
 
@@ -235,19 +239,8 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 }
 
 enum BracketCueTextStyling {
-    private static let pattern = try! NSRegularExpression(
-        pattern: "\\[[^\\]]+\\]",
-        options: []
-    )
-
     static func ranges(in text: String) -> [NSRange] {
-        // NSRegularExpression ranges are UTF-16 based. NSString length keeps
-        // cues aligned even when emoji or composed characters precede them.
-        pattern.matches(
-            in: text,
-            options: [],
-            range: NSRange(location: 0, length: (text as NSString).length)
-        ).map(\.range)
+        StageCueParser.parse(text).map(\.rawUTF16Range)
     }
 
     static func apply(
@@ -277,7 +270,7 @@ enum BracketCueTextStyling {
             defaultAttributes,
             range: NSRange(location: 0, length: text.length)
         )
-        for range in ranges(in: text.string) {
+        for range in ranges(in: text.string) where range.location >= 0 && NSMaxRange(range) <= text.length {
             text.addAttributes(cueAttributes, range: range)
         }
         text.endEditing()

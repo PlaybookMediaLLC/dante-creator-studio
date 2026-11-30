@@ -112,7 +112,7 @@ struct RootView: View {
                 dictionary: pronunciationDictionary,
                 onAddPronunciationAlias: { entry in
                     var updated = pronunciationDictionary
-                    updated.entries.append(entry)
+                    updated.upsert(entry, mergeAliasesOnly: true)
                     pronunciationDictionary = updated
                     PronunciationDictionaryPersistence().save(updated)
                 },
@@ -160,10 +160,15 @@ struct RootView: View {
             if mode == .record { model.cameraEnabled = true }
         }
         .onChange(of: model.script) { _, script in
+            tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
             languageSuggestions.schedule(
                 text: script,
                 currentLocaleIdentifier: model.speechLocaleIdentifier
             )
+        }
+        .onChange(of: tableRead.activePageIndex) { _, pageIndex in
+            guard tableRead.isPlaying, pageIndex != model.currentPageIndex else { return }
+            model.selectPage(at: pageIndex)
         }
         .onChange(of: model.speechLocaleIdentifier) { _, localeIdentifier in
             guard !isShowingExpandedScriptEditor else { return }
@@ -730,7 +735,13 @@ struct RootView: View {
 
     private var startSessionButton: some View {
         Button {
-            model.startSession()
+            if tableRead.isPlaying || tableRead.isSynthesizing {
+                tableRead.handoffToTeleprompter {
+                    model.startSession()
+                }
+            } else {
+                model.startSession()
+            }
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: startSessionIcon)

@@ -3,8 +3,9 @@
 //  Dante for Creators
 //
 //  Sample-clock narration timeline, exact Kokoro `predictedDurations` alignment math
-//  (accumulating BOS/EOS `id == 0` durations into `frameCursor` so timestamps never shift
-//  early by 325-400 ms!), and canonical content-addressed LRU segment cache (`#96`).
+//  (accumulating BOS/EOS `id == 0` durations into `frameCursor`, honoring leading-silence
+//  trims, and monotonic token alignment for currency/number expansions like `$1,200`),
+//  plus atomic pair-evicting canonical LRU segment cache (`#96`).
 //
 
 import CryptoKit
@@ -61,9 +62,18 @@ nonisolated struct NarrationTimeline: Equatable, Codable, Sendable {
     let timingProvenance: DanteTimingProvenance
     var isStale: Bool
 
+    /// Total timeline duration including explicit `.insertSilence` holds.
     var durationSeconds: Double {
         guard sampleRateHz > 0 else { return 0 }
         return Double(totalSamples) / Double(sampleRateHz)
+    }
+
+    /// Spoken audio duration EXCLUDING explicit `.insertSilence` cues so callers passing this
+    /// into `AudioInformedScriptMetrics` / `TimedScrollSchedule` never double-count silence.
+    var spokenAudioDurationSeconds: Double {
+        guard sampleRateHz > 0 else { return 0 }
+        let spokenSamples = segments.reduce(Int64(0)) { $0 + $1.audioSampleCount }
+        return Double(spokenSamples) / Double(sampleRateHz)
     }
 
     /// Resolves the active raw UTF-16 range (word-level if aligned, otherwise sentence-level)
@@ -78,7 +88,6 @@ nonisolated struct NarrationTimeline: Equatable, Codable, Sendable {
                     if let activeWord = words.first(where: { sampleOffset >= $0.startSample && sampleOffset < $0.endSample }) {
                         return (seg.pageIndex, activeWord.rawUTF16Range)
                     }
-                    // If inside trailing punctuation pause of segment, highlight last word or full segment
                     if sampleOffset >= seg.audioStartSample && sampleOffset < seg.audioEndSample,
                        let nearest = words.last(where: { $0.startSample <= sampleOffset }) {
                         return (seg.pageIndex, nearest.rawUTF16Range)
@@ -100,11 +109,11 @@ nonisolated enum KokoroAlignmentBuilder {
     /// Critical invariants (`#96`):
     /// - Accumulates **every** token's `predictedDurations[i]` — including `id == 0` (BOS/EOS) —
     ///   into `frameCursor` so word timestamps never shift early by 325-400 ms.
-    /// - Excludes `id == 0` only from emitted word spans.
-    /// - Maps frame index `f` proportionally: `chunkStartSample + Int64((Double(f) / Double(totalFrames)) * Double(pcmSampleCount))`.
-    /// - Uses per-variant word-delimiter token IDs from `vocabularyMap` (`" "` for EN/ES/FR/JA; `"/"` + `" "` for Mandarin).
-    /// - Transparently returns `nil` (falling back to `.segmentEstimated` sentence highlight) whenever
-    ///   `normalizedText == nil`, durations are missing, or alignment word count diverges too sharply.
+    /// - Accounts for `droppedLeadingSilenceSamples` if the chunk had utterance-initial silence trimmed.
+    /// - Uses monotonic token-anchor alignment against `normalizedText` so written-form expansions
+    ///   (e.g. `"Costs $1,200"` -> `"Costs one thousand two hundred dollars"`) bind `"Costs"`
+    ///   strictly to group `0` and `"$1,200"` strictly to groups `1...5`!
+    /// - Degrades transparently to `nil` (`.segmentEstimated`) when `normalizedText == nil`.
     static func alignChunk(
         tokenIDs: [Int32]?,
         predictedDurations: [Int32]?,
@@ -113,7 +122,8 @@ nonisolated enum KokoroAlignmentBuilder {
         chunkStartSample: Int64,
         wordMappings: [PlannedWordMapping],
         vocabularyMap: [Character: Int32],
-        isMandarin: Bool = false
+        isMandarin: Bool = false,
+        droppedLeadingSilenceSamples: Int = 0
     ) -> [AlignedWordSpan]? {
         guard let tokenIDs,
               let predictedDurations,
@@ -135,12 +145,10 @@ nonisolated enum KokoroAlignmentBuilder {
         if isMandarin, let slashID = vocabularyMap["/"] {
             delimiterIDs.insert(slashID)
         }
-        // Fallback default space token ID if vocabulary map omitted it in unit fixtures
         if delimiterIDs.isEmpty {
             delimiterIDs.insert(16)
         }
 
-        // Accumulate EVERY token duration into frameCursor (including BOS/EOS id == 0!)
         struct FrameWordGroup {
             let startFrame: Int64
             let endFrame: Int64
@@ -177,65 +185,163 @@ nonisolated enum KokoroAlignmentBuilder {
 
         guard !groups.isEmpty else { return nil }
 
-        // Map frame ranges proportionally to exact PCM samples
+        // Map frame ranges proportionally to untrimmed PCM, then subtract any dropped leading silence
+        let untrimmedSampleCount = pcmSampleCount + max(0, droppedLeadingSilenceSamples)
+        let trimOffset = Int64(max(0, droppedLeadingSilenceSamples))
         func frameToSample(_ frame: Int64) -> Int64 {
             let frac = Double(frame) / Double(totalFrames)
-            let rel = Int64((frac * Double(pcmSampleCount)).rounded())
-            return chunkStartSample + max(0, min(Int64(pcmSampleCount), rel))
+            let untrimmedRel = Int64((frac * Double(untrimmedSampleCount)).rounded())
+            let trimmedRel = max(0, min(Int64(pcmSampleCount), untrimmedRel - trimOffset))
+            return chunkStartSample + trimmedRel
         }
 
-        // Align phoneme word groups -> planned raw UTF-16 word mappings.
-        // Handles currency/number expansion (e.g. "$1,200" -> "one thousand two hundred dollars")
-        // by distributing proportional group spans across `wordMappings`.
-        let normWords = normalizedText.split(whereSeparator: \.isWhitespace).map(String.init)
-        let ratioDivergence = abs(Double(groups.count) - Double(wordMappings.count)) / Double(max(1, wordMappings.count))
-        if normWords.isEmpty || (ratioDivergence > 2.5 && wordMappings.count > 3) {
-            return nil
-        }
+        let normWords = normalizedText
+            .split(whereSeparator: \.isWhitespace)
+            .map { normalizeTokenForAlignment(String($0)) }
+            .filter { !$0.isEmpty }
 
-        var spans: [AlignedWordSpan] = []
-        spans.reserveCapacity(wordMappings.count)
+        guard !normWords.isEmpty else { return nil }
 
-        if groups.count == wordMappings.count {
-            for i in 0..<wordMappings.count {
+        let gCount = groups.count
+        let mCount = wordMappings.count
+        if gCount == mCount {
+            return (0..<mCount).map { i in
                 let m = wordMappings[i]
                 let g = groups[i]
                 let s0 = frameToSample(g.startFrame)
                 let s1 = max(s0 + 1, frameToSample(g.endFrame))
-                spans.append(AlignedWordSpan(
+                return AlignedWordSpan(
                     wordText: m.originalText,
                     rawUTF16Location: m.rawUTF16Location,
                     rawUTF16Length: m.rawUTF16Length,
                     startSample: s0,
                     endSample: s1
-                ))
-            }
-        } else {
-            // Proportional monotonic mapping when written-form normalization expanded or contracted tokens
-            // (e.g. "$1,200" -> 5 spoken words) so the highlight still covers the exact raw token span.
-            let gCount = groups.count
-            let mCount = wordMappings.count
-            for i in 0..<mCount {
-                let m = wordMappings[i]
-                let gStartIdx = min(gCount - 1, (i * gCount) / mCount)
-                let gEndIdx = min(gCount - 1, max(gStartIdx, (((i + 1) * gCount) / mCount) - 1))
-                let s0 = frameToSample(groups[gStartIdx].startFrame)
-                let s1 = max(s0 + 1, frameToSample(groups[gEndIdx].endFrame))
-                spans.append(AlignedWordSpan(
-                    wordText: m.originalText,
-                    rawUTF16Location: m.rawUTF16Location,
-                    rawUTF16Length: m.rawUTF16Length,
-                    startSample: s0,
-                    endSample: s1
-                ))
+                )
             }
         }
 
+        // Monotonic anchor alignment between `wordMappings` and `normWords` (projected to `groups`)
+        // so unchanged lexical anchors lock 1-to-1 while expanded tokens (e.g. "$1,200" -> 5 words)
+        // absorb the exact contiguous span between anchors!
+        let anchorPairs = computeMonotonicAnchors(wordMappings: wordMappings, normWords: normWords)
+        let groupSpanPerWord = projectAnchorsToGroupRanges(
+            mCount: mCount,
+            normCount: normWords.count,
+            groupCount: gCount,
+            anchors: anchorPairs
+        )
+
+        var spans: [AlignedWordSpan] = []
+        spans.reserveCapacity(mCount)
+        for i in 0..<mCount {
+            let m = wordMappings[i]
+            let gRange = groupSpanPerWord[i]
+            let s0 = frameToSample(groups[gRange.lowerBound].startFrame)
+            let s1 = max(s0 + 1, frameToSample(groups[gRange.upperBound].endFrame))
+            spans.append(AlignedWordSpan(
+                wordText: m.originalText,
+                rawUTF16Location: m.rawUTF16Location,
+                rawUTF16Length: m.rawUTF16Length,
+                startSample: s0,
+                endSample: s1
+            ))
+        }
         return spans
+    }
+
+    private static func normalizeTokenForAlignment(_ token: String) -> String {
+        token.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    /// Computes longest common subsequence (LCS) monotonic anchors between `wordMappings` and `normWords`.
+    private static func computeMonotonicAnchors(
+        wordMappings: [PlannedWordMapping],
+        normWords: [String]
+    ) -> [(wordIdx: Int, normIdx: Int)] {
+        let m = wordMappings.count
+        let n = normWords.count
+        let mTokens = wordMappings.map { normalizeTokenForAlignment($0.rewrittenText) }
+
+        var dp = Array(repeating: Array(repeating: 0, count: n + 1), count: m + 1)
+        for i in 1...m {
+            for j in 1...n {
+                if !mTokens[i - 1].isEmpty && mTokens[i - 1] == normWords[j - 1] {
+                    dp[i][j] = dp[i - 1][j - 1] + 1
+                } else {
+                    dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
+                }
+            }
+        }
+
+        var anchors: [(Int, Int)] = []
+        var i = m
+        var j = n
+        while i > 0 && j > 0 {
+            if !mTokens[i - 1].isEmpty && mTokens[i - 1] == normWords[j - 1] {
+                anchors.append((i - 1, j - 1))
+                i -= 1
+                j -= 1
+            } else if dp[i - 1][j] >= dp[i][j - 1] {
+                i -= 1
+            } else {
+                j -= 1
+            }
+        }
+        return anchors.reversed()
+    }
+
+    private static func projectAnchorsToGroupRanges(
+        mCount: Int,
+        normCount: Int,
+        groupCount: Int,
+        anchors: [(wordIdx: Int, normIdx: Int)]
+    ) -> [ClosedRange<Int>] {
+        func normToGroup(_ normIdx: Int) -> Int {
+            guard normCount > 0 else { return 0 }
+            let scaled = (normIdx * groupCount) / normCount
+            return max(0, min(groupCount - 1, scaled))
+        }
+
+        // Assign each word a norm-index range [nStart...nEnd] bounded by anchors
+        var normRanges = Array(repeating: 0...max(0, normCount - 1), count: mCount)
+        var boundedAnchors: [(wordIdx: Int, normIdx: Int)] = [(-1, -1)]
+        boundedAnchors.append(contentsOf: anchors)
+        boundedAnchors.append((mCount, normCount))
+
+        for seg in 0..<(boundedAnchors.count - 1) {
+            let left = boundedAnchors[seg]
+            let right = boundedAnchors[seg + 1]
+
+            if left.wordIdx >= 0 && left.wordIdx < mCount {
+                normRanges[left.wordIdx] = left.normIdx...left.normIdx
+            }
+
+            let unanchoredWordStart = left.wordIdx + 1
+            let unanchoredWordEnd = right.wordIdx // exclusive
+            let unanchoredWordCount = unanchoredWordEnd - unanchoredWordStart
+            guard unanchoredWordCount > 0 else { continue }
+
+            let nStart = min(normCount - 1, left.normIdx + 1)
+            let nEndExcl = max(nStart + 1, right.normIdx)
+            let nSpan = max(1, nEndExcl - nStart)
+
+            for offset in 0..<unanchoredWordCount {
+                let wIdx = unanchoredWordStart + offset
+                let lo = min(normCount - 1, nStart + (offset * nSpan) / unanchoredWordCount)
+                let hi = min(normCount - 1, max(lo, nStart + (((offset + 1) * nSpan) / unanchoredWordCount) - 1))
+                normRanges[wIdx] = lo...hi
+            }
+        }
+
+        return normRanges.map { nr in
+            let g0 = normToGroup(nr.lowerBound)
+            let g1 = max(g0, normToGroup(nr.upperBound))
+            return g0...g1
+        }
     }
 }
 
-// MARK: - Canonical Content-Addressed Segment LRU Cache
+// MARK: - Canonical Content-Addressed Segment LRU Cache (Atomic Pair Eviction)
 
 nonisolated struct SegmentCacheKeyInput: Codable, Sendable {
     let providerID: String
@@ -253,8 +359,6 @@ nonisolated struct SegmentCacheKeyInput: Codable, Sendable {
     let boundaryContextHint: String
     let matchedSegmentLexiconHash: String
 
-    /// Computes canonical sorted-JSON SHA-256 key guaranteeing zero cross-locale collisions
-    /// and per-term selective invalidation (`#96`, `#97`).
     func canonicalSHA256Key() -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -272,9 +376,31 @@ nonisolated struct CachedSegmentAudio: Codable, Sendable {
     let predictedDurations: [Int32]?
     let normalizedText: String?
     let timingProvenance: DanteTimingProvenance
+    let droppedLeadingSilenceSamples: Int
+
+    init(
+        contentKey: String,
+        sampleRateHz: Int,
+        pcmSampleCount: Int,
+        tokenIDs: [Int32]?,
+        predictedDurations: [Int32]?,
+        normalizedText: String?,
+        timingProvenance: DanteTimingProvenance,
+        droppedLeadingSilenceSamples: Int = 0
+    ) {
+        self.contentKey = contentKey
+        self.sampleRateHz = sampleRateHz
+        self.pcmSampleCount = pcmSampleCount
+        self.tokenIDs = tokenIDs
+        self.predictedDurations = predictedDurations
+        self.normalizedText = normalizedText
+        self.timingProvenance = timingProvenance
+        self.droppedLeadingSilenceSamples = droppedLeadingSilenceSamples
+    }
 }
 
 /// Content-addressed LRU disk cache under `Caches/Dante for Creators/NarrationCache/`.
+/// Evicts atomic `(key.f32, key.meta.json)` pairs together so no orphaned half-entries remain on disk.
 actor NarrationSegmentCache {
     let rootDirectory: URL
     let maxBytes: UInt64
@@ -308,7 +434,6 @@ actor NarrationSegmentCache {
         var samples = [Float](repeating: 0, count: sampleCount)
         _ = samples.withUnsafeMutableBytes { pcmData.copyBytes(to: $0) }
 
-        // Touch mtime for LRU tracking
         let now = Date()
         try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: pcmURL.path)
         try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: metaURL.path)
@@ -350,26 +475,44 @@ actor NarrationSegmentCache {
             options: [.skipsHiddenFiles]
         ) else { return }
 
-        struct Entry {
-            let url: URL
-            let size: UInt64
-            let mtime: Date
+        struct PairBucket {
+            var urls: [URL] = []
+            var totalSize: UInt64 = 0
+            var latestMtime: Date = .distantPast
         }
-        var total: UInt64 = 0
-        var entries: [Entry] = []
+
+        var buckets: [String: PairBucket] = [:]
+        var grandTotal: UInt64 = 0
+
         for url in urls {
+            let name = url.lastPathComponent
+            let stem: String
+            if name.hasSuffix(".meta.json") {
+                stem = String(name.dropLast(".meta.json".count))
+            } else if name.hasSuffix(".f32") {
+                stem = String(name.dropLast(".f32".count))
+            } else {
+                stem = name
+            }
             let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             let sz = UInt64(max(0, vals?.fileSize ?? 0))
             let dt = vals?.contentModificationDate ?? .distantPast
-            total += sz
-            entries.append(Entry(url: url, size: sz, mtime: dt))
+            var b = buckets[stem] ?? PairBucket()
+            b.urls.append(url)
+            b.totalSize += sz
+            if dt > b.latestMtime { b.latestMtime = dt }
+            buckets[stem] = b
+            grandTotal += sz
         }
-        guard total > maxBytes else { return }
-        entries.sort { $0.mtime < $1.mtime }
-        for entry in entries {
-            guard total > maxBytes else { break }
-            try? fm.removeItem(at: entry.url)
-            total = total >= entry.size ? total - entry.size : 0
+
+        guard grandTotal > maxBytes else { return }
+        let sortedPairs = buckets.values.sorted { $0.latestMtime < $1.latestMtime }
+        for pair in sortedPairs {
+            guard grandTotal > maxBytes else { break }
+            for fileURL in pair.urls {
+                try? fm.removeItem(at: fileURL)
+            }
+            grandTotal = grandTotal >= pair.totalSize ? grandTotal - pair.totalSize : 0
         }
     }
 }

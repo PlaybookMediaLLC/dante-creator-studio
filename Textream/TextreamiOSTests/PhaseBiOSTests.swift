@@ -15,7 +15,7 @@ import XCTest
 @MainActor
 final class PhaseBiOSTests: XCTestCase {
 
-    func testAppModelMultiPageEditingPreservesOtherPagesWithoutTruncation() {
+    func testAppModelMultiPageEditingAndRelaunchPreservePagesWithoutTruncation() async {
         let suiteName = "dante.ios.multipage.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -28,24 +28,31 @@ final class PhaseBiOSTests: XCTestCase {
             transport: InMemoryScriptSyncTransport(initialScripts: [multiPage])
         )
         let model = AppModel(defaults: defaults, filePersistence: nil, syncCoordinator: sync)
-        model.createNewScript(title: "Local", text: "Local Page 1")
-        model.addPage(text: "Local Page 2")
-        XCTAssertEqual(model.activePageCount, 2)
-        XCTAssertEqual(model.currentPageIndex, 1)
+        await model.syncWithCloud()
+        if let synced = model.scripts.first(where: { $0.id == multiPage.id }) {
+            model.selectScript(synced)
+        }
+        XCTAssertEqual(model.activePageCount, 3)
 
-        // Edit page 2 -> page 1 MUST remain completely intact!
-        model.script = "Local Page 2 Edited"
-        XCTAssertEqual(model.activePages, ["Local Page 1", "Local Page 2 Edited"])
+        // Edit page 2 (index 1) -> pages 0 and 2 MUST remain intact!
+        model.selectPage(at: 1)
+        XCTAssertEqual(model.script, "Page Two Original")
+        model.script = "Page Two Edited on iOS"
+        XCTAssertEqual(model.activePages, ["Page One Original", "Page Two Edited on iOS", "Page Three Original"])
 
-        // Switch back to page 1 and edit -> page 2 MUST remain completely intact!
-        model.selectPage(at: 0)
-        XCTAssertEqual(model.script, "Local Page 1")
-        model.script = "Local Page 1 Edited"
-        XCTAssertEqual(model.activePages, ["Local Page 1 Edited", "Local Page 2 Edited"])
+        // Relaunch AppModel from same defaults while on page 1 -> MUST restore page 1 cleanly without overwriting page 0!
+        let relaunched = AppModel(defaults: defaults, filePersistence: nil, syncCoordinator: sync)
+        XCTAssertEqual(relaunched.currentPageIndex, 1)
+        XCTAssertEqual(relaunched.script, "Page Two Edited on iOS")
+        XCTAssertEqual(relaunched.activePages, ["Page One Original", "Page Two Edited on iOS", "Page Three Original"])
+
+        // Even if current page is cleared, canStart stays true when other pages have spoken content
+        relaunched.script = ""
+        XCTAssertTrue(relaunched.canStart)
 
         // Configuration combines all pages for full teleprompter read
-        XCTAssertTrue(model.configuration().script.contains("Local Page 1 Edited"))
-        XCTAssertTrue(model.configuration().script.contains("Local Page 2 Edited"))
+        XCTAssertTrue(relaunched.configuration().script.contains("Page One Original"))
+        XCTAssertTrue(relaunched.configuration().script.contains("Page Three Original"))
     }
 
     func testPhaseBSharedCoreParityOnIOS() {

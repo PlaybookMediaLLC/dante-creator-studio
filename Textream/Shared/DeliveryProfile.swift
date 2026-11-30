@@ -102,6 +102,7 @@ struct DeliveryProfile: Codable, Equatable, Sendable {
         guard cleanWords.count >= 5 else { return nil }
 
         var activeSeconds = 0.0
+        var includedGapSeconds = 0.0
         for idx in 0..<cleanWords.count {
             let w = cleanWords[idx]
             let wordDur = max(0.02, min(pauseExclusionThresholdSeconds, w.endSeconds - w.startSeconds))
@@ -110,12 +111,15 @@ struct DeliveryProfile: Codable, Equatable, Sendable {
                 let gap = cleanWords[idx + 1].startSeconds - w.endSeconds
                 if gap > 0 && gap <= pauseExclusionThresholdSeconds {
                     activeSeconds += gap
+                    includedGapSeconds += gap
                 }
             }
         }
 
-        // Subtract any explicit silence cue time that fell within short gaps, clamping positively
-        let netSpeaking = max(Double(cleanWords.count) * 0.12, activeSeconds - max(0, explicitCueSilenceSeconds))
+        // Gaps > 2.0 s (e.g. `[pause 3s]`, `[demo 15s]`) were already excluded above; only subtract
+        // explicit silence up to the short-gap budget so long silence cues are never double-subtracted!
+        let shortCueDeduction = min(max(0, explicitCueSilenceSeconds), includedGapSeconds)
+        let netSpeaking = max(Double(cleanWords.count) * 0.12, activeSeconds - shortCueDeduction)
         guard netSpeaking.isFinite, netSpeaking > 0.5 else { return nil }
 
         return DeliveryObservation(
@@ -224,14 +228,13 @@ struct DeliveryProfile: Codable, Equatable, Sendable {
         let scaleAnchor: Double = useSynthRatio ? (synthesizedAudioSeconds ?? 1.0) : Double(spokenWordCount)
         let priorCenter: Double = useSynthRatio ? 0.0 : priorLogRate
 
-        // Empirical-Bayes shrinkage toward prior (stronger at small n, vanishes as n grows)
         let sampleMean = values.reduce(0, +) / Double(count)
-        let shrinkagePriorStrength = 2.0
-        let shrunkMean = (Double(count) * sampleMean + shrinkagePriorStrength * priorCenter)
-            / (Double(count) + shrinkagePriorStrength)
 
-        // Tier 2: 5 <= n < 15 -> Log-scale Student-t 80% prediction interval
+        // Tier 2: 5 <= n < 15 -> Log-scale Student-t 80% prediction interval with empirical-Bayes shrinkage
         if count < 15 {
+            let shrinkagePriorStrength = 2.0
+            let shrunkMean = (Double(count) * sampleMean + shrinkagePriorStrength * priorCenter)
+                / (Double(count) + shrinkagePriorStrength)
             let df = count - 1
             let sumSq = values.reduce(0.0) { acc, v in
                 let d = v - sampleMean
@@ -257,7 +260,8 @@ struct DeliveryProfile: Codable, Equatable, Sendable {
             )
         }
 
-        // Tier 3: n >= 15 -> Leave-one-out conformal prediction on log residuals (finite-sample 80% coverage)
+        // Tier 3: n >= 15 -> Leave-one-out conformal prediction on log residuals centered at sampleMean
+        // (matching the exact LOO predictor used to form residuals for finite-sample 80% coverage).
         var looResiduals: [Double] = []
         looResiduals.reserveCapacity(count)
         let totalSum = values.reduce(0, +)
@@ -266,15 +270,14 @@ struct DeliveryProfile: Codable, Equatable, Sendable {
             looResiduals.append(abs(v - looMean))
         }
         looResiduals.sort()
-        // Conformal quantile index: ceil((1 - alpha) * (n + 1)) / n clamped to [0, n - 1]
         let alpha = 1.0 - Self.targetCoverageLevel
         let rank = Int(ceil((1.0 - alpha) * Double(count + 1)))
         let qIndex = max(0, min(count - 1, rank - 1))
         let conformalRadius = max(0.02, looResiduals[qIndex])
 
-        let pointSpeaking = scaleAnchor * exp(shrunkMean)
-        let lowerSpeaking = scaleAnchor * exp(shrunkMean - conformalRadius)
-        let upperSpeaking = scaleAnchor * exp(shrunkMean + conformalRadius)
+        let pointSpeaking = scaleAnchor * exp(sampleMean)
+        let lowerSpeaking = scaleAnchor * exp(sampleMean - conformalRadius)
+        let upperSpeaking = scaleAnchor * exp(sampleMean + conformalRadius)
 
         return DeliveryDurationForecast(
             pointEstimateSeconds: pointSpeaking + silence,

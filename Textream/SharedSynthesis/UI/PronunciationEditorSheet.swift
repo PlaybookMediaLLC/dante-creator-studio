@@ -17,6 +17,7 @@ struct PronunciationEditorSheet: View {
     let scriptID: UUID?
     let rawScriptText: String
     let localeIdentifier: String
+    var allowedKokoroVocabulary: Set<Character>? = nil
     @Binding var dictionary: PronunciationDictionary
     let onSave: (PronunciationDictionary) -> Void
 
@@ -26,16 +27,9 @@ struct PronunciationEditorSheet: View {
     @State private var asrAliasesText: String = ""
     @State private var isProjectScoped: Bool = true
     @State private var validationError: String?
+    @State private var speakabilityReport: SpeakabilityReport = SpeakabilityReport(issues: [], unconfiguredPronunciationTerms: [])
 
     private var palette: DantePalette { DantePalette(colorScheme: colorScheme) }
-    private var speakabilityReport: SpeakabilityReport {
-        SpeakabilityAnalyzer.analyze(
-            rawText: rawScriptText,
-            dictionary: dictionary,
-            scriptID: scriptID,
-            localeIdentifier: localeIdentifier
-        )
-    }
 
     var body: some View {
         NavigationStack {
@@ -56,10 +50,25 @@ struct PronunciationEditorSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .onAppear {
+                refreshSpeakabilityReport()
+            }
+            .onChange(of: dictionary) { _, _ in
+                refreshSpeakabilityReport()
+            }
         }
         #if os(macOS)
         .frame(minWidth: 520, minHeight: 500)
         #endif
+    }
+
+    private func refreshSpeakabilityReport() {
+        speakabilityReport = SpeakabilityAnalyzer.analyze(
+            rawText: rawScriptText,
+            dictionary: dictionary,
+            scriptID: scriptID,
+            localeIdentifier: localeIdentifier
+        )
     }
 
     private var speakabilityCard: some View {
@@ -75,16 +84,20 @@ struct PronunciationEditorSheet: View {
                         Text(issue.suggestion)
                             .font(.caption2)
                             .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                     if issue.kind.offersPronunciationQuickFix {
-                        Button("Configure") {
+                        Button {
                             term = issue.term
                             validationError = nil
+                        } label: {
+                            Text("Configure")
+                                .font(.caption)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .padding(.horizontal, 10)
                         }
-                        .font(.caption)
                         .buttonStyle(.bordered)
-                        .frame(minHeight: 44)
                     }
                 }
             }
@@ -103,14 +116,37 @@ struct PronunciationEditorSheet: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.textPrimary)
 
-            TextField("Script term (e.g. DaVinci, Kubernetes, C++)", text: $term)
-                .textFieldStyle(.roundedBorder)
-            TextField("Spoken alias for TTS (e.g. Da Vinchi)", text: $spokenAlias)
-                .textFieldStyle(.roundedBorder)
-            TextField("Optional Misaki / IPA (e.g. ʤˈɪf — no periods)", text: $ipaOverride)
-                .textFieldStyle(.roundedBorder)
-            TextField("Optional Smart Follow ASR aliases (comma-separated)", text: $asrAliasesText)
-                .textFieldStyle(.roundedBorder)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Script term")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.textSecondary)
+                TextField("e.g. DaVinci, Kubernetes, C++", text: $term)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Spoken alias for TTS")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.textSecondary)
+                TextField("e.g. Da Vinchi", text: $spokenAlias)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Optional Misaki / IPA (no periods)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.textSecondary)
+                TextField("e.g. ʤˈɪf", text: $ipaOverride)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Optional Smart Follow ASR aliases (comma-separated)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.textSecondary)
+                TextField("e.g. da vinci, divinchi", text: $asrAliasesText)
+                    .textFieldStyle(.roundedBorder)
+            }
 
             if scriptID != nil {
                 Toggle("Apply only to this script (Project override)", isOn: $isProjectScoped)
@@ -118,16 +154,17 @@ struct PronunciationEditorSheet: View {
             }
 
             if let validationError {
-                Text(validationError)
-                    .font(.caption)
+                Label(validationError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Button {
                 saveEntry()
             } label: {
                 Label("Save Pronunciation", systemImage: "checkmark.circle.fill")
-                    .frame(minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 44)
                     .padding(.horizontal, 14)
             }
             .buttonStyle(.borderedProminent)
@@ -197,7 +234,10 @@ struct PronunciationEditorSheet: View {
         let rawIPA = ipaOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         if !rawIPA.isEmpty {
             do {
-                validatedIPA = try SpeechSynthesisPlanner.validateAndNormalizeIPA(rawIPA)
+                validatedIPA = try SpeechSynthesisPlanner.validateAndNormalizeIPA(
+                    rawIPA,
+                    allowedVocabulary: allowedKokoroVocabulary
+                )
             } catch {
                 validationError = error.localizedDescription
                 return
@@ -209,19 +249,19 @@ struct PronunciationEditorSheet: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         let scope: PronunciationScope = (isProjectScoped && scriptID != nil) ? .project(scriptID!) : .personal
+        let trimmedSpoken = spokenAlias.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let newEntry = PronunciationEntry(
             term: cleanTerm,
             asrRecognitionAliases: aliases,
-            synthesisSpokenAlias: spokenAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : spokenAlias,
+            synthesisSpokenAlias: trimmedSpoken.isEmpty ? nil : trimmedSpoken,
             synthesisIPA: validatedIPA,
             localeIdentifier: localeIdentifier,
             scope: scope
         )
 
         var updated = dictionary
-        updated.entries.removeAll { $0.normalizedTermKey == newEntry.normalizedTermKey && $0.scope == scope }
-        updated.entries.append(newEntry)
+        updated.upsert(newEntry, mergeAliasesOnly: false)
         dictionary = updated
         onSave(updated)
 

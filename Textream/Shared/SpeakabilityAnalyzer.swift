@@ -124,7 +124,14 @@ enum SpeakabilityAnalyzer {
             sentenceWords += 1
             sentenceEndUTF16 = word.rawUTF16Location + word.rawUTF16Length
 
-            let stripped = word.text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”‘’(),;:!?"))
+            let strippedRaw = word.text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”‘’(),;:!?"))
+            let lowerRaw = strippedRaw.lowercased()
+            let stripped: String
+            if ambiguousAbbreviations.contains(lowerRaw) {
+                stripped = strippedRaw
+            } else {
+                stripped = strippedRaw.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            }
             let lower = stripped.lowercased()
 
             if !stripped.isEmpty && !configuredTerms.contains(lower) {

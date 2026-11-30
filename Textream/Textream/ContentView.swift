@@ -224,7 +224,7 @@ struct ContentView: View {
                 dictionary: pronunciationDictionary,
                 onAddPronunciationAlias: { entry in
                     var updated = pronunciationDictionary
-                    updated.entries.append(entry)
+                    updated.upsert(entry, mergeAliasesOnly: true)
                     pronunciationDictionary = updated
                     PronunciationDictionaryPersistence().save(updated)
                 },
@@ -244,6 +244,15 @@ struct ContentView: View {
                     PronunciationDictionaryPersistence().save(updated)
                 }
             )
+        }
+        .onChange(of: service.pages) { _, pages in
+            tableRead.markTimelineStaleIfSourceChanged(pages: pages)
+        }
+        .onChange(of: tableRead.activePageIndex) { _, pageIndex in
+            guard tableRead.isPlaying,
+                  pageIndex >= 0, pageIndex < service.pages.count,
+                  pageIndex != service.currentPageIndex else { return }
+            service.currentPageIndex = pageIndex
         }
     }
 

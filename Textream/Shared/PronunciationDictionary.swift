@@ -62,12 +62,15 @@ nonisolated struct PronunciationEntry: Identifiable, Equatable, Hashable, Codabl
     ) {
         self.id = id
         self.term = term.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.displayPhoneticHint = displayPhoneticHint?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedHint = displayPhoneticHint?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.displayPhoneticHint = (trimmedHint?.isEmpty == false) ? trimmedHint : nil
         self.asrRecognitionAliases = asrRecognitionAliases
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        self.synthesisSpokenAlias = synthesisSpokenAlias?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.synthesisIPA = synthesisIPA?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSpoken = synthesisSpokenAlias?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.synthesisSpokenAlias = (trimmedSpoken?.isEmpty == false) ? trimmedSpoken : nil
+        let trimmedIPA = synthesisIPA?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.synthesisIPA = (trimmedIPA?.isEmpty == false) ? trimmedIPA : nil
         self.mandarinPinyin = mandarinPinyin
         self.mandarinBopomofo = mandarinBopomofo
         self.localeIdentifier = localeIdentifier
@@ -88,6 +91,13 @@ nonisolated struct PronunciationEntry: Identifiable, Equatable, Hashable, Codabl
     var normalizedTermKey: String {
         term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
+
+    var baseLanguageCode: String {
+        localeIdentifier
+            .split(whereSeparator: { $0 == "-" || $0 == "_" })
+            .first
+            .map { String($0).lowercased() } ?? "en"
+    }
 }
 
 nonisolated struct PronunciationDictionary: Equatable, Codable, Sendable {
@@ -99,6 +109,44 @@ nonisolated struct PronunciationDictionary: Equatable, Codable, Sendable {
 
     var activeEntries: [PronunciationEntry] {
         entries.filter { !$0.isDeleted && !$0.term.isEmpty }
+    }
+
+    /// Upserts an entry scoped by `(normalizedTermKey, scope, baseLanguageCode)` while preserving
+    /// its existing UUID (for CloudKit LWW sync) and optionally merging ASR aliases without
+    /// clobbering existing TTS spoken alias / IPA settings.
+    mutating func upsert(_ entry: PronunciationEntry, mergeAliasesOnly: Bool = false) {
+        let key = entry.normalizedTermKey
+        guard !key.isEmpty else { return }
+        if let idx = entries.firstIndex(where: {
+            $0.normalizedTermKey == key
+                && $0.scope == entry.scope
+                && $0.baseLanguageCode == entry.baseLanguageCode
+        }) {
+            var existing = entries[idx]
+            if mergeAliasesOnly {
+                var mergedAliases = existing.asrRecognitionAliases
+                for alias in entry.asrRecognitionAliases where !mergedAliases.contains(where: { $0.caseInsensitiveCompare(alias) == .orderedSame }) {
+                    mergedAliases.append(alias)
+                }
+                existing.asrRecognitionAliases = mergedAliases
+                existing.deletedAt = nil
+                existing.updatedAt = Date()
+            } else {
+                existing.term = entry.term
+                existing.displayPhoneticHint = entry.displayPhoneticHint
+                existing.asrRecognitionAliases = entry.asrRecognitionAliases
+                existing.synthesisSpokenAlias = entry.synthesisSpokenAlias
+                existing.synthesisIPA = entry.synthesisIPA
+                existing.mandarinPinyin = entry.mandarinPinyin
+                existing.mandarinBopomofo = entry.mandarinBopomofo
+                existing.localeIdentifier = entry.localeIdentifier
+                existing.deletedAt = nil
+                existing.updatedAt = Date()
+            }
+            entries[idx] = existing
+        } else {
+            entries.append(entry)
+        }
     }
 
     /// Resolves effective entries for a given `(scriptID, localeIdentifier)` where project-scoped
@@ -121,11 +169,7 @@ nonisolated struct PronunciationDictionary: Equatable, Codable, Sendable {
                 scopeMatches = (scriptID == targetID)
             }
             guard scopeMatches else { return false }
-            let entryBase = entry.localeIdentifier
-                .split(whereSeparator: { $0 == "-" || $0 == "_" })
-                .first
-                .map { String($0).lowercased() } ?? "en"
-            return entryBase == baseLang
+            return entry.baseLanguageCode == baseLang
         }
 
         var winnersByTerm: [String: PronunciationEntry] = [:]
@@ -231,10 +275,11 @@ nonisolated struct PronunciationDictionary: Equatable, Codable, Sendable {
 
     static func containsWholeTerm(_ term: String, in text: String) -> Bool {
         guard !term.isEmpty else { return false }
+        guard text.localizedCaseInsensitiveContains(term) else { return false }
         let escaped = NSRegularExpression.escapedPattern(for: term)
         let pattern = "(?<![\\p{L}\\p{N}_])\(escaped)(?![\\p{L}\\p{N}_])"
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return text.localizedCaseInsensitiveContains(term)
+            return true
         }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return regex.firstMatch(in: text, options: [], range: range) != nil
@@ -372,17 +417,24 @@ final class CloudKitPronunciationSyncTransport: PronunciationSyncTransport {
     func fetchAllEntries() async throws -> [PronunciationEntry] {
         guard CloudKitScriptSyncTransport.hasCloudKitEntitlement() else { return [] }
         let db = resolvedContainer().privateCloudDatabase
+        try await ensureZoneExists(in: db)
+
         let query = CKQuery(recordType: Self.recordType, predicate: NSPredicate(value: true))
-        let (matchResults, _) = try await db.records(matching: query, inZoneWith: Self.zoneID)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         var decoded: [PronunciationEntry] = []
-        for (_, result) in matchResults {
-            if case .success(let record) = result,
-               let payload = record["payloadJSON"] as? Data,
-               let entry = try? decoder.decode(PronunciationEntry.self, from: payload) {
-                decoded.append(entry)
+
+        var (matchResults, cursor) = try await db.records(matching: query, inZoneWith: Self.zoneID)
+        while true {
+            for (_, result) in matchResults {
+                if case .success(let record) = result,
+                   let payload = record["payloadJSON"] as? Data,
+                   let entry = try? decoder.decode(PronunciationEntry.self, from: payload) {
+                    decoded.append(entry)
+                }
             }
+            guard let nextCursor = cursor else { break }
+            (matchResults, cursor) = try await db.records(continuingMatchFrom: nextCursor)
         }
         return decoded
     }
@@ -390,26 +442,27 @@ final class CloudKitPronunciationSyncTransport: PronunciationSyncTransport {
     func push(entries: [PronunciationEntry]) async throws {
         guard CloudKitScriptSyncTransport.hasCloudKitEntitlement(), !entries.isEmpty else { return }
         let db = resolvedContainer().privateCloudDatabase
-        let zone = CKRecordZone(zoneID: Self.zoneID)
-        _ = try? await db.modifyRecordZones(saving: [zone], deleting: [])
+        try await ensureZoneExists(in: db)
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         var recordsToSave: [CKRecord] = []
-        var recordIDsToDelete: [CKRecord.ID] = []
 
+        // Persist tombstones (`entry.deletedAt != nil`) as records so deletes propagate across devices
+        // without resurrecting on merge, using `.allKeys` savePolicy matching `CloudKitScriptSyncTransport`.
         for entry in entries {
             let recordID = CKRecord.ID(recordName: entry.id.uuidString, zoneID: Self.zoneID)
-            if entry.isDeleted {
-                recordIDsToDelete.append(recordID)
-            } else {
-                let record = CKRecord(recordType: Self.recordType, recordID: recordID)
-                record["payloadJSON"] = try encoder.encode(entry) as CKRecordValue
-                record["updatedAt"] = entry.updatedAt as CKRecordValue
-                recordsToSave.append(record)
-            }
+            let record = CKRecord(recordType: Self.recordType, recordID: recordID)
+            record["payloadJSON"] = try encoder.encode(entry) as CKRecordValue
+            record["updatedAt"] = entry.syncTimestamp as CKRecordValue
+            recordsToSave.append(record)
         }
-        _ = try await db.modifyRecords(saving: recordsToSave, deleting: recordIDsToDelete, savePolicy: .changedKeys)
+        _ = try await db.modifyRecords(saving: recordsToSave, deleting: [], savePolicy: .allKeys)
+    }
+
+    private func ensureZoneExists(in db: CKDatabase) async throws {
+        let zone = CKRecordZone(zoneID: Self.zoneID)
+        _ = try await db.modifyRecordZones(saving: [zone], deleting: [])
     }
 
     private func resolvedContainer() -> CKContainer {

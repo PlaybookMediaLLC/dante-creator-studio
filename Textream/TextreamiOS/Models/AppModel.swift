@@ -9,6 +9,7 @@ final class AppModel {
         static let script = "ios.script"
         static let scriptLibrary = "ios.scriptLibrary"
         static let selectedScriptID = "ios.selectedScriptID"
+        static let currentPageIndex = "ios.currentPageIndex"
         static let hasCompletedOnboarding = "ios.hasCompletedOnboarding"
         static let sessionMode = "ios.sessionMode"
         static let cameraEnabled = "ios.cameraEnabled"
@@ -40,7 +41,11 @@ final class AppModel {
     var selectedScriptID: UUID
     /// Active page index within `activeScript?.pages` so editing on iOS never truncates
     /// Mac-synced multi-page scripts (`#96` prerequisite).
-    var currentPageIndex: Int = 0
+    var currentPageIndex: Int = 0 {
+        didSet {
+            defaults.set(currentPageIndex, forKey: Key.currentPageIndex)
+        }
+    }
 
     var script: String {
         didSet {
@@ -99,6 +104,8 @@ final class AppModel {
         let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
         self.syncCoordinator = coordinator
 
+        let hasPersistedLibrary = defaults.data(forKey: Key.scriptLibrary) != nil
+            || (resolvedPersistence?.load().isEmpty == false)
         let loadedAll = Self.loadInitialScripts(
             defaults: defaults,
             filePersistence: resolvedPersistence
@@ -117,9 +124,14 @@ final class AppModel {
         let savedSelection = defaults.string(forKey: Key.selectedScriptID).flatMap(UUID.init(uuidString:))
         let initialSelected = visible.first(where: { $0.id == savedSelection }) ?? visible[0]
         self.selectedScriptID = initialSelected.id
-        self.currentPageIndex = 0
 
-        if let explicitSavedScript = defaults.string(forKey: Key.script) {
+        let savedPageIndex = defaults.integer(forKey: Key.currentPageIndex)
+        let clampedPageIndex = max(0, min(savedPageIndex, max(0, initialSelected.pages.count - 1)))
+        self.currentPageIndex = clampedPageIndex
+
+        if hasPersistedLibrary, !initialSelected.pages.isEmpty {
+            script = initialSelected.pages[clampedPageIndex]
+        } else if let explicitSavedScript = defaults.string(forKey: Key.script) {
             script = explicitSavedScript
         } else {
             script = initialSelected.pages.first ?? Self.sampleScript
@@ -168,7 +180,9 @@ final class AppModel {
     }
 
     var normalizedScript: PromptScript { PromptScript(script) }
-    var canStart: Bool { !normalizedScript.text.isEmpty }
+    var canStart: Bool {
+        activePages.contains { !PromptScript($0).text.isEmpty }
+    }
 
     var activeScript: DanteScript? {
         scripts.first { $0.id == selectedScriptID }

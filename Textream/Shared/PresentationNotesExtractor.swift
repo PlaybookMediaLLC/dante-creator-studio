@@ -408,7 +408,7 @@ enum PPTXZipReader {
 
 // MARK: - PPTX Notes XML Parser
 
-private class PPTXNoteXMLParser: NSObject, XMLParserDelegate {
+private nonisolated class PPTXNoteXMLParser: NSObject, XMLParserDelegate {
     private let data: Data
     private var paragraphs: [String] = []
     private var currentParagraph = ""

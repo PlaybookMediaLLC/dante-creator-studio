@@ -45,11 +45,26 @@ nonisolated struct ParsedStageCue: Equatable, Hashable, Codable, Sendable {
     }
 }
 
+nonisolated struct SpokenWordRawSpan: Equatable, Hashable, Sendable {
+    let text: String
+    let rawUTF16Location: Int
+    let rawUTF16Length: Int
+
+    var rawUTF16Range: NSRange {
+        NSRange(location: rawUTF16Location, length: rawUTF16Length)
+    }
+}
+
 /// A spoken text slice extracted directly from raw source with exact UTF-16 boundaries.
+/// Inline `.overlaySpan` and `.nonTimed` cues are excised without splitting the sentence
+/// so TTS prosody remains continuous (`#97`).
 nonisolated struct SpokenSourceSlice: Equatable, Hashable, Sendable {
     let rawUTF16Location: Int
     let rawUTF16Length: Int
+    /// Spoken text (cues removed, `\[`/`\]` unescaped). May be empty for silence-only slides.
     let text: String
+    /// Raw (still-escaped, cue-excised) per-word UTF-16 spans in the original source text.
+    let rawWordSpans: [SpokenWordRawSpan]
     let precedingSilenceSeconds: Double
     let trailingSilenceSeconds: Double
     let attachedOverlayCues: [ParsedStageCue]
@@ -60,6 +75,15 @@ nonisolated struct SpokenSourceSlice: Equatable, Hashable, Sendable {
 }
 
 nonisolated enum StageCueParser {
+    private static let durationRegex = try! NSRegularExpression(
+        pattern: "(?:(\\d+(?:\\.\\d+)?)\\s*m(?:in(?:s|utes?)?)?\\s*)?(?:(\\d+(?:\\.\\d+)?)\\s*(ms|s(?:ec(?:s|onds?)?)?))(?![a-z])",
+        options: [.caseInsensitive]
+    )
+    private static let minutesOnlyRegex = try! NSRegularExpression(
+        pattern: "(\\d+(?:\\.\\d+)?)\\s*m(?:in(?:s|utes?)?)?(?![a-z])",
+        options: [.caseInsensitive]
+    )
+
     private static let overlayPrefixes: [(prefix: String, category: String)] = [
         ("b-roll:", "B-ROLL"),
         ("broll:", "B-ROLL"),
@@ -166,7 +190,6 @@ nonisolated enum StageCueParser {
             if let explicitSeconds = extractDurationSeconds(from: lower) {
                 return .insertSilence(seconds: min(60.0, max(0.1, explicitSeconds)))
             }
-            // Bare `[beat]` or `[pause]` defaults to a brief intentional beat
             if firstWord == "beat" {
                 return .insertSilence(seconds: 0.75)
             }
@@ -180,16 +203,9 @@ nonisolated enum StageCueParser {
 
     /// Extracts duration tokens like `3s`, `1.5s`, `500ms`, `2 sec`, `1m`, `1m30s`.
     static func extractDurationSeconds(from text: String) -> Double? {
-        let pattern = "(?:(\\d+(?:\\.\\d+)?)\\s*m(?:in(?:s|utes?)?)?\\s*)?(?:(\\d+(?:\\.\\d+)?)\\s*(ms|s(?:ec(?:s|onds?)?)?))(?![a-z])"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return nil
-        }
         let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, options: [], range: nsRange) else {
-            // Also check bare minutes e.g. "2m"
-            let minPattern = "(\\d+(?:\\.\\d+)?)\\s*m(?:in(?:s|utes?)?)?(?![a-z])"
-            if let mRegex = try? NSRegularExpression(pattern: minPattern, options: [.caseInsensitive]),
-               let mMatch = mRegex.firstMatch(in: text, options: [], range: nsRange),
+        guard let match = durationRegex.firstMatch(in: text, options: [], range: nsRange) else {
+            if let mMatch = minutesOnlyRegex.firstMatch(in: text, options: [], range: nsRange),
                let r = Range(mMatch.range(at: 1), in: text),
                let mins = Double(text[r]) {
                 return mins * 60.0
@@ -226,7 +242,9 @@ nonisolated enum StageCueParser {
     }
 
     /// Strips cues directly from `rawText` (unescaping `\[` and `\]`) while preserving
-    /// exact raw UTF-16 slice boundaries and explicit `.insertSilence` / `.overlaySpan` attachment.
+    /// exact raw UTF-16 word spans!
+    /// - Only `.insertSilence` cues split spoken slices (never `.overlaySpan` or `.nonTimed`!).
+    /// - Silence-only pages (e.g. `[demo 15s]`) emit a silence-only slice with `text == ""`.
     static func extractSpokenSlices(from rawText: String) -> [SpokenSourceSlice] {
         let cues = parse(rawText)
         let nsRaw = rawText as NSString
@@ -238,41 +256,50 @@ nonisolated enum StageCueParser {
         var pendingSilence = 0.0
         var pendingOverlays: [ParsedStageCue] = []
 
-        func appendSliceIfNonEmpty(start: Int, end: Int) {
-            guard end > start else { return }
-            let rawPiece = nsRaw.substring(with: NSRange(location: start, length: end - start))
-            let unescaped = unescapeLiteralBrackets(rawPiece)
-            let trimmed = unescaped.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
+        // Accumulate contiguous pieces between `.insertSilence` cues
+        var activePieces: [(startUTF16: Int, endUTF16: Int)] = []
+        var activeOverlays: [ParsedStageCue] = []
 
-            // Compute trimmed UTF-16 bounds within [start, end)
-            let leadingWS = rawPiece.prefix(while: { $0.isWhitespace }).utf16.count
-            let trailingWS = rawPiece.reversed().prefix(while: { $0.isWhitespace }).reduce(0) { $0 + $1.utf16.count }
-            let trimmedLoc = start + leadingWS
-            let trimmedLen = max(0, (end - start) - leadingWS - trailingWS)
+        func flushActiveSlice() {
+            let wordSpans = extractRawWordSpans(from: nsRaw, pieces: activePieces)
+            activePieces.removeAll(keepingCapacity: true)
+
+            guard let firstSpan = wordSpans.first, let lastSpan = wordSpans.last else {
+                activeOverlays.removeAll(keepingCapacity: true)
+                return
+            }
+
+            let joinedText = wordSpans.map(\.text).joined(separator: " ")
+            let sliceStart = firstSpan.rawUTF16Location
+            let sliceEnd = lastSpan.rawUTF16Location + lastSpan.rawUTF16Length
             slices.append(SpokenSourceSlice(
-                rawUTF16Location: trimmedLoc,
-                rawUTF16Length: trimmedLen,
-                text: trimmed,
+                rawUTF16Location: sliceStart,
+                rawUTF16Length: max(0, sliceEnd - sliceStart),
+                text: joinedText,
+                rawWordSpans: wordSpans,
                 precedingSilenceSeconds: pendingSilence,
                 trailingSilenceSeconds: 0,
-                attachedOverlayCues: pendingOverlays
+                attachedOverlayCues: pendingOverlays + activeOverlays
             ))
             pendingSilence = 0
-            pendingOverlays = []
+            pendingOverlays.removeAll(keepingCapacity: true)
+            activeOverlays.removeAll(keepingCapacity: true)
         }
 
         for cue in cues {
-            appendSliceIfNonEmpty(start: cursorUTF16, end: cue.rawUTF16Location)
+            if cue.rawUTF16Location > cursorUTF16 {
+                activePieces.append((cursorUTF16, cue.rawUTF16Location))
+            }
             switch cue.timingSemantics {
             case .insertSilence(let seconds):
+                flushActiveSlice()
                 if !slices.isEmpty && pendingSilence == 0 {
-                    // Attach trailing silence to the immediately preceding spoken slice when separating passages
                     let last = slices.removeLast()
                     slices.append(SpokenSourceSlice(
                         rawUTF16Location: last.rawUTF16Location,
                         rawUTF16Length: last.rawUTF16Length,
                         text: last.text,
+                        rawWordSpans: last.rawWordSpans,
                         precedingSilenceSeconds: last.precedingSilenceSeconds,
                         trailingSilenceSeconds: last.trailingSilenceSeconds + seconds,
                         attachedOverlayCues: last.attachedOverlayCues
@@ -281,27 +308,109 @@ nonisolated enum StageCueParser {
                     pendingSilence += seconds
                 }
             case .overlaySpan:
-                pendingOverlays.append(cue)
+                if activePieces.isEmpty && slices.isEmpty {
+                    pendingOverlays.append(cue)
+                } else {
+                    activeOverlays.append(cue)
+                }
             case .nonTimed:
+                // Never split a sentence on visual-only cues like `[smile]`
                 break
             }
             cursorUTF16 = cue.rawUTF16Location + cue.rawUTF16Length
         }
-        appendSliceIfNonEmpty(start: cursorUTF16, end: totalLen)
 
-        // Trailing silence or overlay after final spoken slice
-        if (pendingSilence > 0 || !pendingOverlays.isEmpty), let last = slices.popLast() {
-            slices.append(SpokenSourceSlice(
-                rawUTF16Location: last.rawUTF16Location,
-                rawUTF16Length: last.rawUTF16Length,
-                text: last.text,
-                precedingSilenceSeconds: last.precedingSilenceSeconds,
-                trailingSilenceSeconds: last.trailingSilenceSeconds + pendingSilence,
-                attachedOverlayCues: last.attachedOverlayCues + pendingOverlays
-            ))
+        if totalLen > cursorUTF16 {
+            activePieces.append((cursorUTF16, totalLen))
+        }
+        flushActiveSlice()
+
+        // Trailing silence or overlay after final spoken slice, OR silence-only slide (`[demo 15s]`)
+        if pendingSilence > 0 || !pendingOverlays.isEmpty || !activeOverlays.isEmpty {
+            if let last = slices.popLast() {
+                slices.append(SpokenSourceSlice(
+                    rawUTF16Location: last.rawUTF16Location,
+                    rawUTF16Length: last.rawUTF16Length,
+                    text: last.text,
+                    rawWordSpans: last.rawWordSpans,
+                    precedingSilenceSeconds: last.precedingSilenceSeconds,
+                    trailingSilenceSeconds: last.trailingSilenceSeconds + pendingSilence,
+                    attachedOverlayCues: last.attachedOverlayCues + pendingOverlays + activeOverlays
+                ))
+            } else if pendingSilence > 0 {
+                // Silence-only page (e.g. `[demo 15s]`) — emit timed silence slice so Table Read honors hold
+                slices.append(SpokenSourceSlice(
+                    rawUTF16Location: 0,
+                    rawUTF16Length: totalLen,
+                    text: "",
+                    rawWordSpans: [],
+                    precedingSilenceSeconds: pendingSilence,
+                    trailingSilenceSeconds: 0,
+                    attachedOverlayCues: pendingOverlays + activeOverlays
+                ))
+            }
         }
 
         return slices
+    }
+
+    /// Scans raw (still-escaped) non-cue ranges into individual spoken words with exact raw UTF-16 bounds,
+    /// unescaping `\[` / `\]` into the word's `text` while keeping `rawUTF16Location`/`rawUTF16Length`
+    /// anchored to the exact original raw source string!
+    private static func extractRawWordSpans(
+        from nsRaw: NSString,
+        pieces: [(startUTF16: Int, endUTF16: Int)]
+    ) -> [SpokenWordRawSpan] {
+        var spans: [SpokenWordRawSpan] = []
+        for piece in pieces where piece.endUTF16 > piece.startUTF16 {
+            let sub = nsRaw.substring(with: NSRange(location: piece.startUTF16, length: piece.endUTF16 - piece.startUTF16))
+            var wordStartUTF16: Int?
+            var wordText = ""
+            var localUTF16 = piece.startUTF16
+
+            let chars = Array(sub)
+            var idx = 0
+            while idx < chars.count {
+                let ch = chars[idx]
+                let chLen = ch.utf16.count
+                if ch.isWhitespace || ch == "\n" || ch == "\r\n" {
+                    if let startLoc = wordStartUTF16, !wordText.isEmpty {
+                        spans.append(SpokenWordRawSpan(
+                            text: wordText,
+                            rawUTF16Location: startLoc,
+                            rawUTF16Length: localUTF16 - startLoc
+                        ))
+                        wordStartUTF16 = nil
+                        wordText = ""
+                    }
+                    localUTF16 += chLen
+                    idx += 1
+                    continue
+                }
+
+                if wordStartUTF16 == nil {
+                    wordStartUTF16 = localUTF16
+                }
+                if ch == "\\", idx + 1 < chars.count, (chars[idx + 1] == "[" || chars[idx + 1] == "]") {
+                    wordText.append(chars[idx + 1])
+                    localUTF16 += chLen + chars[idx + 1].utf16.count
+                    idx += 2
+                    continue
+                }
+                wordText.append(ch)
+                localUTF16 += chLen
+                idx += 1
+            }
+
+            if let startLoc = wordStartUTF16, !wordText.isEmpty {
+                spans.append(SpokenWordRawSpan(
+                    text: wordText,
+                    rawUTF16Location: startLoc,
+                    rawUTF16Length: localUTF16 - startLoc
+                ))
+            }
+        }
+        return spans
     }
 
     static func unescapeLiteralBrackets(_ text: String) -> String {

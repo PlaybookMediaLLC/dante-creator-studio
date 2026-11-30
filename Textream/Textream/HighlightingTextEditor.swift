@@ -86,7 +86,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         let appearanceChanged = context.coordinator.lastColorScheme != colorScheme
         let fontChanged = context.coordinator.lastFont != font
-        // Never mutate textStorage while IME owns marked text (#96)
+        // Never mutate textStorage, writing direction, or selection while IME owns marked text (#96)
         if !textView.hasMarkedText() {
             if textView.string != text {
                 let selectedRanges = textView.selectedRanges
@@ -94,35 +94,38 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 textView.selectedRanges = selectedRanges
                 textView.font = font
                 context.coordinator.applyHighlighting(textView)
-            } else if appearanceChanged || fontChanged {
+            } else if appearanceChanged || fontChanged || context.coordinator.needsHighlightingAfterMarkedText {
                 textView.font = font
                 context.coordinator.applyHighlighting(textView)
             }
+            context.coordinator.lastColorScheme = colorScheme
+            context.coordinator.lastFont = font
+            updateWritingDirection(textView, text: text)
+
+            // Apply bump highlight on newly dictated range
+            if let range = highlightRange, Range(range, in: textView.string) != nil {
+                context.coordinator.applyBumpHighlight(textView, range: range)
+            }
+
+            // Move caret to requested position (one-shot)
+            if let pos = caretPosition, Range(NSRange(location: pos, length: 0), in: textView.string) != nil {
+                let caretRange = NSRange(location: pos, length: 0)
+                textView.setSelectedRange(caretRange)
+                textView.scrollRangeToVisible(caretRange)
+                DispatchQueue.main.async {
+                    if self.caretPosition == pos {
+                        self.editorCaretPosition = pos
+                        self.caretPosition = nil
+                    }
+                }
+            }
+        } else if appearanceChanged || fontChanged {
+            context.coordinator.needsHighlightingAfterMarkedText = true
         }
-        context.coordinator.lastColorScheme = colorScheme
-        context.coordinator.lastFont = font
-        updateWritingDirection(textView, text: text)
 
         // Apply non-mutating temporary playback highlight (never touches textStorage or selectedRanges)
         context.coordinator.applyPlaybackTemporaryHighlight(textView, range: playbackHighlightRange)
 
-        // Apply bump highlight on newly dictated range
-        if let range = highlightRange, Range(range, in: textView.string) != nil {
-            context.coordinator.applyBumpHighlight(textView, range: range)
-        }
-
-        // Move caret to requested position (one-shot)
-        if let pos = caretPosition, Range(NSRange(location: pos, length: 0), in: textView.string) != nil {
-            let caretRange = NSRange(location: pos, length: 0)
-            textView.setSelectedRange(caretRange)
-            textView.scrollRangeToVisible(caretRange)
-            DispatchQueue.main.async {
-                if self.caretPosition == pos {
-                    self.editorCaretPosition = pos
-                    self.caretPosition = nil
-                }
-            }
-        }
         // AppKit clamps a restored selection when a different document is shorter.
         let nativePosition = textView.selectedRange().location
         if editorCaretPosition != nativePosition {
@@ -135,13 +138,11 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
     /// Set the text view's base writing direction based on the content's script.
     private func updateWritingDirection(_ textView: NSTextView, text: String) {
-        switch textBaseDirection(in: text) {
+        switch PromptTextDirection.inferred(from: text) {
         case .rightToLeft:
             textView.baseWritingDirection = .rightToLeft
         case .leftToRight:
             textView.baseWritingDirection = .leftToRight
-        case .natural:
-            textView.baseWritingDirection = .natural
         }
     }
 
@@ -151,12 +152,8 @@ struct HighlightingTextEditor: NSViewRepresentable {
         var lastColorScheme: ColorScheme?
         var lastFont: NSFont?
         var isUpdating = false
+        var needsHighlightingAfterMarkedText = false
         private var appliedPlaybackRange: NSRange?
-
-        private static let annotationPattern = try! NSRegularExpression(
-            pattern: "\\[[^\\]]+\\]",
-            options: []
-        )
 
         init(_ parent: HighlightingTextEditor) {
             self.parent = parent
@@ -165,8 +162,11 @@ struct HighlightingTextEditor: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
             parent.text = textView.string
+            guard !textView.hasMarkedText() else {
+                needsHighlightingAfterMarkedText = true
+                return
+            }
             parent.updateWritingDirection(textView, text: textView.string)
-            guard !textView.hasMarkedText() else { return }
             applyHighlighting(textView)
         }
 
@@ -191,37 +191,37 @@ struct HighlightingTextEditor: NSViewRepresentable {
                   let textStorage = textView.textStorage else { return }
             let storageLen = textStorage.length
 
-            if let prev = appliedPlaybackRange, prev.location < storageLen {
-                let clampedPrev = NSRange(
-                    location: prev.location,
-                    length: min(prev.length, storageLen - prev.location)
-                )
-                if clampedPrev.length > 0 {
-                    layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: clampedPrev)
-                    layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: clampedPrev)
-                    layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: clampedPrev)
-                }
+            let sanitizedRange: NSRange?
+            if let range, range.location >= 0, range.length > 0, range.location + range.length <= storageLen {
+                sanitizedRange = range
+            } else {
+                sanitizedRange = nil
+            }
+
+            if sanitizedRange == appliedPlaybackRange {
+                return
+            }
+
+            if storageLen > 0 {
+                let fullRange = NSRange(location: 0, length: storageLen)
+                layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
+                layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: fullRange)
+                layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: fullRange)
             }
             appliedPlaybackRange = nil
 
-            guard let range,
-                  range.location >= 0,
-                  range.length > 0,
-                  range.location + range.length <= storageLen else {
-                return
-            }
+            guard let activeRange = sanitizedRange else { return }
 
             let attrs: [NSAttributedString.Key: Any] = [
                 .backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.24),
                 .underlineStyle: NSUnderlineStyle.thick.rawValue,
                 .underlineColor: NSColor.controlAccentColor,
             ]
-            layoutManager.addTemporaryAttributes(attrs, forCharacterRange: range)
-            appliedPlaybackRange = range
+            layoutManager.addTemporaryAttributes(attrs, forCharacterRange: activeRange)
+            appliedPlaybackRange = activeRange
 
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                textView.scrollRangeToVisible(range)
-            }
+            // Non-animated scroll keeps the active phrase visible even under Reduce Motion.
+            textView.scrollRangeToVisible(activeRange)
         }
 
         func applyBumpHighlight(_ textView: NSTextView, range: NSRange) {
@@ -239,12 +239,17 @@ struct HighlightingTextEditor: NSViewRepresentable {
             bumpTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self, weak textView] _ in
                 guard let self, let textView else { return }
                 self.applyHighlighting(textView)
+                self.appliedPlaybackRange = nil
                 self.applyPlaybackTemporaryHighlight(textView, range: self.parent.playbackHighlightRange)
             }
         }
 
         func applyHighlighting(_ textView: NSTextView) {
-            guard !textView.hasMarkedText() else { return }
+            guard !textView.hasMarkedText() else {
+                needsHighlightingAfterMarkedText = true
+                return
+            }
+            needsHighlightingAfterMarkedText = false
             let wasUpdating = isUpdating
             isUpdating = true
             defer { isUpdating = wasUpdating }
@@ -257,6 +262,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
             let paragraphStyle = NSMutableParagraphStyle()
             paragraphStyle.lineSpacing = 5
+            paragraphStyle.baseWritingDirection = (PromptTextDirection.inferred(from: text) == .rightToLeft)
+                ? .rightToLeft
+                : .leftToRight
 
             textStorage.beginEditing()
 
@@ -269,17 +277,17 @@ struct HighlightingTextEditor: NSViewRepresentable {
             textStorage.setAttributes(defaultAttributes, range: fullRange)
             textView.typingAttributes = defaultAttributes
 
-            // Highlight [bracket] stage cues with non-italic high-contrast tint
-            // (compatible with OpenDyslexic3-Regular.ttf which has no italic face, #97)
-            let matches = Self.annotationPattern.matches(in: text, options: [], range: fullRange)
-            for match in matches {
+            // Highlight [bracket] stage cues (respecting \[escaped\] brackets & nested cues)
+            // with non-italic high-contrast tint compatible with OpenDyslexic3-Regular.ttf (#97)
+            let cueRanges = StageCueParser.parse(text).map(\.rawUTF16Range)
+            for cueRange in cueRanges where cueRange.location >= 0 && NSMaxRange(cueRange) <= fullRange.length {
                 let annotationAttributes: [NSAttributedString.Key: Any] = [
                     .font: parent.font,
                     .foregroundColor: NSColor.secondaryLabelColor,
                     .backgroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.12),
                     .paragraphStyle: paragraphStyle
                 ]
-                textStorage.addAttributes(annotationAttributes, range: match.range)
+                textStorage.addAttributes(annotationAttributes, range: cueRange)
             }
 
             textStorage.endEditing()
