@@ -1084,7 +1084,26 @@ struct PromptScript: Equatable, Sendable {
         return ranges
     }
 
+    /// Sorts annotation ranges and merges only strictly overlapping spans (`<`),
+    /// preserving adjacent distinct cues like `[one][two]`.
     private nonisolated static func mergeAnnotationRanges(_ input: [Range<Int>]) -> [Range<Int>] {
+        guard input.count > 1 else { return input }
+        let sorted = input.sorted { lhs, rhs in
+            if lhs.lowerBound != rhs.lowerBound { return lhs.lowerBound < rhs.lowerBound }
+            return lhs.upperBound < rhs.upperBound
+        }
+        var merged: [Range<Int>] = []
+        for r in sorted where !r.isEmpty {
+            if let last = merged.last, r.lowerBound < last.upperBound {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, r.upperBound)
+            } else {
+                merged.append(r)
+            }
+        }
+        return merged
+    }
+
+    private nonisolated static func coalesceRanges(_ input: [Range<Int>]) -> [Range<Int>] {
         guard input.count > 1 else { return input }
         let sorted = input.sorted { lhs, rhs in
             if lhs.lowerBound != rhs.lowerBound { return lhs.lowerBound < rhs.lowerBound }
@@ -1099,10 +1118,6 @@ struct PromptScript: Equatable, Sendable {
             }
         }
         return merged
-    }
-
-    private nonisolated static func coalesceRanges(_ input: [Range<Int>]) -> [Range<Int>] {
-        mergeAnnotationRanges(input)
     }
 
     private nonisolated static func subtractRanges(
