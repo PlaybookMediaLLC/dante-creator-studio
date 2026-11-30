@@ -484,7 +484,7 @@ struct TakeSidecarPersistence: Sendable {
     }
 
     @discardableResult
-    nonisolated func save(_ record: TakeTranscriptRecord, for key: String) -> Bool {
+    func save(_ record: TakeTranscriptRecord, for key: String) -> Bool {
         guard !key.isEmpty else { return false }
         do {
             try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
@@ -499,7 +499,7 @@ struct TakeSidecarPersistence: Sendable {
         }
     }
 
-    nonisolated func load(for key: String) -> TakeTranscriptRecord? {
+    func load(for key: String) -> TakeTranscriptRecord? {
         guard !key.isEmpty, let data = try? Data(contentsOf: fileURL(for: key)) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601

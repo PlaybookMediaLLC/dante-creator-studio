@@ -530,7 +530,7 @@ private struct AnyDecodableElement: Decodable {
 }
 
 private struct LossyDecodableArray<Element: Decodable>: Decodable {
-    let elements: [Element]
+    nonisolated(unsafe) let elements: [Element]
 
     nonisolated init(from decoder: Decoder) throws {
         var container = try decoder.unkeyedContainer()
@@ -552,9 +552,9 @@ private struct LossyDecodableArray<Element: Decodable>: Decodable {
 
 enum ScriptLibraryJSONCodec {
     private final class LockedDateFormatters: @unchecked Sendable {
-        private let lock = NSLock()
-        private let fractional: ISO8601DateFormatter
-        private let standard: ISO8601DateFormatter
+        private nonisolated let lock = NSLock()
+        private nonisolated(unsafe) let fractional: ISO8601DateFormatter
+        private nonisolated(unsafe) let standard: ISO8601DateFormatter
 
         nonisolated init() {
             let f = ISO8601DateFormatter()
