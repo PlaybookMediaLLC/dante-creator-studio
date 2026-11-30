@@ -457,9 +457,24 @@ public final class Zip64ArchiveWriter {
 
     /// Generates a deterministic, collision-proof folder prefix `01-<slug>-<shortUUID>` for batch exports.
     public static func batchFolderName(index: Int, title: String, scriptID: UUID) -> String {
-        let slug = sanitizeFilenameComponent(title, fallback: "script")
+        let rawSlug = sanitizeFilenameComponent(title, fallback: "script")
+        var collapsed = ""
+        var prevWasDash = false
+        for ch in rawSlug {
+            if ch.isWhitespace || ch == "-" {
+                if !prevWasDash && !collapsed.isEmpty {
+                    collapsed.append("-")
+                    prevWasDash = true
+                }
+            } else {
+                collapsed.append(ch)
+                prevWasDash = false
+            }
+        }
+        let slug = collapsed.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let safeSlug = slug.isEmpty ? "script" : slug
         let shortID = String(scriptID.uuidString.prefix(8)).lowercased()
-        return String(format: "%02d-%@-%@", max(1, index), slug, shortID)
+        return String(format: "%02d-%@-%@", max(1, index), safeSlug, shortID)
     }
 
     private static func validateArchivePath(_ path: String) throws -> String {
