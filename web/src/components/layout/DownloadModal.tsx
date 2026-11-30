@@ -83,7 +83,7 @@ export function DownloadModal() {
 
         <h2 id="dl-title">Download Dante for Mac</h2>
         <p className="dl-lede">
-          Signed with a Developer ID and notarized by Apple. 100% free — no
+          Signed with a Developer ID and notarized by Apple. Free — no
           account, watermark, or subscription required.
         </p>
 

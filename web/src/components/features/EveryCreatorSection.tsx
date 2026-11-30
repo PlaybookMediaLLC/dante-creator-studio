@@ -4,7 +4,7 @@ import { BandFrame } from '../layout/BandFrame'
 
 const LANG_ROW_1 = ['English', 'Español', 'Français', 'Deutsch', '日本語', '한국어']
 const LANG_ROW_2 = ['Português', 'Italiano', 'Nederlands', '中文', 'Polski', 'Türkçe']
-const LANG_ROW_3 = ['Apple Speech', 'Whisper / GGUF', 'On-Device', 'Multilingual']
+const LANG_ROW_3 = ['Apple Speech', 'Whisper / GGUF', 'Offline models', 'Multilingual']
 
 export function EveryCreatorSection() {
   const [presetId, setPresetId] = useState(CREATOR_PRESETS[0]!.id)

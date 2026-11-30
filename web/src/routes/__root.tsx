@@ -37,7 +37,7 @@ function buildSiteSchemas(version: string, dmgUrl: string) {
       operatingSystem: 'macOS 15.0 or later',
       applicationCategory: 'MultimediaApplication',
       applicationSubCategory: 'Teleprompter',
-      description: SITE.description,
+      description: SITE.appDescription,
       url: SITE.origin,
       downloadUrl: dmgUrl,
       softwareVersion: version,

@@ -12,6 +12,11 @@ export const Route = createFileRoute('/support')({
           'Setup help, macOS permissions troubleshooting, and direct email support for Dante for Creators.',
       },
       { property: 'og:title', content: `Support & Troubleshooting — ${SITE.name}` },
+      {
+        property: 'og:description',
+        content:
+          'Setup help, macOS permissions troubleshooting, and direct email support for Dante for Creators.',
+      },
       { property: 'og:url', content: `${SITE.origin}/support` },
     ],
     links: [{ rel: 'canonical', href: `${SITE.origin}/support` }],
@@ -53,7 +58,7 @@ export function SupportPage() {
             in <strong>Settings → Guidance → Audio &amp; pacing</strong>.
           </p>
 
-          <h3>Browser Remote or LAN Director not connecting</h3>
+          <h3>Remote Connection or Director Mode not connecting</h3>
           <p>
             Ensure both devices are on the same Wi-Fi subnet (not isolated guest
             Wi-Fi) and that <em>Local Network</em> permission is granted to

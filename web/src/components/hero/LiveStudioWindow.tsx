@@ -33,7 +33,7 @@ const DEMO_SCRIPTS: DemoScript[] = [
     wpm: 152,
     spoken: 'Most creators still choose between memorizing every line or glancing away from the lens.',
     activeWord: 'Dante',
-    upcoming: 'pins your script right beneath the MacBook camera and follows your voice word for word — completely hidden from Zoom and OBS.',
+    upcoming: 'pins your script right beneath the MacBook camera and follows your voice word for word — excluded from screen capture by default.',
     cue: '[B-ROLL: NOTCH CLOSEUP]',
     cueKind: 'broll',
     takeSummary: { cleanDuration: '03:54', retakes: 2, pace: '152 WPM', markers: 6 },
@@ -59,7 +59,7 @@ const DEMO_SCRIPTS: DemoScript[] = [
     columnWidth: '480 px',
     duration: '08:30',
     wpm: 138,
-    spoken: 'Every local GGUF model downloads once and runs directly on Apple Silicon.',
+    spoken: 'Every offline GGUF model downloads once and runs right on your Mac.',
     activeWord: 'Nothing',
     upcoming: 'from your microphone or script library ever touches a remote cloud server while you record.',
     cue: '[B-ROLL: LOCAL MODELS]',
@@ -230,7 +230,7 @@ export function LiveStudioWindow() {
               <b>Qwen3-ASR 1.7B (Offline)</b>
               <span>
                 <em>Apple Silicon Metal</em>
-                <em>100% Local</em>
+                <em>Local</em>
               </span>
             </div>
           </div>
@@ -381,9 +381,9 @@ export function LiveStudioWindow() {
                 </div>
 
                 <div className="gx-metric-card">
-                  <small>LAN Director &amp; iOS Remote</small>
+                  <small>Director Mode &amp; Remote Connection</small>
                   <b style={{ fontSize: 15, marginTop: 6 }}>
-                    Local Wi-Fi · Zero Cloud Relay
+                    Local Wi-Fi · No cloud relay
                   </b>
                 </div>
               </div>

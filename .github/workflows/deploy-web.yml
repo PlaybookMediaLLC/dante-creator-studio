@@ -5,6 +5,7 @@ on:
     paths:
       - 'web/**'
       - 'CHANGELOG.md'
+      - 'Textream/Shared/CreatorPreset.swift'
       - 'package.json'
       - '.github/workflows/deploy-web.yml'
   push:
@@ -13,8 +14,16 @@ on:
     paths:
       - 'web/**'
       - 'CHANGELOG.md'
+      - 'Textream/Shared/CreatorPreset.swift'
       - 'package.json'
       - '.github/workflows/deploy-web.yml'
+  # semantic-release commits CHANGELOG.md with [skip ci], which never triggers
+  # the push filter above. Redeploy after each successful release run on master
+  # so /changelog picks up the new entry (workflow_run checks out master HEAD).
+  workflow_run:
+    workflows: ['Release & Build Validation']
+    types: [completed]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -26,6 +35,7 @@ concurrency:
 
 jobs:
   build-and-verify:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     name: Build, Typecheck & Smoke Test (TanStack Start + Vite)
     runs-on: ubuntu-latest
     defaults:
@@ -154,7 +164,7 @@ jobs:
 
   deploy-production:
     name: Deploy to creators.usedante.app (Cloudflare Workers)
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/master'
     needs: build-and-verify
     runs-on: ubuntu-latest
     environment: production

@@ -105,14 +105,16 @@ describe('Sparkle appcast proxy & validation', () => {
   })
 
   it('follows allowlisted HTTPS redirects and rejects untrusted redirect targets', async () => {
-    const renamedUrl = UPSTREAM_APPCAST_URL.replace('/textream/', '/dante-creator-studio/')
+    // A hop across repository names (current <-> pre-rename path) must be followed.
+    const legacyUrl = UPSTREAM_APPCAST_URL.replace('/dante-creator-studio/', '/textream/')
+    expect(legacyUrl).not.toBe(UPSTREAM_APPCAST_URL)
     const assetUrl = 'https://release-assets.githubusercontent.com/github-production-release-asset/appcast.xml'
     const feedResponse = new Response(VALID_APPCAST_XML, { status: 200 })
     Object.defineProperty(feedResponse, 'url', { value: assetUrl })
     const allowedRedirectFetch = vi
       .fn()
       .mockResolvedValueOnce(
-        new Response(null, { status: 301, headers: { location: renamedUrl } }),
+        new Response(null, { status: 301, headers: { location: legacyUrl } }),
       )
       .mockResolvedValueOnce(
         new Response(null, {
@@ -131,7 +133,7 @@ describe('Sparkle appcast proxy & validation', () => {
     expect(ok.xml).toBe(VALID_APPCAST_XML)
     expect(allowedRedirectFetch).toHaveBeenCalledTimes(3)
     expect(allowedRedirectFetch).toHaveBeenNthCalledWith(1, UPSTREAM_APPCAST_URL, expect.objectContaining({ redirect: 'manual' }))
-    expect(allowedRedirectFetch).toHaveBeenNthCalledWith(2, renamedUrl, expect.objectContaining({ redirect: 'manual' }))
+    expect(allowedRedirectFetch).toHaveBeenNthCalledWith(2, legacyUrl, expect.objectContaining({ redirect: 'manual' }))
     expect(allowedRedirectFetch).toHaveBeenNthCalledWith(3, assetUrl, expect.objectContaining({ redirect: 'manual' }))
 
     _resetAppcastCacheForTests()

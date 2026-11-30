@@ -65,8 +65,8 @@ export function FeaturesBento() {
             <h3>Your script in the notch</h3>
             <p>
               Pin your teleprompter directly under your MacBook camera. Read
-              naturally while it stays hidden from Zoom, OBS, and Loom screen
-              captures.
+              naturally while the window is excluded from screen capture by
+              default.
             </p>
           </article>
 
@@ -209,7 +209,7 @@ export function FeaturesBento() {
                 <div className="nt-ban nt-b3">
                   <span className="nt-ico">⇄</span>
                   <div className="nt-t">
-                    <b>LAN Director Connected</b>
+                    <b>Director Mode connected</b>
                     <span>Producer browser on local Wi-Fi</span>
                   </div>
                 </div>
@@ -227,8 +227,8 @@ export function FeaturesBento() {
               <div className="center-stage">
                 <div className="xl-win">
                   <div className="xl-top">
-                    <span>On-Device Speech Engine</span>
-                    <span className="xl-tag">100% Offline</span>
+                    <span>Offline Speech Models</span>
+                    <span className="xl-tag">Offline</span>
                   </div>
                   <div className="xl-list">
                     <div className="xl-row on">
@@ -238,10 +238,6 @@ export function FeaturesBento() {
                     <div className="xl-row">
                       <span>Nemotron 3.5 Streaming</span>
                       <span>Ready</span>
-                    </div>
-                    <div className="xl-row">
-                      <span>Apple Speech</span>
-                      <span>Built-in</span>
                     </div>
                   </div>
                 </div>

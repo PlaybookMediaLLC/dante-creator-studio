@@ -5,7 +5,13 @@ import { LiveStudioWindow } from '../src/components/hero/LiveStudioWindow'
 import { DownloadContext } from '../src/components/layout/DownloadContext'
 import { DownloadModal } from '../src/components/layout/DownloadModal'
 import { TrustSection } from '../src/components/sections/TrustSection'
-import { CHANGELOG_RELEASES, cleanEntry, parseChangelog } from '../src/data/changelog'
+import {
+  CHANGELOG_RELEASES,
+  cleanEntry,
+  isPublicEntry,
+  parseChangelog,
+  releaseAnchor,
+} from '../src/data/changelog'
 import {
   ALL_FEATURE_CATEGORIES,
   CREATOR_PRESETS,
@@ -170,8 +176,9 @@ describe('Site configuration, navigation & release metadata', () => {
   it('keeps Creator Preset target pace in lock-step with CreatorPreset.swift', async () => {
     const { readFileSync } = await import('node:fs')
     const { join } = await import('node:path')
+    // Resolve from this file (not process.cwd()) so the test works from any cwd.
     const swift = readFileSync(
-      join(process.cwd(), '..', 'Textream', 'Shared', 'CreatorPreset.swift'),
+      join(__dirname, '..', '..', 'Textream', 'Shared', 'CreatorPreset.swift'),
       'utf8',
     )
     const swiftWpm = [...swift.matchAll(/targetWPM:\s*(\d+)/g)].map((m) => Number(m[1]))
@@ -181,6 +188,7 @@ describe('Site configuration, navigation & release metadata', () => {
 
   it('never advertises roadmap or retired claims as shipping features', () => {
     const shipping = JSON.stringify({
+      CHANGELOG_RELEASES,
       ALL_FEATURE_CATEGORIES,
       CREATOR_PRESETS,
       FAQ_ITEMS,
@@ -202,9 +210,15 @@ describe('Site configuration, navigation & release metadata', () => {
     expect(ROADMAP_ITEMS.map((item) => item.title).join(' ')).toMatch(/Stream Deck/)
   })
 
-  it('parses CHANGELOG.md into link-free releases', () => {
+  it('parses CHANGELOG.md into link-free, Mac-only releases', () => {
     expect(CHANGELOG_RELEASES.length).toBeGreaterThan(10)
     expect(CHANGELOG_RELEASES[0]!.version).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(releaseAnchor('1.9.4')).toBe('v1-9-4')
+    expect(isPublicEntry('**web:** restore appcast proxy')).toBe(false)
+    expect(isPublicEntry('**sync:** add iCloud CloudKit script synchronization')).toBe(false)
+    expect(isPublicEntry('prepare Dante for Universal App Store release')).toBe(false)
+    expect(isPublicEntry('**retake:** add smart retake recovery')).toBe(true)
+    expect(isPublicEntry('**macos:** modernize Settings')).toBe(true)
     expect(CHANGELOG_RELEASES.some((r) => r.version === '1.0.0')).toBe(true)
     for (const release of CHANGELOG_RELEASES) {
       expect(release.isoDate).toMatch(/^\d{4}-\d{2}-\d{2}$/)
@@ -218,12 +232,14 @@ describe('Site configuration, navigation & release metadata', () => {
         '**web:** restore appcast ([#91](https://example.com/91)) ([cd61c0f](https://example.com/c))',
       ),
     ).toBe('web: restore appcast')
+    expect(cleanEntry('**ui:** new workspace, closes #3B5FEF #456AF6')).toBe('ui: new workspace')
 
     const parsed = parseChangelog(
-      '# [2.0.0](https://x/compare) (2027-01-02)\n\n### Features\n\n* new thing\n\n## 1.0.1 (2026-01-01)\n\n### Bug Fixes\n\n',
+      '# [2.0.0](https://x/compare) (2027-01-02)\n\n### Features\n\n* new thing\n* **ci:** internal\n\n## 1.0.1 (2026-01-01)\n\n### Bug Fixes\n\n* **web:** site only\n',
     )
     expect(parsed).toEqual([
       { version: '2.0.0', isoDate: '2027-01-02', sections: [{ heading: 'Features', entries: ['new thing'] }] },
+      { version: '1.0.1', isoDate: '2026-01-01', sections: [] },
     ])
   })
 
@@ -254,7 +270,7 @@ describe('Interactive UI & accessibility behaviors', () => {
     expect(screen.getByText('No accounts, no telemetry')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('tab', { name: /Hidden from screen shares/i }))
-    expect(screen.getByText('Hidden from Zoom, OBS & Loom')).toBeTruthy()
+    expect(screen.getByText('Left out of screen capture')).toBeTruthy()
   })
 
   it('switches Creator Presets via keyboard and expands the full feature drawer', () => {

@@ -11,7 +11,10 @@ export const SITE = {
   /** Fallback only — the live version comes from GitHub Releases at request time. */
   defaultVersion: '1.9.4',
   description:
-    'Native, fast teleprompter for Mac with Smart Follow voice tracking, optional offline speech models on Apple Silicon, and marker and caption exports for Final Cut Pro, DaVinci Resolve, and Premiere Pro. Free. iPhone and iPad coming soon.',
+    'Native, fast teleprompter for Mac with Smart Follow voice tracking, optional offline speech models, and marker and caption exports for Final Cut Pro, DaVinci Resolve, and Premiere Pro. Free. iPhone and iPad coming soon.',
+  /** Mac-only wording for the SoftwareApplication JSON-LD record. */
+  appDescription:
+    'Free native teleprompter for macOS with Smart Follow voice tracking, optional offline speech models, and marker and caption exports for Final Cut Pro, DaVinci Resolve, and Premiere Pro.',
 } as const
 
 export interface ReleaseInfo {
@@ -40,7 +43,7 @@ export interface EditorialPillar {
 export const EDITORIAL_PILLARS: EditorialPillar[] = [
   {
     statement:
-      'Pinned directly beneath your MacBook camera so every sentence keeps natural eye contact — and hidden from Zoom, OBS, and Loom screen captures.',
+      'Pinned directly beneath your MacBook camera so every sentence keeps natural eye contact — and excluded from screen capture by default.',
     label: 'Notch & Floating Overlay',
     detail: 'Excluded from screen capture via macOS window sharing controls',
     icon: 'notch',

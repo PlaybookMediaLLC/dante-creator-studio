@@ -13,6 +13,13 @@ export const Route = createFileRoute('/docs/')({
         content:
           'Creator Guide for Dante for Creators on macOS: Smart Follow, offline speech models, creator presets, PowerPoint import, Remote Connection and Director Mode, OBS WebSocket v5, and marker exports.',
       },
+      { property: 'og:title', content: `Creator Guide & Documentation — ${SITE.name}` },
+      {
+        property: 'og:description',
+        content:
+          'How to set up Dante for Mac: Smart Follow, offline speech models, presets, Remote Connection, OBS, and marker exports.',
+      },
+      { property: 'og:url', content: `${SITE.origin}/docs` },
     ],
     links: [{ rel: 'canonical', href: `${SITE.origin}/docs` }],
   }),
@@ -61,8 +68,8 @@ function DocsPage() {
             In <strong>Settings → External Display</strong>, send the prompter to a
             second screen. Choose <strong>Mirror</strong> for beam-splitter glass
             rigs such as the Elgato Prompter — the image is flipped horizontally
-            by default, and you can change the mirror axis. The external display
-            can show a short countdown before the script starts.
+            by default, and you can change the mirror axis. With Auto next page
+            on, Dante counts down before moving to the next page.
           </p>
 
           <h2 id="smart-follow">3. Smart Follow &amp; Smart Retake</h2>
@@ -155,7 +162,8 @@ function DocsPage() {
           <h2 id="exports">8. Take Summary &amp; Exports</h2>
           <p>
             When a take wraps, the <strong>Take Summary</strong> shows duration,
-            average WPM against your target, words completed, retakes, and pauses.
+            average WPM, and retakes. Copying the summary adds your target pace,
+            words completed, and longest pause.
             Choose <strong>File → Export Last Take</strong> to save:
           </p>
           <ul>

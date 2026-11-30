@@ -11,6 +11,7 @@ export const Route = createFileRoute('/privacy')({
       { title: `Privacy Policy — ${SITE.name}` },
       { name: 'description', content: PRIVACY_DESCRIPTION },
       { property: 'og:title', content: `Privacy Policy — ${SITE.name}` },
+      { property: 'og:description', content: PRIVACY_DESCRIPTION },
       { property: 'og:url', content: `${SITE.origin}/privacy` },
     ],
     links: [{ rel: 'canonical', href: `${SITE.origin}/privacy` }],
@@ -23,8 +24,8 @@ export function PrivacyPage() {
     <>
       <BandFrame variant="plain">
         <div className="subpage-hero">
-          <p className="eyebrow">Privacy Policy · Effective November 2026</p>
-          <h1>Your scripts and voice stay on your hardware.</h1>
+          <p className="eyebrow">Privacy Policy · Last updated November 29, 2026</p>
+          <h1>Your scripts stay on your hardware.</h1>
           <p className="lede">
             {SITE.name} by {SITE.company} is designed to operate without user
             accounts, developer analytics servers, or cloud audio storage.
@@ -53,23 +54,24 @@ export function PrivacyPage() {
 
           <h2>2. Microphone Audio &amp; Speech Recognition</h2>
           <p>
-            Dante accesses your microphone solely while Smart Follow speech
-            tracking or camera recording is active:
+            Dante accesses your microphone only while Smart Follow speech
+            tracking, dictation, or camera recording is active:
           </p>
           <ul>
             <li>
               <strong>Local GGUF AI Models (macOS):</strong> When you opt in to
               download a local model (such as Parakeet 0.6B, Nemotron 3.5
-              Streaming, Qwen3-ASR 1.7B, or Canary 180M Flash) from Hugging Face, Hugging Face
-              receives standard HTTPS request metadata (such as your IP address)
-              during the file download. Once stored locally, 100% of audio
-              inference runs offline on your Mac with zero cloud audio uploads.
+              Streaming, Qwen3-ASR 1.7B, or Canary 180M Flash) from Hugging
+              Face, Hugging Face receives standard HTTPS request metadata (such as your IP address)
+              during the file download. Once stored locally, speech recognition
+              runs offline on your Mac and audio is not uploaded.
             </li>
             <li>
               <strong>Apple Speech Framework:</strong> When Apple Speech is
-              selected, speech recognition is handled by macOS/iOS according to
-              Apple’s system privacy settings (on-device recognition is
-              preferred whenever available).
+              selected, speech recognition is handled by Apple. Depending on
+              your device, language, and OS version, Apple may process audio
+              on-device or on Apple’s servers under Apple’s privacy policy. Use
+              an offline model if audio must never leave your Mac.
             </li>
           </ul>
 
@@ -85,13 +87,13 @@ export function PrivacyPage() {
             library to {SITE.company}.
           </p>
 
-          <h2>4. Local-Network Modes (LAN Remote, Director &amp; OBS)</h2>
+          <h2>4. Local-Network Modes (Remote Connection, Director Mode &amp; OBS)</h2>
           <p>
-            Browser Remote, LAN Director Mode, and OBS WebSocket v5 operate
+            Remote Connection, Director Mode, and OBS WebSocket v5 operate
             strictly over your local area network (Wi-Fi / localhost) without
             traversing external relay servers. Because local-network browser
             traffic on your LAN is not end-to-end encrypted by default, only
-            enable LAN Remote or Director Mode on trusted private studio Wi-Fi
+            enable Remote Connection or Director Mode on trusted private Wi-Fi
             networks.
           </p>
 

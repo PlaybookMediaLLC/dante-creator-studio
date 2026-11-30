@@ -39,7 +39,7 @@ const TRUST_ITEMS: TrustItem[] = [
   {
     key: 'screenshare',
     label: 'Hidden from screen shares by default',
-    title: 'Hidden from Zoom, OBS & Loom',
+    title: 'Left out of screen capture',
     caption:
       'Dante excludes its overlay window from macOS screen capture, so viewers and recordings see your desktop without the script. Always do a quick test with your capture setup.',
     icon: 'eye',
@@ -55,7 +55,7 @@ const TRUST_ITEMS: TrustItem[] = [
   {
     key: 'native',
     label: 'Native SwiftUI on Apple Silicon',
-    title: 'Instant native responsiveness',
+    title: 'Native responsiveness',
     caption:
       'Built natively in SwiftUI with no Electron wrapper. Offline speech models use Metal acceleration on Apple Silicon.',
     icon: 'bolt',
@@ -165,8 +165,8 @@ export function TrustSection() {
                   <span>Hidden from screen capture</span>
                 </div>
                 <p style={{ margin: '14px 0 0', fontSize: 13, color: '#555' }}>
-                  Zoom, OBS Studio, Loom, and QuickTime screen captures leave
-                  the teleprompter window out.
+                  Dante asks macOS to exclude the teleprompter window from screen
+                  capture. Capture tools vary, so do a quick test recording first.
                 </p>
               </div>
             )}
