@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EveryCreatorSection } from '../src/components/features/EveryCreatorSection'
 import { MacStudioShowcase } from '../src/components/hero/MacStudioShowcase'
 import { SiteFooter } from '../src/components/layout/SiteFooter'
+import { THEME_STORAGE_KEY, ThemeToggle } from '../src/components/layout/ThemeToggle'
 import { buildBreadcrumbSchema, safeJsonLd } from '../src/data/seo'
 import { DownloadContext } from '../src/components/layout/DownloadContext'
 import { DownloadModal, isIosDevice } from '../src/components/layout/DownloadModal'
@@ -66,6 +67,8 @@ globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserv
 afterEach(() => {
   cleanup()
   _resetReleaseCacheForTests()
+  delete document.documentElement.dataset.theme
+  window.localStorage.clear()
 })
 
 describe('Site configuration, navigation & release metadata', () => {
@@ -497,6 +500,30 @@ describe('Interactive UI & accessibility behaviors', () => {
     } finally {
       uaSpy.mockRestore()
     }
+  })
+
+  it('switches System, Light, and Dark themes via radiogroup click/keyboard and persists to localStorage', () => {
+    render(<ThemeToggle />)
+    const systemRadio = screen.getByRole('radio', { name: 'System' })
+    const lightRadio = screen.getByRole('radio', { name: 'Light' })
+    const darkRadio = screen.getByRole('radio', { name: 'Dark' })
+
+    expect(systemRadio.getAttribute('aria-checked')).toBe('true')
+    expect(document.documentElement.dataset.theme).toBeUndefined()
+
+    fireEvent.click(darkRadio)
+    expect(darkRadio.getAttribute('aria-checked')).toBe('true')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark')
+
+    fireEvent.keyDown(darkRadio, { key: 'ArrowLeft' })
+    expect(lightRadio.getAttribute('aria-checked')).toBe('true')
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('light')
+
+    fireEvent.click(systemRadio)
+    expect(document.documentElement.dataset.theme).toBeUndefined()
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('system')
   })
 
   it('keeps DanteAppLinks.swift pointed at live creators.usedante.app routes', async () => {

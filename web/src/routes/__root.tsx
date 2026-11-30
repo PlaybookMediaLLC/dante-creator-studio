@@ -72,7 +72,8 @@ export const Route = createRootRoute({
         { charSet: 'utf-8' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
         { name: 'description', content: SITE.description },
-        { name: 'theme-color', content: '#fbfbfa' },
+        { name: 'theme-color', media: '(prefers-color-scheme: light)', content: '#fbfbfa' },
+        { name: 'theme-color', media: '(prefers-color-scheme: dark)', content: '#111214' },
         { property: 'og:type', content: 'website' },
         { property: 'og:site_name', content: SITE.name },
         { property: 'og:image', content: `${SITE.origin}/og-image.png` },
@@ -90,10 +91,17 @@ export const Route = createRootRoute({
         { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
         { rel: 'alternate', type: 'text/plain', title: 'LLM summary', href: '/llms.txt' },
       ],
-      scripts: schemas.map((schema) => ({
-        type: 'application/ld+json',
-        children: safeJsonLd(schema),
-      })),
+      scripts: [
+        {
+          // Pre-paint theme initializer prevents wrong-theme flash before hydration.
+          children:
+            "try{var t=localStorage.getItem('dante-theme');if(t==='light'||t==='dark'){document.documentElement.dataset.theme=t;}}catch(e){}",
+        },
+        ...schemas.map((schema) => ({
+          type: 'application/ld+json',
+          children: safeJsonLd(schema),
+        })),
+      ],
     }
   },
   component: RootDocument,
@@ -117,7 +125,7 @@ function RootDocument() {
   )
 
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
       </head>

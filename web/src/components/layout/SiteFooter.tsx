@@ -46,7 +46,7 @@ export function SiteFooter() {
         <div className="foot-brand">
           <Link className="brand" to="/">
             <span className="brand-mark" aria-hidden="true">
-              <DanteMark style={{ color: '#ffffff' }} />
+              <DanteMark />
             </span>
             <span>{SITE.name}</span>
           </Link>

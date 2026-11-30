@@ -226,3 +226,15 @@
     color: #ffffff;
   }
 }
+
+@media (max-width: 960px) {
+  .theme-toggle.desktop-only {
+    display: none;
+  }
+
+  .top.open .theme-toggle.mobile-only {
+    display: inline-flex;
+    margin-top: 8px;
+    align-self: flex-start;
+  }
+}

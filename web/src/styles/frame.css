@@ -40,7 +40,8 @@
 .brand-mark {
   display: grid;
   place-items: center;
-  background: #121212;
+  background: var(--brand-mark-bg);
+  color: var(--brand-mark-fg);
   overflow: hidden;
 }
 
@@ -484,4 +485,40 @@
 
 body.dl-open {
   overflow: hidden;
+}
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.theme-toggle button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: 500 12px/1 var(--sans);
+  padding: 5px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.theme-toggle button:hover {
+  color: var(--ink);
+}
+
+.theme-toggle button.on {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.theme-toggle.mobile-only {
+  display: none;
 }

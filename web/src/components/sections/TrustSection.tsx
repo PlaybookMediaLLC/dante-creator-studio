@@ -164,7 +164,7 @@ export function TrustSection() {
                     <EyeOffIcon />
                     <span>Hidden from screen capture</span>
                   </div>
-                  <p style={{ margin: '14px 0 0', fontSize: 13, color: '#555' }}>
+                  <p style={{ margin: '14px 0 0', fontSize: 13, color: 'var(--muted)' }}>
                     Dante asks macOS to exclude the teleprompter window from screen
                     capture. Capture tools vary, so do a quick test recording first.
                   </p>
@@ -186,7 +186,7 @@ export function TrustSection() {
                   <strong style={{ display: 'block', fontSize: 14 }}>
                     Local Wi-Fi Director Mode
                   </strong>
-                  <span style={{ fontSize: 12, color: '#63605b' }}>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>
                     Open in any browser on your LAN — no cloud relay
                   </span>
                 </div>

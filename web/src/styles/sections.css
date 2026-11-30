@@ -27,15 +27,15 @@
 }
 
 .badge:hover {
-  border-color: #d6d2cb;
+  border-color: var(--line-hover);
 }
 
 .badge-new {
   flex: none;
   padding: 4px 10px;
   border-radius: 999px;
-  background: #121212;
-  color: #ffffff;
+  background: var(--btn-dark-bg);
+  color: var(--btn-dark-fg);
   font-size: 12px;
   font-weight: 500;
   line-height: 1.25;
@@ -129,7 +129,7 @@
   border: 1px solid var(--line);
   background: var(--panel);
   padding: 16px;
-  box-shadow: 0 24px 60px -28px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--shadow-card);
 }
 
 .mac-showcase-bar {
@@ -565,7 +565,7 @@
   overflow: hidden;
   padding: 0;
   min-height: 540px;
-  background: radial-gradient(circle at 60% 35%, #f3f1ed 0%, #fbfbfa 72%);
+  background: radial-gradient(circle at 60% 35%, var(--art-grad-start) 0%, var(--art-grad-end) 72%);
 }
 
 .ios-works {
@@ -660,7 +660,7 @@
   flex: none;
   width: 27px;
   height: 50px;
-  color: #aeaba5;
+  color: var(--wreath);
 }
 
 .laurel > span {
@@ -766,7 +766,7 @@
 
 .plan.feature {
   background: var(--card);
-  border-color: #dcd8d1;
+  border-color: var(--line-hover);
 }
 
 .pay-note {

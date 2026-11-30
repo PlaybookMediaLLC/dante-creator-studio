@@ -94,7 +94,7 @@ function IosPage() {
                 <div
                   className="visual"
                   style={{
-                    background: '#f2f0ec',
+                    background: 'var(--panel)',
                     display: 'grid',
                     placeItems: 'center',
                     padding: 20,
