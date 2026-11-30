@@ -28,7 +28,7 @@ const DEMO_SCRIPTS: DemoScript[] = [
     id: 'launch',
     title: 'Q4 Creator Studio Walkthrough',
     preset: 'YouTube 16:9',
-    columnWidth: '460 pt',
+    columnWidth: '460 px',
     duration: '04:12',
     wpm: 152,
     spoken: 'Most creators still choose between memorizing every line or glancing away from the lens.',
@@ -42,12 +42,12 @@ const DEMO_SCRIPTS: DemoScript[] = [
     id: 'shorts',
     title: '60-Second Lighting Hook',
     preset: 'Shorts 9:16',
-    columnWidth: '340 pt',
+    columnWidth: '340 px',
     duration: '00:54',
     wpm: 174,
     spoken: 'Stop placing your teleprompter twelve inches below your camera lens.',
     activeWord: 'Move',
-    upcoming: 'your column to 340 points directly beneath the notch so viewers never catch your eyes drifting side to side.',
+    upcoming: 'your column directly beneath the notch so viewers never catch your eyes drifting side to side.',
     cue: '[PAUSE · 0.8s]',
     cueKind: 'pause',
     takeSummary: { cleanDuration: '00:51', retakes: 1, pace: '174 WPM', markers: 3 },
@@ -56,7 +56,7 @@ const DEMO_SCRIPTS: DemoScript[] = [
     id: 'podcast',
     title: 'Episode 48 — Offline AI Audio',
     preset: 'Podcast',
-    columnWidth: '540 pt',
+    columnWidth: '480 px',
     duration: '08:30',
     wpm: 138,
     spoken: 'Every local GGUF model downloads once and runs directly on Apple Silicon.',
@@ -70,12 +70,12 @@ const DEMO_SCRIPTS: DemoScript[] = [
     id: 'keynote',
     title: 'Product Keynote Demo',
     preset: 'Keynote',
-    columnWidth: '620 pt',
+    columnWidth: '500 px',
     duration: '12:05',
     wpm: 132,
     spoken: 'When you finish filming, switch straight into Final Cut Pro or DaVinci Resolve.',
     activeWord: 'Every',
-    upcoming: 'clean take, chapter marker, and word-timed subtitle exports in a single Studio Handoff Pack.',
+    upcoming: 'retake, page, and stage-cue marker lands in your timeline, with clean-pass captions alongside.',
     cue: '[PAUSE · SLIDE 4]',
     cueKind: 'pause',
     takeSummary: { cleanDuration: '11:42', retakes: 2, pace: '132 WPM', markers: 11 },
@@ -349,10 +349,10 @@ export function LiveStudioWindow() {
                 )}
 
                 <div className="gx-export-bar">
-                  <span className="gx-export-pill">.FCPXML Rough Cut</span>
-                  <span className="gx-export-pill">.EDL Markers</span>
+                  <span className="gx-export-pill">.fcpxml Markers</span>
+                  <span className="gx-export-pill">.edl Markers</span>
                   <span className="gx-export-pill">.SRT / .VTT Subtitles</span>
-                  <span className="gx-export-pill">Studio Handoff Pack</span>
+                  <span className="gx-export-pill">.csv Markers</span>
                 </div>
               </div>
 

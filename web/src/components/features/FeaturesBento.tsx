@@ -2,8 +2,8 @@ import { Link } from '@tanstack/react-router'
 import { BandFrame } from '../layout/BandFrame'
 import { useDownloadModal } from '../layout/DownloadContext'
 
-const EXPORT_ROW_1 = ['.FCPXML', '.EDL Markers', '.SRT Subtitles', '.VTT Captions', 'OBS WebSocket v5']
-const EXPORT_ROW_2 = ['Final Cut Pro', 'DaVinci Resolve', 'Premiere Pro', 'Stream Deck', 'Handoff Pack']
+const EXPORT_ROW_1 = ['.fcpxml Markers', '.edl Markers', '.csv Markers', '.srt Captions', '.vtt Captions']
+const EXPORT_ROW_2 = ['Final Cut Pro', 'DaVinci Resolve', 'Premiere Pro', 'Clean-pass captions', 'Retake markers']
 
 export function FeaturesBento() {
   const { openDownload } = useDownloadModal()
@@ -24,7 +24,7 @@ export function FeaturesBento() {
             <p className="lede">
               Most prompters stop at scrolling text. Dante follows your voice,
               catches retakes automatically, hides from screen capture, and
-              exports clean timelines into your editor.
+              hands your editor markers and captions.
             </p>
             <div className="cta" style={{ marginTop: 20 }}>
               <button type="button" className="btn dark" onClick={openDownload}>
@@ -58,15 +58,15 @@ export function FeaturesBento() {
                 </div>
                 <div className="notch-under">
                   <span>Screen capture sees your clean desktop</span>
-                  <strong>NSWindow.SharingType.none</strong>
+                  <strong>Hidden from screen sharing</strong>
                 </div>
               </div>
             </div>
             <h3>Your script in the notch</h3>
             <p>
               Pin your teleprompter directly under your MacBook camera. Read
-              naturally while staying completely invisible in Zoom, OBS, and
-              Loom.
+              naturally while it stays hidden from Zoom, OBS, and Loom screen
+              captures.
             </p>
           </article>
 
@@ -92,6 +92,7 @@ export function FeaturesBento() {
                   <span className="sf-model-pill active">Qwen3-ASR 1.7B</span>
                   <span className="sf-model-pill">Nemotron 3.5</span>
                   <span className="sf-model-pill">Canary 180M</span>
+                  <span className="sf-model-pill">Parakeet</span>
                   <span className="sf-model-pill">Apple Speech</span>
                 </div>
               </div>
@@ -99,7 +100,7 @@ export function FeaturesBento() {
             <h3>Smart Follow &amp; local AI</h3>
             <p>
               Pause, ad-lib, or restart a line without touching the keyboard.
-              Optional local GGUF models run 100% offline on Apple Silicon.
+              Optional speech models run fully offline, best on Apple Silicon.
             </p>
           </article>
         </div>
@@ -125,10 +126,10 @@ export function FeaturesBento() {
                 </div>
               </div>
             </div>
-            <h3>Every NLE &amp; export format</h3>
+            <h3>Markers for every editor</h3>
             <p>
-              Export clean rough-cut timelines and subtitles straight to Final
-              Cut Pro, DaVinci Resolve, and Premiere in one click.
+              Export take markers for Final Cut Pro, DaVinci Resolve, and
+              Premiere Pro, plus clean-pass .srt and .vtt captions.
             </p>
           </article>
 
@@ -139,19 +140,19 @@ export function FeaturesBento() {
                   <div className="cf-title">Smart Retake Logged</div>
                   <div className="cf-sub">Take 2 · Clean pass isolated</div>
                   <div className="cf-markers">
-                    <span>00:14 Hook</span>
-                    <span>01:02 B-Roll</span>
-                    <span>02:38 CTA</span>
+                    <span>00:14 [hook]</span>
+                    <span>01:02 Retake</span>
+                    <span>02:38 Page 2</span>
                   </div>
-                  <div className="cf-cap">✓ 3 clean markers stamped</div>
+                  <div className="cf-cap">✓ 3 markers logged</div>
                 </div>
               </div>
             </div>
             <h3>Smart Retake &amp; markers</h3>
             <p>
-              Stumble mid-sentence, start over, and keep rolling. Dante tags
-              retakes and stamps <code>[B-ROLL]</code> and chapter cues
-              automatically.
+              Stumble mid-sentence, start over, and keep rolling. Dante logs
+              retakes, page breaks, and your <code>[bracket]</code> stage cues
+              as markers.
             </p>
           </article>
 
@@ -173,8 +174,8 @@ export function FeaturesBento() {
                       <strong>152 WPM</strong>
                     </div>
                     <div>
-                      <span>Retakes excised</span>
-                      <strong>2 (-38s)</strong>
+                      <span>Retakes</span>
+                      <strong>2</strong>
                     </div>
                   </div>
                 </div>
@@ -182,8 +183,9 @@ export function FeaturesBento() {
             </div>
             <h3>Instant Take Summary</h3>
             <p>
-              See your clean-pass runtime, speaking pace, and retake timestamps
-              the second you hit Stop — ready to export as a Handoff Pack.
+              See your take duration, speaking pace against your target, and
+              retake count the moment you stop — then export markers and
+              captions.
             </p>
           </article>
 
@@ -194,29 +196,29 @@ export function FeaturesBento() {
                   <span className="nt-ico">●</span>
                   <div className="nt-t">
                     <b>OBS WebSocket v5</b>
-                    <span>Recording started with countdown</span>
+                    <span>Recording started · prompter rolling</span>
                   </div>
                 </div>
                 <div className="nt-ban nt-b2">
                   <span className="nt-ico">✓</span>
                   <div className="nt-t">
                     <b>Take Summary Ready</b>
-                    <span>04:12 clean · .FCPXML + .SRT exported</span>
+                    <span>04:12 · 152 WPM · 2 retakes</span>
                   </div>
                 </div>
                 <div className="nt-ban nt-b3">
                   <span className="nt-ico">⇄</span>
                   <div className="nt-t">
                     <b>LAN Director Connected</b>
-                    <span>iPad Pro synced on local Wi-Fi</span>
+                    <span>Producer browser on local Wi-Fi</span>
                   </div>
                 </div>
               </div>
             </div>
             <h3>OBS &amp; studio automation</h3>
             <p>
-              Start OBS recording automatically on countdown, trigger cues via
-              Stream Deck or foot pedal, and direct from any local browser.
+              Start the prompter when OBS starts recording, drive it with a
+              clicker or foot pedal, and direct from any browser on your Wi-Fi.
             </p>
           </article>
 
@@ -238,7 +240,7 @@ export function FeaturesBento() {
                       <span>Ready</span>
                     </div>
                     <div className="xl-row">
-                      <span>Apple Speech On-Device</span>
+                      <span>Apple Speech</span>
                       <span>Built-in</span>
                     </div>
                   </div>
@@ -247,8 +249,9 @@ export function FeaturesBento() {
             </div>
             <h3>Offline local AI models</h3>
             <p>
-              Download benchmarked GGUF speech models directly on Mac. Zero
-              cloud latency, zero API keys, and zero audio ever uploaded.
+              Download benchmarked speech models once and run them on your Mac
+              — no API keys and no audio uploaded. Larger models need Apple
+              Silicon.
             </p>
           </article>
 
@@ -284,10 +287,10 @@ export function FeaturesBento() {
 
         <div className="proof">
           <div className="proof-copy">
-            <b>Universal macOS + iOS 26 · Signed &amp; Apple Notarized</b>
+            <b>Universal macOS · Signed &amp; Apple Notarized</b>
             <span>
-              Native SwiftUI architecture, App Sandbox hardened, and speech-alignment
-              benchmarked — 100% free with zero accounts.
+              Native SwiftUI, Hardened Runtime, and a benchmarked speech-alignment
+              engine — free, with no accounts.
             </span>
           </div>
           <Link className="btn light" to="/docs">

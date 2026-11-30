@@ -34,7 +34,7 @@ function buildSiteSchemas(version: string, dmgUrl: string) {
       '@context': 'https://schema.org',
       '@type': 'SoftwareApplication',
       name: SITE.name,
-      operatingSystem: 'macOS 15.0 or later, iOS 26.0 or later',
+      operatingSystem: 'macOS 15.0 or later',
       applicationCategory: 'MultimediaApplication',
       applicationSubCategory: 'Teleprompter',
       description: SITE.description,
@@ -77,7 +77,7 @@ export const Route = createRootRoute({
       meta: [
         { charSet: 'utf-8' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-        { title: `${SITE.name} — Native Voice Teleprompter for Mac, iPhone & iPad` },
+        { title: `${SITE.name} — Free Voice-Tracking Teleprompter for Mac` },
         { name: 'description', content: SITE.description },
         { name: 'theme-color', content: '#fbfbfa' },
         { property: 'og:type', content: 'website' },

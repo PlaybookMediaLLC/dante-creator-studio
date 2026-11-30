@@ -5,9 +5,22 @@ import { LiveStudioWindow } from '../src/components/hero/LiveStudioWindow'
 import { DownloadContext } from '../src/components/layout/DownloadContext'
 import { DownloadModal } from '../src/components/layout/DownloadModal'
 import { TrustSection } from '../src/components/sections/TrustSection'
-import { ALL_FEATURE_CATEGORIES, COMPARISONS, CREATOR_PRESETS, FAQ_ITEMS } from '../src/data/features'
+import { CHANGELOG_RELEASES, cleanEntry, parseChangelog } from '../src/data/changelog'
+import {
+  ALL_FEATURE_CATEGORIES,
+  CREATOR_PRESETS,
+  FAQ_ITEMS,
+  TOTAL_FEATURE_COUNT,
+} from '../src/data/features'
 import { FOOTER_COLUMNS, HEADER_LINKS } from '../src/data/navigation'
-import { FALLBACK_RELEASE, FREE_EDITIONS, SITE } from '../src/data/site'
+import {
+  ECOSYSTEM_BADGES,
+  EDITORIAL_PILLARS,
+  FALLBACK_RELEASE,
+  PLATFORMS,
+  ROADMAP_ITEMS,
+  SITE,
+} from '../src/data/site'
 import {
   _resetReleaseCacheForTests,
   fetchLatestRelease,
@@ -48,13 +61,16 @@ afterEach(() => {
 })
 
 describe('Site configuration, navigation & release metadata', () => {
-  it('targets creators.usedante.app and 100% free editions', () => {
+  it('targets creators.usedante.app with Mac available and iPhone & iPad coming soon', () => {
     expect(SITE.origin).toBe('https://creators.usedante.app')
     expect(SITE.supportEmail).toBe('support@playbookinteractivemedia.com')
-    expect(FREE_EDITIONS).toHaveLength(3)
-    for (const edition of FREE_EDITIONS) {
-      expect(edition.price).toBe('$0')
-    }
+    expect(SITE.githubUrl).toBe('https://github.com/PlaybookMediaLLC/dante-creator-studio')
+    expect(SITE.releasesUrl.startsWith(SITE.githubUrl)).toBe(true)
+    expect(PLATFORMS.map((p) => [p.id, p.status])).toEqual([
+      ['mac', 'available'],
+      ['ios', 'coming-soon'],
+    ])
+    expect(PLATFORMS[0]!.price).toBe('$0')
   })
 
   it('keeps internal navigation paths free of raw hash fragments', () => {
@@ -141,15 +157,74 @@ describe('Site configuration, navigation & release metadata', () => {
     expect(rateLimitedFetch).toHaveBeenCalledTimes(1)
   })
 
-  it('defines 32 categorized features, 4 presets, 3 comparisons, and FAQs', () => {
+  it('derives the feature count from the categories and ships FAQs', () => {
     const totalFeatures = ALL_FEATURE_CATEGORIES.reduce(
       (sum, group) => sum + group.items.length,
       0,
     )
-    expect(totalFeatures).toBe(32)
+    expect(TOTAL_FEATURE_COUNT).toBe(totalFeatures)
     expect(CREATOR_PRESETS).toHaveLength(4)
-    expect(COMPARISONS).toHaveLength(3)
     expect(FAQ_ITEMS.length).toBeGreaterThanOrEqual(8)
+  })
+
+  it('keeps Creator Preset target pace in lock-step with CreatorPreset.swift', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const swift = readFileSync(
+      join(process.cwd(), '..', 'Textream', 'Shared', 'CreatorPreset.swift'),
+      'utf8',
+    )
+    const swiftWpm = [...swift.matchAll(/targetWPM:\s*(\d+)/g)].map((m) => Number(m[1]))
+    expect(swiftWpm).toHaveLength(4)
+    expect(CREATOR_PRESETS.map((p) => p.targetWpm)).toEqual(swiftWpm)
+  })
+
+  it('never advertises roadmap or retired claims as shipping features', () => {
+    const shipping = JSON.stringify({
+      ALL_FEATURE_CATEGORIES,
+      CREATOR_PRESETS,
+      FAQ_ITEMS,
+      EDITORIAL_PILLARS,
+      ECOSYSTEM_BADGES,
+      PLATFORMS,
+      SITE,
+    })
+    for (const claim of [
+      /handoff pack/i,
+      /stream deck/i,
+      /markdown/i,
+      /icloud/i,
+      /app sandbox/i,
+      /\/compare\//i,
+    ]) {
+      expect(shipping).not.toMatch(claim)
+    }
+    expect(ROADMAP_ITEMS.map((item) => item.title).join(' ')).toMatch(/Stream Deck/)
+  })
+
+  it('parses CHANGELOG.md into link-free releases', () => {
+    expect(CHANGELOG_RELEASES.length).toBeGreaterThan(10)
+    expect(CHANGELOG_RELEASES[0]!.version).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(CHANGELOG_RELEASES.some((r) => r.version === '1.0.0')).toBe(true)
+    for (const release of CHANGELOG_RELEASES) {
+      expect(release.isoDate).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+      for (const entry of release.sections.flatMap((s) => s.entries)) {
+        expect(entry).not.toMatch(/\]\(|https?:\/\//)
+      }
+    }
+
+    expect(
+      cleanEntry(
+        '**web:** restore appcast ([#91](https://example.com/91)) ([cd61c0f](https://example.com/c))',
+      ),
+    ).toBe('web: restore appcast')
+
+    const parsed = parseChangelog(
+      '# [2.0.0](https://x/compare) (2027-01-02)\n\n### Features\n\n* new thing\n\n## 1.0.1 (2026-01-01)\n\n### Bug Fixes\n\n',
+    )
+    expect(parsed).toEqual([
+      { version: '2.0.0', isoDate: '2027-01-02', sections: [{ heading: 'Features', entries: ['new thing'] }] },
+    ])
   })
 
   it('self-hosts Inter Variable (opsz+wght) and Geist Mono Variable with zero external font CDNs or stale serif tokens', async () => {
@@ -176,21 +251,23 @@ describe('Interactive UI & accessibility behaviors', () => {
     expect(screen.getByText('Developer ID signed & Apple notarized')).toBeTruthy()
 
     fireEvent.keyDown(firstTab, { key: 'ArrowDown' })
-    expect(screen.getByText('Zero cloud audio uploads')).toBeTruthy()
+    expect(screen.getByText('No accounts, no telemetry')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('tab', { name: /Hidden from screen shares/i }))
-    expect(screen.getByText('Invisible to Zoom, OBS & Loom')).toBeTruthy()
+    expect(screen.getByText('Hidden from Zoom, OBS & Loom')).toBeTruthy()
   })
 
-  it('switches Creator Presets via keyboard and expands full 32-feature drawer', () => {
+  it('switches Creator Presets via keyboard and expands the full feature drawer', () => {
     render(<EveryCreatorSection />)
     const ytTab = screen.getByRole('tab', { name: 'YouTube' })
-    expect(screen.getByText('460 pt centered')).toBeTruthy()
+    expect(screen.getByText('150 WPM')).toBeTruthy()
 
     fireEvent.keyDown(ytTab, { key: 'ArrowRight' })
-    expect(screen.getByText('340 pt tight')).toBeTruthy()
+    expect(screen.getByText('165 WPM')).toBeTruthy()
 
-    const toggle = screen.getByRole('button', { name: /See all 32 studio features/i })
+    const toggle = screen.getByRole('button', {
+      name: `See all ${TOTAL_FEATURE_COUNT} studio features`,
+    })
     expect(screen.queryByText('Prompter & Notch')).toBeNull()
     fireEvent.click(toggle)
     expect(screen.getByText('Prompter & Notch')).toBeTruthy()
@@ -201,10 +278,10 @@ describe('Interactive UI & accessibility behaviors', () => {
     render(<LiveStudioWindow />)
     fireEvent.click(screen.getByText('60-Second Lighting Hook'))
     expect(screen.getByText('174 WPM')).toBeTruthy()
-    expect(screen.getByText('Notch Overlay · 340 pt')).toBeTruthy()
+    expect(screen.getByText('Notch Overlay · 340 px')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('tab', { name: 'Notch Live' }))
-    expect(screen.getByText(/Notch Teleprompter Live · 340 pt/i)).toBeTruthy()
+    expect(screen.getByText(/Notch Teleprompter Live · 340 px/i)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('tab', { name: 'Take Summary' }))
     expect(screen.getByText('Take 2 — Clean Pass Ready')).toBeTruthy()

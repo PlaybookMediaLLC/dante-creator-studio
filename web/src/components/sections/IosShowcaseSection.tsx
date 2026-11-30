@@ -7,16 +7,16 @@ export function IosShowcaseSection() {
     <BandFrame id="ios">
       <div className="cols">
         <div className="pad">
-          <p className="eyebrow">Dante for iPhone &amp; iPad</p>
+          <p className="eyebrow">iPhone &amp; iPad · Coming soon to the App Store</p>
           <h2>
             Your studio,
             <br />
             in your pocket
           </h2>
           <p className="lede">
-            Film crisp vertical or horizontal takes anywhere with a
-            presenter-only teleprompter positioned right beside the camera lens
-            — or pair as a wireless remote for your Mac.
+            The iPhone and iPad app is on its way. Film vertical or horizontal
+            takes with a presenter-only teleprompter right beside the camera
+            lens — or use it as a wireless remote for Dante on your Mac.
           </p>
 
           <ul className="ticks">
@@ -37,30 +37,24 @@ export function IosShowcaseSection() {
             <li>
               <CheckCircleIcon />
               <span>
-                Bonjour LAN Studio Remote to control your Mac teleprompter over
-                local Wi-Fi
-              </span>
-            </li>
-            <li>
-              <CheckCircleIcon />
-              <span>
-                Private iCloud Script Library sync across Mac, iPhone, and iPad
+                Studio Remote to control your Mac teleprompter over local
+                Wi-Fi
               </span>
             </li>
           </ul>
 
           <div className="cta">
             <Link className="btn dark" to="/ios">
-              Explore iPhone &amp; iPad
+              Preview iPhone &amp; iPad
             </Link>
-            <Link className="btn light" to="/docs">
-              Setup Guide
+            <Link className="btn light" to="/docs" hash="lan-remote">
+              Use a phone as a remote today
             </Link>
           </div>
         </div>
 
         <div className="art ios-art">
-          <p className="ios-works">Works with iPhone, iPad &amp; Mac Studio Remote</p>
+          <p className="ios-works">Preview · iPhone &amp; iPad app in development</p>
           <div className="ios-stage">
             <div className="ios-device">
               <img

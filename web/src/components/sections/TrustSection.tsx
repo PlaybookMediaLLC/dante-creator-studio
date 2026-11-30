@@ -25,23 +25,23 @@ const TRUST_ITEMS: TrustItem[] = [
     label: 'Signed & notarized by Apple',
     title: 'Developer ID signed & Apple notarized',
     caption:
-      'Every macOS release is signed with a Developer ID certificate, notarized by Apple, stapled, and verified via Gatekeeper before shipping.',
+      'Every macOS release is signed with a Developer ID certificate, built with the Hardened Runtime, notarized by Apple, and stapled before shipping.',
     icon: 'shield',
   },
   {
     key: 'offline',
-    label: '100% on-device audio & scripts',
-    title: 'Zero cloud audio uploads',
+    label: 'Scripts stay on your Mac',
+    title: 'No accounts, no telemetry',
     caption:
-      'Scripts live locally in the App Sandbox and optional GGUF AI speech models run directly on Apple Silicon — no account, no telemetry, no remote server.',
+      'Scripts are stored locally, and optional offline speech models keep microphone audio on your Mac. Dante has no account system, analytics, or script server.',
     icon: 'cpu',
   },
   {
     key: 'screenshare',
     label: 'Hidden from screen shares by default',
-    title: 'Invisible to Zoom, OBS & Loom',
+    title: 'Hidden from Zoom, OBS & Loom',
     caption:
-      'Dante configures its overlay with macOS NSWindow.SharingType.none so viewers and recordings never see your script.',
+      'Dante excludes its overlay window from macOS screen capture, so viewers and recordings see your desktop without the script. Always do a quick test with your capture setup.',
     icon: 'eye',
   },
   {
@@ -49,7 +49,7 @@ const TRUST_ITEMS: TrustItem[] = [
     label: 'Local Wi-Fi remote & director sync',
     title: 'Direct local-network pairing',
     caption:
-      'Connect an iPhone, iPad, or producer browser over your studio Wi-Fi via Bonjour — script deltas never leave your local network.',
+      'Open Remote Connection or Director Mode from any phone, tablet, or producer browser on your studio Wi-Fi — script text stays on your local network.',
     icon: 'wifi',
   },
   {
@@ -57,7 +57,7 @@ const TRUST_ITEMS: TrustItem[] = [
     label: 'Native SwiftUI on Apple Silicon',
     title: 'Instant native responsiveness',
     caption:
-      'Built from scratch in SwiftUI and Metal with zero Electron wrapper, keeping CPU overhead low while you record 4K video.',
+      'Built natively in SwiftUI with no Electron wrapper. Offline speech models use Metal acceleration on Apple Silicon.',
     icon: 'bolt',
   },
 ]
@@ -125,9 +125,8 @@ export function TrustSection() {
                 />
                 <h4>“Dante” is verified by Apple</h4>
                 <p>
-                  Developer ID signed, Apple notarized, and checked for
-                  malicious software with Hardened Runtime &amp; App Sandbox
-                  enabled.
+                  Developer ID signed, built with the Hardened Runtime, and
+                  notarized by Apple after a check for malicious software.
                 </p>
                 <div className="gk-btns">
                   <span>Cancel</span>
@@ -139,17 +138,17 @@ export function TrustSection() {
             {current.key === 'offline' && (
               <div className="xl-win" aria-hidden="true">
                 <div className="xl-top">
-                  <span>App Sandbox · Local Processing</span>
-                  <span className="xl-tag">0 KB Sent</span>
+                  <span>Local processing</span>
+                  <span className="xl-tag">No telemetry</span>
                 </div>
                 <div className="xl-list">
                   <div className="xl-row on">
-                    <span>Microphone Audio Stream</span>
-                    <strong>On-Device</strong>
+                    <span>Audio with offline model</span>
+                    <strong>On your Mac</strong>
                   </div>
                   <div className="xl-row">
                     <span>Script Library Storage</span>
-                    <span>Local / Private iCloud</span>
+                    <span>Local</span>
                   </div>
                   <div className="xl-row">
                     <span>Developer Analytics Servers</span>
@@ -163,11 +162,11 @@ export function TrustSection() {
               <div className="shield-stage" aria-hidden="true">
                 <div className="shield-badge">
                   <EyeOffIcon />
-                  <span>NSWindow.SharingType.none</span>
+                  <span>Hidden from screen capture</span>
                 </div>
                 <p style={{ margin: '14px 0 0', fontSize: 13, color: '#555' }}>
-                  Zoom · OBS Studio · Loom · QuickTime · ScreenCaptureKit all
-                  receive your clean screen without the teleprompter window.
+                  Zoom, OBS Studio, Loom, and QuickTime screen captures leave
+                  the teleprompter window out.
                 </p>
               </div>
             )}
@@ -188,7 +187,7 @@ export function TrustSection() {
                   Local Wi-Fi Director Mode
                 </strong>
                 <span style={{ fontSize: 12, color: '#63605b' }}>
-                  Pair iPhone or browser directly on your LAN — no cloud relay
+                  Open in any browser on your LAN — no cloud relay
                 </span>
               </div>
             )}
@@ -221,9 +220,8 @@ export function TrustSection() {
             Full stop.
           </h2>
           <p className="lede">
-            Your scripts, microphone audio, and camera recordings stay on your
-            own hardware. There is no account to create and no cloud server in
-            the middle.
+            Your scripts and settings stay on your own hardware. There is no
+            account to create and no Dante server in the middle.
           </p>
 
           <ul

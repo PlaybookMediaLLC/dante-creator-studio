@@ -11,9 +11,14 @@ export const Route = createFileRoute('/ios')({
       {
         name: 'description',
         content:
-          'Presenter-only camera recording beside the lens, Smart Follow voice tracking, Creator Presets, and Bonjour LAN Studio Remote on iPhone and iPad. 100% free.',
+          'Coming soon to the App Store: presenter-only camera recording beside the lens, Smart Follow voice tracking, Creator Presets, and a local-Wi-Fi Studio Remote for Dante on Mac.',
       },
       { property: 'og:title', content: `Dante for iPhone & iPad — ${SITE.name}` },
+      {
+        property: 'og:description',
+        content:
+          'Dante for iPhone & iPad is coming soon to the App Store. Dante for Mac is available now as a free direct download.',
+      },
       { property: 'og:url', content: `${SITE.origin}/ios` },
     ],
     links: [{ rel: 'canonical', href: `${SITE.origin}/ios` }],
@@ -30,17 +35,17 @@ const IOS_SCREENS = [
   {
     src: '/images/screenshots/ios-dark-composer.webp',
     title: 'Multi-Page Script Composer',
-    caption: 'Write with inline [B-ROLL] and [PAUSE] cues and live read-time estimates.',
+    caption: 'Write multi-page scripts with [bracket] stage cues and live read-time estimates.',
   },
   {
     src: '/images/screenshots/ios-dark-remote.webp',
     title: 'Wireless LAN Studio Remote',
-    caption: 'Discover and control Dante on your Mac over local Wi-Fi via Bonjour with zero cloud accounts.',
+    caption: 'Find and control Dante on your Mac over local Wi-Fi — no cloud accounts.',
   },
   {
     src: '/images/screenshots/ios-light-library.webp',
     title: 'Creator Script Library',
-    caption: 'Sync scripts seamlessly across Mac, iPhone, and iPad via your private iCloud.',
+    caption: 'Keep your scripts organized on device, ready for the next take.',
   },
 ]
 
@@ -49,16 +54,17 @@ function IosPage() {
     <>
       <BandFrame variant="plain">
         <div className="subpage-hero">
-          <p className="eyebrow">iOS &amp; iPadOS 26+ · 100% Free</p>
+          <p className="eyebrow">iOS &amp; iPadOS 26+ · Coming soon to the App Store</p>
           <h1>Your teleprompter studio, in your pocket.</h1>
           <p className="lede">
-            Film straight to Photos with a presenter-only teleprompter positioned
-            beside your camera lens — or connect your iPhone and iPad to control
-            Dante on Mac over local Wi-Fi.
+            Dante for iPhone &amp; iPad is in the works. It films straight to
+            Photos with a presenter-only teleprompter beside your camera lens, and
+            it can control Dante on Mac over local Wi-Fi. It is not on the App
+            Store yet — Dante for Mac is available today.
           </p>
           <div className="cta">
-            <Link className="btn dark" to="/docs">
-              Read Mobile Setup Guide
+            <Link className="btn dark" to="/docs" hash="lan-remote">
+              See how the LAN Remote works
             </Link>
             <Link className="btn light" to="/">
               Back to Overview
@@ -131,8 +137,8 @@ function IosPage() {
             <li>
               <CheckCircleIcon />
               <span>
-                100% free with zero watermarks, zero recording time caps, and
-                zero accounts required.
+                Planned to launch free, with no watermarks, no recording time
+                caps, and no accounts.
               </span>
             </li>
           </ul>

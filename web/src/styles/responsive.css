@@ -62,11 +62,6 @@
     grid-template-columns: 1fr 1fr;
   }
 
-  .plans.grid.three {
-    grid-template-columns: minmax(0, 1fr);
-    max-width: 520px;
-  }
-
   .fx-all {
     grid-template-columns: 1fr 1fr;
   }

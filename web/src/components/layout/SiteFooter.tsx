@@ -61,7 +61,7 @@ export function SiteFooter() {
           <Link to="/changelog">v{release.version}</Link>
           <details ref={popoverRef} className="langs">
             <summary>
-              <span>macOS &amp; iOS</span>
+              <span>Platforms</span>
               <ChevronDownIcon />
             </summary>
             <ul>
@@ -79,7 +79,7 @@ export function SiteFooter() {
               </li>
               <li>
                 <Link to="/ios" onClick={closePopover}>
-                  iPhone &amp; iPad (iOS 26+)
+                  iPhone &amp; iPad (coming soon)
                 </Link>
               </li>
               <li>

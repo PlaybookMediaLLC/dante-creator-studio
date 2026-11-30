@@ -117,11 +117,11 @@ export function DownloadModal() {
         </div>
 
         <p className="dl-alt">
-          Looking for the mobile app?{' '}
+          Dante for iPhone &amp; iPad is{' '}
           <Link to="/ios" onClick={closeDownload}>
-            Explore Dante for iPhone &amp; iPad
-          </Link>{' '}
-          or read the{' '}
+            coming soon to the App Store
+          </Link>
+          . New to Dante? Read the{' '}
           <Link to="/docs" onClick={closeDownload}>
             Creator Guide
           </Link>

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { ALL_FEATURE_CATEGORIES, CREATOR_PRESETS } from '../../data/features'
+import { ALL_FEATURE_CATEGORIES, CREATOR_PRESETS, TOTAL_FEATURE_COUNT } from '../../data/features'
 import { BandFrame } from '../layout/BandFrame'
 
 const LANG_ROW_1 = ['English', 'Español', 'Français', 'Deutsch', '日本語', '한국어']
@@ -43,8 +43,7 @@ export function EveryCreatorSection() {
           </div>
           <p className="lede">
             Whether you shoot 60-second vertical Shorts, 30-minute YouTube
-            essays, podcasts, or live executive keynotes — Dante adapts in one
-            tap.
+            essays, podcasts, or live keynotes — Dante adapts in one click.
           </p>
         </div>
 
@@ -82,20 +81,20 @@ export function EveryCreatorSection() {
                     className="presets-spec"
                   >
                     <div>
-                      <small>Column</small>
-                      <strong>{preset.columnWidth}</strong>
-                    </div>
-                    <div>
                       <small>Target Pace</small>
-                      <strong>{preset.targetWpm}</strong>
+                      <strong>{preset.targetWpm} WPM</strong>
                     </div>
                     <div>
-                      <small>Type Scale</small>
-                      <strong>{preset.fontSize}</strong>
+                      <small>Duration</small>
+                      <strong>{preset.duration}</strong>
                     </div>
                     <div>
-                      <small>Cue Style</small>
-                      <strong>{preset.cueStyle}</strong>
+                      <small>Placement</small>
+                      <strong>{preset.placement}</strong>
+                    </div>
+                    <div>
+                      <small>Also sets</small>
+                      <strong>{preset.behaviors}</strong>
                     </div>
                   </div>
                 </div>
@@ -134,8 +133,9 @@ export function EveryCreatorSection() {
             </div>
             <h3>Multilingual speech tracking</h3>
             <p>
-              Track scripts in your native language using on-device Apple Speech
-              locales or multilingual local GGUF models on Mac.
+              Track scripts in your language with Apple Speech locales or
+              multilingual offline models on Mac, including right-to-left
+              scripts.
             </p>
           </article>
 
@@ -159,11 +159,11 @@ export function EveryCreatorSection() {
                 </div>
               </div>
             </div>
-            <h3>OBS, LAN Director &amp; deep links</h3>
+            <h3>OBS, Director Mode &amp; deep links</h3>
             <p>
-              Automate shoots with OBS WebSocket v5, direct talent from any
+              Sync the prompter with OBS recording, direct talent from any
               browser on local Wi-Fi, or launch scripts via <code>dante://</code>{' '}
-              URLs.
+              links.
             </p>
           </article>
         </div>
@@ -176,7 +176,7 @@ export function EveryCreatorSection() {
             aria-controls="all-features-list"
             onClick={() => setShowAll((prev) => !prev)}
           >
-            {showAll ? 'Hide the full list' : 'See all 32 studio features'}
+            {showAll ? 'Hide the full list' : `See all ${TOTAL_FEATURE_COUNT} studio features`}
           </button>
         </div>
 

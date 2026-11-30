@@ -4,13 +4,14 @@ export const SITE = {
   company: 'Playbook Interactive Media LLC',
   origin: 'https://creators.usedante.app',
   supportEmail: 'support@playbookinteractivemedia.com',
-  githubRepo: 'PlaybookMediaLLC/textream',
-  githubUrl: 'https://github.com/PlaybookMediaLLC/textream',
-  releasesUrl: 'https://github.com/PlaybookMediaLLC/textream/releases',
-  wikiUrl: 'https://github.com/PlaybookMediaLLC/textream/wiki',
-  defaultVersion: '1.6.1',
+  githubRepo: 'PlaybookMediaLLC/dante-creator-studio',
+  githubUrl: 'https://github.com/PlaybookMediaLLC/dante-creator-studio',
+  releasesUrl: 'https://github.com/PlaybookMediaLLC/dante-creator-studio/releases',
+  wikiUrl: 'https://github.com/PlaybookMediaLLC/dante-creator-studio/wiki',
+  /** Fallback only — the live version comes from GitHub Releases at request time. */
+  defaultVersion: '1.9.4',
   description:
-    'Native, fast, smart teleprompter for Mac, iPhone, and iPad — with Smart Follow speech alignment, 100% offline local AI models, presenter-only camera recording, and zero-relink NLE exports. Completely free.',
+    'Native, fast teleprompter for Mac with Smart Follow voice tracking, optional offline speech models on Apple Silicon, and marker and caption exports for Final Cut Pro, DaVinci Resolve, and Premiere Pro. Free. iPhone and iPad coming soon.',
 } as const
 
 export interface ReleaseInfo {
@@ -39,23 +40,23 @@ export interface EditorialPillar {
 export const EDITORIAL_PILLARS: EditorialPillar[] = [
   {
     statement:
-      'Pinned directly beneath your MacBook camera so every sentence keeps natural eye contact — and stays completely invisible to Zoom, OBS, and Loom.',
+      'Pinned directly beneath your MacBook camera so every sentence keeps natural eye contact — and hidden from Zoom, OBS, and Loom screen captures.',
     label: 'Notch & Floating Overlay',
-    detail: 'Hidden from screen capture via macOS Window Sharing API',
+    detail: 'Excluded from screen capture via macOS window sharing controls',
     icon: 'notch',
   },
   {
     statement:
-      'Streaming Smith–Waterman word alignment recovers naturally when you pause, ad-lib, or restart a line — running 100% offline with local GGUF speech models.',
+      'Streaming Smith–Waterman word alignment recovers naturally when you pause, ad-lib, or restart a line — with optional speech models that run fully offline on Apple Silicon.',
     label: 'Smart Follow & Local AI',
-    detail: 'Nemotron 3.5 · Qwen3-ASR 1.7B · Canary 180M · Apple Speech',
+    detail: 'Nemotron 3.5 · Qwen3-ASR 1.7B · Canary 180M · Parakeet · Apple Speech',
     icon: 'cpu',
   },
   {
     statement:
-      'Finish a take and hand off clean rough-cut timelines, burned-in marker tables, and synchronized subtitles straight into Final Cut Pro, DaVinci Resolve, or Premiere.',
-    label: 'Take Intelligence & NLE Handoff',
-    detail: '.FCPXML · .EDL · .SRT · .VTT · Studio Handoff Packs',
+      'Finish a take and hand your editor marker files and clean-pass captions for Final Cut Pro, DaVinci Resolve, or Premiere Pro.',
+    label: 'Take Summary & NLE Markers',
+    detail: '.fcpxml · .edl · .csv · .srt · .vtt',
     icon: 'export',
   },
 ]
@@ -63,89 +64,89 @@ export const EDITORIAL_PILLARS: EditorialPillar[] = [
 export interface EcosystemBadge {
   name: string
   accent: string
-  kind: 'youtube' | 'fcp' | 'resolve' | 'obs' | 'apple' | 'deck'
+  kind: 'youtube' | 'fcp' | 'resolve' | 'premiere' | 'obs' | 'apple'
 }
 
 export const ECOSYSTEM_BADGES: EcosystemBadge[] = [
   { name: 'YouTube', accent: '#c90028', kind: 'youtube' },
   { name: 'Final Cut Pro', accent: '#2f6bff', kind: 'fcp' },
   { name: 'DaVinci Resolve', accent: '#b04b20', kind: 'resolve' },
+  { name: 'Premiere Pro', accent: '#6a3fd8', kind: 'premiere' },
   { name: 'OBS Studio', accent: '#161616', kind: 'obs' },
   { name: 'Apple Silicon', accent: '#1d1d1f', kind: 'apple' },
-  { name: 'Stream Deck', accent: '#2f6bff', kind: 'deck' },
 ]
 
-export interface FreeEdition {
-  id: string
+export interface PlatformAvailability {
+  id: 'mac' | 'ios'
   name: string
-  badge?: string
-  pills?: { best: string; offer: string }
+  badge: string
+  status: 'available' | 'coming-soon'
   price: string
   cadence: string
   subtitle: string
-  highlighted?: boolean
   features: string[]
-  ctaLabel: string
-  ctaKind: 'download' | 'ios'
 }
 
-export const FREE_EDITIONS: FreeEdition[] = [
+/** One free product: Mac is available today, iPhone & iPad are not yet on the App Store. */
+export const PLATFORMS: PlatformAvailability[] = [
   {
     id: 'mac',
     name: 'Dante for Mac',
     badge: 'macOS 15+',
+    status: 'available',
     price: '$0',
     cadence: 'free forever',
-    subtitle: 'Signed & notarized universal build for Apple Silicon and Intel Macs.',
+    subtitle:
+      'Direct download — Developer ID signed and Apple notarized. Universal for Apple Silicon and Intel Macs.',
     features: [
-      'Snapped-to-notch, floating & external mirror modes',
-      'Smart Follow streaming voice alignment + Smart Retake',
-      '100% offline local AI GGUF models on Mac',
-      'OBS WebSocket v5 auto-sync & Stream Deck support',
-      'One-click .FCPXML, .EDL, .SRT & .VTT exports',
+      'Notch-snapped, floating & external mirror display modes',
+      'Smart Follow voice tracking with Smart Retake',
+      'Optional offline speech models (Apple Silicon recommended)',
+      'Take Summary with .fcpxml, .edl, .csv, .srt & .vtt exports',
+      'OBS WebSocket v5: prompter starts when OBS records',
+      'Remote Connection & Director Mode in any browser on your Wi-Fi',
       'Hidden from screen sharing by default',
-      'Zero accounts, zero telemetry, zero watermarks',
+      'No accounts, no telemetry, no watermarks',
     ],
-    ctaLabel: 'Download for Mac',
-    ctaKind: 'download',
   },
   {
     id: 'ios',
     name: 'iPhone & iPad',
     badge: 'iOS 26+',
-    price: '$0',
-    cadence: 'free forever',
-    subtitle: 'Presenter-only camera recording and pocket LAN studio remote.',
+    status: 'coming-soon',
+    price: 'Soon',
+    cadence: 'coming to the App Store',
+    subtitle: 'Presenter-only camera recording and a pocket remote for Dante on your Mac.',
     features: [
-      'Record crisp video with script beside the camera lens',
-      'Overlay stays invisible in final Photos recordings',
-      'Smart Follow voice tracking & tap-to-scroll fallback',
-      'YouTube, Shorts/Reels, Podcast & Keynote presets',
-      'Bonjour LAN Studio Remote for controlling Mac',
-      'Private iCloud Script Library sync across devices',
-      'Beam-splitter glass mirror orientation support',
+      'Record video with your script beside the camera lens',
+      'Overlay never appears in the saved recording',
+      'Smart Follow voice tracking & tap-to-scroll',
+      'YouTube, Shorts, Podcast & Keynote presets',
+      'Studio Remote for Dante on Mac over local Wi-Fi',
     ],
-    ctaLabel: 'Explore iPhone & iPad',
-    ctaKind: 'ios',
+  },
+]
+
+/** Planned work that is not shipping yet. Never list these as current features. */
+export const ROADMAP_ITEMS: { title: string; detail: string }[] = [
+  {
+    title: 'iPhone & iPad on the App Store',
+    detail: 'Presenter-only camera recording and Studio Remote for your Mac.',
   },
   {
-    id: 'studio',
-    name: 'Complete Studio',
-    pills: { best: 'All Platforms', offer: '100% Free' },
-    price: '$0',
-    cadence: 'everything included',
-    subtitle: 'Mac, iPhone, iPad, LAN Director Mode, and every future update — free.',
-    highlighted: true,
-    features: [
-      'Everything in Dante for Mac & iPhone/iPad',
-      'Browser-based LAN Director Mode for live producers',
-      'Multi-page scripts with [B-ROLL] & [PAUSE] cue cards',
-      'Take Summary with WPM pacing & clean-pass metrics',
-      'Studio Handoff Packs for zero-friction editor delivery',
-      'dante:// deep links & external foot-pedal bindings',
-      'Every studio feature unlocked with no subscription',
-    ],
-    ctaLabel: 'Download Free Suite',
-    ctaKind: 'download',
+    title: 'iCloud script sync',
+    detail: 'Keep your Script Library in step across Mac, iPhone, and iPad.',
+  },
+  {
+    title: 'Studio Handoff Packs',
+    detail: 'One bundle with script, markers, and captions for your editor.',
+  },
+  {
+    title: 'Stream Deck integration',
+    detail: 'Trigger prompter controls from Elgato Stream Deck keys.',
+  },
+  {
+    title: 'Markdown import',
+    detail: 'Bring scripts in from Markdown files with headings as pages.',
   },
 ]

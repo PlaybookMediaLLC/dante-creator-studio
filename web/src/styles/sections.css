@@ -623,7 +623,7 @@
   color: var(--muted);
 }
 
-/* 8. Free Editions Grid + Comparisons */
+/* 8. Pricing, availability & roadmap */
 .grid.plans {
   margin-top: 56px;
 }
@@ -749,52 +749,57 @@
   text-decoration-color: currentColor;
 }
 
-.vs-head {
+.plan.soon .amt b {
+  font-size: 32px;
+  color: var(--ink-2);
+}
+
+.plan.soon .ticks li {
+  color: var(--ink-2);
+}
+
+.roadmap {
   margin-top: 56px;
-  text-align: center;
-  font-size: 24px;
+  padding-top: 32px;
+  border-top: 1px solid var(--line-soft);
 }
 
-.grid.three.vs {
-  margin-top: 24px;
+.roadmap h3 {
+  margin: 0 0 6px;
+  font-size: 22px;
 }
 
-a.vs-card {
-  text-decoration: none;
-  color: inherit;
-  transition: border-color 0.15s, box-shadow 0.15s;
+.roadmap > p {
+  margin: 0 0 20px;
+  color: var(--muted);
+  font-size: 14px;
 }
 
-a.vs-card:hover {
-  border-color: rgba(0, 0, 0, 0.14);
-  box-shadow: 0 6px 20px -10px rgba(0, 0, 0, 0.14);
-}
-
-.visual.vs-box {
+.roadmap ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: grid;
-  place-items: center;
-  padding: 24px;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
 }
 
-.vs-box b {
-  font: 500 clamp(23px, 2.1vw, 30px)/1.12 var(--display);
-  letter-spacing: -0.03em;
-  color: #ffffff;
-  text-align: center;
-  text-wrap: balance;
-  text-shadow: 0 1px 14px rgba(0, 0, 0, 0.22);
+.roadmap li {
+  padding: 14px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  font-size: 14px;
 }
 
-.visual.bg-vs-elgato {
-  background: linear-gradient(135deg, #75564d 0%, #4e3f47 100%);
+.roadmap li b {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 500;
 }
 
-.visual.bg-vs-teleprompter {
-  background: linear-gradient(135deg, #4f5e6a 0%, #37434e 100%);
-}
-
-.visual.bg-vs-promptsmart {
-  background: linear-gradient(135deg, #825943 0%, #5c3f36 100%);
+.roadmap li span {
+  color: var(--muted);
+  font-size: 13px;
 }
 
 /* 9. FAQ */
@@ -862,7 +867,7 @@ a.vs-card:hover {
   margin-top: 0;
 }
 
-/* Editorial Subpages (/docs, /privacy, /support, /ios, /changelog, /compare/*) */
+/* Editorial Subpages (/docs, /privacy, /support, /ios, /changelog) */
 .subpage-hero {
   padding: 72px var(--gutter) 52px;
 }
@@ -911,42 +916,24 @@ a.vs-card:hover {
   border-radius: 6px;
   background: var(--panel);
   border: 1px solid var(--line-soft);
+  overflow-wrap: anywhere;
 }
 
-.table-scroll {
-  width: 100%;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
+.prose .release {
+  padding-bottom: 32px;
+  margin-bottom: 32px;
+  border-bottom: 1px solid var(--line-soft);
 }
 
-.compare-table {
-  width: 100%;
-  min-width: 560px;
-  border-collapse: collapse;
-  margin-top: 28px;
+.prose .release .eyebrow {
+  margin-bottom: 6px;
+}
+
+.prose .release h2 {
+  margin-top: 0;
+}
+
+.prose .release h3 {
   font-size: 15px;
-}
-
-.compare-table th,
-.compare-table td {
-  padding: 14px 16px;
-  text-align: left;
-  border-bottom: 1px solid var(--line);
-}
-
-.compare-table thead th {
-  font-family: var(--mono);
-  font-weight: 500;
-  color: var(--muted);
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.compare-table tbody th {
-  font-weight: 500;
-  color: var(--ink);
-  font-size: 15px;
-  text-transform: none;
-  letter-spacing: 0;
+  margin: 18px 0 4px;
 }

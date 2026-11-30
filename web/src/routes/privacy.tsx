@@ -38,8 +38,7 @@ export function PrivacyPage() {
           <ul>
             <li>
               <strong>No accounts required:</strong> You never create an account
-              or sign in to developer servers to use Dante on Mac, iPhone, or
-              iPad.
+              or sign in to developer servers to use Dante.
             </li>
             <li>
               <strong>No third-party tracking SDKs:</strong> Dante contains zero
@@ -47,8 +46,8 @@ export function PrivacyPage() {
             </li>
             <li>
               <strong>Local-first storage:</strong> Scripts, presets, and take
-              summaries are stored locally inside Apple’s App Sandbox (with
-              optional private Apple iCloud sync controlled by your Apple ID).
+              summaries are stored locally on your device. Dante does not send
+              them to {SITE.company}.
             </li>
           </ul>
 
@@ -60,8 +59,8 @@ export function PrivacyPage() {
           <ul>
             <li>
               <strong>Local GGUF AI Models (macOS):</strong> When you opt in to
-              download a local model (such as Nemotron 3.5 Streaming, Qwen3-ASR
-              1.7B, or Canary 180M Flash) from Hugging Face, Hugging Face
+              download a local model (such as Parakeet 0.6B, Nemotron 3.5
+              Streaming, Qwen3-ASR 1.7B, or Canary 180M Flash) from Hugging Face, Hugging Face
               receives standard HTTPS request metadata (such as your IP address)
               during the file download. Once stored locally, 100% of audio
               inference runs offline on your Mac with zero cloud audio uploads.
@@ -74,9 +73,10 @@ export function PrivacyPage() {
             </li>
           </ul>
 
-          <h2>3. Camera &amp; Photos Library (iPhone &amp; iPad)</h2>
+          <h2>3. Camera &amp; Photos Library (iPhone &amp; iPad, coming soon)</h2>
           <p>
-            On iPhone and iPad, Dante requests Camera, Microphone, and Photos
+            The iPhone and iPad app is not on the App Store yet. When it ships,
+            Dante on iPhone and iPad requests Camera, Microphone, and Photos
             add-only write permission solely to record presenter-only videos and
             save finished clips directly to your Photos library. If you open the
             in-app saved-recordings gallery to preview, trim, or delete
@@ -97,8 +97,8 @@ export function PrivacyPage() {
 
           <h2>5. Software Updates (Direct macOS Builds)</h2>
           <p>
-            Mac App Store and iOS/iPadOS builds update exclusively through
-            Apple’s App Store. Direct-download macOS builds periodically check{' '}
+            Dante for Mac is distributed as a direct download (it is not on the
+            Mac App Store). Direct-download builds periodically check{' '}
             <code>https://creators.usedante.app/appcast.xml</code> to download
             Ed25519-signed and Apple-notarized updates automatically in the
             background. System profiling is disabled: Dante does not transmit

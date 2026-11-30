@@ -29,6 +29,13 @@ function EcoGlyph({ kind }: { kind: (typeof ECOSYSTEM_BADGES)[number]['kind'] })
           <circle cx="13.5" cy="12.5" r="2.7" />
         </svg>
       )
+    case 'premiere':
+      return (
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <rect x="3" y="3.5" width="14" height="13" rx="3" />
+          <path d="M7 13.5v-7h2.3a2 2 0 0 1 0 4H7M12 13.5V9.6c0-.9.7-1.6 1.6-1.6" />
+        </svg>
+      )
     case 'obs':
       return (
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
@@ -43,15 +50,6 @@ function EcoGlyph({ kind }: { kind: (typeof ECOSYSTEM_BADGES)[number]['kind'] })
           <path d="M8 2v2.5M12 2v2.5M8 15.5V18M12 15.5V18M2 8h2.5M2 12h2.5M15.5 8H18M15.5 12H18" />
         </svg>
       )
-    case 'deck':
-      return (
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-          <rect x="3" y="4" width="5.5" height="5" rx="1.2" />
-          <rect x="11.5" y="4" width="5.5" height="5" rx="1.2" />
-          <rect x="3" y="11" width="5.5" height="5" rx="1.2" />
-          <rect x="11.5" y="11" width="5.5" height="5" rx="1.2" />
-        </svg>
-      )
   }
 }
 
@@ -64,7 +62,7 @@ export function HeroSection() {
         <Link className="badge" to="/changelog">
           <span className="badge-new">New</span>
           <span className="badge-txt">
-            v{release.version} · Signed &amp; Apple Notarized + Pro Studio Suite
+            v{release.version} · Signed &amp; Apple notarized for Mac
           </span>
           <ArrowRightIcon />
         </Link>
@@ -76,9 +74,9 @@ export function HeroSection() {
         </h1>
 
         <p className="hero-lede">
-          Native teleprompter for Mac, iPhone, and iPad — with Smart Follow
-          voice tracking, 100% offline local AI models, and zero-relink NLE
-          exports. Free forever.
+          Native teleprompter for Mac with Smart Follow voice tracking,
+          optional offline speech models, and markers for your editor. Free.
+          iPhone and iPad coming soon.
         </p>
 
         <div className="cta">
@@ -93,7 +91,7 @@ export function HeroSection() {
             See what’s included
           </a>
           <Link className="btn light cta-ios" to="/ios">
-            For iPhone &amp; iPad
+            iPhone &amp; iPad (soon)
           </Link>
         </div>
 
