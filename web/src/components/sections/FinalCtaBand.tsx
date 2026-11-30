@@ -18,7 +18,7 @@ export function FinalCtaBand() {
             Read Creator Guide
           </Link>
           <Link className="btn light cta-ios" to="/ios">
-            For iPhone &amp; iPad
+            iPhone &amp; iPad (soon)
           </Link>
           <button type="button" className="btn dark" onClick={openDownload}>
             Download for Mac

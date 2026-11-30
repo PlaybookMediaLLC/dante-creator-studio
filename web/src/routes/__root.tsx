@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import {
   createRootRoute,
   HeadContent,
@@ -9,8 +9,10 @@ import { DownloadContext } from '../components/layout/DownloadContext'
 import { DownloadModal } from '../components/layout/DownloadModal'
 import { SiteFooter } from '../components/layout/SiteFooter'
 import { SiteHeader } from '../components/layout/SiteHeader'
+import { safeJsonLd } from '../data/seo'
 import { FALLBACK_RELEASE, SITE } from '../data/site'
 import { getLatestRelease } from '../server/releases'
+import interLatinFontUrl from '@fontsource-variable/inter/files/inter-latin-standard-normal.woff2?url'
 import appCssUrl from '../styles/index.css?url'
 
 function buildSiteSchemas(version: string, dmgUrl: string) {
@@ -34,10 +36,10 @@ function buildSiteSchemas(version: string, dmgUrl: string) {
       '@context': 'https://schema.org',
       '@type': 'SoftwareApplication',
       name: SITE.name,
-      operatingSystem: 'macOS 15.0 or later, iOS 26.0 or later',
+      operatingSystem: 'macOS 15.0 or later',
       applicationCategory: 'MultimediaApplication',
       applicationSubCategory: 'Teleprompter',
-      description: SITE.description,
+      description: SITE.appDescription,
       url: SITE.origin,
       downloadUrl: dmgUrl,
       softwareVersion: version,
@@ -49,13 +51,6 @@ function buildSiteSchemas(version: string, dmgUrl: string) {
       },
     },
   ]
-}
-
-function safeJsonLd(schema: unknown): string {
-  return JSON.stringify(schema)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
 }
 
 export const Route = createRootRoute({
@@ -77,24 +72,44 @@ export const Route = createRootRoute({
       meta: [
         { charSet: 'utf-8' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-        { title: `${SITE.name} — Native Voice Teleprompter for Mac, iPhone & iPad` },
         { name: 'description', content: SITE.description },
-        { name: 'theme-color', content: '#fbfbfa' },
+        { name: 'theme-color', media: '(prefers-color-scheme: light)', content: '#fbfbfa' },
+        { name: 'theme-color', media: '(prefers-color-scheme: dark)', content: '#111214' },
         { property: 'og:type', content: 'website' },
         { property: 'og:site_name', content: SITE.name },
-        { property: 'og:image', content: `${SITE.origin}/apple-touch-icon.png` },
-        { name: 'twitter:card', content: 'summary' },
+        { property: 'og:image', content: `${SITE.origin}/og-image.png` },
+        { property: 'og:image:width', content: '1200' },
+        { property: 'og:image:height', content: '630' },
+        {
+          property: 'og:image:alt',
+          content: 'Dante for Creators teleprompter snapped beneath the MacBook notch on macOS',
+        },
+        { name: 'twitter:card', content: 'summary_large_image' },
       ],
       links: [
+        {
+          rel: 'preload',
+          as: 'font',
+          type: 'font/woff2',
+          href: interLatinFontUrl,
+          crossOrigin: 'anonymous',
+        },
         { rel: 'stylesheet', href: appCssUrl },
         { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
         { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
         { rel: 'alternate', type: 'text/plain', title: 'LLM summary', href: '/llms.txt' },
       ],
-      scripts: schemas.map((schema) => ({
-        type: 'application/ld+json',
-        children: safeJsonLd(schema),
-      })),
+      scripts: [
+        {
+          // Pre-paint theme initializer prevents wrong-theme flash before hydration.
+          children:
+            "try{var t=localStorage.getItem('dante-theme');if(t==='light'||t==='dark'){document.documentElement.dataset.theme=t;}}catch(e){}",
+        },
+        ...schemas.map((schema) => ({
+          type: 'application/ld+json',
+          children: safeJsonLd(schema),
+        })),
+      ],
     }
   },
   component: RootDocument,
@@ -103,30 +118,37 @@ export const Route = createRootRoute({
 function RootDocument() {
   const { release } = Route.useLoaderData()
   const [isOpen, setIsOpen] = useState(false)
+  const returnFocusRef = useRef<HTMLElement | null>(null)
 
-  const openDownload = useCallback(() => setIsOpen(true), [])
+  const openDownload = useCallback(() => {
+    returnFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setIsOpen(true)
+  }, [])
   const closeDownload = useCallback(() => setIsOpen(false), [])
 
   const ctx = useMemo(
-    () => ({ release, isOpen, openDownload, closeDownload }),
+    () => ({ release, isOpen, openDownload, closeDownload, returnFocusRef }),
     [release, isOpen, openDownload, closeDownload],
   )
 
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
       </head>
       <body>
-        <a href="#top" className="skip-link">
-          Skip to main content
-        </a>
         <DownloadContext.Provider value={ctx}>
-          <SiteHeader />
-          <main id="top">
-            <Outlet />
-          </main>
-          <SiteFooter />
+          <div className="page-shell" inert={isOpen}>
+            <a href="#top" className="skip-link">
+              Skip to main content
+            </a>
+            <SiteHeader />
+            <main id="top" tabIndex={-1}>
+              <Outlet />
+            </main>
+            <SiteFooter />
+          </div>
           <DownloadModal />
         </DownloadContext.Provider>
         <Scripts />

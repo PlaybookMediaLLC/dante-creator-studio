@@ -1,3 +1,27 @@
+# [1.10.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.9.4...v1.10.0) (2026-11-30)
+
+
+### Bug Fixes
+
+* **tooling:** match /docs eyebrow selector in docs_site_verification.json ([719b0d8](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/719b0d826645f4e58e4aa453ced3d3e30f462601))
+* **web,app:** polish download modal, redirect legacy docs, fix in-app links ([07c0fd9](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/07c0fd962d12558f1575486947640f2091d7f162))
+* **web,tooling:** address PR2 independent review findings ([766ca7f](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/766ca7fdd66bbd880bdb707a86f787a9d9030b30))
+* **web:** address independent review findings ([3fe2f58](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/3fe2f584772fd1eed669b4741a099ad1aec53c0e))
+* **web:** address PR3 independent review findings ([966ce4e](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/966ce4e86a08c9c59b438eb5c5804157991bcd32))
+* **web:** address PR4 dark-mode contrast and ThemeToggle review findings ([246576c](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/246576c2993800baba694b7153559503b57563d2))
+* **web:** make public site content match the shipping apps ([4a904f5](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/4a904f57ef3cbe48180d02daa9c1947a6dec3f7f))
+
+
+### Features
+
+* **web:** design tokens, dark mode, and System/Light/Dark theme toggle ([3146684](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/3146684c2313cba2f571fed60c6fe23c8fe68796))
+* **web:** real macOS hero screenshots, a11y fixes, and SEO metadata ([75946ee](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/75946ee9e771d5c1414ae1bcddbc87946aca1508)), closes [#all-features-list](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/all-features-list)
+
+
+### Performance Improvements
+
+* **web:** preload Inter Latin, drop italic font, split demos.css, resize icons, add route/guard tests ([ae558fc](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/ae558fc888f366282d42471d42077b87cbc7516e))
+
 ## [1.9.4](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.9.3...v1.9.4) (2026-11-28)
 
 
