@@ -753,6 +753,153 @@ class NotchSettings {
     var preRollAudioCueEnabled: Bool {
         didSet { defaults.set(preRollAudioCueEnabled, forKey: "dante.mac.preRollAudioCueEnabled") }
     }
+
+    // MARK: - Smart Text Fit Settings
+
+    var smartTextFitEnabled: Bool {
+        didSet { defaults.set(smartTextFitEnabled, forKey: "dante.mac.smartTextFitEnabled") }
+    }
+
+    var smartTextFitAutoFit: Bool {
+        didSet { defaults.set(smartTextFitAutoFit, forKey: "dante.mac.smartTextFitAutoFit") }
+    }
+
+    var smartTextFitAdjustment: Double {
+        didSet {
+            let clamped = SmartTextFitConfiguration.clampedAdjustment(smartTextFitAdjustment)
+            if !smartTextFitAdjustment.isFinite || abs(clamped - smartTextFitAdjustment) > 0.0001 {
+                smartTextFitAdjustment = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.smartTextFitAdjustment")
+        }
+    }
+
+    var smartTextFitLensPreset: CameraLensPreset {
+        didSet { defaults.set(smartTextFitLensPreset.rawValue, forKey: "dante.mac.smartTextFitLensPreset") }
+    }
+
+    var smartTextFitSafeZoneWidth: Double {
+        didSet {
+            let clamped = CameraSafeZone(widthRatio: smartTextFitSafeZoneWidth).widthRatio
+            if !smartTextFitSafeZoneWidth.isFinite || abs(clamped - smartTextFitSafeZoneWidth) > 0.0001 {
+                smartTextFitSafeZoneWidth = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.smartTextFitSafeZoneWidth")
+        }
+    }
+
+    var smartTextFitSafeZoneHeight: Double {
+        didSet {
+            let clamped = CameraSafeZone(heightRatio: smartTextFitSafeZoneHeight).heightRatio
+            if !smartTextFitSafeZoneHeight.isFinite || abs(clamped - smartTextFitSafeZoneHeight) > 0.0001 {
+                smartTextFitSafeZoneHeight = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.smartTextFitSafeZoneHeight")
+        }
+    }
+
+    var smartTextFitSafeZoneVerticalOffset: Double {
+        didSet {
+            let clamped = CameraSafeZone(verticalOffsetRatio: smartTextFitSafeZoneVerticalOffset).verticalOffsetRatio
+            if !smartTextFitSafeZoneVerticalOffset.isFinite || abs(clamped - smartTextFitSafeZoneVerticalOffset) > 0.0001 {
+                smartTextFitSafeZoneVerticalOffset = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.smartTextFitSafeZoneVerticalOffset")
+        }
+    }
+
+    var smartTextFitShowGuide: Bool {
+        didSet { defaults.set(smartTextFitShowGuide, forKey: "dante.mac.smartTextFitShowGuide") }
+    }
+
+    var smartTextFitCenterText: Bool {
+        didSet { defaults.set(smartTextFitCenterText, forKey: "dante.mac.smartTextFitCenterText") }
+    }
+
+    var smartTextFitConfig: SmartTextFitConfiguration {
+        get {
+            SmartTextFitConfiguration(
+                isEnabled: smartTextFitEnabled,
+                autoFit: smartTextFitAutoFit,
+                adjustment: smartTextFitAdjustment,
+                lensPreset: smartTextFitLensPreset,
+                safeZone: CameraSafeZone(
+                    widthRatio: smartTextFitSafeZoneWidth,
+                    heightRatio: smartTextFitSafeZoneHeight,
+                    verticalOffsetRatio: smartTextFitSafeZoneVerticalOffset
+                ),
+                showViewingGuide: smartTextFitShowGuide,
+                centerTextInSafeZone: smartTextFitCenterText
+            )
+        }
+        set {
+            smartTextFitEnabled = newValue.isEnabled
+            smartTextFitAutoFit = newValue.autoFit
+            smartTextFitAdjustment = newValue.adjustment
+            smartTextFitLensPreset = newValue.lensPreset
+            smartTextFitSafeZoneWidth = newValue.safeZone.widthRatio
+            smartTextFitSafeZoneHeight = newValue.safeZone.heightRatio
+            smartTextFitSafeZoneVerticalOffset = newValue.safeZone.verticalOffsetRatio
+            smartTextFitShowGuide = newValue.showViewingGuide
+            smartTextFitCenterText = newValue.centerTextInSafeZone
+        }
+    }
+
+    func applySmartTextFitPreset(_ preset: CameraLensPreset) {
+        smartTextFitLensPreset = preset
+        if preset != .custom {
+            let zone = preset.defaultSafeZone
+            smartTextFitSafeZoneWidth = zone.widthRatio
+            smartTextFitSafeZoneHeight = zone.heightRatio
+            smartTextFitSafeZoneVerticalOffset = zone.verticalOffsetRatio
+        }
+    }
+
+    func stepCompressSmartTextFit() {
+        smartTextFitEnabled = true
+        smartTextFitAutoFit = false
+        smartTextFitAdjustment = SmartTextFitConfiguration.clampedAdjustment(
+            smartTextFitAdjustment - SmartTextFitConfiguration.oneTapStep
+        )
+    }
+
+    func stepExpandSmartTextFit() {
+        smartTextFitEnabled = true
+        smartTextFitAutoFit = false
+        smartTextFitAdjustment = SmartTextFitConfiguration.clampedAdjustment(
+            smartTextFitAdjustment + SmartTextFitConfiguration.oneTapStep
+        )
+    }
+
+    func applySmartFitForViewport(
+        words: [String],
+        paragraphBreakIndices: Set<Int>,
+        baseFontSize: CGFloat,
+        viewport: CGSize,
+        bounds: SmartTextFitReadabilityBounds
+    ) {
+        let optimal = SmartTextFitEngine.computeOptimalFitAdjustment(
+            words: words,
+            paragraphBreakIndices: paragraphBreakIndices,
+            baseFontSize: baseFontSize,
+            viewport: viewport,
+            safeZone: smartTextFitConfig.safeZone,
+            bounds: bounds
+        )
+        smartTextFitEnabled = true
+        smartTextFitAutoFit = false
+        smartTextFitAdjustment = optimal
+    }
+
+    func resetSmartTextFit() {
+        let defaultsConfig = SmartTextFitConfiguration.defaultForMac()
+        smartTextFitConfig = defaultsConfig
+    }
+
     var font: NSFont {
         fontFamilyPreset.font(size: teleprompterFontSize)
     }
@@ -904,6 +1051,33 @@ class NotchSettings {
             self.preRollCountdown = .off
         }
         self.preRollAudioCueEnabled = defaults.object(forKey: "dante.mac.preRollAudioCueEnabled") as? Bool ?? false
+
+        let defaultFit = SmartTextFitConfiguration.defaultForMac()
+        self.smartTextFitEnabled = defaults.object(forKey: "dante.mac.smartTextFitEnabled") as? Bool ?? defaultFit.isEnabled
+        self.smartTextFitAutoFit = defaults.object(forKey: "dante.mac.smartTextFitAutoFit") as? Bool ?? defaultFit.autoFit
+        if defaults.object(forKey: "dante.mac.smartTextFitAdjustment") != nil {
+            self.smartTextFitAdjustment = SmartTextFitConfiguration.clampedAdjustment(
+                defaults.double(forKey: "dante.mac.smartTextFitAdjustment")
+            )
+        } else {
+            self.smartTextFitAdjustment = defaultFit.adjustment
+        }
+        let savedLensPreset = CameraLensPreset(
+            rawValue: defaults.string(forKey: "dante.mac.smartTextFitLensPreset") ?? ""
+        ) ?? defaultFit.lensPreset
+        self.smartTextFitLensPreset = savedLensPreset
+        let presetZone = savedLensPreset.defaultSafeZone
+        self.smartTextFitSafeZoneWidth = defaults.object(forKey: "dante.mac.smartTextFitSafeZoneWidth") != nil
+            ? CameraSafeZone(widthRatio: defaults.double(forKey: "dante.mac.smartTextFitSafeZoneWidth")).widthRatio
+            : presetZone.widthRatio
+        self.smartTextFitSafeZoneHeight = defaults.object(forKey: "dante.mac.smartTextFitSafeZoneHeight") != nil
+            ? CameraSafeZone(heightRatio: defaults.double(forKey: "dante.mac.smartTextFitSafeZoneHeight")).heightRatio
+            : presetZone.heightRatio
+        self.smartTextFitSafeZoneVerticalOffset = defaults.object(forKey: "dante.mac.smartTextFitSafeZoneVerticalOffset") != nil
+            ? CameraSafeZone(verticalOffsetRatio: defaults.double(forKey: "dante.mac.smartTextFitSafeZoneVerticalOffset")).verticalOffsetRatio
+            : presetZone.verticalOffsetRatio
+        self.smartTextFitShowGuide = defaults.object(forKey: "dante.mac.smartTextFitShowGuide") as? Bool ?? defaultFit.showViewingGuide
+        self.smartTextFitCenterText = defaults.object(forKey: "dante.mac.smartTextFitCenterText") as? Bool ?? defaultFit.centerTextInSafeZone
     }
 
     /// Restores every user-configurable preference to its factory default.
@@ -972,5 +1146,6 @@ class NotchSettings {
         globalHotkeysEnabled = Self.defaultGlobalHotkeysEnabled
         preRollCountdown = .off
         preRollAudioCueEnabled = false
+        resetSmartTextFit()
     }
 }

@@ -72,6 +72,29 @@ export function isValidBase64Ed25519Signature(raw: string | undefined): boolean 
 }
 
 /**
+ * Strips XML comments in guaranteed O(N) time without regex backtracking.
+ * Returns null if an unclosed comment (`<!--` without matching `-->`) is found.
+ */
+function stripXmlComments(input: string): string | null {
+  let cursor = 0
+  let out = ''
+  while (cursor < input.length) {
+    const openIdx = input.indexOf('<!--', cursor)
+    if (openIdx === -1) {
+      out += input.slice(cursor)
+      break
+    }
+    out += input.slice(cursor, openIdx)
+    const closeIdx = input.indexOf('-->', openIdx + 4)
+    if (closeIdx === -1) {
+      return null
+    }
+    cursor = closeIdx + 3
+  }
+  return out.trim()
+}
+
+/**
  * Validates that an upstream Sparkle appcast payload is well-formed enough to
  * serve safely, contains no DTD/entity declarations, has valid 64-byte Ed25519
  * signatures, and uses allowlisted HTTPS hosts for all enclosures and release notes.
@@ -90,8 +113,11 @@ export function validateAppcastXmlPayload(xml: string): boolean {
     return false
   }
 
-  // Strip XML comments so commented-out enclosures cannot spoof validation
-  const withoutComments = trimmed.replace(/<!--[\s\S]*?-->/g, '').trim()
+  // Strip XML comments in linear time so commented-out enclosures cannot spoof validation
+  const withoutComments = stripXmlComments(trimmed)
+  if (withoutComments === null) {
+    return false
+  }
 
   if (!/<rss\b[^>]*>/i.test(withoutComments) || !/<channel\b[^>]*>/i.test(withoutComments)) {
     return false
@@ -117,9 +143,13 @@ export function validateAppcastXmlPayload(xml: string): boolean {
     }
   }
 
+  const releaseNotesOpenCount = [...withoutComments.matchAll(/<sparkle:releaseNotesLink\b/gi)].length
   const releaseNotesMatches = [
-    ...withoutComments.matchAll(/<sparkle:releaseNotesLink\b[^>]*>([\s\S]*?)<\/sparkle:releaseNotesLink>/gi),
+    ...withoutComments.matchAll(/<sparkle:releaseNotesLink\b[^>]*>([^<]*)<\/sparkle:releaseNotesLink>/gi),
   ]
+  if (releaseNotesMatches.length !== releaseNotesOpenCount) {
+    return false
+  }
   for (const match of releaseNotesMatches) {
     const link = (match[1] ?? '').trim()
     if (!isAllowedAppcastUrl(link)) {

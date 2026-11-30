@@ -338,9 +338,16 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
     static func filtered(_ scripts: [DanteScript], query: String) -> [DanteScript] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return sorted(scripts) }
-        return sorted(scripts).filter { script in
-            script.displayTitle.localizedCaseInsensitiveContains(trimmed)
-                || script.combinedText.localizedCaseInsensitiveContains(trimmed)
+        let isMultilineQuery = trimmed.contains(where: \.isNewline)
+        let matched = scripts.filter { script in
+            if script.displayTitle.localizedCaseInsensitiveContains(trimmed) {
+                return true
+            }
+            if isMultilineQuery {
+                return script.combinedText.localizedCaseInsensitiveContains(trimmed)
+            }
+            return script.pages.contains { $0.localizedCaseInsensitiveContains(trimmed) }
         }
+        return sorted(matched)
     }
 }

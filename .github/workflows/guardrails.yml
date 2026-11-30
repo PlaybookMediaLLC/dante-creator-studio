@@ -1,0 +1,142 @@
+name: Repository Guardrails (Static, Speed, Query Perf & E2E)
+
+# Runs on EVERY pull request and push to master without path-filter blind spots.
+# Blocks crash-safety/concurrency regressions, leaked secrets, workflow injection,
+# bundle bloat, slow queries/ReDoS, SSR latency regressions, and broken E2E flows.
+
+on:
+  pull_request:
+    branches: [master, main]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guardrails-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  static-unit-and-budgets:
+    name: Static Safety, Unit, Query-Perf & Bundle Budgets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Run fast static safety, concurrency, security & hygiene guardrails
+        run: |
+          set +e
+          python3 -B tooling/guardrails/cli.py \
+            --markdown-summary "$RUNNER_TEMP/static-scorecard.md" \
+            static
+          STATUS=$?
+          set -e
+          [ -f "$RUNNER_TEMP/static-scorecard.md" ] && cat "$RUNNER_TEMP/static-scorecard.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$STATUS"
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Web typecheck, unit tests & query/ReDoS performance suite
+        working-directory: web
+        run: |
+          npm run typecheck
+          npm run test
+
+      - name: Build web production bundle & enforce bundle/asset size budgets
+        run: |
+          npm --prefix web run build
+          set +e
+          python3 -B tooling/guardrails/cli.py \
+            --markdown-summary "$RUNNER_TEMP/budgets-scorecard.md" \
+            web-budgets
+          STATUS=$?
+          set -e
+          [ -f "$RUNNER_TEMP/budgets-scorecard.md" ] && cat "$RUNNER_TEMP/budgets-scorecard.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$STATUS"
+
+      - name: Run Python guardrail, signing, compliance & tooling unit tests
+        run: python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+
+  e2e-and-speed-gates:
+    name: Live Playwright E2E, SSR Speed, Web Vitals & Embedded Server Benchmarks
+    runs-on: ubuntu-latest
+    needs: [static-unit-and-budgets]
+    timeout-minutes: 20
+    env:
+      PLAYWRIGHT_VERSION: "1.65.2"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Cache Playwright Chromium browser
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install pinned Python Playwright & Chromium
+        run: |
+          python3 -m pip install "playwright==${PLAYWRIGHT_VERSION}"
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            python3 -m playwright install --with-deps chromium
+          else
+            python3 -m playwright install-deps chromium
+          fi
+
+      - name: Install web dependencies & build Cloudflare Workers bundle
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run live E2E, SSR latency/burst, Web Vitals & embedded server 50k-word speed suite
+        run: |
+          set +e
+          python3 -B tooling/guardrails/cli.py \
+            --json-out "$RUNNER_TEMP/guardrails-e2e.json" \
+            --markdown-summary "$RUNNER_TEMP/e2e-scorecard.md" \
+            e2e --with-perf
+          STATUS=$?
+          set -e
+          [ -f "$RUNNER_TEMP/e2e-scorecard.md" ] && cat "$RUNNER_TEMP/e2e-scorecard.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$STATUS"
+
+      - name: Upload E2E & speed guardrail report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guardrails-e2e-report
+          path: |
+            ${{ runner.temp }}/guardrails-e2e.json
+            ${{ runner.temp }}/e2e-scorecard.md
