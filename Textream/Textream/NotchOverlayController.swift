@@ -78,7 +78,6 @@ class OverlayContent {
     var manualMarkerRevision: Int = 0
     var lastMarkerLabel: String = "Studio Marker"
     var isClassicPaused: Bool = false
-    var externalPauseToggleRevision: Int = 0
     var takeRestartRevision: Int = 0
 
     // Pre-roll countdown & global hotkey status
@@ -262,13 +261,7 @@ class NotchOverlayController: NSObject {
         overlayContent.hasNextPage = hasNextPage
         overlayContent.targetWPM = ScriptMetrics.clampedWPM(targetWPM)
         overlayContent.scriptTitle = scriptTitle ?? TextreamService.shared.activeScriptTitle
-        overlayContent.showPagePicker = false
-        overlayContent.jumpToPageIndex = nil
-        overlayContent.livePaceWPM = 0
-        overlayContent.livePaceDeltaSeconds = 0
-        overlayContent.liveElapsedSeconds = 0
         overlayContent.liveEffectiveCharCount = 0
-        overlayContent.isEffectivelyListening = settings.listeningMode == .classic
 
         let screen: NSScreen
         switch settings.notchDisplayMode {
@@ -326,6 +319,7 @@ class NotchOverlayController: NSObject {
         }
         #endif
 
+        overlayContent.isEffectivelyListening = settings.listeningMode == .classic && !preRollDuration.isEnabled
         pendingTakeText = text
         if preRollDuration.isEnabled {
             speechRecognizer.preloadLocalModelIfNeeded()
@@ -3302,6 +3296,7 @@ struct FloatingOverlayView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Start now (Space)")
+                .accessibilityLabel("Start now")
             } else if listeningMode == .classic {
                 Button {
                     content.isClassicPaused.toggle()
@@ -3349,6 +3344,7 @@ struct FloatingOverlayView: View {
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Close teleprompter")
         }
     }
 

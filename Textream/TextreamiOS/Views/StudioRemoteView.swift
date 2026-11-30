@@ -581,20 +581,16 @@ struct StudioRemoteView: View {
         let wpm = state?.currentWPM ?? 0
         let elapsed = state?.elapsedSeconds ?? 0
         let retakes = state?.retakeCount ?? 0
-        let statusLabel: String = {
-            guard let state else { return "Standing By" }
-            if state.isDone { return "Take Finished" }
-            if state.isActive { return state.isListening ? "Live & Following" : "Paused" }
-            return "Standing By"
-        }()
-
         let preRollRemaining = state?.preRollRemaining ?? 0
         let isPreRollActive = preRollRemaining > 0
         let statusLabel: String
         let statusColor: Color
         if isPreRollActive {
             statusLabel = "Starting in \(preRollRemaining)…"
-            statusColor = palette.accent
+            statusColor = palette.accentText
+        } else if state?.isDone == true {
+            statusLabel = "Take Finished"
+            statusColor = palette.textSecondary
         } else if state?.isActive == true {
             statusLabel = state?.isListening == true ? "Live & Following" : "Paused"
             statusColor = state?.isListening == true ? palette.statusSuccess : palette.textSecondary
@@ -781,6 +777,8 @@ struct StudioRemoteView: View {
                 )
         }
         .buttonStyle(.plain)
+        .disabled(isPreRollActive)
+        .opacity(isPreRollActive ? 0.45 : 1)
         .accessibilityIdentifier("studioRemoteRestartTakeButton")
 
         let stopButton = Button {

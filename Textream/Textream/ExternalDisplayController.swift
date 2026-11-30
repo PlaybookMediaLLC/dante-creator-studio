@@ -158,7 +158,6 @@ struct ExternalDisplayView: View {
 
     // Timer-based scroll for classic & silence-paused modes
     @State private var timerWordProgress: Double = 0
-    @State private var isPaused: Bool = false
     @State private var isUserScrolling: Bool = false
     @State private var countdownRemaining: Int = 0
     @State private var countdownTimer: Timer? = nil
@@ -214,7 +213,7 @@ struct ExternalDisplayView: View {
         case .wordTracking, .silencePaused:
             return speechRecognizer.isListening
         case .classic:
-            return !isPaused && !isClassicPaused
+            return !isClassicPaused
         }
     }
 
@@ -266,23 +265,21 @@ struct ExternalDisplayView: View {
         // Classic and voice-activated scrolling tick every 50 ms, only while they
         // can move: word tracking, pre-roll, and pause do not spin a timer
         // (benchmarks/PLAN.md #5). Advances by the real elapsed time.
-        .task(id: listeningMode != .wordTracking && !isPreRollActive && !isPaused && !isClassicPaused) {
-            guard listeningMode != .wordTracking && !isPreRollActive && !isPaused && !isClassicPaused else { return }
+        .task(id: listeningMode != .wordTracking && !isPreRollActive && !isClassicPaused) {
+            guard listeningMode != .wordTracking && !isPreRollActive && !isClassicPaused else { return }
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
                 let now = ContinuousClock.now
                 let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
                 last = now
-                guard !isDone, !isUserScrolling, !isPreRollActive, !isPaused, !isClassicPaused else { continue }
+                guard !isDone, !isUserScrolling, !isPreRollActive, !isClassicPaused else { continue }
                 let speed = NotchSettings.shared.scrollSpeed // words per second
                 switch listeningMode {
                 case .classic:
-                    if !isPaused {
-                        timerWordProgress += speed * dt
-                    }
+                    timerWordProgress += speed * dt
                 case .silencePaused:
-                    if !isPaused && speechRecognizer.isListening && speechRecognizer.isSpeaking {
+                    if speechRecognizer.isListening && speechRecognizer.isSpeaking {
                         timerWordProgress += speed * dt
                     }
                 case .wordTracking:
@@ -303,7 +300,6 @@ struct ExternalDisplayView: View {
         }
         .onChange(of: content.takeRestartRevision) { _, _ in
             timerWordProgress = 0
-            isPaused = false
             isUserScrolling = false
             cancelCountdown()
             if handlesAutoNextPage {
@@ -315,12 +311,6 @@ struct ExternalDisplayView: View {
             timerWordProgress = 0
             isUserScrolling = false
             cancelCountdown()
-        }
-        .onChange(of: content.externalPauseToggleRevision) { _, _ in
-            isPaused.toggle()
-            if handlesAutoNextPage {
-                content.isEffectivelyListening = isEffectivelyListening
-            }
         }
         .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
             if listeningMode == .wordTracking {
@@ -432,6 +422,11 @@ struct ExternalDisplayView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(isPreRollActive && onSkipPreRoll == nil)
+                        .accessibilityLabel(
+                            isPreRollActive
+                                ? "Start now"
+                                : (speechRecognizer.isListening ? "Pause voice tracking" : "Resume voice tracking")
+                        )
                     }
                 }
                 .padding(.horizontal, hPad)
