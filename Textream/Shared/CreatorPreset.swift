@@ -112,6 +112,10 @@ struct CreatorPreset: Identifiable, Hashable, Sendable {
         )
     ]
 
+    var prefersSocialSafeZones: Bool {
+        id == .shortsReels
+    }
+
     var badgeLabel: String {
         switch id {
         case .youtubeStudio:

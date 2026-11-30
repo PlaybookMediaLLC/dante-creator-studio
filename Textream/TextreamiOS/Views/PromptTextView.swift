@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import UIKit
 
@@ -111,6 +112,44 @@ struct PromptReadingAnchorLayout {
     }
 }
 
+nonisolated enum PromptStageTapDecision: Equatable, Sendable {
+    case jumpToWord(Int)
+    case cameraTapToFocus
+    case none
+}
+
+nonisolated enum PromptStageTapRouter {
+    static let horizontalLineHitPadding: CGFloat = 16
+    static let verticalLineHitPadding: CGFloat = 10
+
+    static func routeTap(
+        containerPoint: CGPoint,
+        lineUsedRect: CGRect?,
+        hasVisibleText: Bool,
+        resolvedWordOffset: Int?,
+        isDecelerating: Bool,
+        allowsCameraFocusGestures: Bool
+    ) -> PromptStageTapDecision {
+        guard !isDecelerating else { return .none }
+        if allowsCameraFocusGestures {
+            if hasVisibleText,
+               let lineUsedRect,
+               let resolvedWordOffset,
+               lineUsedRect.insetBy(
+                   dx: -horizontalLineHitPadding,
+                   dy: -verticalLineHitPadding
+               ).contains(containerPoint) {
+                return .jumpToWord(resolvedWordOffset)
+            }
+            return .cameraTapToFocus
+        }
+        if let resolvedWordOffset {
+            return .jumpToWord(resolvedWordOffset)
+        }
+        return .none
+    }
+}
+
 struct PromptTextView: UIViewRepresentable {
     let prompt: PromptScript
     let highlightedCharacterCount: Int
@@ -136,6 +175,9 @@ struct PromptTextView: UIViewRepresentable {
     var emphasisColor: UIColor? = nil
     var isDyslexiaFont: Bool = false
     var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
+    var allowsCameraFocusGestures: Bool = false
+    var onCameraFocusWindowTap: ((CGPoint) -> Void)? = nil
+    var onCameraFocusLockWindowLongPress: ((CGPoint) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -164,6 +206,7 @@ struct PromptTextView: UIViewRepresentable {
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.didTap(_:)))
         tap.cancelsTouchesInView = false
         textView.addGestureRecognizer(tap)
+        context.coordinator.installCameraFocusLongPress(on: textView, tapGesture: tap)
         context.coordinator.installSpeedAdjustmentGesture(on: textView)
         context.coordinator.update(textView: textView, force: true)
         return textView
@@ -192,6 +235,7 @@ struct PromptTextView: UIViewRepresentable {
         private var lastViewportSize: CGSize?
         private var isDragging = false
         private weak var speedAdjustmentGesture: UIPanGestureRecognizer?
+        private weak var focusLockLongPress: UILongPressGestureRecognizer?
 
         init(parent: PromptTextView) {
             self.parent = parent
@@ -285,11 +329,56 @@ struct PromptTextView: UIViewRepresentable {
         }
 
         @objc func didTap(_ recognizer: UITapGestureRecognizer) {
-            guard let textView = recognizer.view as? PromptUITextView,
-                  let offset = textView.characterOffset(at: recognizer.location(in: textView), in: parent.prompt) else {
-                return
+            guard let textView = recognizer.view as? PromptUITextView else { return }
+            let location = recognizer.location(in: textView)
+            let decision = textView.tapTarget(
+                at: location,
+                in: parent.prompt,
+                allowsCameraFocusGestures: parent.allowsCameraFocusGestures
+            )
+            switch decision {
+            case .jumpToWord(let offset):
+                parent.onWordTap(offset)
+            case .cameraTapToFocus:
+                guard let window = textView.window else { return }
+                let windowPoint = recognizer.location(in: window)
+                let generator = UIImpactFeedbackGenerator(style: .light)
+                generator.impactOccurred()
+                parent.onCameraFocusWindowTap?(windowPoint)
+            case .none:
+                break
             }
-            parent.onWordTap(offset)
+        }
+
+        func installCameraFocusLongPress(
+            on textView: PromptUITextView,
+            tapGesture: UITapGestureRecognizer
+        ) {
+            guard focusLockLongPress == nil else { return }
+            let longPress = UILongPressGestureRecognizer(
+                target: self,
+                action: #selector(didLongPressForCameraFocusLock(_:))
+            )
+            longPress.minimumPressDuration = 0.5
+            longPress.allowableMovement = 12
+            longPress.cancelsTouchesInView = true
+            longPress.delegate = self
+            textView.addGestureRecognizer(longPress)
+            // Long press fails immediately on short taps (0 ms tap latency)
+            // and guarantees lifting a finger after AE/AF lock never fires a trailing tap.
+            tapGesture.require(toFail: longPress)
+            focusLockLongPress = longPress
+        }
+
+        @objc private func didLongPressForCameraFocusLock(_ recognizer: UILongPressGestureRecognizer) {
+            guard recognizer.state == .began,
+                  parent.allowsCameraFocusGestures,
+                  let textView = recognizer.view as? PromptUITextView,
+                  let window = textView.window else { return }
+            let windowPoint = recognizer.location(in: window)
+            let generator = UIImpactFeedbackGenerator(style: .medium)
+            generator.impactOccurred()
+            parent.onCameraFocusLockWindowLongPress?(windowPoint)
         }
 
         func installSpeedAdjustmentGesture(on textView: PromptUITextView) {
@@ -310,7 +399,35 @@ struct PromptTextView: UIViewRepresentable {
             speedAdjustmentGesture = gesture
         }
 
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldReceive touch: UITouch
+        ) -> Bool {
+            if gestureRecognizer === focusLockLongPress {
+                guard parent.allowsCameraFocusGestures,
+                      let textView = gestureRecognizer.view as? PromptUITextView,
+                      !isDragging,
+                      !textView.isDragging,
+                      !textView.isDecelerating else { return false }
+                let decision = textView.tapTarget(
+                    at: touch.location(in: textView),
+                    in: parent.prompt,
+                    allowsCameraFocusGestures: true
+                )
+                return decision == .cameraTapToFocus
+            }
+            return true
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === focusLockLongPress {
+                guard parent.allowsCameraFocusGestures,
+                      let textView = gestureRecognizer.view as? PromptUITextView,
+                      !isDragging,
+                      !textView.isDragging,
+                      !textView.isDecelerating else { return false }
+                return true
+            }
             guard gestureRecognizer === speedAdjustmentGesture,
                   let pan = gestureRecognizer as? UIPanGestureRecognizer,
                   parent.allowsHorizontalSpeedAdjustment else { return false }
@@ -937,6 +1054,71 @@ final class PromptUITextView: UITextView {
         guard glyphIndex < layoutManager.numberOfGlyphs else { return prompt.characterCount }
         let utf16Offset = layoutManager.characterIndexForGlyph(at: glyphIndex)
         return Self.characterOffset(fromUTF16Offset: utf16Offset, in: prompt.text)
+    }
+
+    func tapTarget(
+        at location: CGPoint,
+        in prompt: PromptScript,
+        allowsCameraFocusGestures: Bool
+    ) -> PromptStageTapDecision {
+        guard !prompt.text.isEmpty else {
+            return allowsCameraFocusGestures && !isDecelerating ? .cameraTapToFocus : .none
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let point = CGPoint(
+            x: location.x - textContainerInset.left,
+            y: location.y - textContainerInset.top
+        )
+        let glyphCount = layoutManager.numberOfGlyphs
+        guard glyphCount > 0 else {
+            return PromptStageTapRouter.routeTap(
+                containerPoint: point,
+                lineUsedRect: nil,
+                hasVisibleText: false,
+                resolvedWordOffset: nil,
+                isDecelerating: isDecelerating,
+                allowsCameraFocusGestures: allowsCameraFocusGestures
+            )
+        }
+        let glyphIndex = layoutManager.glyphIndex(for: point, in: textContainer)
+        guard glyphIndex < glyphCount else {
+            return PromptStageTapRouter.routeTap(
+                containerPoint: point,
+                lineUsedRect: nil,
+                hasVisibleText: false,
+                resolvedWordOffset: prompt.characterCount,
+                isDecelerating: isDecelerating,
+                allowsCameraFocusGestures: allowsCameraFocusGestures
+            )
+        }
+        var lineGlyphRange = NSRange(location: 0, length: 0)
+        let lineUsedRect = layoutManager.lineFragmentUsedRect(
+            forGlyphAt: glyphIndex,
+            effectiveRange: &lineGlyphRange
+        )
+        let lineCharRange = layoutManager.characterRange(
+            forGlyphRange: lineGlyphRange,
+            actualGlyphRange: nil
+        )
+        let storageString = textStorage.string as NSString
+        let hasVisibleText: Bool
+        if lineCharRange.location != NSNotFound,
+           lineCharRange.location + lineCharRange.length <= storageString.length {
+            let lineText = storageString.substring(with: lineCharRange)
+            hasVisibleText = !lineText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } else {
+            hasVisibleText = false
+        }
+        let utf16Offset = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        let wordOffset = Self.characterOffset(fromUTF16Offset: utf16Offset, in: prompt.text)
+        return PromptStageTapRouter.routeTap(
+            containerPoint: point,
+            lineUsedRect: lineUsedRect,
+            hasVisibleText: hasVisibleText,
+            resolvedWordOffset: wordOffset,
+            isDecelerating: isDecelerating,
+            allowsCameraFocusGestures: allowsCameraFocusGestures
+        )
     }
 
     func characterOffsetAtAnchor(in prompt: PromptScript) -> Int {

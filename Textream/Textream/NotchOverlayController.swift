@@ -117,8 +117,6 @@ class OverlayContent {
     var preRollRemaining: Int = 0
     var preRollTotal: Int = 0
     var isPreRollActive: Bool { preRollRemaining > 0 }
-    var hasActiveTakeStarted: Bool = false
-    var activeTakeStartRevision: Int = 0
     var hotkeyMonitorStatus: GlobalHotkeyMonitorStatus = .globalActive
     var isAccessibilityBannerDismissed: Bool = false
 
@@ -126,7 +124,6 @@ class OverlayContent {
         isClassicPaused = false
         preRollRemaining = 0
         preRollTotal = 0
-        hasActiveTakeStarted = false
         showPagePicker = false
         jumpToPageIndex = nil
         livePaceWPM = 0
@@ -282,6 +279,7 @@ class NotchOverlayController: NSObject {
     func show(
         text: String,
         pageIndex: Int = 0,
+        chapterTitle: String? = nil,
         hasNextPage: Bool = false,
         targetWPM: Int = ScriptMetrics.defaultWPM,
         scriptID: UUID? = nil,
@@ -341,7 +339,7 @@ class NotchOverlayController: NSObject {
         takeSession.beginSession(
             script: promptScript,
             pageIndex: pageIndex,
-            chapterTitle: overlayContent.currentPageTitle,
+            chapterTitle: chapterTitle,
             scriptID: scriptID,
             scriptTitle: resolvedTitle,
             targetWPM: clampedWPM,
@@ -445,9 +443,7 @@ class NotchOverlayController: NSObject {
         guard let takeText = pendingTakeText else { return }
         pendingTakeText = nil
 
-        overlayContent.hasActiveTakeStarted = true
-        overlayContent.activeTakeStartRevision &+= 1
-        takeSession.markLiveStart(chapterTitle: overlayContent.currentPageTitle)
+        takeSession.markLiveStart()
 
         // Word tracking & silence-paused need the microphone; classic does not
         if NotchSettings.shared.listeningMode != .classic {
@@ -470,8 +466,6 @@ class NotchOverlayController: NSObject {
             )
         }
 
-        overlayContent.hasActiveTakeStarted = true
-        overlayContent.activeTakeStartRevision &+= 1
         pendingTakeText = nil
         if NotchSettings.shared.listeningMode != .classic,
            !activePromptText.isEmpty,
@@ -510,7 +504,6 @@ class NotchOverlayController: NSObject {
         speechRecognizer.lastSpokenText = ""
 
         overlayContent.applyScriptText(text, hasNextPage: hasNextPage)
-        overlayContent.hasActiveTakeStarted = true
         overlayContent.currentPageIndex = pageIndex
         overlayContent.showPagePicker = false
         overlayContent.jumpToPageIndex = nil
@@ -540,6 +533,7 @@ class NotchOverlayController: NSObject {
     func restartCurrentPage(
         text: String,
         hasNextPage: Bool,
+        chapterTitle: String? = nil,
         anchorTimestamp: TimeInterval? = nil,
         obsAnchored: Bool = false
     ) {
@@ -571,7 +565,6 @@ class NotchOverlayController: NSObject {
         speechRecognizer.shouldAdvancePage = false
 
         overlayContent.applyScriptText(text, hasNextPage: hasNextPage)
-        overlayContent.hasActiveTakeStarted = true
         let promptScript = overlayContent.promptScript
         overlayContent.showPagePicker = false
         overlayContent.jumpToPageIndex = nil
@@ -586,7 +579,7 @@ class NotchOverlayController: NSObject {
         takeSession.beginSession(
             script: promptScript,
             pageIndex: overlayContent.currentPageIndex,
-            chapterTitle: overlayContent.currentPageTitle,
+            chapterTitle: chapterTitle,
             scriptID: takeSession.scriptID,
             scriptTitle: takeSession.scriptTitle,
             targetWPM: takeSession.targetWPM,

@@ -172,6 +172,12 @@ struct TextreamiOSApp: App {
                     previewInitialTab: .controls,
                     previewLANSyncEnabled: true
                 )
+            } else if args.contains("-DanteCameraRigPreview") {
+                PromptSessionView(
+                    configuration: Self.cameraRigPreviewConfiguration(),
+                    usesCameraRigPreviewFixture: true
+                )
+                .preferredColorScheme(.dark)
             } else {
                 RootView(model: model)
             }
@@ -390,6 +396,39 @@ struct TextreamiOSApp: App {
             cueBrightness: .medium,
             overlayOpacity: 0.52,
             speechLocaleIdentifier: "en-US"
+        )
+    }
+
+    private static func cameraRigPreviewConfiguration() -> PromptSessionConfiguration {
+        PromptSessionConfiguration(
+            script: """
+            Lock focus on your eyes before you hit record. [pause]
+
+            Dante keeps 4K 60fps capture, live wireless mic peak metering, and 9:16 social safe zones right in your eyeline.
+            """,
+            sessionMode: .record,
+            cameraEnabled: true,
+            followMode: .wordTracking,
+            mirrorEnabled: false,
+            mirrorAxis: .horizontal,
+            readingPosition: .nearCamera,
+            scrollSpeed: 3.0,
+            fontFamily: .sans,
+            fontSize: .lg,
+            textColor: .white,
+            cueColor: .yellow,
+            cueBrightness: .bright,
+            overlayOpacity: 0.35,
+            speechLocaleIdentifier: "en-US",
+            targetWPM: 165,
+            scriptTitle: "9:16 Pro Camera Rig",
+            captureRigSettings: CaptureRigSettings(
+                resolution: .uhd4K,
+                frameRate: .fps60,
+                preferredAudioInputUID: nil,
+                showSocialSafeZones: true,
+                showRuleOfThirdsGrid: true
+            )
         )
     }
     #endif

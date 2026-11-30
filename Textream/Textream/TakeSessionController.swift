@@ -83,7 +83,8 @@ final class TakeSessionController {
         )
         self.timelineRecorder = TakeTimelineRecorder(
             script: script,
-            initialPageIndex: pageIndex
+            initialPageIndex: pageIndex,
+            initialChapterTitle: chapterTitle
         )
 
         self.paceSnapshot = nil
@@ -103,8 +104,7 @@ final class TakeSessionController {
             timelineRecorder.anchorStart(
                 at: anchorTimestamp,
                 label: label,
-                isOBSAnchored: obsAnchored,
-                chapterTitle: chapterTitle
+                isOBSAnchored: obsAnchored
             )
             pacingEngine.anchorStart(at: anchorTimestamp)
             self.isOBSAnchored = obsAnchored
@@ -113,23 +113,15 @@ final class TakeSessionController {
             self.timerAnchorDate = nil
         } else {
             self.timerAnchorDate = Date()
-            if let cleanTitle = chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !cleanTitle.isEmpty {
-                timelineRecorder.markStart(at: clock(), chapterTitle: cleanTitle)
-            }
         }
     }
 
     /// Stamps the local elapsed-timer anchor when active reading actually starts
     /// (for example, after a pre-roll countdown completes or is skipped), while
     /// preserving any OBS-anchored start timestamp that arrived mid-pre-roll.
-    func markLiveStart(chapterTitle: String? = nil) {
+    func markLiveStart() {
         guard !isOBSAnchored else { return }
         timerAnchorDate = Date()
-        if let cleanTitle = chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !cleanTitle.isEmpty {
-            timelineRecorder.markStart(at: clock(), chapterTitle: cleanTitle)
-        }
     }
 
     func anchorToOBSStart(at timestamp: TimeInterval) {

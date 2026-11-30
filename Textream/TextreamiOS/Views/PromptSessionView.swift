@@ -1,12 +1,17 @@
 import AVFoundation
+import Foundation
 import SwiftUI
+import UIKit
 
 struct PromptSessionView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AccessibilityFocusState private var isCameraRigButtonFocused: Bool
     @State private var controller: PromptSessionController
     @State private var displaySettings: PromptDisplaySettings
+    @State private var coordinateBridge = CameraPreviewCoordinateBridge()
     @State private var isClosing = false
     @State private var isConfirmingDiscard = false
     @State private var isShowingSavedRecordings = false
@@ -16,26 +21,64 @@ struct PromptSessionView: View {
     @State private var idleTimerOwner = UUID()
     @State private var isPromptSessionVisible = false
     @State private var isShowingMirrorSettings = false
+    @State private var isShowingCameraRigSettings = false
+    @State private var isCameraFocusTouchMode = false
     @State private var showsSessionControls = true
     @State private var isOuterDisplayAvailable = false
     @State private var showsRetakeBadge = false
     @AccessibilityFocusState private var isPreRollFocused: Bool
+    @State private var lastAnnouncementTime: TimeInterval = 0
     @AppStorage("ios.showsScriptOnOuterDisplay") private var showsScriptOnOuterDisplay = true
     private let onScrollSpeedChanged: (Double) -> Void
     private let onDisplaySettingsChanged: (PromptDisplaySettings) -> Void
+    private let onCaptureSettingsChanged: (CaptureRigSettings) -> Void
+    #if DEBUG
+    private let usesCameraRigPreviewFixture: Bool
+    #endif
+
+    private static let amberLockFill = Color(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0)
+
+    private var isShowingAnySettingsPanel: Bool {
+        isShowingMirrorSettings || isShowingCameraRigSettings
+    }
 
     init(
         configuration: PromptSessionConfiguration,
         onScrollSpeedChanged: @escaping (Double) -> Void = { _ in },
-        onDisplaySettingsChanged: @escaping (PromptDisplaySettings) -> Void = { _ in }
+        onDisplaySettingsChanged: @escaping (PromptDisplaySettings) -> Void = { _ in },
+        onCaptureSettingsChanged: @escaping (CaptureRigSettings) -> Void = { _ in }
     ) {
         self.onScrollSpeedChanged = onScrollSpeedChanged
         self.onDisplaySettingsChanged = onDisplaySettingsChanged
+        self.onCaptureSettingsChanged = onCaptureSettingsChanged
+        #if DEBUG
+        self.usesCameraRigPreviewFixture = false
+        #endif
         _controller = State(initialValue: PromptSessionController(configuration: configuration))
         _displaySettings = State(
             initialValue: PromptDisplaySettings(configuration: configuration)
         )
     }
+
+    #if DEBUG
+    init(
+        configuration: PromptSessionConfiguration,
+        usesCameraRigPreviewFixture: Bool
+    ) {
+        self.onScrollSpeedChanged = { _ in }
+        self.onDisplaySettingsChanged = { _ in }
+        self.onCaptureSettingsChanged = { _ in }
+        self.usesCameraRigPreviewFixture = usesCameraRigPreviewFixture
+        let sessionController = PromptSessionController(configuration: configuration)
+        if usesCameraRigPreviewFixture {
+            sessionController.applyCameraRigPreviewFixture()
+        }
+        _controller = State(initialValue: sessionController)
+        _displaySettings = State(
+            initialValue: PromptDisplaySettings(configuration: configuration)
+        )
+    }
+    #endif
 
     var body: some View {
         GeometryReader { geometry in
@@ -45,6 +88,7 @@ struct PromptSessionView: View {
             let foldLayout = PromptFoldLayout.current(in: geometry)
             let stageSize = foldLayout?.stage.size ?? geometry.size
             let controlsSize = foldLayout?.controls.size ?? geometry.size
+            let isCompactLandscape = controlsSize.height < 460
             let isMirrorActive = PromptMirrorPresentation.isActive(
                 enabled: displaySettings.mirrorEnabled,
                 sessionMode: controller.configuration.sessionMode,
@@ -57,6 +101,19 @@ struct PromptSessionView: View {
                 size: stageFontPointSize,
                 weight: .semibold
             )
+            let canInteractWithCameraFocus = controller.showsCamera
+                && controller.captureController.isCameraAvailable
+                && !isShowingAnySettingsPanel
+                && !controller.isPreRollActive
+            let isFocusModeActive = isCameraFocusTouchMode && canInteractWithCameraFocus
+            let showsZoomPills = controller.showsCamera
+                && controller.captureController.isCameraAvailable
+                && controller.captureController.availableZoomPresets.count > 1
+            // PromptTextView & FocusReticleOverlay ignore safeAreaInsets.top, while
+            // closeControlMaxY is measured inside the safe-area-bounded stage coordinate space.
+            let fullBleedTopClearance = geometry.safeAreaInsets.top + max(0, closeControlMaxY)
+            let safeAreaTopClearance = max(0, closeControlMaxY)
+
             let isBookFold = foldLayout?.posture == .book
             let isTabletopFold = foldLayout?.posture == .tabletop
             let fullViewportWidth = foldLayout == nil
@@ -82,7 +139,7 @@ struct PromptSessionView: View {
             let textLeftInset = isFlippedX ? horizontalInsets.trailing : horizontalInsets.leading
             let textRightInset = isFlippedX ? horizontalInsets.leading : horizontalInsets.trailing
 
-            let physicalTopClearance = max(geometry.safeAreaInsets.top, closeControlMaxY)
+            let physicalTopClearance = fullBleedTopClearance
             let physicalBottomClearance = foldLayout == nil ? bottomControlOverlayHeight : 0
             let textTopClearance = isFlippedY ? physicalBottomClearance : physicalTopClearance
             let textBottomClearance = isFlippedY ? physicalTopClearance : physicalBottomClearance
@@ -101,11 +158,28 @@ struct PromptSessionView: View {
             ZStack {
                 ZStack {
                     stageBackground
-                        .accessibilityHidden(isShowingMirrorSettings)
+                        .accessibilityHidden(isShowingAnySettingsPanel)
 
                     if controller.showsCamera {
                         Color.black.opacity(controller.configuration.overlayOpacity)
                             .ignoresSafeArea()
+                            .allowsHitTesting(false)
+                            .zIndex(0.1)
+                    }
+
+                    if controller.showsCamera, controller.captureController.isCameraAvailable {
+                        FramingGuidesOverlay(
+                            showSocialSafeZones: controller.captureRigSettings.showSocialSafeZones,
+                            showRuleOfThirdsGrid: controller.captureRigSettings.showRuleOfThirdsGrid,
+                            videoGravity: controller.captureRigSettings.showSocialSafeZones
+                                ? .resizeAspect
+                                : .resizeAspectFill,
+                            coordinateBridge: coordinateBridge
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea()
+                        .clipped()
+                        .zIndex(0.25)
                     }
 
                     // Focus band sits behind the text in exact unflipped screen-space coordinates.
@@ -123,7 +197,7 @@ struct PromptSessionView: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .ignoresSafeArea()
-                        .zIndex(0)
+                        .zIndex(0.35)
                     }
 
                     PromptTextView(
@@ -167,20 +241,23 @@ struct PromptSessionView: View {
                         ),
                         emphasisColor: controller.configuration.resolvedEmphasisUIColor,
                         isDyslexiaFont: controller.configuration.fontFamily == .dyslexia,
-                        lineSpacingMultiplier: displaySettings.lineSpacingMultiplier
+                        lineSpacingMultiplier: displaySettings.lineSpacingMultiplier,
+                        allowsCameraFocusGestures: canInteractWithCameraFocus && !isFocusModeActive,
+                        onCameraFocusWindowTap: handleCameraFocusWindowTap,
+                        onCameraFocusLockWindowLongPress: handleCameraFocusLockWindowLongPress
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
-                    .opacity(controller.isPreRollActive ? 0.28 : 1)
-                    .allowsHitTesting(!controller.isPreRollActive && !controller.isLaunchingRecording)
+                    .opacity(controller.isPreRollActive ? 0.28 : (isFocusModeActive ? 0.22 : 1.0))
+                    .allowsHitTesting(!controller.isPreRollActive && !controller.isLaunchingRecording && !isFocusModeActive)
                     .scaleEffect(
                         x: isMirrorActive ? displaySettings.mirrorAxis.scaleX : 1,
                         y: isMirrorActive ? displaySettings.mirrorAxis.scaleY : 1
                     )
                     .mask(verticalFade)
-                    .accessibilityHidden(isShowingMirrorSettings || controller.isPreRollActive)
+                    .accessibilityHidden(isShowingAnySettingsPanel || controller.isPreRollActive || isFocusModeActive)
                     .accessibilityIdentifier("promptText")
-                    .zIndex(1)
+                    .zIndex(0.5)
 
                     // Side arrows sit crisp and unmasked above the text column margins.
                     if displaySettings.eyeLineIndicatorStyle.showsArrows {
@@ -197,7 +274,37 @@ struct PromptSessionView: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .ignoresSafeArea()
-                        .zIndex(2)
+                        .zIndex(0.75)
+                    }
+
+                    if isFocusModeActive {
+                        CameraFocusGestureView(
+                            onWindowTap: handleCameraFocusWindowTap,
+                            onWindowLongPress: handleCameraFocusLockWindowLongPress
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea()
+                        .zIndex(1.0)
+                    }
+
+                    if controller.showsCamera, controller.captureController.isCameraAvailable {
+                        FocusReticleOverlay(
+                            state: controller.captureController.focusExposureState,
+                            coordinateBridge: coordinateBridge,
+                            topChromeClearance: fullBleedTopClearance
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea()
+                        .clipped()
+                        .zIndex(1.5)
+                    }
+
+                    if showsZoomPills, isCompactLandscape, showsSessionControls {
+                        zoomQuickPills(axis: .vertical)
+                            .padding(.trailing, 12)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                            .accessibilityHidden(isShowingAnySettingsPanel)
+                            .zIndex(1.8)
                     }
 
                     if controller.isAdjustingScrollSpeed {
@@ -214,18 +321,19 @@ struct PromptSessionView: View {
                         Spacer(minLength: 0)
 
                         bottomControls(
-                            isLandscape: controlsSize.width > controlsSize.height
+                            isLandscape: controlsSize.width > controlsSize.height,
+                            showsInlineZoomPills: showsZoomPills && !isCompactLandscape
                         )
-                            .padding(.horizontal, 18)
-                            .padding(.bottom, 10)
-                            .background {
-                                GeometryReader { controlsGeometry in
-                                    Color.clear.preference(
-                                        key: BottomControlOverlayHeightKey.self,
-                                        value: controlsGeometry.size.height
-                                    )
-                                }
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 10)
+                        .background {
+                            GeometryReader { controlsGeometry in
+                                Color.clear.preference(
+                                    key: BottomControlOverlayHeightKey.self,
+                                    value: controlsGeometry.size.height
+                                )
                             }
+                        }
 
                         // On a tabletop the controls sit in the middle of the
                         // half that rests on the table.
@@ -236,7 +344,7 @@ struct PromptSessionView: View {
                     .frame(width: foldLayout?.controls.width, height: foldLayout?.controls.height)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .transition(.opacity)
-                    .accessibilityHidden(isShowingMirrorSettings)
+                    .accessibilityHidden(isShowingAnySettingsPanel)
                     .zIndex(3)
                 }
 
@@ -252,7 +360,7 @@ struct PromptSessionView: View {
                         onSkip: { controller.skipPreRoll() },
                         onCancel: { controller.cancelPreRoll() }
                     )
-                    .padding(.top, max(0, closeControlMaxY) + 8)
+                    .padding(.top, safeAreaTopClearance + 8)
                     .padding(
                         .bottom,
                         (foldLayout == nil && showsSessionControls)
@@ -263,20 +371,43 @@ struct PromptSessionView: View {
                     .frame(width: foldLayout?.stage.width, height: foldLayout?.stage.height)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .accessibilityFocused($isPreRollFocused)
-                    .accessibilityHidden(isShowingMirrorSettings)
+                    .accessibilityHidden(isShowingAnySettingsPanel)
+                    .zIndex(3.6)
+                }
+
+                // Passive status banners sit BELOW settings panels (zIndex 3.5) and
+                // never intercept touches or cover the open settings panel.
+                if !isShowingAnySettingsPanel {
+                    VStack(spacing: 8) {
+                        if isFocusModeActive {
+                            focusTouchModeBanner
+                        }
+                        passiveStatusBanners
+                            .allowsHitTesting(false)
+                    }
+                    .padding(.top, safeAreaTopClearance + 8)
+                    .padding(.horizontal, 16)
+                    .frame(
+                        maxWidth: foldLayout?.posture == .book ? stageSize.width : .infinity,
+                        maxHeight: .infinity,
+                        alignment: .top
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .zIndex(3.5)
                 }
 
-                if isShowingMirrorSettings {
+                if isShowingAnySettingsPanel {
                     Color.black.opacity(0.24)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            withAnimation(.snappy) { isShowingMirrorSettings = false }
+                            dismissAllSettingsPanels()
                         }
                         .accessibilityHidden(true)
                         .zIndex(4)
+                }
 
+                if isShowingMirrorSettings {
                     MirrorSessionSettingsPanel(
                         settings: $displaySettings,
                         scrollSpeed: Binding(
@@ -293,7 +424,7 @@ struct PromptSessionView: View {
                         usesColumns: isLandscape && foldLayout?.posture != .book,
                         showsSessionControls: $showsSessionControls,
                         onClose: {
-                            withAnimation(.snappy) { isShowingMirrorSettings = false }
+                            dismissAllSettingsPanels()
                         }
                     )
                     // The panel opens from the top-trailing button, so it stays on
@@ -314,58 +445,99 @@ struct PromptSessionView: View {
                             180,
                             (foldLayout?.posture == .tabletop
                                 ? stageSize.height
-                                : geometry.size.height) - max(0, closeControlMaxY) - 24
+                                : geometry.size.height) - safeAreaTopClearance - 22
                         )
                     )
-                    .padding(.top, max(0, closeControlMaxY) + 6)
+                    .padding(.top, safeAreaTopClearance + 6)
                     .padding(.trailing, 16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .transition(.scale(scale: 0.94, anchor: .topTrailing).combined(with: .opacity))
                     .zIndex(5)
                 }
 
-                VStack(spacing: 0) {
-                    HStack {
-                        closeButton
-                        Spacer(minLength: 0)
-                        if let snapshot = controller.paceSnapshot, snapshot.rollingWPM > 0 {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(iosPaceIndicatorColor(for: snapshot.status))
-                                    .frame(width: 6, height: 6)
-                                Text(snapshot.compactReadout)
-                                    .font(.caption2.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.9))
-                                    .lineLimit(1)
+                if isShowingCameraRigSettings {
+                    CameraRigSettingsPanel(
+                        showsCamera: controller.showsCamera,
+                        captureController: controller.captureController,
+                        rigSettings: controller.captureRigSettings,
+                        usesColumns: isLandscape && foldLayout?.posture != .book,
+                        onSelectResolution: { resolution in
+                            controller.setCaptureResolution(resolution)
+                            announceVoiceOver("\(resolution.label) selected")
+                        },
+                        onSelectFrameRate: { fps in
+                            controller.setCaptureFrameRate(fps)
+                            announceVoiceOver("\(fps.rawValue) frames per second")
+                        },
+                        onEnterFocusTouchMode: {
+                            withAnimation(accessibilityReduceMotion ? nil : .snappy) {
+                                isShowingCameraRigSettings = false
+                                isCameraFocusTouchMode = true
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .glassEffect(.regular.tint(.black.opacity(0.28)), in: .capsule)
+                            announceVoiceOver("Focus mode active. Tap camera to focus, or use Lock Center Focus.")
+                        },
+                        onToggleFocusExposureLock: {
+                            let willLock = !controller.captureController.focusExposureState.isLocked
+                            controller.toggleFocusExposureLock()
+                            announceVoiceOver(willLock ? "Focus and exposure locked" : "Focus and exposure unlocked")
+                        },
+                        onSetExposureBias: { ev in
+                            controller.setExposureBias(ev)
+                        },
+                        onSelectAudioInput: { uid in
+                            controller.selectAudioInput(uid: uid)
+                            let name = uid.flatMap { id in
+                                controller.captureController.availableAudioInputs.first(where: { $0.id == id })?.name
+                            } ?? "Automatic"
+                            announceVoiceOver("Microphone set to \(name)")
+                        },
+                        onResetAudioClipLatch: {
+                            controller.resetAudioMeterClipLatch()
+                        },
+                        onToggleSocialSafeZones: { enabled in
+                            controller.setShowSocialSafeZones(enabled)
+                        },
+                        onToggleRuleOfThirds: { enabled in
+                            controller.setShowRuleOfThirdsGrid(enabled)
+                        },
+                        onClose: {
+                            dismissAllSettingsPanels(restoreCameraRigFocus: true)
                         }
-                        Spacer(minLength: 0)
-                        HStack(spacing: 4) {
-                            if controller.configuration.sessionMode == .read {
-                                mirrorSettingsButton(isMirrorActive: isMirrorActive)
-                            } else {
-                                if isOuterDisplayAvailable {
-                                    outerDisplayButton
-                                }
-                                displaySettingsButton
-                            }
-                        }
-                    }
-                    .frame(height: 44)
-                    .padding(.top, 8)
-                    .padding(.leading, 24)
-                    .padding(.trailing, 16)
-                    .background {
-                        GeometryReader { closeGeometry in
-                            Color.clear.preference(
-                                key: CloseControlMaxYKey.self,
-                                value: closeGeometry.frame(in: .named("promptSessionStage")).maxY
+                    )
+                    .frame(
+                        width: min(
+                            isLandscape ? 680 : 372,
+                            max(
+                                280,
+                                (foldLayout?.posture == .book
+                                    ? controlsSize.width
+                                    : geometry.size.width) - 32
                             )
-                        }
-                    }
+                        )
+                    )
+                    .frame(
+                        maxHeight: max(
+                            180,
+                            (foldLayout?.posture == .tabletop
+                                ? stageSize.height
+                                : geometry.size.height) - safeAreaTopClearance - 22
+                        )
+                    )
+                    .padding(.top, safeAreaTopClearance + 6)
+                    .padding(.trailing, 16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .transition(.scale(scale: 0.94, anchor: .topTrailing).combined(with: .opacity))
+                    .zIndex(5)
+                }
+
+                // Floating top chrome (Adaptive 2-Row: Row 1 controls + Row 2 Pro Rig telemetry)
+                VStack(spacing: 0) {
+                    topChromeHeader(
+                        geometry: geometry,
+                        foldLayout: foldLayout,
+                        stageWidth: stageSize.width,
+                        isMirrorActive: isMirrorActive
+                    )
 
                     Spacer(minLength: 0)
                 }
@@ -406,6 +578,19 @@ struct PromptSessionView: View {
         .onChange(of: displaySettings) { _, settings in
             onDisplaySettingsChanged(settings)
         }
+        .onChange(of: controller.captureRigSettings) { _, rigSettings in
+            onCaptureSettingsChanged(rigSettings)
+        }
+        .onChange(of: controller.showsCamera) { _, showsCamera in
+            if !showsCamera {
+                isCameraFocusTouchMode = false
+            }
+        }
+        .onChange(of: controller.captureController.isCameraAvailable) { _, available in
+            if !available {
+                isCameraFocusTouchMode = false
+            }
+        }
         .onChange(of: showsSessionControls) { _, isVisible in
             if !isVisible { bottomControlOverlayHeight = 0 }
         }
@@ -413,17 +598,25 @@ struct PromptSessionView: View {
             isPromptSessionVisible = true
             updateIdleTimer(for: scenePhase)
         }
-        .task { await controller.prepare() }
+        .task {
+            #if DEBUG
+            if usesCameraRigPreviewFixture { return }
+            #endif
+            await controller.prepare()
+        }
         .onChange(of: scenePhase) { _, phase in
             updateIdleTimer(for: phase)
             if phase != .active {
+                isCameraFocusTouchMode = false
                 finishScrollSpeedAdjustment()
                 controller.handleSceneBecameInactive()
             }
         }
         .onDisappear {
             finishScrollSpeedAdjustment()
+            isCameraFocusTouchMode = false
             isShowingMirrorSettings = false
+            isShowingCameraRigSettings = false
             if !isShowingSavedRecordings {
                 isPromptSessionVisible = false
                 PromptSessionIdleTimerCoordinator.shared.release(owner: idleTimerOwner)
@@ -470,6 +663,9 @@ struct PromptSessionView: View {
         }
         .onChange(of: controller.isPreRollActive) { _, isActive in
             if isActive {
+                isCameraFocusTouchMode = false
+                isShowingMirrorSettings = false
+                isShowingCameraRigSettings = false
                 Task { @MainActor in
                     await Task.yield()
                     if controller.isPreRollActive {
@@ -496,11 +692,38 @@ struct PromptSessionView: View {
 
     @ViewBuilder
     private var stageBackground: some View {
+        #if DEBUG
+        if usesCameraRigPreviewFixture {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.12, green: 0.15, blue: 0.22),
+                    Color(red: 0.06, green: 0.08, blue: 0.12),
+                    Color(red: 0.03, green: 0.03, blue: 0.05)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+            .accessibilityIdentifier("cameraPreview")
+        } else {
+            liveStageBackground
+        }
+        #else
+        liveStageBackground
+        #endif
+    }
+
+    @ViewBuilder
+    private var liveStageBackground: some View {
         if controller.showsCamera, controller.captureController.isCameraAvailable {
-            CameraPreview(controller: controller.captureController)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea()
-                .accessibilityIdentifier("cameraPreview")
+            CameraPreview(
+                controller: controller.captureController,
+                coordinateBridge: coordinateBridge,
+                usesAspectFitFraming: controller.captureRigSettings.showSocialSafeZones
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
+            .accessibilityIdentifier("cameraPreview")
         } else {
             ZStack {
                 LinearGradient(
@@ -521,6 +744,371 @@ struct PromptSessionView: View {
                     .accessibilityIdentifier("cameraUnavailablePlaceholder")
                 }
             }
+        }
+    }
+
+    private func topChromeHeader(
+        geometry: GeometryProxy,
+        foldLayout: PromptFoldLayout?,
+        stageWidth: CGFloat,
+        isMirrorActive: Bool
+    ) -> some View {
+        let showsRigButton = controller.showsCamera || controller.captureController.isAudioAvailable
+        let showsTelemetryRow = (controller.showsCamera && controller.captureController.isCameraAvailable)
+            || controller.captureController.isAudioAvailable
+            || (controller.paceSnapshot?.rollingWPM ?? 0) > 0
+        let telemetryWidth = foldLayout?.posture == .book ? stageWidth : geometry.size.width
+        let topSafePadding = max(geometry.safeAreaInsets.top, 12)
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                closeButton
+                Spacer(minLength: 0)
+                if showsRigButton {
+                    cameraRigButton
+                }
+                if controller.configuration.sessionMode == .read {
+                    mirrorSettingsButton(isMirrorActive: isMirrorActive)
+                } else {
+                    if isOuterDisplayAvailable {
+                        outerDisplayButton
+                    }
+                    displaySettingsButton
+                }
+            }
+            .frame(minHeight: 44)
+            .padding(.leading, 24)
+            .padding(.trailing, 16)
+
+            if showsTelemetryRow {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if controller.showsCamera, controller.captureController.isCameraAvailable {
+                            formatStatusPill
+                            focusLockStatusPill
+                        }
+
+                        if controller.captureController.isAudioAvailable {
+                            AudioRigHUDChip(
+                                meterStore: controller.captureController.audioMeterStore,
+                                activeInput: controller.captureController.activeAudioInput,
+                                showsMicName: telemetryWidth >= 360,
+                                onTap: {
+                                    if controller.captureController.audioMeterStore.snapshot.isClippingLatched {
+                                        controller.resetAudioMeterClipLatch()
+                                    }
+                                    openCameraRigSettings()
+                                }
+                            )
+                        }
+
+                        if let snapshot = controller.paceSnapshot, snapshot.rollingWPM > 0 {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(iosPaceIndicatorColor(for: snapshot.status))
+                                    .frame(width: 6, height: 6)
+                                Text(snapshot.compactReadout)
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.94))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 30)
+                            .background(.black.opacity(0.46), in: Capsule())
+                            .glassEffect(.regular.tint(.black.opacity(0.24)), in: .capsule)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                }
+                .frame(minHeight: 44)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: foldLayout?.posture == .book ? stageWidth : .infinity, alignment: .leading)
+                .accessibilityHidden(isShowingAnySettingsPanel)
+            }
+        }
+        .padding(.top, topSafePadding)
+        .background {
+            GeometryReader { closeGeometry in
+                Color.clear.preference(
+                    key: CloseControlMaxYKey.self,
+                    value: closeGeometry.frame(in: .named("promptSessionStage")).maxY
+                )
+            }
+        }
+    }
+
+    private var formatStatusPill: some View {
+        Button {
+            openCameraRigSettings()
+        } label: {
+            HStack(spacing: 4) {
+                Text(controller.captureController.activeResolution.shortLabel)
+                Text("·")
+                    .foregroundStyle(.white.opacity(0.55))
+                Text(controller.captureController.activeFrameRate.shortLabel)
+            }
+            .font(.caption2.monospacedDigit().weight(.bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 30)
+            .background(.black.opacity(0.46), in: Capsule())
+            .glassEffect(.regular.tint(.black.opacity(0.24)).interactive(), in: .capsule)
+            .overlay {
+                Capsule()
+                    .stroke(.white.opacity(0.16), lineWidth: 1)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            "Video format: \(controller.captureController.activeResolution.label) at \(controller.captureController.activeFrameRate.rawValue) frames per second"
+        )
+        .accessibilityHint("Double tap to adjust resolution and frame rate")
+        .accessibilityIdentifier("videoFormatStatusPill")
+    }
+
+    private var focusLockStatusPill: some View {
+        let isLocked = controller.captureController.focusExposureState.isLocked
+        return Button {
+            if isLocked {
+                controller.toggleFocusExposureLock()
+                announceVoiceOver("Focus and exposure unlocked")
+            } else {
+                withAnimation(accessibilityReduceMotion ? nil : .snappy) {
+                    isShowingCameraRigSettings = false
+                    isShowingMirrorSettings = false
+                    isCameraFocusTouchMode.toggle()
+                }
+                if isCameraFocusTouchMode {
+                    announceVoiceOver("Focus mode active. Tap camera to focus, or use Lock Center Focus.")
+                }
+            }
+        } label: {
+            Group {
+                if isLocked {
+                    HStack(spacing: 4) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("AE/AF LOCK")
+                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    }
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 30)
+                    .background(Self.amberLockFill, in: Capsule())
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: "viewfinder")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(isCameraFocusTouchMode ? "Focusing" : "Focus")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(isCameraFocusTouchMode ? Self.amberLockFill : .white)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 30)
+                    .background(.black.opacity(0.46), in: Capsule())
+                    .glassEffect(.regular.tint(.black.opacity(0.24)).interactive(), in: .capsule)
+                    .overlay {
+                        Capsule()
+                            .stroke(
+                                isCameraFocusTouchMode ? Self.amberLockFill.opacity(0.85) : .white.opacity(0.16),
+                                lineWidth: 1
+                            )
+                    }
+                }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isLocked ? "Auto exposure and focus locked" : "Camera focus mode")
+        .accessibilityValue(isLocked ? "Locked" : (isCameraFocusTouchMode ? "Active" : "Automatic"))
+        .accessibilityHint(
+            isLocked
+                ? "Double tap to unlock focus and exposure"
+                : "Double tap to tap anywhere on the camera preview to focus or lock exposure"
+        )
+        .accessibilityIdentifier("focusLockStatusPill")
+    }
+
+    private var focusTouchModeBanner: some View {
+        let bannerLayout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 8))
+
+        return bannerLayout {
+            Text("Tap subject to focus · Hold to lock")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .minimumScaleFactor(0.82)
+
+            HStack(spacing: 8) {
+                Button {
+                    controller.focusAndExpose(atDevicePoint: CGPoint(x: 0.5, y: 0.5), lock: true)
+                    announceVoiceOver("Focus and exposure locked at center")
+                } label: {
+                    Text("Lock Center")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Self.amberLockFill, in: Capsule())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Lock center focus and exposure")
+                .accessibilityIdentifier("lockCenterFocusButton")
+
+                Button {
+                    withAnimation(accessibilityReduceMotion ? nil : .snappy) {
+                        isCameraFocusTouchMode = false
+                    }
+                    announceVoiceOver("Focus mode closed")
+                } label: {
+                    Text("Done")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.white.opacity(0.18), in: Capsule())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("doneFocusModeButton")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .glassEffect(.regular.tint(.black.opacity(0.32)), in: .rect(cornerRadius: 22))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Self.amberLockFill.opacity(0.65), lineWidth: 1)
+        }
+        .accessibilityIdentifier("cameraFocusModeBanner")
+    }
+
+    @ViewBuilder
+    private var passiveStatusBanners: some View {
+        VStack(spacing: 8) {
+            if controller.captureController.isInterrupted {
+                Label("Camera session interrupted", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Self.amberLockFill, in: Capsule())
+                    .accessibilityIdentifier("sessionInterruptedBanner")
+            }
+
+            if let notice = controller.captureController.sessionNoticeMessage {
+                Label(notice, systemImage: "info.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(.black.opacity(0.64), in: Capsule())
+                    .glassEffect(.regular.tint(.black.opacity(0.35)), in: .capsule)
+                    .lineLimit(2)
+                    .accessibilityIdentifier("sessionNoticeBanner")
+            }
+
+            if let toast = controller.captureController.audioRouteToastMessage {
+                Label(toast, systemImage: controller.captureController.activeAudioInput?.kind.systemImage ?? "mic.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(.black.opacity(0.64), in: Capsule())
+                    .glassEffect(.regular.tint(.black.opacity(0.32)), in: .capsule)
+                    .accessibilityIdentifier("audioRouteToastBanner")
+            }
+        }
+    }
+
+    private var cameraRigButton: some View {
+        Button {
+            if isShowingCameraRigSettings {
+                dismissAllSettingsPanels(restoreCameraRigFocus: true)
+            } else {
+                openCameraRigSettings()
+            }
+        } label: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(.black.opacity(0.46), in: Circle())
+                .glassEffect(
+                    .regular
+                        .tint(
+                            isShowingCameraRigSettings
+                                ? Color.accentColor.opacity(0.38)
+                                : Color.black.opacity(0.18)
+                        )
+                        .interactive(),
+                    in: .circle
+                )
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityFocused($isCameraRigButtonFocused)
+        .accessibilityLabel(controller.showsCamera ? "Camera and audio rig settings" : "Audio rig settings")
+        .accessibilityValue(isShowingCameraRigSettings ? "Open" : "Closed")
+        .accessibilityIdentifier("cameraRigSettingsButton")
+        .accessibilityHidden(isShowingAnySettingsPanel)
+    }
+
+    private func zoomQuickPills(axis: Axis) -> some View {
+        let presets = controller.captureController.availableZoomPresets
+        let active = controller.captureController.activeZoomPreset
+        let isDisabled = controller.captureController.isSwitchingCamera || controller.captureController.isConfiguringFormat
+
+        let content = ForEach(presets) { preset in
+            let isSelected = active == preset
+            Button {
+                controller.selectZoomPreset(preset)
+                announceVoiceOver("Zoom \(preset.accessibilityLabel)")
+            } label: {
+                Text(preset.label)
+                    .font(.system(size: 11, weight: .bold).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .foregroundStyle(isSelected ? .black : .white)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        isSelected ? Self.amberLockFill : Color.white.opacity(0.10),
+                        in: Circle()
+                    )
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isDisabled)
+            .opacity(isDisabled ? 0.45 : 1.0)
+            .accessibilityLabel(preset.accessibilityLabel)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityIdentifier("zoomPreset_\(preset.rawValue)")
+        }
+
+        return Group {
+            if axis == .horizontal {
+                HStack(spacing: 2) { content }
+                    .padding(.horizontal, 4)
+            } else {
+                VStack(spacing: 2) { content }
+                    .padding(.vertical, 4)
+            }
+        }
+        .background(.black.opacity(0.46), in: Capsule())
+        .glassEffect(.regular.tint(.black.opacity(0.24)), in: .capsule)
+        .overlay {
+            Capsule().stroke(.white.opacity(0.16), lineWidth: 1)
         }
     }
 
@@ -545,7 +1133,7 @@ struct PromptSessionView: View {
         .disabled(isClosing)
         .accessibilityLabel("Close")
         .accessibilityIdentifier("closeSessionButton")
-        .accessibilityHidden(isShowingMirrorSettings)
+        .accessibilityHidden(isShowingAnySettingsPanel)
     }
 
     private func iosPaceIndicatorColor(for status: PaceStatus) -> Color {
@@ -563,12 +1151,17 @@ struct PromptSessionView: View {
 
     private func mirrorSettingsButton(isMirrorActive: Bool) -> some View {
         Button {
-            withAnimation(.snappy) { isShowingMirrorSettings.toggle() }
+            withAnimation(accessibilityReduceMotion ? nil : .snappy) {
+                isCameraFocusTouchMode = false
+                isShowingCameraRigSettings = false
+                isShowingMirrorSettings.toggle()
+            }
         } label: {
             Image(systemName: "arrow.left.and.right")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
+                .background(.black.opacity(0.46), in: Circle())
                 .glassEffect(
                     .regular
                         .tint(
@@ -588,6 +1181,7 @@ struct PromptSessionView: View {
         .accessibilityLabel("Mirror settings")
         .accessibilityValue(isMirrorActive ? "Mirror active" : "Mirror inactive")
         .accessibilityIdentifier("mirrorSessionSettingsButton")
+        .accessibilityHidden(isShowingAnySettingsPanel)
     }
 
     /// Turns the script on iPhone Duo's outer display on or off. It appears only
@@ -600,6 +1194,7 @@ struct PromptSessionView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
+                .background(.black.opacity(0.46), in: Circle())
                 .glassEffect(
                     .regular
                         .tint(
@@ -620,6 +1215,7 @@ struct PromptSessionView: View {
         .accessibilityValue(showsScriptOnOuterDisplay ? "On" : "Off")
         .accessibilityAddTraits(.isToggle)
         .accessibilityIdentifier("outerDisplayScriptButton")
+        .accessibilityHidden(isShowingAnySettingsPanel)
     }
 
     private var outerDisplaySymbolName: String {
@@ -636,12 +1232,17 @@ struct PromptSessionView: View {
 
     private var displaySettingsButton: some View {
         Button {
-            withAnimation(.snappy) { isShowingMirrorSettings.toggle() }
+            withAnimation(accessibilityReduceMotion ? nil : .snappy) {
+                isCameraFocusTouchMode = false
+                isShowingCameraRigSettings = false
+                isShowingMirrorSettings.toggle()
+            }
         } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
+                .background(.black.opacity(0.46), in: Circle())
                 .glassEffect(
                     .regular
                         .tint(
@@ -660,10 +1261,18 @@ struct PromptSessionView: View {
         .opacity(isPreRollOrLaunching ? 0.45 : 1)
         .accessibilityLabel("Display ergonomics settings")
         .accessibilityIdentifier("recordDisplaySettingsButton")
+        .accessibilityHidden(isShowingAnySettingsPanel)
     }
 
-    private func bottomControls(isLandscape: Bool) -> some View {
+    private func bottomControls(
+        isLandscape: Bool,
+        showsInlineZoomPills: Bool
+    ) -> some View {
         VStack(spacing: isLandscape ? 8 : 12) {
+            if showsInlineZoomPills {
+                zoomQuickPills(axis: .horizontal)
+            }
+
             if controller.pageCount > 1 {
                 HStack(spacing: 8) {
                     Button {
@@ -889,6 +1498,45 @@ struct PromptSessionView: View {
                 .frame(maxWidth: .infinity)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func handleCameraFocusWindowTap(_ windowPoint: CGPoint) {
+        guard let devicePoint = coordinateBridge.devicePoint(forWindowPoint: windowPoint) else { return }
+        controller.focusAndExpose(atDevicePoint: devicePoint, lock: false)
+    }
+
+    private func handleCameraFocusLockWindowLongPress(_ windowPoint: CGPoint) {
+        guard let devicePoint = coordinateBridge.devicePoint(forWindowPoint: windowPoint) else { return }
+        controller.focusAndExpose(atDevicePoint: devicePoint, lock: true)
+        announceVoiceOver("Focus and exposure locked")
+    }
+
+    private func openCameraRigSettings() {
+        withAnimation(accessibilityReduceMotion ? nil : .snappy) {
+            isCameraFocusTouchMode = false
+            isShowingMirrorSettings = false
+            isShowingCameraRigSettings = true
+        }
+    }
+
+    private func dismissAllSettingsPanels(restoreCameraRigFocus: Bool = false) {
+        withAnimation(accessibilityReduceMotion ? nil : .snappy) {
+            isShowingMirrorSettings = false
+            isShowingCameraRigSettings = false
+        }
+        if restoreCameraRigFocus {
+            Task { @MainActor in
+                await Task.yield()
+                isCameraRigButtonFocused = true
+            }
+        }
+    }
+
+    private func announceVoiceOver(_ message: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastAnnouncementTime >= 0.4 else { return }
+        lastAnnouncementTime = now
+        AccessibilityNotification.Announcement(message).post()
     }
 
     private var recordingControls: some View {

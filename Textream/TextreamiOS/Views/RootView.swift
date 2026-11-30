@@ -136,6 +136,9 @@ struct RootView: View {
                     model.readingMarginPercent = settings.readingMarginPercent
                     model.lineSpacingMultiplier = settings.lineSpacingMultiplier
                     model.eyeLineIndicatorStyle = settings.eyeLineIndicatorStyle
+                },
+                onCaptureSettingsChanged: { rigSettings in
+                    model.applyCaptureRigSettings(rigSettings)
                 }
             )
             .preferredColorScheme(.dark)

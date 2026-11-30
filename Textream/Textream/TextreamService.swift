@@ -280,12 +280,14 @@ class TextreamService: NSObject, ObservableObject {
         bypassPreRoll: Bool = false
     ) {
         isPrompterActive = true
-        // Populate pageTitles/currentPageIndex BEFORE show() so Page 1's chapter title is ready at TakeTimelineRecorder.markStart
+        let isAdHocOrExternal = launchedExternally || activeAdHocText != nil
+        // Populate or clear page metadata BEFORE show() so overlay chrome matches the launched session.
         updatePageInfo()
         overlayController.show(
             text: trimmedText,
-            pageIndex: pageIndex,
-            hasNextPage: hasNextPage,
+            pageIndex: isAdHocOrExternal ? 0 : pageIndex,
+            chapterTitle: isAdHocOrExternal ? nil : titleForPage(at: pageIndex),
+            hasNextPage: isAdHocOrExternal ? false : hasNextPage,
             targetWPM: targetWPM,
             scriptID: scriptID,
             scriptTitle: scriptTitle,
@@ -322,7 +324,7 @@ class TextreamService: NSObject, ObservableObject {
             words: words,
             totalCharCount: totalCharCount,
             paragraphBreakBeforeWordIndices: paragraphBreaks,
-            hasNextPage: hasNextPage,
+            hasNextPage: isAdHocOrExternal ? false : hasNextPage,
             promptScript: promptScript,
             takeSession: overlayController.takeSession,
             preRollSource: overlayController.overlayContent
@@ -333,7 +335,7 @@ class TextreamService: NSObject, ObservableObject {
                 speechRecognizer: overlayController.speechRecognizer,
                 words: words,
                 totalCharCount: totalCharCount,
-                hasNextPage: hasNextPage,
+                hasNextPage: isAdHocOrExternal ? false : hasNextPage,
                 emphasizedWordIndices: emphasizedIndices,
                 overlayContent: overlayController.overlayContent,
                 isHolding: { [weak self] in
@@ -364,6 +366,7 @@ class TextreamService: NSObject, ObservableObject {
     func advanceToNextPage() {
         guard !launchedExternally,
               !directorIsReading,
+              activeAdHocText == nil,
               !overlayController.takeSession.isAwaitingOBSStart,
               !overlayController.overlayContent.isPreRollActive else { return }
         // Skip empty pages
@@ -380,6 +383,7 @@ class TextreamService: NSObject, ObservableObject {
     func goToPreviousPage() {
         guard !launchedExternally,
               !directorIsReading,
+              activeAdHocText == nil,
               !overlayController.takeSession.isAwaitingOBSStart,
               !overlayController.overlayContent.isPreRollActive else { return }
         var prevIndex = currentPageIndex - 1
@@ -395,6 +399,7 @@ class TextreamService: NSObject, ObservableObject {
     func jumpToPage(index: Int) {
         guard !launchedExternally,
               !directorIsReading,
+              activeAdHocText == nil,
               !overlayController.takeSession.isAwaitingOBSStart,
               overlayController.isShowing,
               !overlayController.isDismissingSession,
@@ -462,7 +467,7 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func updatePageInfo() {
-        if launchedExternally {
+        if launchedExternally || activeAdHocText != nil {
             for content in [overlayController.overlayContent, externalDisplayController.overlayContent] {
                 content.pageCount = 1
                 content.currentPageIndex = 0
@@ -964,9 +969,13 @@ class TextreamService: NSObject, ObservableObject {
             }
 
             externalDisplayController.cancelPendingDismiss()
+            let restartChapterTitle: String? = (directorIsReading || launchedExternally || activeAdHocText != nil)
+                ? nil
+                : titleForPage(at: currentPageIndex)
             overlayController.restartCurrentPage(
                 text: trimmed,
                 hasNextPage: hasNext,
+                chapterTitle: restartChapterTitle,
                 anchorTimestamp: restartAnchorTimestamp,
                 obsAnchored: restartOBSAnchored
             )
@@ -1220,9 +1229,17 @@ class TextreamService: NSObject, ObservableObject {
         directorIsReading = true
         isPrompterActive = true
 
+        for content in [overlayController.overlayContent, externalDisplayController.overlayContent] {
+            content.pageCount = 1
+            content.currentPageIndex = 0
+            content.pagePreviews = []
+            content.pageTitles = []
+        }
+
         overlayController.show(
             text: trimmed,
             pageIndex: 0,
+            chapterTitle: nil,
             hasNextPage: false,
             targetWPM: activeTargetWPM,
             scriptID: nil,
@@ -1241,12 +1258,6 @@ class TextreamService: NSObject, ObservableObject {
                 self.restoreDirectorListeningModeIfNeeded()
             }
         )
-        for content in [overlayController.overlayContent, externalDisplayController.overlayContent] {
-            content.pageCount = 1
-            content.currentPageIndex = 0
-            content.pagePreviews = []
-            content.pageTitles = []
-        }
 
         // Feed director server with speech recognizer & rawText
         let promptScript = overlayController.overlayContent.promptScript

@@ -376,10 +376,17 @@ nonisolated enum NLEMarkerExporter {
 
         // Sort chronologically and deduplicate colliding markers at the same quantized frame (highest priority wins)
         let sortedMarkers = record.markers.sorted { lhs, rhs in
-            if lhs.timestampSeconds != rhs.timestampSeconds {
-                return lhs.timestampSeconds < rhs.timestampSeconds
+            let lhsFrame = safeFrameIndex(lhs.timestampSeconds, fps: fps)
+            let rhsFrame = safeFrameIndex(rhs.timestampSeconds, fps: fps)
+            if lhsFrame != rhsFrame {
+                return lhsFrame < rhsFrame
             }
-            return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
+            let lhsPriority = chapterPriority(for: lhs.kind)
+            let rhsPriority = chapterPriority(for: rhs.kind)
+            if lhsPriority != rhsPriority {
+                return lhsPriority > rhsPriority
+            }
+            return lhs.timestampSeconds < rhs.timestampSeconds
         }
         var emittedFrames = Set<Int>()
         var eventIndex = 0

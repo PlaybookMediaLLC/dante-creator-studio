@@ -1,0 +1,205 @@
+name: Apple Build, Test & Compliance CI
+
+on:
+  pull_request:
+    paths:
+      - 'Textream/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'benchmarks/desktop/run.go'
+      - '.github/workflows/ci-apple.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/desktop-bench.yml'
+      - '.github/workflows/speech-tracking.yml'
+      - '.github/workflows/capture-screenshots.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-apple-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-tests:
+    name: Python, Signing & Compliance Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Python unit test suite
+        run: python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+
+  macos-ci:
+    name: macOS Unit Tests, App Store Archive & Intel Build
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect Xcode version
+        id: xcode
+        run: |
+          XCODE_INFO="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_INFO"
+          XCODE_KEY="$(printf '%s' "$XCODE_INFO" | tr '\n' '-' | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+          echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM source packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-source-packages
+          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', 'Textream/Vendor/**/Package@swift-6.2.swift', '**/Package.resolved') }}
+
+      - name: Resolve SwiftPM dependencies
+        working-directory: Textream
+        run: |
+          ./scripts/resolve-spm.sh \
+            --project Textream.xcodeproj \
+            --scheme Textream \
+            --source-packages-dir "${{ runner.temp }}/spm-source-packages"
+
+      - name: Run macOS unit tests
+        working-directory: Textream
+        run: |
+          xcodebuild test \
+            -project Textream.xcodeproj \
+            -scheme Textream \
+            -destination 'platform=macOS' \
+            -only-testing:TextreamTests \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual
+
+      - name: Archive macOS AppStore configuration (unsigned CI archive)
+        working-directory: Textream
+        run: |
+          mkdir -p build/ci
+          xcodebuild archive \
+            -project Textream.xcodeproj \
+            -scheme TextreamAppStore \
+            -configuration AppStore \
+            -destination 'generic/platform=macOS' \
+            -archivePath build/ci/Dante-macOS-AppStore.xcarchive \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM=""
+
+      - name: Verify Mac App Store archive compliance
+        run: |
+          python3 scripts/verify_bundle_compliance.py \
+            --app-bundle Textream/build/ci/Dante-macOS-AppStore.xcarchive/Products/Applications/Dante.app \
+            --platform macos \
+            --app-store \
+            --entitlements Textream/Textream/Textream-AppStore.entitlements \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategorySystemBootTime:35F9.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryDiskSpace:E174.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryFileTimestamp:C617.1
+
+      - name: Verify Intel (x86_64) macOS Release compilation
+        working-directory: Textream
+        run: |
+          xcodebuild build \
+            -project Textream.xcodeproj \
+            -scheme Textream \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
+            ARCHS=x86_64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" \
+            -quiet
+
+  ios-ci:
+    name: iOS Unit Tests & App Store Archive
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect Xcode version
+        id: xcode
+        run: |
+          XCODE_INFO="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_INFO"
+          XCODE_KEY="$(printf '%s' "$XCODE_INFO" | tr '\n' '-' | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+          echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM source packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-source-packages
+          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', 'Textream/Vendor/**/Package@swift-6.2.swift', '**/Package.resolved') }}
+
+      - name: Resolve SwiftPM dependencies
+        working-directory: Textream
+        run: |
+          ./scripts/resolve-spm.sh \
+            --project Textream.xcodeproj \
+            --scheme TextreamiOS \
+            --source-packages-dir "${{ runner.temp }}/spm-source-packages"
+
+      - name: Run iOS unit tests on Simulator
+        working-directory: Textream
+        run: |
+          SIM_UDID=$(python3 - <<'PY'
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          if not candidates:
+              sys.exit("No available iPhone simulator found")
+          candidates.sort(key=lambda x: (x[0], "Pro" in x[1], x[1]), reverse=True)
+          print(candidates[0][2])
+          PY
+          )
+          echo "Using iOS Simulator UDID: $SIM_UDID"
+          xcodebuild test \
+            -project Textream.xcodeproj \
+            -scheme TextreamiOS \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -only-testing:TextreamiOSTests \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual
+
+      - name: Archive iOS AppStore configuration (unsigned CI archive)
+        working-directory: Textream
+        run: |
+          mkdir -p build/ci
+          xcodebuild archive \
+            -project Textream.xcodeproj \
+            -scheme TextreamiOS \
+            -configuration AppStore \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/ci/Dante-iOS-AppStore.xcarchive \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM=""
+
+      - name: Verify iOS App Store archive compliance
+        run: |
+          python3 scripts/verify_bundle_compliance.py \
+            --app-bundle Textream/build/ci/Dante-iOS-AppStore.xcarchive/Products/Applications/Dante.app \
+            --platform ios \
+            --app-store \
+            --entitlements Textream/TextreamiOS/TextreamiOS.entitlements \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategorySystemBootTime:35F9.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryFileTimestamp:C617.1

@@ -312,6 +312,7 @@ struct PromptSessionConfiguration: Equatable {
     var emphasisColorPreset: EmphasisColorPreset = .auto
     var preRollDuration: PreRollCountdownDuration = .off
     var preRollAudioCueEnabled: Bool = true
+    var captureRigSettings: CaptureRigSettings = CaptureRigSettings()
 
     var resolvedPages: [String] {
         pages.isEmpty ? [script] : pages
@@ -332,6 +333,10 @@ struct PromptSessionConfiguration: Equatable {
     /// Classic recording still captures microphone audio in the movie, but it
     /// does not need per-buffer speech or level processing.
     var audioAnalysisEnabled: Bool { followMode.requiresMicrophone }
+    /// Live dBFS peak & clipping metering runs whenever audio capture is active
+    /// (Record mode, or Read mode with Word Tracking / Voice-Activated mics),
+    /// while Read + Classic mode leaves the microphone untouched.
+    var audioMeteringEnabled: Bool { requiresAudioCapture }
 }
 
 struct PromptDisplaySettings: Equatable {
