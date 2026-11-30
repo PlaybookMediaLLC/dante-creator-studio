@@ -298,9 +298,12 @@ final class ScriptSyncTests: XCTestCase {
 
         let hydratedTransport = CloudKitScriptSyncTransport(defaults: defaults)
         XCTAssertFalse(hydratedTransport.needsOneTimeFolderHydration)
-        let restored = try await hydratedTransport.fetchAllFolders()
-        XCTAssertEqual(restored.count, 2)
-        XCTAssertTrue(restored.contains(where: { $0.id == sharedID && $0.name == "Season 2" }))
+        let cached = hydratedTransport.cachedRemoteFoldersSnapshot
+        XCTAssertEqual(cached.count, 2)
+        XCTAssertTrue(cached.contains(where: { $0.id == sharedID && $0.name == "Season 2" }))
+        // Under XCTest / unentitled builds, fetchAllFolders() stays safely gated behind containerIfEntitled().
+        let gatedRemote = try await hydratedTransport.fetchAllFolders()
+        XCTAssertTrue(gatedRemote.isEmpty)
     }
 
     func testMergeIsStrictlyCommutativeOnIdenticalTimestampTiesAndMonotonicClockAdvances() {

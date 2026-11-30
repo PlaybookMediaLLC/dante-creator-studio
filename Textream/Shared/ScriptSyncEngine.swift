@@ -573,7 +573,6 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     func fetchChanges() async throws -> ScriptZoneChangesResult {
         // One-time upgrade hydration: if a zone token predates folder persistence,
         // run a single full-zone fetch so pre-existing remote folders are hydrated once.
-        let needsOneTimeFolderHydration = defaults.data(forKey: Self.cachedFoldersDefaultsKey) == nil
         let savedToken = needsOneTimeFolderHydration ? nil : loadSavedChangeToken()
         do {
             return try await fetchZoneChanges(since: savedToken)
@@ -1027,6 +1026,10 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
 
     var needsOneTimeFolderHydration: Bool {
         defaults.data(forKey: Self.cachedFoldersDefaultsKey) == nil
+    }
+
+    var cachedRemoteFoldersSnapshot: [DanteFolder] {
+        ScriptLibraryPersistence.sortedFolders(Array(cachedRemoteFoldersByID.values))
     }
 
     static func loadCachedFolders(from defaults: UserDefaults) -> [UUID: DanteFolder] {
