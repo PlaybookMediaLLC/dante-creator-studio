@@ -210,4 +210,31 @@ final class ScriptSyncTests: XCTestCase {
         XCTAssertEqual(afterIOS.scripts.first?.tags, ["Audio", "Interview"])
         XCTAssertEqual(afterIOS.scripts.first?.pageTitles, ["Opening", "Interview"])
     }
+
+    @MainActor
+    private final class FailingFolderPushTransport: ScriptSyncTransport {
+        struct SimulatedNetworkError: Error {}
+        func isAvailable() async -> Bool { true }
+        func fetchAllScripts() async throws -> [DanteScript] { [] }
+        func push(scripts: [DanteScript]) async throws {}
+        func fetchAllFolders() async throws -> [DanteFolder] { [] }
+        func push(folders: [DanteFolder]) async throws { throw SimulatedNetworkError() }
+    }
+
+    @MainActor
+    func testFolderPushFailureTransitionsStatusToOffline() async {
+        let coordinator = ScriptSyncCoordinator(transport: FailingFolderPushTransport())
+        let folder = DanteFolder(name: "Client Series", colorToken: .blue)
+        let script = DanteScript(title: "Intro", pages: ["Hello"], folderID: folder.id)
+
+        let result = await coordinator.synchronize(
+            localScripts: [script],
+            localFolders: [folder],
+            enabled: true
+        )
+
+        XCTAssertEqual(coordinator.status, .offline)
+        XCTAssertEqual(result.scripts.count, 1)
+        XCTAssertEqual(result.folders.count, 1)
+    }
 }

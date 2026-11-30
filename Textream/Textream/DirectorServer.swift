@@ -168,7 +168,7 @@ class DirectorServer {
     private func buildHTTPResponse() -> Data {
         let html = Self.generateHTML(wsPort: wsPort, authToken: authToken)
         let body = Data(html.utf8)
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
         return Data(header.utf8) + body
     }
 

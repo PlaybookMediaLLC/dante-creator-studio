@@ -153,7 +153,7 @@ struct CreatorFeaturesTests {
         #expect(model.script == "Page one hook")
 
         // Editing page 2 must NEVER overwrite page 1!
-        model.selectPage(1)
+        model.selectPage(at: 1)
         #expect(model.script == "Page two body")
         model.script = "Page two revised body"
         #expect(model.activePages == ["Page one hook", "Page two revised body"])

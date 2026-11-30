@@ -222,4 +222,18 @@ final class ReadingErgonomicsTests: XCTestCase {
         XCTAssertTrue(contentJSON.contains("\"ergonomics\""))
         XCTAssertTrue(contentJSON.contains("\"emphasizedWordIndices\":[1]"))
     }
+
+    func testDirectorRawTextNormalizationPreservesUTF16ReadBoundary() {
+        let rawCRLF = "# Opening   Hook\r\nWelcome   **creators**   to  Dante."
+        let normalized = DirectorServer.normalizeDirectorRawText(rawCRLF)
+        XCTAssertFalse(normalized.contains("\r"))
+        XCTAssertEqual(normalized, "# Opening Hook\nWelcome **creators** to Dante.")
+
+        let parsed = PromptMarkupParser.parse(normalized)
+        let targetWordRange = parsed.plainText.range(of: "creators")!
+        let plainBoundary = parsed.plainText.distance(from: parsed.plainText.startIndex, to: targetWordRange.upperBound)
+        let utf16RawBoundary = parsed.utf16RawOffset(forPlainCharOffset: plainBoundary)
+        let roundTrippedPlain = parsed.plainCharOffset(forUTF16RawOffset: utf16RawBoundary)
+        XCTAssertEqual(roundTrippedPlain, plainBoundary)
+    }
 }

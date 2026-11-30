@@ -480,11 +480,15 @@ enum KeynoteIWAReader {
                 )
                 assembled.append(contentsOf: decodedChunk)
             case 0x01:
-                try budget.consume(
-                    chunkLength,
-                    entryTotalSoFar: assembled.count,
-                    compressedSourceBytes: compressedConsumedSoFar
-                )
+                do {
+                    try budget.consume(
+                        chunkLength,
+                        entryTotalSoFar: assembled.count,
+                        compressedSourceBytes: compressedConsumedSoFar
+                    )
+                } catch let error as ArchiveZipError {
+                    throw mapZipError(error)
+                }
                 assembled.append(contentsOf: chunkSlice)
             default:
                 throw KeynoteIWAError.corruptArchive("Unsupported Keynote IWA chunk type (\(chunkType)).")
@@ -529,11 +533,15 @@ enum KeynoteIWAReader {
             throw KeynoteIWAError.sizeLimitExceeded("Keynote IWA Snappy block exceeds size limit.")
         }
         let targetCount = Int(uncompressedLength)
-        try budget.consume(
-            targetCount,
-            entryTotalSoFar: existingEntryBytes,
-            compressedSourceBytes: cumulativeCompressedBytes ?? slice.count
-        )
+        do {
+            try budget.consume(
+                targetCount,
+                entryTotalSoFar: existingEntryBytes,
+                compressedSourceBytes: cumulativeCompressedBytes ?? slice.count
+            )
+        } catch let error as ArchiveZipError {
+            throw mapZipError(error)
+        }
 
         var output: [UInt8] = []
         output.reserveCapacity(min(targetCount, 256 * 1024))

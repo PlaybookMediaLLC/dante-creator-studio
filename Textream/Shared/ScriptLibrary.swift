@@ -472,7 +472,7 @@ struct DanteScript: Identifiable, Codable, Equatable, Sendable {
 
     nonisolated var previewSnippet: String {
         let joined = pages.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? ""
-        let bounded = joined.count > 512 ? String(joined.prefix(512)) : joined
+        let bounded = String(joined.prefix(512))
         let stripped = PromptMarkupParser.parse(bounded).plainText
         let collapsed = stripped
             .replacingOccurrences(of: "\n", with: " ")
