@@ -22,6 +22,8 @@ struct HighlightingTextEditor: NSViewRepresentable {
     var isFocused: FocusState<Bool>.Binding?
     /// Range of newly dictated text to highlight with a bump effect
     var highlightRange: NSRange? = nil
+    /// Persistent non-mutating Table-Read playback highlight rendered via `NSLayoutManager.addTemporaryAttributes` (`#96`).
+    var playbackHighlightRange: NSRange? = nil
     /// One-shot: set caret to this position, then nilled out
     @Binding var caretPosition: Int?
     /// Continuously reported current caret position in the editor
@@ -68,6 +70,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         // Set initial text and apply highlighting
         textView.string = text
         context.coordinator.applyHighlighting(textView)
+        context.coordinator.applyPlaybackTemporaryHighlight(textView, range: playbackHighlightRange)
 
         updateWritingDirection(textView, text: text)
 
@@ -83,19 +86,25 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         let appearanceChanged = context.coordinator.lastColorScheme != colorScheme
         let fontChanged = context.coordinator.lastFont != font
-        if textView.string != text {
-            let selectedRanges = textView.selectedRanges
-            textView.string = text
-            textView.selectedRanges = selectedRanges
-            textView.font = font
-            context.coordinator.applyHighlighting(textView)
-        } else if appearanceChanged || fontChanged {
-            textView.font = font
-            context.coordinator.applyHighlighting(textView)
+        // Never mutate textStorage while IME owns marked text (#96)
+        if !textView.hasMarkedText() {
+            if textView.string != text {
+                let selectedRanges = textView.selectedRanges
+                textView.string = text
+                textView.selectedRanges = selectedRanges
+                textView.font = font
+                context.coordinator.applyHighlighting(textView)
+            } else if appearanceChanged || fontChanged {
+                textView.font = font
+                context.coordinator.applyHighlighting(textView)
+            }
         }
         context.coordinator.lastColorScheme = colorScheme
         context.coordinator.lastFont = font
         updateWritingDirection(textView, text: text)
+
+        // Apply non-mutating temporary playback highlight (never touches textStorage or selectedRanges)
+        context.coordinator.applyPlaybackTemporaryHighlight(textView, range: playbackHighlightRange)
 
         // Apply bump highlight on newly dictated range
         if let range = highlightRange, Range(range, in: textView.string) != nil {
@@ -142,6 +151,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         var lastColorScheme: ColorScheme?
         var lastFont: NSFont?
         var isUpdating = false
+        private var appliedPlaybackRange: NSRange?
 
         private static let annotationPattern = try! NSRegularExpression(
             pattern: "\\[[^\\]]+\\]",
@@ -156,6 +166,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
             guard let textView = notification.object as? NSTextView else { return }
             parent.text = textView.string
             parent.updateWritingDirection(textView, text: textView.string)
+            guard !textView.hasMarkedText() else { return }
             applyHighlighting(textView)
         }
 
@@ -172,8 +183,50 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         private var bumpTimer: Timer?
 
+        /// Renders Table-Read playback highlight strictly via `NSLayoutManager` temporary attributes:
+        /// zero `textStorage` mutation, zero `selectedRanges` mutation, IME/VoiceOver-safe, and
+        /// immune to `bumpTimer` redraws (`#96`).
+        func applyPlaybackTemporaryHighlight(_ textView: NSTextView, range: NSRange?) {
+            guard let layoutManager = textView.layoutManager,
+                  let textStorage = textView.textStorage else { return }
+            let storageLen = textStorage.length
+
+            if let prev = appliedPlaybackRange, prev.location < storageLen {
+                let clampedPrev = NSRange(
+                    location: prev.location,
+                    length: min(prev.length, storageLen - prev.location)
+                )
+                if clampedPrev.length > 0 {
+                    layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: clampedPrev)
+                    layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: clampedPrev)
+                    layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: clampedPrev)
+                }
+            }
+            appliedPlaybackRange = nil
+
+            guard let range,
+                  range.location >= 0,
+                  range.length > 0,
+                  range.location + range.length <= storageLen else {
+                return
+            }
+
+            let attrs: [NSAttributedString.Key: Any] = [
+                .backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.24),
+                .underlineStyle: NSUnderlineStyle.thick.rawValue,
+                .underlineColor: NSColor.controlAccentColor,
+            ]
+            layoutManager.addTemporaryAttributes(attrs, forCharacterRange: range)
+            appliedPlaybackRange = range
+
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                textView.scrollRangeToVisible(range)
+            }
+        }
+
         func applyBumpHighlight(_ textView: NSTextView, range: NSRange) {
             guard let textStorage = textView.textStorage else { return }
+            guard !textView.hasMarkedText() else { return }
             guard range.length > 0, range.location + range.length <= textStorage.length else { return }
 
             let bumpColor = NSColor.controlAccentColor.withAlphaComponent(0.15)
@@ -181,15 +234,17 @@ struct HighlightingTextEditor: NSViewRepresentable {
             textStorage.addAttribute(.backgroundColor, value: bumpColor, range: range)
             textStorage.endEditing()
 
-            // Fade out after a short delay
+            // Fade out after a short delay while preserving playback temporary highlight
             bumpTimer?.invalidate()
             bumpTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self, weak textView] _ in
                 guard let self, let textView else { return }
                 self.applyHighlighting(textView)
+                self.applyPlaybackTemporaryHighlight(textView, range: self.parent.playbackHighlightRange)
             }
         }
 
         func applyHighlighting(_ textView: NSTextView) {
+            guard !textView.hasMarkedText() else { return }
             let wasUpdating = isUpdating
             isUpdating = true
             defer { isUpdating = wasUpdating }
@@ -214,13 +269,14 @@ struct HighlightingTextEditor: NSViewRepresentable {
             textStorage.setAttributes(defaultAttributes, range: fullRange)
             textView.typingAttributes = defaultAttributes
 
-            // Highlight [bracket] annotations
+            // Highlight [bracket] stage cues with non-italic high-contrast tint
+            // (compatible with OpenDyslexic3-Regular.ttf which has no italic face, #97)
             let matches = Self.annotationPattern.matches(in: text, options: [], range: fullRange)
             for match in matches {
                 let annotationAttributes: [NSAttributedString.Key: Any] = [
-                    .font: NSFontManager.shared.convert(parent.font, toHaveTrait: .italicFontMask),
+                    .font: parent.font,
                     .foregroundColor: NSColor.secondaryLabelColor,
-                    .backgroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.08),
+                    .backgroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.12),
                     .paragraphStyle: paragraphStyle
                 ]
                 textStorage.addAttributes(annotationAttributes, range: match.range)

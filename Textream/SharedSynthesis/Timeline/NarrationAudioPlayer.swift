@@ -1,0 +1,288 @@
+//
+//  NarrationAudioPlayer.swift
+//  Dante for Creators
+//
+//  Fixed-format 48 kHz output-only `AVAudioEngine` + `AVAudioPlayerNode` narration player (`#96`):
+//  - Maintains explicit `anchorSampleOffset: Int64` updated cleanly on seek, pause, and
+//    `AVAudioEngineConfigurationChange` so UI highlight cursors never drift or jump.
+//  - Guards `nodeTime.isSampleTimeValid` and converts via `Double(sampleTime) / playerTime.sampleRate`.
+//  - Coordinates strictly with `AudioRoutingCoordinator` (`#101a`) so mic capture is gated during
+//    playback and reopened only after `.dataPlayedBack` + hardware-aware acoustic tail drain.
+//
+
+@preconcurrency import AVFoundation
+import DanteSynthesisKit
+import Foundation
+import os
+
+@MainActor
+final class NarrationAudioPlayer {
+    static let outputSampleRateHz: Double = 48_000
+
+    private let engine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
+    private let outputFormat: AVAudioFormat
+    private let routingCoordinator: AudioRoutingCoordinator
+
+    private var configChangeObserver: NSObjectProtocol?
+    private var emergencyHaltToken: UUID?
+    private var playbackGeneration: UInt64 = 0
+
+    /// Canonical 24 kHz sample offset corresponding to `playerNode` sample time 0 after last schedule/seek.
+    private(set) var anchorSampleOffset: Int64 = 0
+    private(set) var totalCanonicalSamples: Int64 = 0
+    private(set) var canonicalSampleRateHz: Int = 24_000
+    private(set) var isPlaying: Bool = false
+    private(set) var isPaused: Bool = false
+
+    private var fullCanonicalPCM: [Float] = []
+    private var playbackTickTask: Task<Void, Never>?
+
+    var onSampleProgress: ((Int64) -> Void)?
+    var onPlaybackFinished: (() -> Void)?
+    var onPlaybackHalted: ((String) -> Void)?
+
+    init(routingCoordinator: AudioRoutingCoordinator = .shared) {
+        self.routingCoordinator = routingCoordinator
+        self.outputFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: Self.outputSampleRateHz,
+            channels: 1,
+            interleaved: false
+        )!
+
+        engine.attach(playerNode)
+        engine.connect(playerNode, to: engine.mainMixerNode, format: outputFormat)
+
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAudioConfigurationChange()
+            }
+        }
+
+        emergencyHaltToken = routingCoordinator.registerEmergencyHaltHandler { [weak self] reason in
+            self?.stopImmediately(notifyReason: reason)
+        }
+    }
+
+    deinit {
+        if let observer = configChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let token = emergencyHaltToken {
+            let coord = routingCoordinator
+            Task { @MainActor in
+                coord.unregisterEmergencyHaltHandler(token)
+            }
+        }
+        playbackTickTask?.cancel()
+        playerNode.stop()
+        engine.stop()
+    }
+
+    /// Loads assembled canonical PCM (e.g. 24 kHz mono Float32) ready for playback or seeking.
+    func load(canonicalPCM: [Float], sampleRateHz: Int = 24_000) {
+        stopImmediately(notifyReason: nil)
+        fullCanonicalPCM = canonicalPCM
+        canonicalSampleRateHz = max(8_000, sampleRateHz)
+        totalCanonicalSamples = Int64(canonicalPCM.count)
+        anchorSampleOffset = 0
+    }
+
+    /// Starts or resumes playback from `sampleOffset` (in canonical `canonicalSampleRateHz` samples).
+    func play(fromCanonicalSample sampleOffset: Int64? = nil) throws {
+        guard !fullCanonicalPCM.isEmpty else { return }
+
+        let targetOffset = max(0, min(totalCanonicalSamples, sampleOffset ?? anchorSampleOffset))
+        if targetOffset >= totalCanonicalSamples {
+            anchorSampleOffset = 0
+        } else {
+            anchorSampleOffset = targetOffset
+        }
+
+        playbackGeneration &+= 1
+        let expectedGeneration = playbackGeneration
+
+        // Atomically close AudioInputGate before opening output playback (#101a)
+        _ = routingCoordinator.beginSynthesisPlayback()
+
+        playerNode.stop()
+        if !engine.isRunning {
+            engine.prepare()
+            try engine.start()
+        }
+
+        let startIndex = Int(anchorSampleOffset)
+        let slice = Array(fullCanonicalPCM[startIndex..<fullCanonicalPCM.count])
+        guard let outputBuffer = Self.resampleTo48kHzMonoBuffer(
+            canonicalSamples: slice,
+            sourceSampleRateHz: Double(canonicalSampleRateHz),
+            targetFormat: outputFormat
+        ) else {
+            routingCoordinator.abortSynthesisPlaybackImmediately()
+            return
+        }
+
+        isPlaying = true
+        isPaused = false
+
+        playerNode.scheduleBuffer(outputBuffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.playbackGeneration == expectedGeneration else { return }
+                self.isPlaying = false
+                self.isPaused = false
+                self.playbackTickTask?.cancel()
+                self.playbackTickTask = nil
+                self.anchorSampleOffset = self.totalCanonicalSamples
+                self.onSampleProgress?(self.totalCanonicalSamples)
+                // Reopen AudioInputGate ONLY after `.dataPlayedBack` + hardware acoustic drain
+                self.routingCoordinator.finishSynthesisPlaybackAndDrain { [weak self] in
+                    self?.onPlaybackFinished?()
+                }
+            }
+        }
+        playerNode.play()
+        startProgressTicker(generation: expectedGeneration)
+    }
+
+    func pause() {
+        guard isPlaying else { return }
+        anchorSampleOffset = currentCanonicalSampleOffset()
+        playbackGeneration &+= 1
+        playbackTickTask?.cancel()
+        playbackTickTask = nil
+        playerNode.stop()
+        isPlaying = false
+        isPaused = true
+        routingCoordinator.finishSynthesisPlaybackAndDrain()
+    }
+
+    func seek(toCanonicalSample targetSample: Int64) throws {
+        let clamped = max(0, min(totalCanonicalSamples, targetSample))
+        let wasPlaying = isPlaying
+        anchorSampleOffset = clamped
+        onSampleProgress?(clamped)
+        if wasPlaying {
+            try play(fromCanonicalSample: clamped)
+        }
+    }
+
+    func stopImmediately(notifyReason: String?) {
+        playbackGeneration &+= 1
+        playbackTickTask?.cancel()
+        playbackTickTask = nil
+        let wasActive = isPlaying || isPaused
+        playerNode.stop()
+        if engine.isRunning {
+            engine.stop()
+        }
+        isPlaying = false
+        isPaused = false
+        anchorSampleOffset = 0
+        if wasActive {
+            routingCoordinator.abortSynthesisPlaybackImmediately()
+        }
+        if let notifyReason {
+            onPlaybackHalted?(notifyReason)
+        }
+    }
+
+    /// Computes exact current canonical sample offset using `nodeTime.isSampleTimeValid`
+    /// and `Double(sampleTime) / playerTime.sampleRate` (`#96`).
+    func currentCanonicalSampleOffset() -> Int64 {
+        guard isPlaying,
+              let nodeTime = playerNode.lastRenderTime,
+              nodeTime.isSampleTimeValid,
+              let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
+              playerTime.sampleRate > 0 else {
+            return anchorSampleOffset
+        }
+        let elapsedSeconds = max(0, Double(playerTime.sampleTime) / playerTime.sampleRate)
+        let deltaCanonical = Int64((elapsedSeconds * Double(canonicalSampleRateHz)).rounded())
+        return max(0, min(totalCanonicalSamples, anchorSampleOffset + deltaCanonical))
+    }
+
+    private func startProgressTicker(generation: UInt64) {
+        playbackTickTask?.cancel()
+        playbackTickTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(33))
+                guard !Task.isCancelled,
+                      let self,
+                      self.playbackGeneration == generation,
+                      self.isPlaying else { break }
+                let sample = self.currentCanonicalSampleOffset()
+                self.onSampleProgress?(sample)
+            }
+        }
+    }
+
+    private func handleAudioConfigurationChange() {
+        guard isPlaying else { return }
+        let savedOffset = currentCanonicalSampleOffset()
+        anchorSampleOffset = savedOffset
+        // Re-anchor cleanly on route/sample-rate change without drifting highlight cursor
+        do {
+            try play(fromCanonicalSample: savedOffset)
+        } catch {
+            stopImmediately(notifyReason: "Audio output route changed during playback.")
+        }
+    }
+
+    static func resampleTo48kHzMonoBuffer(
+        canonicalSamples: [Float],
+        sourceSampleRateHz: Double,
+        targetFormat: AVAudioFormat
+    ) -> AVAudioPCMBuffer? {
+        guard !canonicalSamples.isEmpty else { return nil }
+        guard let srcFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sourceSampleRateHz,
+            channels: 1,
+            interleaved: false
+        ),
+        let srcBuf = AVAudioPCMBuffer(pcmFormat: srcFormat, frameCapacity: AVAudioFrameCount(canonicalSamples.count)) else {
+            return nil
+        }
+        srcBuf.frameLength = AVAudioFrameCount(canonicalSamples.count)
+        if let dst = srcBuf.floatChannelData?[0] {
+            canonicalSamples.withUnsafeBufferPointer { ptr in
+                if let base = ptr.baseAddress {
+                    dst.update(from: base, count: canonicalSamples.count)
+                }
+            }
+        }
+        if abs(sourceSampleRateHz - targetFormat.sampleRate) < 1.0 {
+            return srcBuf
+        }
+        guard let converter = AVAudioConverter(from: srcFormat, to: targetFormat) else { return nil }
+        converter.sampleRateConverterQuality = AVAudioQuality.high.rawValue
+
+        let ratio = targetFormat.sampleRate / max(1.0, sourceSampleRateHz)
+        let outCapacity = AVAudioFrameCount((Double(canonicalSamples.count) * ratio).rounded(.up)) + 128
+        guard let outBuf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else {
+            return nil
+        }
+        let supplied = OSAllocatedUnfairLock<Bool>(initialState: false)
+        var convErr: NSError?
+        converter.convert(to: outBuf, error: &convErr) { _, outStatus in
+            let already = supplied.withLock { flag -> Bool in
+                if flag { return true }
+                flag = true
+                return false
+            }
+            if already {
+                outStatus.pointee = .endOfStream
+                return nil
+            }
+            outStatus.pointee = .haveData
+            return srcBuf
+        }
+        guard convErr == nil, outBuf.frameLength > 0 else { return nil }
+        return outBuf
+    }
+}

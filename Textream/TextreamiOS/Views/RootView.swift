@@ -10,6 +10,8 @@ struct RootView: View {
     @State private var isInlineScriptEditorFocused = false
     @State private var languageSuggestions = SpeechLanguageSuggestionCoordinator()
     @State private var foldLayout: PromptFoldLayout?
+    @State private var tableRead = TableReadController()
+    @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -80,6 +82,9 @@ struct RootView: View {
             }
             .ignoresSafeArea(.keyboard)
         }
+        .accessibilityAction(.magicTap) {
+            toggleIOSTableRead()
+        }
         .sheet(isPresented: $model.isShowingSettings) {
             SettingsView(model: model)
         }
@@ -97,6 +102,38 @@ struct RootView: View {
         .sheet(isPresented: $model.isShowingStudioRemote) {
             StudioRemoteView()
                 .preferredColorScheme(model.appAppearance.colorScheme)
+        }
+        .sheet(isPresented: $model.isShowingRehearsalStudio) {
+            RehearsalStudioView(
+                scriptID: model.selectedScriptID,
+                scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
+                pages: model.activePages,
+                targetWPM: model.activeTargetWPM,
+                dictionary: pronunciationDictionary,
+                onAddPronunciationAlias: { entry in
+                    var updated = pronunciationDictionary
+                    updated.entries.append(entry)
+                    pronunciationDictionary = updated
+                    PronunciationDictionaryPersistence().save(updated)
+                },
+                onStartProductionShoot: { handoff in
+                    model.setActiveTargetWPM(handoff.targetWPM)
+                    model.startSession()
+                }
+            )
+            .preferredColorScheme(model.appAppearance.colorScheme)
+        }
+        .sheet(isPresented: $model.isShowingPronunciationEditor) {
+            PronunciationEditorSheet(
+                scriptID: model.selectedScriptID,
+                rawScriptText: model.activePages.joined(separator: "\n\n"),
+                localeIdentifier: model.speechLocaleIdentifier,
+                dictionary: $pronunciationDictionary,
+                onSave: { updated in
+                    PronunciationDictionaryPersistence().save(updated)
+                }
+            )
+            .preferredColorScheme(model.appAppearance.colorScheme)
         }
         .fullScreenCover(isPresented: $isShowingExpandedScriptEditor) {
             ExpandedScriptEditor(
@@ -395,11 +432,77 @@ struct RootView: View {
             BracketHighlightingTextEditor(
                 text: $model.script,
                 isFocused: $isInlineScriptEditorFocused,
+                playbackHighlightRange: tableRead.activePageIndex == model.currentPageIndex ? tableRead.activeHighlightRange : nil,
                 accessibilityLabel: "Script",
                 accessibilityIdentifier: "scriptEditor"
             )
             .padding(2)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if model.activePageCount > 1 {
+                HStack(spacing: 8) {
+                    Button {
+                        model.selectPage(at: max(0, model.currentPageIndex - 1))
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .disabled(model.currentPageIndex == 0)
+                    .accessibilityLabel("Previous script page")
+
+                    Text("Page \(model.currentPageIndex + 1) of \(model.activePageCount)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textSecondary)
+
+                    Button {
+                        model.selectPage(at: min(model.activePageCount - 1, model.currentPageIndex + 1))
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .disabled(model.currentPageIndex + 1 >= model.activePageCount)
+                    .accessibilityLabel("Next script page")
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    toggleIOSTableRead()
+                } label: {
+                    Label(tableRead.isPlaying ? "Stop Read" : "Table Read", systemImage: tableRead.isPlaying ? "stop.fill" : "speaker.wave.2")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.canStart)
+
+                Button {
+                    tableRead.stop()
+                    model.isShowingRehearsalStudio = true
+                } label: {
+                    Label("Rehearse", systemImage: "waveform.and.mic")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    model.isShowingPronunciationEditor = true
+                } label: {
+                    Image(systemName: "character.phonetic")
+                        .font(.caption.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Pronunciations and Speakability")
+
+                Spacer()
+            }
 
             Text("Use [brackets] for stage directions. Dante displays them but skips them while following your voice.")
                 .font(.caption2)
@@ -413,6 +516,19 @@ struct RootView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
         )
+    }
+
+    private func toggleIOSTableRead() {
+        if tableRead.isPlaying || tableRead.isSynthesizing {
+            tableRead.stop()
+        } else {
+            tableRead.localeIdentifier = model.speechLocaleIdentifier
+            tableRead.startTableRead(
+                scriptID: model.selectedScriptID,
+                pages: model.activePages,
+                dictionary: pronunciationDictionary
+            )
+        }
     }
 
     private func useSuggestedLanguage() {

@@ -6,9 +6,11 @@ import UIKit
 /// view; the bound value remains an ordinary `String`.
 struct BracketHighlightingTextEditor: UIViewRepresentable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Binding var text: String
     @Binding var isFocused: Bool
+    var playbackHighlightRange: NSRange? = nil
     let accessibilityLabel: String
     let accessibilityIdentifier: String
 
@@ -53,6 +55,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
         private var isApplyingHighlighting = false
         private var lastStyleSignature = ""
+        private var appliedPlaybackRange: NSRange?
 
         init(parent: BracketHighlightingTextEditor) {
             self.parent = parent
@@ -86,6 +89,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 lastStyleSignature = styleSignature
             }
 
+            applyPlaybackTemporaryHighlight(to: textView, range: parent.playbackHighlightRange)
             updateFocus(of: textView)
         }
 
@@ -127,6 +131,43 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                     compatibleWith: textView.traitCollection
                 )
             )
+        }
+
+        private func applyPlaybackTemporaryHighlight(to textView: UITextView, range: NSRange?) {
+            let layoutManager = textView.layoutManager
+            let storageLen = textView.textStorage.length
+
+            if let prev = appliedPlaybackRange, prev.location < storageLen {
+                let clampedPrev = NSRange(
+                    location: prev.location,
+                    length: min(prev.length, storageLen - prev.location)
+                )
+                if clampedPrev.length > 0 {
+                    layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: clampedPrev)
+                    layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: clampedPrev)
+                    layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: clampedPrev)
+                }
+            }
+            appliedPlaybackRange = nil
+
+            guard let range,
+                  range.location >= 0,
+                  range.length > 0,
+                  range.location + range.length <= storageLen else {
+                return
+            }
+
+            let attrs: [NSAttributedString.Key: Any] = [
+                .backgroundColor: UIColor.tintColor.withAlphaComponent(0.24),
+                .underlineStyle: NSUnderlineStyle.thick.rawValue,
+                .underlineColor: UIColor.tintColor,
+            ]
+            layoutManager.addTemporaryAttributes(attrs, forCharacterRange: range)
+            appliedPlaybackRange = range
+
+            if !parent.reduceMotion {
+                textView.scrollRangeToVisible(range)
+            }
         }
 
         private func updateFocus(of textView: UITextView) {
@@ -174,13 +215,17 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             let selectedRange = textView.selectedRange
             let contentOffset = textView.contentOffset
 
+            let direction = PromptTextDirection.inferred(from: textStorage.string)
+            let paragraphStyle = NSMutableParagraphStyle()
+            paragraphStyle.baseWritingDirection = (direction == .rightToLeft) ? .rightToLeft : .leftToRight
             let defaultAttributes: [NSAttributedString.Key: Any] = [
                 .font: font,
-                .foregroundColor: UIColor.label
+                .foregroundColor: UIColor.label,
+                .paragraphStyle: paragraphStyle
             ]
 
             isApplyingHighlighting = true
-            BracketCueTextStyling.apply(to: textStorage, font: font)
+            BracketCueTextStyling.apply(to: textStorage, font: font, paragraphStyle: paragraphStyle)
             textView.typingAttributes = defaultAttributes
             textView.selectedRange = selectedRange
             textView.setContentOffset(contentOffset, animated: false)
@@ -205,19 +250,27 @@ enum BracketCueTextStyling {
         ).map(\.range)
     }
 
-    static func apply(to text: NSMutableAttributedString, font: UIFont) {
-        let defaultAttributes: [NSAttributedString.Key: Any] = [
+    static func apply(
+        to text: NSMutableAttributedString,
+        font: UIFont,
+        paragraphStyle: NSParagraphStyle? = nil
+    ) {
+        var defaultAttributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: UIColor.label
         ]
-        let italicFont = font.fontDescriptor.withSymbolicTraits(.traitItalic)
-            .map { UIFont(descriptor: $0, size: font.pointSize) }
-            ?? font
-        let cueAttributes: [NSAttributedString.Key: Any] = [
-            .font: italicFont,
+        if let paragraphStyle {
+            defaultAttributes[.paragraphStyle] = paragraphStyle
+        }
+        // Non-italic high-contrast pill tint compatible with OpenDyslexic3-Regular.ttf (#97)
+        var cueAttributes: [NSAttributedString.Key: Any] = [
+            .font: font,
             .foregroundColor: UIColor.secondaryLabel,
-            .backgroundColor: UIColor.secondaryLabel.withAlphaComponent(0.08)
+            .backgroundColor: UIColor.secondaryLabel.withAlphaComponent(0.12)
         ]
+        if let paragraphStyle {
+            cueAttributes[.paragraphStyle] = paragraphStyle
+        }
 
         text.beginEditing()
         text.setAttributes(

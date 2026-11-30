@@ -12,38 +12,94 @@ extension Unicode.Scalar {
     }
 }
 
-func splitPromptTextIntoWords(_ text: String) -> [String] {
-    let tokens = text.replacingOccurrences(of: "\n", with: " ")
-        .split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-        .map(String.init)
+private struct RawPromptToken {
+    let text: String
+    let utf16Location: Int
+    let utf16Length: Int
+}
 
-    var result: [String] = []
-    for token in tokens {
-        guard token.unicodeScalars.contains(where: \.isPromptCJK) else {
-            result.append(token)
-            continue
+private func splitPromptTextWithRawUTF16Ranges(_ text: String) -> [RawPromptToken] {
+    var result: [RawPromptToken] = []
+    var tokenStartIndex: String.Index?
+    var tokenUTF16Start = 0
+    var utf16Cursor = 0
+
+    func flushToken(upTo endIndex: String.Index) {
+        guard let startIdx = tokenStartIndex else { return }
+        let tokenSlice = text[startIdx..<endIndex]
+        tokenStartIndex = nil
+        guard !tokenSlice.isEmpty else { return }
+
+        guard tokenSlice.unicodeScalars.contains(where: \.isPromptCJK) else {
+            let tokenStr = String(tokenSlice)
+            result.append(RawPromptToken(
+                text: tokenStr,
+                utf16Location: tokenUTF16Start,
+                utf16Length: tokenStr.utf16.count
+            ))
+            return
         }
 
         var buffer = ""
-        for character in token {
+        var bufferStartUTF16 = tokenUTF16Start
+        var localUTF16 = tokenUTF16Start
+        for character in tokenSlice {
+            let charUTF16Len = character.utf16.count
             if character.unicodeScalars.first?.isPromptCJK == true {
                 if !buffer.isEmpty {
-                    result.append(buffer)
+                    result.append(RawPromptToken(
+                        text: buffer,
+                        utf16Location: bufferStartUTF16,
+                        utf16Length: buffer.utf16.count
+                    ))
                     buffer = ""
                 }
-                result.append(String(character))
+                result.append(RawPromptToken(
+                    text: String(character),
+                    utf16Location: localUTF16,
+                    utf16Length: charUTF16Len
+                ))
+                localUTF16 += charUTF16Len
+                bufferStartUTF16 = localUTF16
             } else {
+                if buffer.isEmpty {
+                    bufferStartUTF16 = localUTF16
+                }
                 buffer.append(character)
+                localUTF16 += charUTF16Len
             }
         }
         if !buffer.isEmpty {
-            result.append(buffer)
+            result.append(RawPromptToken(
+                text: buffer,
+                utf16Location: bufferStartUTF16,
+                utf16Length: buffer.utf16.count
+            ))
         }
     }
+
+    var idx = text.startIndex
+    while idx < text.endIndex {
+        let ch = text[idx]
+        let charUTF16Len = ch.utf16.count
+        if ch.isWhitespace || ch == "\n" || ch == "\r\n" {
+            flushToken(upTo: idx)
+        } else if tokenStartIndex == nil {
+            tokenStartIndex = idx
+            tokenUTF16Start = utf16Cursor
+        }
+        utf16Cursor += charUTF16Len
+        idx = text.index(after: idx)
+    }
+    flushToken(upTo: text.endIndex)
     return result
 }
 
-enum PromptTextDirection: Equatable {
+func splitPromptTextIntoWords(_ text: String) -> [String] {
+    splitPromptTextWithRawUTF16Ranges(text).map(\.text)
+}
+
+enum PromptTextDirection: Equatable, Sendable {
     case leftToRight
     case rightToLeft
 
@@ -76,23 +132,50 @@ private extension Unicode.Scalar {
     }
 }
 
-struct PromptWord: Identifiable, Equatable {
+struct PromptWord: Identifiable, Equatable, Sendable {
     let id: Int
     let text: String
     let characterRange: Range<Int>
     let isAnnotation: Bool
+    /// Exact UTF-16 offset in the original uncollapsed raw source text (`#96`).
+    let rawUTF16Location: Int
+    /// Exact UTF-16 length in the original uncollapsed raw source text (`#96`).
+    let rawUTF16Length: Int
+
+    var rawUTF16Range: NSRange {
+        NSRange(location: rawUTF16Location, length: rawUTF16Length)
+    }
+
+    init(
+        id: Int,
+        text: String,
+        characterRange: Range<Int>,
+        isAnnotation: Bool,
+        rawUTF16Location: Int = 0,
+        rawUTF16Length: Int = 0
+    ) {
+        self.id = id
+        self.text = text
+        self.characterRange = characterRange
+        self.isAnnotation = isAnnotation
+        self.rawUTF16Location = rawUTF16Location
+        self.rawUTF16Length = rawUTF16Length
+    }
 }
 
-struct PromptScript: Equatable {
+struct PromptScript: Equatable, Sendable {
     let text: String
     let words: [PromptWord]
     let annotationRanges: [Range<Int>]
     let annotationStyleRanges: [Range<Int>]
+    /// Balanced `[...]` cue ranges in original uncollapsed raw UTF-16 coordinates (`#96`).
+    let rawAnnotationUTF16Ranges: [NSRange]
     let sentenceStartOffsets: [Int]
     let direction: PromptTextDirection
 
     init(_ rawText: String) {
-        let rawWords = splitPromptTextIntoWords(rawText)
+        let rawTokens = splitPromptTextWithRawUTF16Ranges(rawText)
+        let rawWords = rawTokens.map(\.text)
         let collapsed = rawWords.joined(separator: " ")
         let balancedAnnotationRanges = SpeechTextAlignment.annotationRanges(in: collapsed)
         // Split the word ranges at cue boundaries without adding spaces to the displayed text.
@@ -103,9 +186,11 @@ struct PromptScript: Equatable {
         var builtWords: [PromptWord] = []
         builtWords.reserveCapacity(rawWords.count)
 
-        for word in rawWords {
+        for token in rawTokens {
+            let word = token.text
             let wordEnd = offset + word.count
             var start = word.startIndex
+            var rawSubUTF16 = token.utf16Location
             while offset < wordEnd {
                 while boundaryIndex < cueBoundaries.count, cueBoundaries[boundaryIndex] <= offset {
                     boundaryIndex += 1
@@ -115,6 +200,7 @@ struct PromptScript: Equatable {
                 let endOffset = min(nextBoundary, wordEnd)
                 let end = word.index(start, offsetBy: endOffset - offset)
                 let part = String(word[start..<end])
+                let partUTF16Len = part.utf16.count
                 let isInsideCue = !boundaryIndex.isMultiple(of: 2)
                 let hasNoReadableCharacters = !part.contains { $0.isLetter || $0.isNumber }
                 let range = offset..<endOffset
@@ -126,19 +212,38 @@ struct PromptScript: Equatable {
                         id: builtWords.count,
                         text: part,
                         characterRange: range,
-                        isAnnotation: isInsideCue || hasNoReadableCharacters
+                        isAnnotation: isInsideCue || hasNoReadableCharacters,
+                        rawUTF16Location: rawSubUTF16,
+                        rawUTF16Length: partUTF16Len
                     )
                 )
                 offset = endOffset
                 start = end
+                rawSubUTF16 += partUTF16Len
             }
             offset = wordEnd + 1
+        }
+
+        // Compute balanced annotation ranges directly in raw UTF-16 coordinates
+        var rawCues: [NSRange] = []
+        var openUTF16: Int?
+        var scanUTF16 = 0
+        for ch in rawText {
+            let len = ch.utf16.count
+            if ch == "[", openUTF16 == nil {
+                openUTF16 = scanUTF16
+            } else if ch == "]", let startLoc = openUTF16 {
+                rawCues.append(NSRange(location: startLoc, length: (scanUTF16 + len) - startLoc))
+                openUTF16 = nil
+            }
+            scanUTF16 += len
         }
 
         text = collapsed
         words = builtWords
         annotationRanges = balancedAnnotationRanges
         annotationStyleRanges = styleRanges.sorted { $0.lowerBound < $1.lowerBound }
+        rawAnnotationUTF16Ranges = rawCues
         sentenceStartOffsets = Self.computeSentenceStartOffsets(
             rawText: rawText,
             words: builtWords

@@ -38,6 +38,9 @@ final class AppModel {
     private(set) var scripts: [DanteScript]
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
     var selectedScriptID: UUID
+    /// Active page index within `activeScript?.pages` so editing on iOS never truncates
+    /// Mac-synced multi-page scripts (`#96` prerequisite).
+    var currentPageIndex: Int = 0
 
     var script: String {
         didSet {
@@ -81,6 +84,8 @@ final class AppModel {
     var isShowingOnboarding = false
     var isShowingQuickComposer = false
     var isShowingStudioRemote = false
+    var isShowingRehearsalStudio = false
+    var isShowingPronunciationEditor = false
 
     init(
         defaults: UserDefaults = .standard,
@@ -112,6 +117,7 @@ final class AppModel {
         let savedSelection = defaults.string(forKey: Key.selectedScriptID).flatMap(UUID.init(uuidString:))
         let initialSelected = visible.first(where: { $0.id == savedSelection }) ?? visible[0]
         self.selectedScriptID = initialSelected.id
+        self.currentPageIndex = 0
 
         if let explicitSavedScript = defaults.string(forKey: Key.script) {
             script = explicitSavedScript
@@ -168,6 +174,14 @@ final class AppModel {
         scripts.first { $0.id == selectedScriptID }
     }
 
+    var activePages: [String] {
+        activeScript?.pages ?? [script]
+    }
+
+    var activePageCount: Int {
+        max(1, activePages.count)
+    }
+
     var activeTargetWPM: Int {
         activeScript?.targetWPM ?? ScriptMetrics.defaultWPM
     }
@@ -177,7 +191,27 @@ final class AppModel {
     }
 
     var scriptMetrics: ScriptMetrics {
-        ScriptMetrics.measure(text: script, wordsPerMinute: activeTargetWPM)
+        ScriptMetrics.measure(pages: activePages, wordsPerMinute: activeTargetWPM)
+    }
+
+    func selectPage(at index: Int) {
+        let pages = activePages
+        guard !pages.isEmpty else { return }
+        let clamped = max(0, min(index, pages.count - 1))
+        currentPageIndex = clamped
+        isSynchronizingLibrary = true
+        script = pages[clamped]
+        isSynchronizingLibrary = false
+    }
+
+    func addPage(text: String = "") {
+        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
+        allScripts[idx].pages.append(text)
+        allScripts[idx].updatedAt = Date()
+        let newIndex = allScripts[idx].pages.count - 1
+        refreshVisibleScripts()
+        selectPage(at: newIndex)
+        persistLibrary()
     }
 
     func startSession() {
@@ -240,8 +274,10 @@ final class AppModel {
         allScripts = nextAll
         scripts = visible
         if let active = visible.first(where: { $0.id == selectedScriptID }) {
+            let clamped = max(0, min(currentPageIndex, max(0, active.pages.count - 1)))
+            currentPageIndex = clamped
             isSynchronizingLibrary = true
-            script = active.pages.first ?? ""
+            script = active.pages.isEmpty ? "" : active.pages[clamped]
             isSynchronizingLibrary = false
         } else if let first = visible.first {
             selectScript(first)
@@ -273,10 +309,9 @@ final class AppModel {
 
     @discardableResult
     func createScriptFromTemplate(_ preset: CreatorPreset) -> DanteScript {
-        let combinedText = preset.starterPages.joined(separator: "\n\n")
         let newEntry = DanteScript(
             title: "\(preset.name) Script",
-            pages: [combinedText],
+            pages: preset.starterPages.isEmpty ? [""] : preset.starterPages,
             presetID: preset.id,
             targetWPM: preset.targetWPM
         )
@@ -290,6 +325,7 @@ final class AppModel {
 
     func selectScript(_ entry: DanteScript) {
         selectedScriptID = entry.id
+        currentPageIndex = 0
         defaults.set(entry.id.uuidString, forKey: Key.selectedScriptID)
         isSynchronizingLibrary = true
         script = entry.pages.first ?? ""
@@ -335,6 +371,7 @@ final class AppModel {
         let now = Date()
         allScripts[idx].deletedAt = now
         allScripts[idx].updatedAt = now
+        _ = RehearsalSessionStore().deleteSessions(forScriptID: scriptID)
         refreshVisibleScripts()
         if selectedScriptID == scriptID, let first = scripts.first {
             selectScript(first)
@@ -352,8 +389,13 @@ final class AppModel {
 
     private func syncScriptTextToActiveLibraryEntry(_ newText: String) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
-        guard allScripts[idx].pages.first != newText else { return }
-        allScripts[idx].pages = [newText]
+        if allScripts[idx].pages.isEmpty {
+            allScripts[idx].pages = [""]
+        }
+        let safePageIdx = max(0, min(currentPageIndex, allScripts[idx].pages.count - 1))
+        currentPageIndex = safePageIdx
+        guard allScripts[idx].pages[safePageIdx] != newText else { return }
+        allScripts[idx].pages[safePageIdx] = newText
         allScripts[idx].updatedAt = Date()
         refreshVisibleScripts()
         persistLibrary()
@@ -405,7 +447,7 @@ final class AppModel {
 
     func configuration() -> PromptSessionConfiguration {
         PromptSessionConfiguration(
-            script: script,
+            script: activePages.joined(separator: "\n\n"),
             sessionMode: sessionMode,
             cameraEnabled: cameraEnabled,
             followMode: followMode,

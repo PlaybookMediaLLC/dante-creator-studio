@@ -64,6 +64,10 @@ struct ContentView: View {
     @State private var showAbout = false
     @State private var showOnboarding = false
     @State private var showQuickComposer: Bool
+    @State private var showRehearsalStudio = false
+    @State private var showPronunciationEditor = false
+    @State private var tableRead = TableReadController()
+    @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
 
     init(
         initialWorkspaceView: StudioWorkspaceView = .editor,
@@ -211,6 +215,36 @@ struct ContentView: View {
         }
         .background(palette.sidebarBackground)
         .frame(minWidth: 840, minHeight: 540)
+        .sheet(isPresented: $showRehearsalStudio) {
+            RehearsalStudioView(
+                scriptID: library.selectedScriptID,
+                scriptTitle: library.activeScript?.displayTitle ?? "Current Script",
+                pages: service.pages,
+                targetWPM: library.activeScript?.targetWPM ?? ScriptMetrics.defaultWPM,
+                dictionary: pronunciationDictionary,
+                onAddPronunciationAlias: { entry in
+                    var updated = pronunciationDictionary
+                    updated.entries.append(entry)
+                    pronunciationDictionary = updated
+                    PronunciationDictionaryPersistence().save(updated)
+                },
+                onStartProductionShoot: { handoff in
+                    library.updateActiveMetadata(targetWPM: handoff.targetWPM)
+                    run()
+                }
+            )
+        }
+        .sheet(isPresented: $showPronunciationEditor) {
+            PronunciationEditorSheet(
+                scriptID: library.selectedScriptID,
+                rawScriptText: service.pages.joined(separator: "\n\n"),
+                localeIdentifier: settings.speechLocale,
+                dictionary: $pronunciationDictionary,
+                onSave: { updated in
+                    PronunciationDictionaryPersistence().save(updated)
+                }
+            )
+        }
     }
 
     private func openSettings(tab: SettingsTab = .general) {
@@ -1573,6 +1607,7 @@ struct ContentView: View {
                         text: currentText,
                         font: settings.editorFont,
                         highlightRange: dictationHighlightRange,
+                        playbackHighlightRange: tableRead.activePageIndex == service.currentPageIndex ? tableRead.activeHighlightRange : nil,
                         caretPosition: $dictationCaretPosition,
                         editorCaretPosition: $editorCaretPosition,
                         onUserSelectionChange: {
@@ -1852,6 +1887,90 @@ struct ContentView: View {
             .buttonStyle(.plain)
 
             Spacer()
+
+            // Table Read button (⌥Space)
+            Button {
+                if tableRead.isPlaying || tableRead.isSynthesizing {
+                    tableRead.stop()
+                } else {
+                    tableRead.localeIdentifier = settings.speechLocale
+                    tableRead.startTableRead(
+                        scriptID: library.selectedScriptID,
+                        pages: service.pages,
+                        dictionary: pronunciationDictionary
+                    )
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: tableRead.isPlaying ? "stop.circle.fill" : "speaker.wave.2")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(tableRead.isPlaying ? palette.accent : palette.textSecondary)
+                    Text(tableRead.isPlaying ? "Stop Read" : "Table Read")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(tableRead.isPlaying ? palette.accent : palette.textSecondary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.space, modifiers: [.option])
+            .disabled(isRunning || !hasAnyContent)
+            .help("Table Read with synchronized word highlighting (⌥Space)")
+
+            // Pronunciations & Speakability quick-fix (⇧⌘P)
+            Button {
+                showPronunciationEditor = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "character.phonetic")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    Text("Pronunciations")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("p", modifiers: [.command, .shift])
+            .help("Pronunciations & Speakability quick-fix (⇧⌘P)")
+
+            // Rehearsal Studio (⇧⌘R)
+            Button {
+                tableRead.stop()
+                showRehearsalStudio = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "waveform.and.mic")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    Text("Rehearse")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(isRunning)
+            .help("Open Rehearsal Studio (⇧⌘R)")
 
             // Dictate button
             Button {
@@ -2279,6 +2398,8 @@ struct ContentView: View {
 
     private func deleteScript(_ script: DanteScript) {
         if isRecording { stopRecording() }
+        tableRead.stop()
+        _ = RehearsalSessionStore().deleteSessions(forScriptID: script.id)
         library.deleteScript(id: script.id)
         if let active = library.activeScript {
             loadScriptIntoEditor(active)
@@ -2300,6 +2421,10 @@ struct ContentView: View {
     }
 
     private func run() {
+        if tableRead.isPlaying || tableRead.isSynthesizing {
+            tableRead.handoffToTeleprompter { run() }
+            return
+        }
         if isRecording {
             stopRecording { run() }
             return
