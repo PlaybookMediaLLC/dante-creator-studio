@@ -5,7 +5,7 @@
 
 import Foundation
 
-struct ScriptMetrics: Equatable, Sendable {
+nonisolated struct ScriptMetrics: Equatable, Sendable {
     static let defaultWPM = 150
     static let minWPM = 90
     static let maxWPM = 240

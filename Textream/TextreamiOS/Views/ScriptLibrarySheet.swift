@@ -20,6 +20,7 @@ private enum IOSLibrarySegment: String, CaseIterable, Identifiable {
 struct ScriptLibrarySheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var model: AppModel
     var onOpenStudioRemote: (() -> Void)? = nil
     @State private var searchQuery = ""
@@ -252,7 +253,7 @@ struct ScriptLibrarySheet: View {
         let summary = model.syncSummary
         let isSyncing = model.isSyncingLAN || model.syncStatus == .syncing
 
-        return HStack(spacing: 10) {
+        let statusContent = HStack(spacing: 10) {
             if isSyncing {
                 ProgressView()
                     .controlSize(.small)
@@ -270,10 +271,11 @@ struct ScriptLibrarySheet: View {
             Text(summary.shortLabel)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.textPrimary)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                .fixedSize(horizontal: false, vertical: true)
+        }
 
-            Spacer(minLength: 6)
-
+        let actionButtons = HStack(spacing: 8) {
             if !model.isLANSyncReady && model.lanSyncEnabled && onOpenStudioRemote != nil {
                 Button {
                     onOpenStudioRemote?()
@@ -282,9 +284,10 @@ struct ScriptLibrarySheet: View {
                     Text("Pair Mac")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accentText)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -297,21 +300,37 @@ struct ScriptLibrarySheet: View {
                 Text("Sync")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(palette.borderSubtle, lineWidth: 1)
                     )
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(isSyncing)
             .accessibilityLabel("Sync scripts now")
             .accessibilityIdentifier("librarySyncNowButton")
         }
+
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    statusContent
+                    actionButtons
+                }
+            } else {
+                HStack(spacing: 10) {
+                    statusContent
+                    Spacer(minLength: 6)
+                    actionButtons
+                }
+            }
+        }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)

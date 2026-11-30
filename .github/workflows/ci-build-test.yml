@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  python-and-benchmark-checks:
-    name: Python Tooling & Speech Benchmark Gate
+  python-checks:
+    name: Python Signing, Entitlements & Tooling Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -29,11 +29,20 @@ jobs:
         run: python3 -B -m unittest discover -s tests -p 'test_*.py' -v
 
   macos-and-ios-tests:
-    name: macOS & iOS Build + Unit Tests
+    name: macOS & iOS Build + Unit Tests + Speech Benchmark
     runs-on: macos-26
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Run speech-tracking benchmark gate
+        working-directory: benchmarks/speech-tracking
+        run: go run run.go -check
 
       - name: Detect Xcode version
         id: xcode

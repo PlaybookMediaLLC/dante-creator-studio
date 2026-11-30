@@ -7,6 +7,7 @@
 
 import Foundation
 import Network
+import Security
 import SystemConfiguration
 
 // MARK: - Director State & Command Aliases
@@ -67,7 +68,6 @@ class DirectorServer {
     private(set) var pairingCode: String = ""
 
     // Content state
-    private var words: [String] = []
     private var totalCharCount: Int = 0
     private weak var speechRecognizer: SpeechRecognizer?
     private weak var overlayContent: OverlayContent?
@@ -114,6 +114,7 @@ class DirectorServer {
         // Hot-update existing server when port has not changed so paired iOS remotes stay connected.
         if wsListener != nil, activeHTTPPort == targetHTTPPort, activeWSPort == targetWSPort {
             let wasHTTPIncluded = httpIncluded
+            let wasLANSyncEnabled = self.lanSyncEnabled
             httpIncluded = includeHTTP
             self.lanSyncEnabled = lanSyncEnabled
 
@@ -130,6 +131,9 @@ class DirectorServer {
             }
 
             updateBonjourService(lanSyncEnabled: lanSyncEnabled)
+            if lanSyncEnabled != wasLANSyncEnabled {
+                notifyScriptLibraryChanged(lanSyncEnabled: lanSyncEnabled)
+            }
             onStateChange?()
             return
         }
@@ -148,7 +152,9 @@ class DirectorServer {
             startHTTPListener(portNumber: targetHTTPPort)
         }
         startWSListener(portNumber: targetWSPort, lanSyncEnabled: lanSyncEnabled)
-        startPingTimer()
+        if wsListener != nil {
+            startPingTimer()
+        }
         onStateChange?()
     }
 
@@ -219,7 +225,6 @@ class DirectorServer {
     ) {
         self.speechRecognizer = speechRecognizer
         self.overlayContent = overlayContent
-        self.words = words
         self.totalCharCount = totalCharCount
         self.contentActive = true
         lastBroadcastState = nil
@@ -228,7 +233,6 @@ class DirectorServer {
     }
 
     func updateContent(words: [String], totalCharCount: Int) {
-        self.words = words
         self.totalCharCount = totalCharCount
         lastBroadcastState = nil
         if contentActive {
@@ -376,9 +380,10 @@ class DirectorServer {
         wsOptions.autoReplyPing = true
 
         let expectedHTTPPort = activeHTTPPort
-        wsOptions.setClientRequestHandler(.main) { _, headers in
+        wsOptions.setClientRequestHandler(.main) { [weak self] _, headers in
             if let origin = headers.first(where: { $0.name.caseInsensitiveCompare("Origin") == .orderedSame })?.value {
-                guard Self.isAllowedBrowserOrigin(origin, expectedHTTPPort: expectedHTTPPort) else {
+                guard self?.httpIncluded == true,
+                      Self.isAllowedBrowserOrigin(origin, expectedHTTPPort: expectedHTTPPort) else {
                     return NWProtocolWebSocket.Response(status: .reject, subprotocol: nil, additionalHeaders: nil)
                 }
             }
@@ -392,6 +397,8 @@ class DirectorServer {
         } catch {
             lastBindError = "Could not bind WebSocket port \(portNumber): \(error.localizedDescription)"
             isWebSocketReady = false
+            pingTimer?.invalidate()
+            pingTimer = nil
             onStateChange?()
             return
         }
@@ -418,6 +425,8 @@ class DirectorServer {
             case .failed(let error):
                 self.isWebSocketReady = false
                 self.wsListener = nil
+                self.pingTimer?.invalidate()
+                self.pingTimer = nil
                 self.handleListenerWaitOrFailure(error, port: portNumber, isWebSocket: true)
             case .cancelled:
                 self.isWebSocketReady = false
@@ -456,19 +465,6 @@ class DirectorServer {
             return
         }
         let connId = ObjectIdentifier(conn)
-        conn.start(queue: .main)
-        wsConnections.append(conn)
-        receiveWSMessage(conn)
-
-        // Auto-disconnect unauthenticated connections after 3 seconds
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak conn] in
-            guard let self, let conn else { return }
-            if self.authenticatedClients[connId] == nil {
-                self.closingConnections.insert(connId)
-                conn.cancel()
-            }
-        }
-
         conn.stateUpdateHandler = { [weak self, weak conn] state in
             guard let self, let conn else { return }
             switch state {
@@ -479,6 +475,18 @@ class DirectorServer {
                 self.cleanupWSConnection(conn)
             default:
                 break
+            }
+        }
+        wsConnections.append(conn)
+        conn.start(queue: .main)
+        receiveWSMessage(conn)
+
+        // Auto-disconnect unauthenticated connections after 3 seconds
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak conn] in
+            guard let self, let conn else { return }
+            if self.authenticatedClients[connId] == nil {
+                self.closingConnections.insert(connId)
+                conn.cancel()
             }
         }
     }
@@ -497,6 +505,13 @@ class DirectorServer {
             let connId = ObjectIdentifier(conn)
             let wsMeta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
 
+            if wsMeta?.opcode == .ping || wsMeta?.opcode == .pong {
+                if !self.closingConnections.contains(connId) {
+                    self.receiveWSMessage(conn)
+                }
+                return
+            }
+
             if error != nil
                 || context?.isFinal == true
                 || wsMeta?.opcode == .close
@@ -506,15 +521,14 @@ class DirectorServer {
                 return
             }
 
-            if wsMeta?.opcode == .ping || wsMeta?.opcode == .pong {
-                self.receiveWSMessage(conn)
-                return
-            }
+            let frameLimit = self.authenticatedClients[connId] != nil
+                ? StudioBonjour.maxWebSocketMessageBytes
+                : StudioBonjour.maxPreAuthFrameBytes
 
             if let data, !data.isEmpty {
                 if !isComplete {
                     var buffer = self.partialFrameBuffers[connId] ?? Data()
-                    if buffer.count + data.count > StudioBonjour.maxWebSocketMessageBytes {
+                    if buffer.count + data.count > frameLimit {
                         self.closingConnections.insert(connId)
                         conn.cancel()
                         return
@@ -524,7 +538,7 @@ class DirectorServer {
                 } else {
                     let payload: Data
                     if var buffered = self.partialFrameBuffers.removeValue(forKey: connId) {
-                        if buffered.count + data.count > StudioBonjour.maxWebSocketMessageBytes {
+                        if buffered.count + data.count > frameLimit {
                             self.closingConnections.insert(connId)
                             conn.cancel()
                             return
@@ -532,6 +546,11 @@ class DirectorServer {
                         buffered.append(data)
                         payload = buffered
                     } else {
+                        if data.count > frameLimit {
+                            self.closingConnections.insert(connId)
+                            conn.cancel()
+                            return
+                        }
                         payload = data
                     }
                     self.handleIncomingMessage(payload, from: conn)
@@ -607,7 +626,7 @@ class DirectorServer {
         if httpIncluded,
            !authToken.isEmpty,
            StudioRemoteSecurity.constantTimeEquals(candidate, authToken) {
-            failedAuthByIP.removeValue(forKey: remoteIP)
+            // Do NOT clear failedAuthByIP here — web token is LAN-readable and must not reset PIN backoff.
             authenticatedClients[connId] = .webDirector
             lastBroadcastState = nil
             sendCurrentState(to: conn)
@@ -619,6 +638,14 @@ class DirectorServer {
     }
 
     private func recordAuthFailure(forIP ip: String, now: Date) {
+        // Prune stale IP entries to keep the map bounded over long sessions.
+        if failedAuthByIP.count > 64 {
+            let staleCutoff = now.addingTimeInterval(-3600)
+            failedAuthByIP = failedAuthByIP.filter { _, state in
+                if let lockedUntil = state.lockedUntil, lockedUntil > now { return true }
+                return state.timestamps.contains { $0 > staleCutoff }
+            }
+        }
         var state = failedAuthByIP[ip] ?? IPFailureState()
         let windowStart = now.addingTimeInterval(-60)
         state.timestamps.removeAll { $0 < windowStart }
@@ -935,29 +962,45 @@ class DirectorServer {
         guard let url = URL(string: origin),
               let scheme = url.scheme?.lowercased(),
               scheme == "http",
-              let host = url.host?.lowercased() else {
+              let rawHost = url.host?.lowercased(),
+              !rawHost.isEmpty else {
             return false
         }
         let port = url.port ?? 80
         guard port == Int(expectedHTTPPort) else { return false }
-        if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+
+        // Strip IPv6 brackets if present
+        let host = rawHost.hasPrefix("[") && rawHost.hasSuffix("]")
+            ? String(rawHost.dropFirst().dropLast())
+            : rawHost
+
+        if host == "localhost" || host == "::1" {
             return true
         }
         if let localIP = BrowserServer.localIPAddress()?.lowercased(), host == localIP {
             return true
         }
-        // Allow private RFC1918 / link-local LAN IPs and .local Bonjour hostnames on the expected HTTP port
-        if host.hasSuffix(".local")
-            || host.hasPrefix("192.168.")
-            || host.hasPrefix("10.")
-            || host.hasPrefix("169.254.") {
-            return true
-        }
-        if host.hasPrefix("172.") {
-            let parts = host.split(separator: ".")
-            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
-                return true
+        // Strict numeric IPv4 check prevents domain-prefix spoofing like "http://10.evil.com:7575".
+        if let ipv4 = IPv4Address(host) {
+            let octets = [UInt8](ipv4.rawValue)
+            if octets.count == 4 {
+                let a = octets[0]
+                let b = octets[1]
+                if a == 127 { return true }                       // 127.0.0.0/8 loopback
+                if a == 10 { return true }                        // 10.0.0.0/8 RFC1918
+                if a == 172 && (16...31).contains(b) { return true } // 172.16.0.0/12 RFC1918
+                if a == 192 && b == 168 { return true }           // 192.168.0.0/16 RFC1918
+                if a == 169 && b == 254 { return true }           // 169.254.0.0/16 link-local
             }
+            return false
+        }
+        // Allow single-label Bonjour .local hostnames (e.g. "studio-mac.local")
+        if host.hasSuffix(".local") {
+            let label = String(host.dropLast(".local".count))
+            let allowedChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
+            return !label.isEmpty
+                && !label.contains(".")
+                && label.unicodeScalars.allSatisfy { allowedChars.contains($0) }
         }
         return false
     }

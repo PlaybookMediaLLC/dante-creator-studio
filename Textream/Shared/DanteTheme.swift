@@ -215,7 +215,7 @@ struct DantePalette: Sendable {
     var statusSuccess: Color {
         isDark
             ? Color(red: 52.0 / 255.0, green: 211.0 / 255.0, blue: 153.0 / 255.0)
-            : Color(red: 14.0 / 255.0, green: 122.0 / 255.0, blue: 78.0 / 255.0)
+            : Color(red: 11.0 / 255.0, green: 107.0 / 255.0, blue: 68.0 / 255.0)
     }
 
     var statusWarning: Color {

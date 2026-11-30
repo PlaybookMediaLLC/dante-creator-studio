@@ -255,6 +255,17 @@ struct ExternalDisplayView: View {
                 }
             }
         }
+        .onAppear {
+            if handlesAutoNextPage {
+                content.liveEffectiveCharCount = effectiveCharCount
+                content.isEffectivelyListening = isEffectivelyListening
+            }
+        }
+        .onChange(of: isEffectivelyListening) { _, listening in
+            if handlesAutoNextPage {
+                content.isEffectivelyListening = listening
+            }
+        }
         .onChange(of: content.takeRestartRevision) { _, _ in
             timerWordProgress = 0
             isPaused = false
@@ -271,20 +282,23 @@ struct ExternalDisplayView: View {
             cancelCountdown()
         }
         .onChange(of: content.externalPauseToggleRevision) { _, _ in
+            isPaused.toggle()
             if handlesAutoNextPage {
-                isPaused.toggle()
                 content.isEffectivelyListening = isEffectivelyListening
             }
         }
         .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
-            guard handlesAutoNextPage else { return }
             if listeningMode == .wordTracking {
-                speechRecognizer.rewindSentence()
+                if handlesAutoNextPage {
+                    speechRecognizer.rewindSentence()
+                }
             } else {
                 let targetOffset = content.promptScript.previousSentenceStartOffset(before: effectiveCharCount)
                 timerWordProgress = wordProgressForCharOffset(targetOffset)
-                speechRecognizer.retakeCount += 1
-                speechRecognizer.retakeBannerRevision &+= 1
+                if handlesAutoNextPage {
+                    speechRecognizer.retakeCount += 1
+                    speechRecognizer.retakeBannerRevision &+= 1
+                }
             }
         }
         .onChange(of: effectiveCharCount) { _, newOffset in

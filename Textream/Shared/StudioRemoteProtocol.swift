@@ -325,6 +325,22 @@ nonisolated struct StudioRemoteCommandResult: Codable, Equatable, Sendable {
         self.requestID = requestID
     }
 
+    init(
+        action: StudioRemoteAction,
+        ok: Bool,
+        error: String? = nil,
+        activeScriptID: UUID? = nil,
+        requestID: String? = nil
+    ) {
+        self.init(
+            action: action.rawValue,
+            ok: ok,
+            error: error,
+            activeScriptID: activeScriptID,
+            requestID: requestID
+        )
+    }
+
     func withRequestID(_ requestID: String?) -> StudioRemoteCommandResult {
         StudioRemoteCommandResult(
             action: action,

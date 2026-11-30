@@ -2152,32 +2152,18 @@ struct ContentView: View {
             }
 
             if !service.directorPairingCode.isEmpty {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     Label("Studio Remote PIN", systemImage: "iphone.radiowaves.left.and.right")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(palette.textSecondary)
-                    Text(service.directorPairingCode)
-                        .font(.system(size: 13, weight: .bold, design: .monospaced))
-                        .foregroundStyle(palette.accent)
-                        .textSelection(.enabled)
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(service.directorPairingCode, forType: .string)
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Copy 6-digit Studio Remote PIN")
+                    SettingsCopyablePill(
+                        value: service.directorPairingCode,
+                        accentValue: true,
+                        isSensitive: true,
+                        accessibilityContext: "6-digit Studio Remote PIN",
+                        palette: palette
+                    )
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
             }
 
             Spacer()

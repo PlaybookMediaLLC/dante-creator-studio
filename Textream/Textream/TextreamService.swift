@@ -547,7 +547,7 @@ class TextreamService: NSObject, ObservableObject {
             return StudioRemoteCommandResult(
                 action: .startScript,
                 ok: false,
-                message: "Mac has unsaved changes in \(fileName). Save or close it on Mac before launching another script.",
+                error: "Mac has unsaved changes in \(fileName). Save or close it on Mac before launching another script.",
                 activeScriptID: activeScriptID
             )
         }
@@ -556,7 +556,7 @@ class TextreamService: NSObject, ObservableObject {
             return StudioRemoteCommandResult(
                 action: .startScript,
                 ok: false,
-                message: "Script not found in Mac library.",
+                error: "Script not found in Mac library.",
                 activeScriptID: activeScriptID
             )
         }
@@ -565,7 +565,7 @@ class TextreamService: NSObject, ObservableObject {
             return StudioRemoteCommandResult(
                 action: .startScript,
                 ok: false,
-                message: "\"\(script.displayTitle)\" has no readable text.",
+                error: "\"\(script.displayTitle)\" has no readable text.",
                 activeScriptID: activeScriptID
             )
         }
@@ -595,7 +595,7 @@ class TextreamService: NSObject, ObservableObject {
         return StudioRemoteCommandResult(
             action: .startScript,
             ok: true,
-            message: nil,
+            error: nil,
             activeScriptID: script.id
         )
     }
@@ -620,7 +620,7 @@ class TextreamService: NSObject, ObservableObject {
                 return StudioRemoteCommandResult(
                     action: .restartTake,
                     ok: false,
-                    message: "No active script text to restart.",
+                    error: "No active script text to restart.",
                     activeScriptID: activeScriptID
                 )
             }
@@ -654,7 +654,7 @@ class TextreamService: NSObject, ObservableObject {
             return StudioRemoteCommandResult(
                 action: .restartTake,
                 ok: true,
-                message: nil,
+                error: nil,
                 activeScriptID: activeScriptID
             )
         }
@@ -672,7 +672,7 @@ class TextreamService: NSObject, ObservableObject {
             return StudioRemoteCommandResult(
                 action: .restartTake,
                 ok: true,
-                message: nil,
+                error: nil,
                 activeScriptID: nil
             )
         }
@@ -682,7 +682,7 @@ class TextreamService: NSObject, ObservableObject {
                 return StudioRemoteCommandResult(
                     action: .restartTake,
                     ok: false,
-                    message: "Current document has no readable text to restart.",
+                    error: "Current document has no readable text to restart.",
                     activeScriptID: nil
                 )
             }
@@ -700,7 +700,7 @@ class TextreamService: NSObject, ObservableObject {
             return StudioRemoteCommandResult(
                 action: .restartTake,
                 ok: true,
-                message: nil,
+                error: nil,
                 activeScriptID: nil
             )
         }
@@ -710,7 +710,7 @@ class TextreamService: NSObject, ObservableObject {
             return StudioRemoteCommandResult(
                 action: .restartTake,
                 ok: started.ok,
-                message: started.message,
+                error: started.error,
                 activeScriptID: started.activeScriptID
             )
         }
@@ -730,7 +730,7 @@ class TextreamService: NSObject, ObservableObject {
             return StudioRemoteCommandResult(
                 action: .restartTake,
                 ok: true,
-                message: nil,
+                error: nil,
                 activeScriptID: activeScriptID
             )
         }
@@ -738,7 +738,7 @@ class TextreamService: NSObject, ObservableObject {
         return StudioRemoteCommandResult(
             action: .restartTake,
             ok: false,
-            message: "No script available on Mac to restart.",
+            error: "No script available on Mac to restart.",
             activeScriptID: nil
         )
     }
@@ -785,8 +785,9 @@ class TextreamService: NSObject, ObservableObject {
         directorServer.onListScripts = { [weak self] in
             MainActor.assumeIsolated {
                 StudioRemoteScriptListPayload(
-                    scripts: ScriptLibraryStore.shared.scriptSummaries(),
                     activeScriptID: self?.activeScriptID,
+                    isSessionActive: self?.isPrompterActive ?? false,
+                    scripts: ScriptLibraryStore.shared.scriptSummaries(),
                     lanSyncEnabled: NotchSettings.shared.lanScriptSyncEnabled
                 )
             }
@@ -797,7 +798,7 @@ class TextreamService: NSObject, ObservableObject {
                     return StudioRemoteCommandResult(
                         action: .startScript,
                         ok: false,
-                        message: "Mac studio service is unavailable."
+                        error: "Mac studio service is unavailable."
                     )
                 }
                 return self.startLibraryScript(id: scriptID, pageIndex: pageIndex)
@@ -809,13 +810,13 @@ class TextreamService: NSObject, ObservableObject {
                     return StudioRemoteCommandResult(
                         action: .restartTake,
                         ok: false,
-                        message: "Mac studio service is unavailable."
+                        error: "Mac studio service is unavailable."
                     )
                 }
                 return self.restartActiveTake()
             }
         }
-        directorServer.onSyncScripts = { remoteScripts, senderConnID in
+        directorServer.onSyncScripts = { remoteScripts, _ in
             MainActor.assumeIsolated {
                 guard NotchSettings.shared.lanScriptSyncEnabled else {
                     return .failure(NSError(
@@ -824,10 +825,7 @@ class TextreamService: NSObject, ObservableObject {
                         userInfo: [NSLocalizedDescriptionKey: "Local Wi-Fi Script Sync is off on Mac."]
                     ))
                 }
-                let result = ScriptLibraryStore.shared.mergeFromLAN(
-                    remoteScripts: remoteScripts,
-                    excluding: senderConnID
-                )
+                let result = ScriptLibraryStore.shared.mergeFromLAN(remoteScripts: remoteScripts)
                 return .success(result)
             }
         }

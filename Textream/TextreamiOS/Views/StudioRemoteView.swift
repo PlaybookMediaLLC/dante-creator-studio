@@ -7,6 +7,7 @@
 //  local Wi-Fi Bonjour.
 //
 
+import Foundation
 import SwiftUI
 import UIKit
 
@@ -36,6 +37,7 @@ struct StudioRemoteView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
 
     @Bindable var model: AppModel
     @State private var selectedTab: StudioRemoteTab
@@ -45,6 +47,7 @@ struct StudioRemoteView: View {
     @State private var showManualEntry: Bool = false
     @State private var scriptSearchQuery: String = ""
     @State private var startingScriptID: UUID?
+    @State private var idleTimerOwner = UUID()
     @FocusState private var focusedField: FocusField?
 
     let previewHostName: String?
@@ -88,23 +91,39 @@ struct StudioRemoteView: View {
         if let previewHostName {
             return "Connected to \(previewHostName)"
         }
+        if case .failed = client.connectionState {
+            return "Connection Error"
+        }
         return client.connectionState.label
     }
 
     private var effectiveRemoteState: StudioRemoteState? {
-        previewState ?? client.remoteState
+        isPreviewMode ? previewState : client.remoteState
     }
 
     private var effectiveScripts: [StudioRemoteScriptSummary] {
-        previewScripts ?? client.remoteScripts
+        isPreviewMode ? (previewScripts ?? []) : client.remoteScripts
     }
 
     private var effectiveActiveScriptID: UUID? {
-        previewState?.activeScriptID ?? client.remoteActiveScriptID ?? client.remoteState?.activeScriptID
+        if isPreviewMode {
+            return previewState?.activeScriptID
+        }
+        return client.remoteActiveScriptID ?? client.remoteState?.activeScriptID
     }
 
     private var effectiveServerSupportsLANSync: Bool {
-        previewLANSyncEnabled ?? client.serverSupportsLANSync
+        if isPreviewMode {
+            return previewLANSyncEnabled ?? false
+        }
+        return client.serverSupportsLANSync
+    }
+
+    private var effectiveLANSyncEnabledOnDevice: Bool {
+        if isPreviewMode {
+            return previewLANSyncEnabled ?? true
+        }
+        return model.lanSyncEnabled
     }
 
     private var trimmedPIN: String {
@@ -116,7 +135,7 @@ struct StudioRemoteView: View {
         guard !query.isEmpty else { return effectiveScripts }
         return effectiveScripts.filter {
             $0.title.localizedCaseInsensitiveContains(query)
-                || $0.previewText.localizedCaseInsensitiveContains(query)
+                || $0.previewSnippet.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -210,7 +229,7 @@ struct StudioRemoteView: View {
             }
         }
         .onAppear {
-            updateIdleTimer(enabled: effectiveConnected && !isPreviewMode)
+            updateIdleTimer()
             guard !isPreviewMode else { return }
             if client.isAuthenticated {
                 client.requestScriptList()
@@ -219,10 +238,13 @@ struct StudioRemoteView: View {
             }
         }
         .onChange(of: effectiveConnected) { _, connected in
-            updateIdleTimer(enabled: connected && !isPreviewMode)
+            updateIdleTimer()
             if connected {
                 focusedField = nil
             }
+        }
+        .onChange(of: scenePhase) { _, _ in
+            updateIdleTimer()
         }
         .onChange(of: selectedTab) { _, tab in
             if tab == .scripts && client.isAuthenticated && !isPreviewMode {
@@ -230,15 +252,18 @@ struct StudioRemoteView: View {
             }
         }
         .onDisappear {
-            updateIdleTimer(enabled: false)
+            PromptSessionIdleTimerCoordinator.shared.release(owner: idleTimerOwner)
             if !isPreviewMode {
                 client.stopDiscovery()
             }
         }
     }
 
-    private func updateIdleTimer(enabled: Bool) {
-        UIApplication.shared.isIdleTimerDisabled = enabled
+    private func updateIdleTimer() {
+        PromptSessionIdleTimerCoordinator.shared.update(
+            isActive: effectiveConnected && !isPreviewMode && scenePhase == .active,
+            owner: idleTimerOwner
+        )
     }
 
     // MARK: - Status & Error Banners
@@ -297,7 +322,7 @@ struct StudioRemoteView: View {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(palette.textSecondary)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -317,7 +342,7 @@ struct StudioRemoteView: View {
     // MARK: - Pairing & Discovery
 
     private var reconnectCard: some View {
-        HStack(spacing: 12) {
+        let hostHeader = HStack(spacing: 12) {
             Image(systemName: "arrow.triangle.2.circlepath")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(palette.accentText)
@@ -330,24 +355,37 @@ struct StudioRemoteView: View {
                 Text(client.lastConnectedHostName ?? "Mac")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             }
+        }
 
-            Spacer()
+        let reconnectButton = Button {
+            focusedField = nil
+            client.reconnect()
+        } label: {
+            Text("Reconnect")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minHeight: 44)
+                .background(palette.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("studioRemoteReconnectButton")
 
-            Button {
-                focusedField = nil
-                client.reconnect()
-            } label: {
-                Text("Reconnect")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 12) {
+                    hostHeader
+                    reconnectButton
+                }
+            } else {
+                HStack(spacing: 12) {
+                    hostHeader
+                    Spacer()
+                    reconnectButton
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("studioRemoteReconnectButton")
         }
         .padding(14)
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -401,7 +439,7 @@ struct StudioRemoteView: View {
                     Text("Refresh")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accentText)
-                        .frame(minWidth: 44, minHeight: 36, alignment: .trailing)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -479,21 +517,33 @@ struct StudioRemoteView: View {
             && !trimmedPIN.isEmpty
             && !client.connectionState.isBusy
 
+        let hostField = TextField("Mac IP (e.g. 192.168.1.24)", text: $manualHost)
+            .focused($focusedField, equals: .manualHost)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .padding(10)
+            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+        let portField = TextField("WS Port", text: $manualPort)
+            .focused($focusedField, equals: .manualPort)
+            .keyboardType(.numberPad)
+            .frame(minWidth: 82, maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 104)
+            .padding(10)
+            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .accessibilityLabel("WebSocket port")
+
         return DisclosureGroup("Connect by IP Address", isExpanded: $showManualEntry) {
             VStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    TextField("Mac IP (e.g. 192.168.1.24)", text: $manualHost)
-                        .focused($focusedField, equals: .manualHost)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(10)
-                        .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    TextField("WS Port", text: $manualPort)
-                        .focused($focusedField, equals: .manualPort)
-                        .keyboardType(.numberPad)
-                        .frame(width: 82)
-                        .padding(10)
-                        .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 8) {
+                        hostField
+                        portField
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        hostField
+                        portField
+                    }
                 }
                 Button {
                     focusedField = nil
@@ -608,9 +658,127 @@ struct StudioRemoteView: View {
         let pageCount = max(1, state?.pageCount ?? 1)
         let speed = state?.scrollSpeed ?? 3.0
 
+        let rewindButton = remoteButton(
+            title: "Rewind Sentence",
+            icon: "arrow.uturn.backward",
+            accessibilityIdentifier: "studioRemoteRewindSentenceButton"
+        ) {
+            triggerHaptic(.light)
+            guard !isPreviewMode else { return }
+            client.rewindSentence()
+        }
+
+        let markerButton = remoteButton(
+            title: "Drop Marker",
+            icon: "flag.fill",
+            accessibilityIdentifier: "studioRemoteDropMarkerButton"
+        ) {
+            triggerHaptic(.light)
+            guard !isPreviewMode else { return }
+            client.dropMarker()
+        }
+
+        let prevPageButton = remoteButton(
+            title: "Prev Page",
+            icon: "backward.end.fill",
+            accessibilityLabel: "Previous Page",
+            accessibilityIdentifier: "studioRemotePrevPageButton"
+        ) {
+            triggerHaptic(.light)
+            guard !isPreviewMode else { return }
+            client.previousPage()
+        }
+
+        let pageReadout = VStack(spacing: 2) {
+            Text("PAGE")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(palette.textTertiary)
+            Text("\(pageIndex) / \(pageCount)")
+                .font(.subheadline.monospacedDigit().weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+        }
+        .frame(minWidth: 72)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Page \(pageIndex) of \(pageCount)")
+
+        let nextPageButton = remoteButton(
+            title: "Next Page",
+            icon: "forward.end.fill",
+            accessibilityIdentifier: "studioRemoteNextPageButton"
+        ) {
+            triggerHaptic(.light)
+            guard !isPreviewMode else { return }
+            client.nextPage()
+        }
+
+        let slowerButton = remoteButton(
+            title: "Slower",
+            icon: "minus.circle",
+            accessibilityIdentifier: "studioRemoteSlowerButton"
+        ) {
+            triggerHaptic(.light)
+            guard !isPreviewMode else { return }
+            client.adjustSpeed(delta: -0.5)
+        }
+
+        let speedReadout = VStack(spacing: 2) {
+            Text("SPEED")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(palette.textTertiary)
+            Text(String(format: "%.1f wps", speed))
+                .font(.subheadline.monospacedDigit().weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+        }
+        .frame(minWidth: 72)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(String(format: "Scroll speed %.1f words per second", speed))
+
+        let fasterButton = remoteButton(
+            title: "Faster",
+            icon: "plus.circle",
+            accessibilityIdentifier: "studioRemoteFasterButton"
+        ) {
+            triggerHaptic(.light)
+            guard !isPreviewMode else { return }
+            client.adjustSpeed(delta: 0.5)
+        }
+
+        let restartButton = Button {
+            triggerHaptic(.medium)
+            guard !isPreviewMode else { return }
+            client.restartTake()
+        } label: {
+            Label("Restart Take", systemImage: "arrow.clockwise")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("studioRemoteRestartTakeButton")
+
+        let stopButton = Button {
+            triggerHaptic(.heavy)
+            guard !isPreviewMode else { return }
+            client.stopSession()
+        } label: {
+            Label("Stop Mac Session", systemImage: "stop.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.statusDanger)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(palette.statusDanger.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("studioRemoteStopSessionButton")
+
         return VStack(spacing: 12) {
             Button {
                 triggerHaptic(.medium)
+                guard !isPreviewMode else { return }
                 if isActive && !isDone {
                     client.toggleListening()
                 } else {
@@ -634,96 +802,55 @@ struct StudioRemoteView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("studioRemotePrimaryActionButton")
 
-            HStack(spacing: 12) {
-                remoteButton(title: "Rewind Sentence", icon: "arrow.uturn.backward") {
-                    triggerHaptic(.light)
-                    client.rewindSentence()
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 10) {
+                    rewindButton
+                    markerButton
                 }
-                remoteButton(title: "Drop Marker", icon: "flag.fill") {
-                    triggerHaptic(.light)
-                    client.dropMarker()
+                VStack(spacing: 10) {
+                    pageReadout
+                    prevPageButton
+                    nextPageButton
                 }
-            }
-
-            HStack(spacing: 12) {
-                remoteButton(title: "Prev Page", icon: "backward.end.fill") {
-                    triggerHaptic(.light)
-                    client.previousPage()
+                VStack(spacing: 10) {
+                    speedReadout
+                    slowerButton
+                    fasterButton
                 }
-                VStack(spacing: 2) {
-                    Text("PAGE")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(palette.textTertiary)
-                    Text("\(pageIndex) / \(pageCount)")
-                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
+                VStack(spacing: 10) {
+                    restartButton
+                    stopButton
                 }
-                .frame(minWidth: 72)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Page \(pageIndex) of \(pageCount)")
-                remoteButton(title: "Next Page", icon: "forward.end.fill") {
-                    triggerHaptic(.light)
-                    client.nextPage()
+            } else {
+                HStack(spacing: 12) {
+                    rewindButton
+                    markerButton
                 }
-            }
-
-            HStack(spacing: 12) {
-                remoteButton(title: "Slower", icon: "minus.circle") {
-                    triggerHaptic(.light)
-                    client.adjustSpeed(delta: -0.5)
+                HStack(spacing: 12) {
+                    prevPageButton
+                    pageReadout
+                    nextPageButton
                 }
-                VStack(spacing: 2) {
-                    Text("SPEED")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(palette.textTertiary)
-                    Text(String(format: "%.1f wps", speed))
-                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
+                HStack(spacing: 12) {
+                    slowerButton
+                    speedReadout
+                    fasterButton
                 }
-                .frame(minWidth: 72)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(String(format: "Scroll speed %.1f words per second", speed))
-                remoteButton(title: "Faster", icon: "plus.circle") {
-                    triggerHaptic(.light)
-                    client.adjustSpeed(delta: 0.5)
+                HStack(spacing: 12) {
+                    restartButton
+                    stopButton
                 }
-            }
-
-            HStack(spacing: 12) {
-                Button {
-                    triggerHaptic(.medium)
-                    client.restartTake()
-                } label: {
-                    Label("Restart Take", systemImage: "arrow.clockwise")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("studioRemoteRestartTakeButton")
-
-                Button {
-                    triggerHaptic(.heavy)
-                    client.stopSession()
-                } label: {
-                    Label("Stop Mac Session", systemImage: "stop.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.statusDanger)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(palette.statusDanger.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("studioRemoteStopSessionButton")
             }
         }
     }
 
-    private func remoteButton(title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func remoteButton(
+        title: String,
+        icon: String,
+        accessibilityLabel: String? = nil,
+        accessibilityIdentifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             VStack(spacing: 6) {
                 Image(systemName: icon)
@@ -743,6 +870,8 @@ struct StudioRemoteView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel ?? title)
+        .accessibilityIdentifier(accessibilityIdentifier)
     }
 
     // MARK: - Mac Scripts Browser & Wi-Fi Sync Tab
@@ -869,40 +998,44 @@ struct StudioRemoteView: View {
     }
 
     private var wifiSyncStrip: some View {
-        HStack(spacing: 12) {
+        Group {
             if model.isSyncingLAN && !isPreviewMode {
-                ProgressView()
-                    .controlSize(.small)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Syncing Scripts over Wi-Fi…")
+                HStack(spacing: 12) {
+                    ProgressView()
+                        .controlSize(.small)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Syncing Scripts over Wi-Fi…")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        Text("Merging your Mac and device libraries.")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    Spacer()
+                }
+            } else if effectiveServerSupportsLANSync && effectiveLANSyncEnabledOnDevice {
+                let infoBlock = HStack(spacing: 12) {
+                    Image(systemName: "wifi")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text("Merging your Mac and device libraries.")
+                        .foregroundStyle(palette.statusSuccess)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Local Wi-Fi Script Sync")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        Text(
+                            isPreviewMode
+                                ? "Ready to sync directly with this Mac"
+                                : (model.lastLANSyncAt.map { "Synced \($0.formatted(.relative(presentation: .named)))" }
+                                    ?? "Ready to sync directly with this Mac")
+                        )
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
-                }
-                Spacer()
-            } else if effectiveServerSupportsLANSync && model.lanSyncEnabled {
-                Image(systemName: "wifi")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.statusSuccess)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Local Wi-Fi Script Sync")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text(
-                        model.lastLANSyncAt.map { "Synced \($0.formatted(.relative(presentation: .named)))" }
-                            ?? "Ready to sync directly with this Mac"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
+                    }
                 }
 
-                Spacer()
-
-                Button {
+                let syncButton = Button {
                     triggerHaptic(.light)
                     guard !isPreviewMode else { return }
                     Task {
@@ -914,55 +1047,84 @@ struct StudioRemoteView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
-                        .frame(minHeight: 36)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minHeight: 44)
                         .background(palette.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("studioRemoteSyncNowButton")
-            } else if effectiveServerSupportsLANSync && !model.lanSyncEnabled {
-                Image(systemName: "wifi.slash")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.textSecondary)
-                    .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Wi-Fi Sync Off on This Device")
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 10) {
+                        infoBlock
+                        syncButton
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        infoBlock
+                        Spacer()
+                        syncButton
+                    }
+                }
+            } else if effectiveServerSupportsLANSync && !effectiveLANSyncEnabledOnDevice {
+                let infoBlock = HStack(spacing: 12) {
+                    Image(systemName: "wifi.slash")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text("Enable to sync scripts directly with your Mac.")
-                        .font(.caption)
                         .foregroundStyle(palette.textSecondary)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Wi-Fi Sync Off on This Device")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        Text("Enable to sync scripts directly with your Mac.")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                    }
                 }
 
-                Spacer()
-
-                Button {
+                let enableButton = Button {
+                    guard !isPreviewMode else { return }
                     model.lanSyncEnabled = true
                 } label: {
                     Text("Enable")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accentText)
                         .padding(.horizontal, 12)
-                        .frame(minHeight: 36)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minHeight: 44)
                         .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
-            } else {
-                Image(systemName: "wifi")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.textTertiary)
-                    .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Wi-Fi Sync Off on Mac")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text("Turn on Local Wi-Fi Script Sync in Mac Settings → General to sync without iCloud.")
-                        .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 10) {
+                        infoBlock
+                        enableButton
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        infoBlock
+                        Spacer()
+                        enableButton
+                    }
                 }
-                Spacer()
+            } else {
+                HStack(spacing: 12) {
+                    Image(systemName: "wifi")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textTertiary)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Wi-Fi Sync Off on Mac")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        Text("Turn on Local Wi-Fi Script Sync in Mac Settings → General to sync without iCloud.")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                }
             }
         }
         .padding(14)
@@ -979,99 +1141,107 @@ struct StudioRemoteView: View {
         let isLiveOnMac = effectiveActiveScriptID == item.id && (effectiveRemoteState?.isActive == true)
         let isStarting = startingScriptID == item.id
         let preset = item.presetID.map { CreatorPreset.preset(for: $0) }
-        let estimatedSeconds = max(1, Int((Double(item.wordCount) / Double(max(60, item.targetWPM))) * 60))
-        let durationLabel = estimatedSeconds >= 60
-            ? String(format: "%d:%02d", estimatedSeconds / 60, estimatedSeconds % 60)
-            : "\(estimatedSeconds)s"
 
-        return HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    if item.isPinned {
-                        Image(systemName: "pin.fill")
-                            .font(.caption2)
-                            .foregroundStyle(palette.accentText)
-                            .accessibilityLabel("Pinned")
-                    }
-                    Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                    if isLiveOnMac {
-                        Text("LIVE")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(palette.statusSuccess)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(palette.statusSuccess.opacity(0.14), in: Capsule())
-                    }
+        let metadataBlock = VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                if item.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.caption2)
+                        .foregroundStyle(palette.accentText)
+                        .accessibilityLabel("Pinned")
                 }
-
-                if !item.previewText.isEmpty {
-                    Text(item.previewText)
-                        .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(2)
-                }
-
-                HStack(spacing: 8) {
-                    if let preset {
-                        Label(preset.shortName, systemImage: preset.systemImage)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(palette.textTertiary)
-                    }
-                    Text("\(item.wordCount)w · \(durationLabel)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(palette.textTertiary)
-                    if item.pageCount > 1 {
-                        Text("\(item.pageCount) pages")
-                            .font(.caption2.monospacedDigit().weight(.medium))
-                            .foregroundStyle(palette.textTertiary)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-
-            Button {
-                triggerHaptic(.medium)
-                guard !isPreviewMode else { return }
-                startingScriptID = item.id
+                Text(item.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 if isLiveOnMac {
-                    client.restartTake()
-                } else {
-                    client.startScript(id: item.id, pageIndex: 0)
+                    Text("LIVE")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(palette.statusSuccess)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(palette.statusSuccess.opacity(0.14), in: Capsule())
                 }
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(350))
-                    if startingScriptID == item.id {
-                        startingScriptID = nil
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: isLiveOnMac ? "arrow.clockwise" : "play.fill")
-                        .font(.caption.weight(.bold))
-                    Text(isLiveOnMac ? "Restart" : "Start")
-                        .font(.caption.weight(.semibold))
-                }
-                .foregroundStyle(isLiveOnMac ? palette.textPrimary : .white)
-                .padding(.horizontal, 12)
-                .frame(minWidth: 74, minHeight: 44)
-                .background(
-                    isLiveOnMac ? palette.canvasBackground : palette.accent,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(isLiveOnMac ? palette.borderStrong : Color.clear, lineWidth: 1)
-                )
             }
-            .buttonStyle(.plain)
-            .disabled(isStarting)
-            .opacity(isStarting ? 0.6 : 1)
-            .accessibilityLabel("\(isLiveOnMac ? "Restart" : "Start") \(item.title) on Mac")
-            .accessibilityIdentifier("studioRemoteStartScript_\(item.id.uuidString)")
+
+            if !item.previewSnippet.isEmpty {
+                Text(item.previewSnippet)
+                    .font(.caption)
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(2)
+            }
+
+            HStack(spacing: 8) {
+                if let preset {
+                    Label(preset.shortName, systemImage: preset.systemImage)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(palette.textTertiary)
+                }
+                Text("\(item.spokenWordCount)w · \(item.formattedDuration)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(palette.textTertiary)
+                if item.pageCount > 1 {
+                    Text("\(item.pageCount) pages")
+                        .font(.caption2.monospacedDigit().weight(.medium))
+                        .foregroundStyle(palette.textTertiary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+
+        let actionButton = Button {
+            triggerHaptic(.medium)
+            guard !isPreviewMode else { return }
+            startingScriptID = item.id
+            if isLiveOnMac {
+                client.restartTake()
+            } else {
+                client.startScript(id: item.id, pageIndex: 0)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                if startingScriptID == item.id {
+                    startingScriptID = nil
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: isLiveOnMac ? "arrow.clockwise" : "play.fill")
+                    .font(.caption.weight(.bold))
+                Text(isLiveOnMac ? "Restart" : "Start")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(isLiveOnMac ? palette.textPrimary : .white)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minWidth: 74, minHeight: 44)
+            .background(
+                isLiveOnMac ? palette.canvasBackground : palette.accent,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(isLiveOnMac ? palette.borderStrong : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(isStarting)
+        .opacity(isStarting ? 0.6 : 1)
+        .accessibilityLabel("\(isLiveOnMac ? "Restart" : "Start") \(item.title) on Mac")
+        .accessibilityIdentifier("studioRemoteStartScript_\(item.id.uuidString)")
+
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 12) {
+                    metadataBlock
+                    actionButton
+                }
+            } else {
+                HStack(alignment: .center, spacing: 12) {
+                    metadataBlock
+                    actionButton
+                }
+            }
         }
         .padding(14)
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))

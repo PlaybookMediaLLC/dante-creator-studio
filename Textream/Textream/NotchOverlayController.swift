@@ -531,6 +531,7 @@ class NotchOverlayController: NSObject {
     func triggerTogglePause() {
         if NotchSettings.shared.listeningMode == .classic {
             overlayContent.externalPauseToggleRevision &+= 1
+            TextreamService.shared.externalDisplayController.overlayContent.externalPauseToggleRevision &+= 1
         } else if speechRecognizer.isListening {
             speechRecognizer.stop()
         } else {
@@ -540,7 +541,10 @@ class NotchOverlayController: NSObject {
 
     func triggerPause() {
         if NotchSettings.shared.listeningMode == .classic {
-            overlayContent.externalPauseToggleRevision &+= 1
+            if overlayContent.isEffectivelyListening {
+                overlayContent.externalPauseToggleRevision &+= 1
+                TextreamService.shared.externalDisplayController.overlayContent.externalPauseToggleRevision &+= 1
+            }
         } else if speechRecognizer.isListening {
             speechRecognizer.stop()
         }
@@ -548,7 +552,10 @@ class NotchOverlayController: NSObject {
 
     func triggerResume() {
         if NotchSettings.shared.listeningMode == .classic {
-            overlayContent.externalPauseToggleRevision &+= 1
+            if !overlayContent.isEffectivelyListening {
+                overlayContent.externalPauseToggleRevision &+= 1
+                TextreamService.shared.externalDisplayController.overlayContent.externalPauseToggleRevision &+= 1
+            }
         } else if !speechRecognizer.isListening && !speechRecognizer.isStarting {
             speechRecognizer.resume()
         }
@@ -1013,6 +1020,7 @@ struct NotchOverlayView: View {
     @State private var countdownTimer: Timer? = nil
     @State private var autoDismissWorkItem: DispatchWorkItem? = nil
     @State private var lastHandledRestartRevision: Int = 0
+    @State private var suppressNextZeroOffsetTelemetry: Bool = false
     @State private var showRetakeBadge: Bool = false
     @State private var pacingEngine: PacingCoachEngine
     @State private var paceSnapshot: PaceSnapshot? = nil
@@ -1246,6 +1254,7 @@ struct NotchOverlayView: View {
             autoDismissWorkItem = nil
             cancelCountdown()
             lastHandledRestartRevision = newRevision
+            suppressNextZeroOffsetTelemetry = true
             timerWordProgress = 0
             isPaused = false
             isUserScrolling = false
@@ -1264,8 +1273,12 @@ struct NotchOverlayView: View {
         }
         .onChange(of: effectiveCharCount) { oldOffset, newOffset in
             content.liveEffectiveCharCount = newOffset
-            if newOffset == 0 && lastHandledRestartRevision == content.takeRestartRevision && content.takeRestartRevision > 0 && oldOffset > 0 {
+            if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
+                suppressNextZeroOffsetTelemetry = false
                 return
+            }
+            if newOffset > 0 {
+                suppressNextZeroOffsetTelemetry = false
             }
             let now = ProcessInfo.processInfo.systemUptime
             let isRetake = newOffset < oldOffset
@@ -1869,6 +1882,7 @@ struct FloatingOverlayView: View {
     @State private var countdownTimer: Timer? = nil
     @State private var autoDismissWorkItem: DispatchWorkItem? = nil
     @State private var lastHandledRestartRevision: Int = 0
+    @State private var suppressNextZeroOffsetTelemetry: Bool = false
 
     // Timer-based scroll for classic & silence-paused modes
     @State private var timerWordProgress: Double = 0
@@ -2079,6 +2093,7 @@ struct FloatingOverlayView: View {
             autoDismissWorkItem = nil
             cancelCountdown()
             lastHandledRestartRevision = newRevision
+            suppressNextZeroOffsetTelemetry = true
             timerWordProgress = 0
             isPaused = false
             isUserScrolling = false
@@ -2097,8 +2112,12 @@ struct FloatingOverlayView: View {
         }
         .onChange(of: effectiveCharCount) { oldOffset, newOffset in
             content.liveEffectiveCharCount = newOffset
-            if newOffset == 0 && lastHandledRestartRevision == content.takeRestartRevision && content.takeRestartRevision > 0 && oldOffset > 0 {
+            if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
+                suppressNextZeroOffsetTelemetry = false
                 return
+            }
+            if newOffset > 0 {
+                suppressNextZeroOffsetTelemetry = false
             }
             let now = ProcessInfo.processInfo.systemUptime
             let isRetake = newOffset < oldOffset

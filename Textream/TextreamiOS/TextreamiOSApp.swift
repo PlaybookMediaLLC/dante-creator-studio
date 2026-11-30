@@ -1,4 +1,5 @@
 import CloudKit
+import Foundation
 import SwiftUI
 import UIKit
 
@@ -24,35 +25,46 @@ final class IOSAppDelegate: NSObject, UIApplicationDelegate {
         return true
     }
 
+    /// Uses the completion-handler delegate with a strict 25-second deadline so
+    /// iOS's 30-second background watchdog is never exceeded even if CloudKit stalls.
     func application(
         _ application: UIApplication,
-        didReceiveRemoteNotification userInfo: [AnyHashable: Any]
-    ) async -> UIBackgroundFetchResult {
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping @MainActor @Sendable (UIBackgroundFetchResult) -> Void
+    ) {
         guard CloudKitScriptSyncTransport.isScriptSyncNotification(userInfo),
               let model = Self.boundAppModel else {
-            return .noData
+            completionHandler(.noData)
+            return
         }
 
-        let pullResult = await withTaskGroup(of: BackgroundPullResult.self) { group in
-            group.addTask { @MainActor in
-                await model.handleRemoteCloudKitNotification()
-            }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(25))
-                return .failed
-            }
-            let first = await group.next() ?? .noData
-            group.cancelAll()
-            return first
+        var didComplete = false
+        var timeoutTask: Task<Void, Never>?
+
+        let finish: @MainActor (UIBackgroundFetchResult) -> Void = { result in
+            guard !didComplete else { return }
+            didComplete = true
+            timeoutTask?.cancel()
+            timeoutTask = nil
+            completionHandler(result)
         }
 
-        switch pullResult {
-        case .newData:
-            return .newData
-        case .noData:
-            return .noData
-        case .failed:
-            return .failed
+        timeoutTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(25))
+            guard !Task.isCancelled else { return }
+            finish(.failed)
+        }
+
+        Task { @MainActor in
+            let pullResult = await model.handleRemoteCloudKitNotification()
+            switch pullResult {
+            case .newData:
+                finish(.newData)
+            case .noData:
+                finish(.noData)
+            case .failed:
+                finish(.failed)
+            }
         }
     }
 }
@@ -82,7 +94,10 @@ struct TextreamiOSApp: App {
             .task {
                 guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else { return }
                 await model.startCloudSyncOnLaunch()
-                for await _ in NotificationCenter.default.notifications(named: .CKAccountChanged) {
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+                guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else { return }
+                Task { @MainActor in
                     await model.handleCloudAccountChanged()
                 }
             }
@@ -195,9 +210,10 @@ struct TextreamiOSApp: App {
             StudioRemoteScriptSummary(
                 id: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
                 title: "How I Shoot 4K Studio Videos",
-                previewText: "Stay locked on the lens while Dante tracks your natural voice across three camera angles.",
+                previewSnippet: "Stay locked on the lens while Dante tracks your natural voice across three camera angles.",
                 pageCount: 3,
-                wordCount: 412,
+                spokenWordCount: 412,
+                estimatedSeconds: 165,
                 targetWPM: 150,
                 presetID: .youtubeStudio,
                 isPinned: true,
@@ -206,9 +222,10 @@ struct TextreamiOSApp: App {
             StudioRemoteScriptSummary(
                 id: UUID(uuidString: "22222222-2222-4222-8222-222222222222")!,
                 title: "60-Second Lighting Breakdown",
-                previewText: "One key light, one hair rim, and a subtle studio backdrop — here is the exact layout.",
+                previewSnippet: "One key light, one hair rim, and a subtle studio backdrop — here is the exact layout.",
                 pageCount: 1,
-                wordCount: 148,
+                spokenWordCount: 148,
+                estimatedSeconds: 54,
                 targetWPM: 165,
                 presetID: .shortsReels,
                 isPinned: true,
@@ -217,9 +234,10 @@ struct TextreamiOSApp: App {
             StudioRemoteScriptSummary(
                 id: UUID(uuidString: "33333333-3333-4333-8333-333333333333")!,
                 title: "Q3 Product Launch Keynote",
-                previewText: "Good morning everyone. Today we are unveiling the fastest creator studio workflow we have ever built.",
+                previewSnippet: "Good morning everyone. Today we are unveiling the fastest creator studio workflow we have ever built.",
                 pageCount: 5,
-                wordCount: 890,
+                spokenWordCount: 890,
+                estimatedSeconds: 396,
                 targetWPM: 135,
                 presetID: .keynoteLive,
                 isPinned: false,

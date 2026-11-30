@@ -72,6 +72,7 @@ nonisolated enum StudioRemoteClientError: LocalizedError, Sendable, Equatable {
     case cancelled
     case serverError(String)
     case encodingFailed
+    case invalidPayload(String)
 
     var errorDescription: String? {
         switch self {
@@ -87,8 +88,18 @@ nonisolated enum StudioRemoteClientError: LocalizedError, Sendable, Equatable {
             return message
         case .encodingFailed:
             return "Unable to encode script sync payload."
+        case .invalidPayload(let message):
+            return message
         }
     }
+}
+
+private nonisolated enum MappedConnectionState: Sendable {
+    case ready
+    case waitingDenied
+    case failed(String)
+    case cancelled
+    case other
 }
 
 @Observable
@@ -117,15 +128,29 @@ final class StudioRemoteClient: LANScriptSyncBridge {
     @ObservationIgnored private var lastEndpoint: NWEndpoint?
     @ObservationIgnored private var lastPairingPIN: String = ""
     @ObservationIgnored private var authTimeoutTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingSyncContinuations: [UUID: CheckedContinuation<[DanteScript], Error>] = [:]
-    @ObservationIgnored private var pendingSyncTimeouts: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var cancelledSyncRequestIDs: Set<UUID> = []
+    @ObservationIgnored private var partialMessageBuffer = Data()
+    @ObservationIgnored private var pendingSyncContinuations: [String: CheckedContinuation<[DanteScript], Error>] = [:]
+    @ObservationIgnored private var pendingSyncTimeouts: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var preCancelledSyncRequestIDs: Set<String> = []
+    @ObservationIgnored private var activeSyncRequestIDs: Set<String> = []
+
+    deinit {
+        browser?.cancel()
+        connection?.cancel()
+        authTimeoutTask?.cancel()
+        for (_, timeout) in pendingSyncTimeouts {
+            timeout.cancel()
+        }
+        for (_, continuation) in pendingSyncContinuations {
+            continuation.resume(throwing: StudioRemoteClientError.cancelled)
+        }
+    }
 
     var isAuthenticated: Bool {
         connectionState.isConnected
     }
 
-    var isLANSyncAvailable: Bool {
+    var isLANSyncReady: Bool {
         isAuthenticated && serverSupportsLANSync
     }
 
@@ -255,6 +280,7 @@ final class StudioRemoteClient: LANScriptSyncBridge {
         connectionGeneration &+= 1
         authTimeoutTask?.cancel()
         authTimeoutTask = nil
+        partialMessageBuffer.removeAll(keepingCapacity: false)
         failAllPendingSyncs(with: StudioRemoteClientError.notConnected)
         connection?.cancel()
         connection = nil
@@ -304,7 +330,7 @@ final class StudioRemoteClient: LANScriptSyncBridge {
             tcpOptions.keepaliveCount = 3
         }
         let wsOptions = NWProtocolWebSocket.Options()
-        wsOptions.maximumMessageSize = StudioBonjour.maxWebSocketFrameBytes
+        wsOptions.maximumMessageSize = StudioBonjour.maxWebSocketMessageBytes
         wsOptions.autoReplyPing = true
         params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
@@ -312,25 +338,14 @@ final class StudioRemoteClient: LANScriptSyncBridge {
         connection = conn
 
         conn.stateUpdateHandler = { [weak self] state in
-            enum MappedState: Sendable {
-                case ready
-                case waitingDenied
-                case failed(String)
-                case cancelled
-                case other
-            }
-            let mapped: MappedState
+            let mapped: MappedConnectionState
             switch state {
             case .ready:
                 mapped = .ready
             case .waiting(let error):
                 mapped = Self.isPolicyDenied(error) ? .waitingDenied : .other
             case .failed(let error):
-                if Self.isPolicyDenied(error) {
-                    mapped = .waitingDenied
-                } else {
-                    mapped = .failed(error.localizedDescription)
-                }
+                mapped = Self.isPolicyDenied(error) ? .waitingDenied : .failed(error.localizedDescription)
             case .cancelled:
                 mapped = .cancelled
             default:
@@ -347,27 +362,17 @@ final class StudioRemoteClient: LANScriptSyncBridge {
                     self.receiveNextMessage(generation: generation)
                 case .waitingDenied:
                     self.isLocalNetworkDenied = true
-                    self.authTimeoutTask?.cancel()
-                    self.authTimeoutTask = nil
-                    self.failAllPendingSyncs(with: StudioRemoteClientError.notConnected)
-                    self.connectionGeneration &+= 1
-                    self.connection?.cancel()
-                    self.connection = nil
-                    self.connectionState = .failed("Local Network access denied. Enable Dante in iOS Settings → Privacy & Security → Local Network.")
+                    self.handleRemoteDisconnect(
+                        message: "Local Network access denied. Enable Dante in iOS Settings → Privacy & Security → Local Network."
+                    )
                 case .failed(let failureText):
-                    self.authTimeoutTask?.cancel()
-                    self.authTimeoutTask = nil
-                    self.failAllPendingSyncs(with: StudioRemoteClientError.notConnected)
-                    self.connection = nil
-                    self.connectionState = .failed("Connection failed: \(failureText)")
+                    self.handleRemoteDisconnect(message: "Connection failed: \(failureText)")
                 case .cancelled:
-                    self.authTimeoutTask?.cancel()
-                    self.authTimeoutTask = nil
-                    self.failAllPendingSyncs(with: StudioRemoteClientError.notConnected)
-                    if self.connectionState.isConnected || self.connectionState.isBusy {
+                    let shouldResetToIdle = self.connectionState.isConnected || self.connectionState.isBusy
+                    self.handleRemoteDisconnect(message: nil)
+                    if shouldResetToIdle {
                         self.connectionState = .idle
                     }
-                    self.connection = nil
                 case .other:
                     break
                 }
@@ -382,11 +387,9 @@ final class StudioRemoteClient: LANScriptSyncBridge {
             try? await Task.sleep(for: .seconds(8))
             guard !Task.isCancelled, let self, self.connectionGeneration == generation else { return }
             if case .authenticating = self.connectionState {
-                self.failAllPendingSyncs(with: StudioRemoteClientError.timeout)
-                self.connectionGeneration &+= 1
-                self.connection?.cancel()
-                self.connection = nil
-                self.connectionState = .failed("Timed out authenticating with \(displayName). Check your pairing PIN and Mac status.")
+                self.handleRemoteDisconnect(
+                    message: "Timed out authenticating with \(displayName). Check your pairing PIN and Mac status."
+                )
             }
         }
     }
@@ -394,12 +397,20 @@ final class StudioRemoteClient: LANScriptSyncBridge {
     private func receiveNextMessage(generation: Int) {
         guard let conn = connection, connectionGeneration == generation else { return }
         conn.receiveMessage { [weak self] data, context, isComplete, error in
-            let isCloseFrame = (context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata)?.opcode == .close
+            let wsMeta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            let opcode = wsMeta?.opcode
+            let isFinalContext = context?.isFinal == true
             let errorMessage = error?.localizedDescription
+
             Task { @MainActor [weak self] in
                 guard let self, self.connectionGeneration == generation else { return }
 
-                if isCloseFrame {
+                // Ignore WebSocket keepalive control frames before checking for empty EOF frames.
+                if opcode == .ping || opcode == .pong {
+                    self.receiveNextMessage(generation: generation)
+                    return
+                }
+                if opcode == .close || isFinalContext {
                     self.handleRemoteDisconnect(message: nil)
                     return
                 }
@@ -411,13 +422,43 @@ final class StudioRemoteClient: LANScriptSyncBridge {
                     self.handleRemoteDisconnect(message: nil)
                     return
                 }
-                if !isComplete {
-                    self.handleRemoteDisconnect(message: "Received an incomplete or oversized message from Mac.")
-                    return
+
+                if let data, !data.isEmpty {
+                    if !isComplete {
+                        if self.partialMessageBuffer.count + data.count > StudioBonjour.maxWebSocketMessageBytes {
+                            self.handleRemoteDisconnect(message: "Received an oversized message from Mac.")
+                            return
+                        }
+                        self.partialMessageBuffer.append(data)
+                    } else {
+                        let completePayload: Data
+                        if !self.partialMessageBuffer.isEmpty {
+                            if self.partialMessageBuffer.count + data.count > StudioBonjour.maxWebSocketMessageBytes {
+                                self.handleRemoteDisconnect(message: "Received an oversized message from Mac.")
+                                return
+                            }
+                            self.partialMessageBuffer.append(data)
+                            completePayload = self.partialMessageBuffer
+                            self.partialMessageBuffer.removeAll(keepingCapacity: false)
+                        } else {
+                            completePayload = data
+                        }
+
+                        if completePayload.count > 16_384 {
+                            // Decode large multi-script sync payloads off @MainActor to avoid UI hitches.
+                            Task.detached(priority: .userInitiated) { [weak self] in
+                                let decoded = try? StudioRemoteServerMessage.decode(from: completePayload)
+                                await MainActor.run {
+                                    guard let self, self.connectionGeneration == generation, let decoded else { return }
+                                    self.applyDecodedMessage(decoded)
+                                }
+                            }
+                        } else {
+                            self.handleIncomingData(completePayload)
+                        }
+                    }
                 }
-                if let data {
-                    self.handleIncomingData(data)
-                }
+
                 if self.connectionGeneration == generation, self.connection != nil {
                     self.receiveNextMessage(generation: generation)
                 }
@@ -428,6 +469,7 @@ final class StudioRemoteClient: LANScriptSyncBridge {
     private func handleRemoteDisconnect(message: String?) {
         authTimeoutTask?.cancel()
         authTimeoutTask = nil
+        partialMessageBuffer.removeAll(keepingCapacity: false)
         failAllPendingSyncs(with: StudioRemoteClientError.notConnected)
         connectionGeneration &+= 1
         connection?.cancel()
@@ -445,8 +487,11 @@ final class StudioRemoteClient: LANScriptSyncBridge {
     // MARK: - Inbound Message Handling (Internal for Unit Tests)
 
     func handleIncomingData(_ data: Data) {
-        guard let message = StudioRemoteServerMessage.decode(from: data) else { return }
+        guard let message = try? StudioRemoteServerMessage.decode(from: data) else { return }
+        applyDecodedMessage(message)
+    }
 
+    private func applyDecodedMessage(_ message: StudioRemoteServerMessage) {
         switch message {
         case .state(let state):
             let justAuthenticated = promoteToConnectedIfAuthenticating()
@@ -460,32 +505,45 @@ final class StudioRemoteClient: LANScriptSyncBridge {
 
         case .scriptList(let payload):
             _ = promoteToConnectedIfAuthenticating()
-            let wasLANSyncAvailable = isLANSyncAvailable
+            let wasLANSyncReady = isLANSyncReady
             remoteScripts = payload.scripts
             remoteActiveScriptID = payload.activeScriptID
             serverSupportsLANSync = payload.lanSyncEnabled
             isLoadingScripts = false
-            if !wasLANSyncAvailable && isLANSyncAvailable {
+            if !wasLANSyncReady && isLANSyncReady {
                 onLANSyncBecameAvailable?()
             }
 
-        case .syncPayload(let payload):
+        case .syncScriptsResult(let payload):
             _ = promoteToConnectedIfAuthenticating()
+            serverSupportsLANSync = payload.lanSyncEnabled
+            let validatedResult: Result<[DanteScript], Error>
+            switch StudioRemotePayloadValidator.validateSyncScripts(payload.scripts) {
+            case .success(let sanitized):
+                validatedResult = .success(sanitized)
+            case .failure(let validationError):
+                validatedResult = .failure(
+                    StudioRemoteClientError.invalidPayload(validationError.localizedDescription)
+                )
+            }
             if let requestID = payload.requestID {
-                resolvePendingSync(requestID: requestID, result: .success(payload.scripts))
+                resolvePendingSync(requestID: requestID, result: validatedResult)
             } else {
                 let ids = Array(pendingSyncContinuations.keys)
                 for id in ids {
-                    resolvePendingSync(requestID: id, result: .success(payload.scripts))
+                    resolvePendingSync(requestID: id, result: validatedResult)
                 }
             }
 
         case .commandResult(let result):
-            if result.action == .auth && !result.ok {
+            if result.action == StudioRemoteAction.auth.rawValue && !result.ok {
                 lastPairingPIN = ""
                 authTimeoutTask?.cancel()
                 authTimeoutTask = nil
-                failAllPendingSyncs(with: StudioRemoteClientError.serverError(result.message ?? "Invalid pairing PIN."))
+                partialMessageBuffer.removeAll(keepingCapacity: false)
+                failAllPendingSyncs(
+                    with: StudioRemoteClientError.serverError(result.error ?? "Invalid pairing PIN.")
+                )
                 connectionGeneration &+= 1
                 connection?.cancel()
                 connection = nil
@@ -494,12 +552,14 @@ final class StudioRemoteClient: LANScriptSyncBridge {
                 remoteActiveScriptID = nil
                 serverSupportsLANSync = false
                 isLoadingScripts = false
-                connectionState = .failed(result.message ?? "Invalid pairing PIN.")
+                connectionState = .failed(result.error ?? "Invalid pairing PIN.")
                 return
             }
 
-            if result.action == .syncScripts && !result.ok {
-                let error = StudioRemoteClientError.serverError(result.message ?? "Wi-Fi script sync failed on Mac.")
+            if result.action == StudioRemoteAction.syncScripts.rawValue && !result.ok {
+                let error = StudioRemoteClientError.serverError(
+                    result.error ?? "Wi-Fi script sync failed on Mac."
+                )
                 if let requestID = result.requestID {
                     resolvePendingSync(requestID: requestID, result: .failure(error))
                 } else {
@@ -515,17 +575,17 @@ final class StudioRemoteClient: LANScriptSyncBridge {
                     remoteActiveScriptID = activeID
                 }
             } else {
-                lastCommandError = result.message ?? "Command failed on Mac."
+                lastCommandError = result.error ?? "Command failed on Mac."
             }
 
-        case .libraryChanged(let changed):
-            let wasLANSyncAvailable = isLANSyncAvailable
+        case .scriptLibraryChanged(let changed):
+            let wasLANSyncReady = isLANSyncReady
             serverSupportsLANSync = changed.lanSyncEnabled
             if isAuthenticated {
                 requestScriptList()
             }
-            if isLANSyncAvailable {
-                if !wasLANSyncAvailable {
+            if isLANSyncReady {
+                if !wasLANSyncReady {
                     onLANSyncBecameAvailable?()
                 } else {
                     onRemoteLibraryChanged?()
@@ -551,26 +611,55 @@ final class StudioRemoteClient: LANScriptSyncBridge {
               let data = try? StudioRemoteCodec.makeEncoder().encode(command) else {
             return false
         }
+        sendEncodedFrame(data, over: conn)
+        return true
+    }
+
+    private func sendEncodedFrame(_ data: Data, over conn: NWConnection) {
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let ctx = NWConnection.ContentContext(identifier: "ws", metadata: [meta])
         conn.send(content: data, contentContext: ctx, completion: .idempotent)
-        return true
     }
 
     // MARK: - 1-RTT Local Wi-Fi Script Sync Bridge
 
     func syncScripts(localScripts: [DanteScript]) async throws -> [DanteScript] {
-        guard isAuthenticated else {
+        guard isAuthenticated, let activeConn = connection else {
             throw StudioRemoteClientError.notConnected
         }
         guard serverSupportsLANSync else {
             throw StudioRemoteClientError.lanSyncDisabled
         }
 
-        let requestID = UUID()
+        let requestID = UUID().uuidString
+        let command = StudioRemoteCommand(
+            action: .syncScripts,
+            scripts: localScripts,
+            requestID: requestID
+        )
+        // Encode potentially multi-MB script payloads off @MainActor before sending.
+        let encodedPayload: Data
+        do {
+            encodedPayload = try await Task.detached(priority: .userInitiated) {
+                try StudioRemoteCodec.makeEncoder().encode(command)
+            }.value
+        } catch {
+            throw StudioRemoteClientError.encodingFailed
+        }
+
+        guard isAuthenticated, connection === activeConn else {
+            throw StudioRemoteClientError.notConnected
+        }
+
+        activeSyncRequestIDs.insert(requestID)
+        defer {
+            activeSyncRequestIDs.remove(requestID)
+            preCancelledSyncRequestIDs.remove(requestID)
+        }
+
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                if cancelledSyncRequestIDs.remove(requestID) != nil {
+                if preCancelledSyncRequestIDs.remove(requestID) != nil {
                     continuation.resume(throwing: StudioRemoteClientError.cancelled)
                     return
                 }
@@ -582,30 +671,23 @@ final class StudioRemoteClient: LANScriptSyncBridge {
                     self.resolvePendingSync(requestID: requestID, result: .failure(StudioRemoteClientError.timeout))
                 }
 
-                let command = StudioRemoteCommand(
-                    action: .syncScripts,
-                    scripts: localScripts,
-                    requestID: requestID
-                )
-                if !sendCommand(command) {
-                    resolvePendingSync(requestID: requestID, result: .failure(StudioRemoteClientError.encodingFailed))
-                }
+                sendEncodedFrame(encodedPayload, over: activeConn)
             }
         } onCancel: {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if self.pendingSyncContinuations[requestID] != nil {
                     self.resolvePendingSync(requestID: requestID, result: .failure(StudioRemoteClientError.cancelled))
-                } else {
-                    self.cancelledSyncRequestIDs.insert(requestID)
+                } else if self.activeSyncRequestIDs.contains(requestID) {
+                    self.preCancelledSyncRequestIDs.insert(requestID)
                 }
             }
         }
     }
 
-    private func resolvePendingSync(requestID: UUID, result: Result<[DanteScript], Error>) {
+    private func resolvePendingSync(requestID: String, result: Result<[DanteScript], Error>) {
         pendingSyncTimeouts.removeValue(forKey: requestID)?.cancel()
-        cancelledSyncRequestIDs.remove(requestID)
+        preCancelledSyncRequestIDs.remove(requestID)
         guard let continuation = pendingSyncContinuations.removeValue(forKey: requestID) else { return }
         switch result {
         case .success(let scripts):
@@ -620,7 +702,8 @@ final class StudioRemoteClient: LANScriptSyncBridge {
         for id in ids {
             resolvePendingSync(requestID: id, result: .failure(error))
         }
-        cancelledSyncRequestIDs.removeAll()
+        preCancelledSyncRequestIDs.removeAll()
+        activeSyncRequestIDs.removeAll()
     }
 
     // MARK: - Script Browser & Session Launcher Actions
@@ -682,7 +765,7 @@ final class StudioRemoteClient: LANScriptSyncBridge {
     nonisolated private static func isPolicyDenied(_ error: NWError) -> Bool {
         switch error {
         case .dns(let code):
-            return code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied)
+            return code == -65570
         case .posix(let code):
             return code == .EPERM || code == .EACCES
         default:

@@ -92,6 +92,17 @@ nonisolated struct ScriptZoneChangesResult: Equatable, Sendable {
 nonisolated struct ScriptPushResult: Equatable, Sendable {
     let savedIDs: Set<UUID>
     let failedCount: Int
+    let resolvedServerWinners: [DanteScript]
+
+    init(
+        savedIDs: Set<UUID>,
+        failedCount: Int,
+        resolvedServerWinners: [DanteScript] = []
+    ) {
+        self.savedIDs = savedIDs
+        self.failedCount = failedCount
+        self.resolvedServerWinners = resolvedServerWinners
+    }
 
     var allSucceeded: Bool { failedCount == 0 }
 }
@@ -101,6 +112,7 @@ nonisolated struct ScriptPushResult: Equatable, Sendable {
 @MainActor
 protocol LANScriptSyncBridge: AnyObject, Sendable {
     var isLANSyncReady: Bool { get }
+    var connectedHostDisplayName: String? { get }
     func syncScripts(localScripts: [DanteScript]) async throws -> [DanteScript]
 }
 
@@ -144,6 +156,7 @@ extension ScriptSyncTransport {
 final class InMemoryScriptSyncTransport: ScriptSyncTransport {
     private var storage: [UUID: DanteScript] = [:]
     private var available: Bool
+    private var hasRegisteredSubscription = false
     var availabilityOverride: ScriptSyncAvailability?
     var pendingDeltaChangedIDs: Set<UUID>?
     var pendingDeletedRecordIDs: [UUID] = []
@@ -203,7 +216,8 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
     }
 
     func ensureSubscription() async throws {
-        guard await isAvailable() else { return }
+        guard await isAvailable(), !hasRegisteredSubscription else { return }
+        hasRegisteredSubscription = true
         subscriptionRegisteredCount += 1
     }
 
@@ -277,11 +291,21 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
         var savedIDs: Set<UUID> = []
         var failedCount = 0
         var accepted: [DanteScript] = []
+        var serverWinners: [DanteScript] = []
 
         for script in scripts {
             if failingPushIDs.contains(script.id) {
                 failedCount += 1
             } else {
+                if let existing = storage[script.id] {
+                    let resolved = DanteScript.merge(local: [script], remote: [existing])
+                        .first(where: { $0.id == script.id }) ?? script
+                    if resolved == existing && resolved != script {
+                        savedIDs.insert(script.id)
+                        serverWinners.append(existing)
+                        continue
+                    }
+                }
                 accepted.append(script)
                 savedIDs.insert(script.id)
             }
@@ -294,7 +318,11 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
                 storage[script.id] = script
             }
         }
-        return ScriptPushResult(savedIDs: savedIDs, failedCount: failedCount)
+        return ScriptPushResult(
+            savedIDs: savedIDs,
+            failedCount: failedCount,
+            resolvedServerWinners: serverWinners
+        )
     }
 
     func deleteExpiredRecords(ids: [UUID]) async throws {
@@ -305,6 +333,7 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
     }
 
     func resetAccountState() async {
+        hasRegisteredSubscription = false
         accountResetCount += 1
     }
 }
@@ -515,6 +544,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         var scriptsByID: [UUID: DanteScript] = [:]
         var deletedIDs: Set<UUID> = []
         var pagesFetched = 0
+        var reachedEnd = true
 
         while pagesFetched < Self.maxPaginationPages {
             pagesFetched += 1
@@ -549,8 +579,10 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             cursorToken = nextToken
 
             if !page.moreComing || !didAdvance {
+                reachedEnd = !page.moreComing
                 break
             }
+            reachedEnd = false
         }
 
         if let finalToken = cursorToken {
@@ -560,7 +592,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         return ScriptZoneChangesResult(
             changedScripts: Array(scriptsByID.values),
             deletedScriptIDs: Array(deletedIDs),
-            isFullSnapshot: initialToken == nil
+            isFullSnapshot: initialToken == nil && reachedEnd
         )
     }
 
@@ -585,19 +617,26 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         let batches = Self.chunkScriptsForCloudKit(scripts)
         var savedIDs: Set<UUID> = []
         var failedCount = 0
+        var serverWinners: [DanteScript] = []
 
         for batch in batches {
-            let outcome = try await pushBatch(batch, in: db, allowSplit: true)
+            let outcome = try await pushBatch(batch, in: db, allowSplit: true, allowZoneRetry: true)
             savedIDs.formUnion(outcome.savedIDs)
             failedCount += outcome.failedCount
+            serverWinners.append(contentsOf: outcome.resolvedServerWinners)
         }
-        return ScriptPushResult(savedIDs: savedIDs, failedCount: failedCount)
+        return ScriptPushResult(
+            savedIDs: savedIDs,
+            failedCount: failedCount,
+            resolvedServerWinners: serverWinners
+        )
     }
 
     private func pushBatch(
         _ batch: [DanteScript],
         in db: CKDatabase,
-        allowSplit: Bool
+        allowSplit: Bool,
+        allowZoneRetry: Bool
     ) async throws -> ScriptPushResult {
         guard !batch.isEmpty else { return ScriptPushResult(savedIDs: [], failedCount: 0) }
         let records = batch.map { makeRecord(from: $0) }
@@ -615,6 +654,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             var savedIDs: Set<UUID> = []
             var failedCount = 0
             var conflictRetries: [CKRecord] = []
+            var serverWinners: [DanteScript] = []
 
             for (recordID, outcome) in result.saveResults {
                 guard let id = UUID(uuidString: recordID.recordName) else { continue }
@@ -623,22 +663,35 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                     savedIDs.insert(id)
                     cacheSystemFields(from: savedRecord, for: id)
                 case .failure(let error):
-                    if let ckError = error as? CKError,
-                       ckError.code == .serverRecordChanged,
-                       let serverRecord = ckError.serverRecord,
-                       let localScript = scriptsByRecordID[recordID] {
-                        let resolved: DanteScript
-                        if let serverScript = Self.script(from: serverRecord) {
-                            resolved = DanteScript.merge(local: [localScript], remote: [serverScript])
-                                .first(where: { $0.id == localScript.id }) ?? localScript
-                        } else {
-                            resolved = localScript
+                    if let ckError = error as? CKError {
+                        if Self.isZoneOrTokenResetError(ckError) {
+                            hasVerifiedZoneThisLaunch = false
+                            cachedSystemFieldsByID.removeValue(forKey: id)
+                            failedCount += 1
+                            continue
                         }
-                        Self.applyFields(from: resolved, onto: serverRecord)
-                        conflictRetries.append(serverRecord)
-                    } else {
-                        failedCount += 1
+                        if ckError.code == .serverRecordChanged,
+                           let serverRecord = ckError.serverRecord,
+                           let localScript = scriptsByRecordID[recordID] {
+                            if let serverScript = Self.script(from: serverRecord) {
+                                let resolved = DanteScript.merge(local: [localScript], remote: [serverScript])
+                                    .first(where: { $0.id == localScript.id }) ?? localScript
+                                if resolved == serverScript {
+                                    // Server version won LWW: keep server record without echoing a write back.
+                                    cacheSystemFields(from: serverRecord, for: id)
+                                    savedIDs.insert(id)
+                                    serverWinners.append(serverScript)
+                                    continue
+                                }
+                                Self.applyFields(from: resolved, onto: serverRecord)
+                            } else {
+                                Self.applyFields(from: localScript, onto: serverRecord)
+                            }
+                            conflictRetries.append(serverRecord)
+                            continue
+                        }
                     }
+                    failedCount += 1
                 }
             }
 
@@ -661,30 +714,35 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                 }
             }
 
-            return ScriptPushResult(savedIDs: savedIDs, failedCount: failedCount)
+            return ScriptPushResult(
+                savedIDs: savedIDs,
+                failedCount: failedCount,
+                resolvedServerWinners: serverWinners
+            )
         } catch {
             if let ckError = error as? CKError {
                 if ckError.code == .limitExceeded, allowSplit, batch.count > 1 {
                     let mid = batch.count / 2
-                    let first = try await pushBatch(Array(batch[..<mid]), in: db, allowSplit: true)
-                    let second = try await pushBatch(Array(batch[mid...]), in: db, allowSplit: true)
+                    let first = try await pushBatch(Array(batch[..<mid]), in: db, allowSplit: true, allowZoneRetry: allowZoneRetry)
+                    let second = try await pushBatch(Array(batch[mid...]), in: db, allowSplit: true, allowZoneRetry: allowZoneRetry)
                     return ScriptPushResult(
                         savedIDs: first.savedIDs.union(second.savedIDs),
-                        failedCount: first.failedCount + second.failedCount
+                        failedCount: first.failedCount + second.failedCount,
+                        resolvedServerWinners: first.resolvedServerWinners + second.resolvedServerWinners
                     )
                 }
-                if Self.isZoneOrTokenResetError(ckError) {
+                if Self.isZoneOrTokenResetError(ckError), allowZoneRetry {
                     hasVerifiedZoneThisLaunch = false
                     cachedSystemFieldsByID.removeAll()
                     try await ensureZoneExists(in: db)
-                    return try await pushBatch(batch, in: db, allowSplit: false)
+                    return try await pushBatch(batch, in: db, allowSplit: false, allowZoneRetry: false)
                 }
                 if let retryAfter = ckError.retryAfterSeconds,
                    retryAfter > 0,
                    retryAfter <= 10,
                    allowSplit {
                     try? await Task.sleep(for: .seconds(retryAfter))
-                    return try await pushBatch(batch, in: db, allowSplit: false)
+                    return try await pushBatch(batch, in: db, allowSplit: false, allowZoneRetry: allowZoneRetry)
                 }
             }
             throw error
@@ -913,6 +971,7 @@ final class ScriptSyncCoordinator {
     private let baselineDefaults: UserDefaults?
     private(set) var status: ScriptSyncStatus = .idle(lastSynced: nil)
     private(set) var lastSyncedAt: Date?
+    private(set) var lastHardDeletedIDs: Set<UUID> = []
     var onStatusChange: ((ScriptSyncStatus) -> Void)?
 
     private var lastCloudBaselineByID: [UUID: SyncedScriptFingerprint]?
@@ -967,7 +1026,13 @@ final class ScriptSyncCoordinator {
     }
 
     func handleAccountChanged() async {
+        // Drain any in-flight sync pass from the previous account before wiping local sync state.
+        if let inFlight = activeTask {
+            queuedSnapshotProvider = nil
+            _ = await inFlight.value
+        }
         lastCloudBaselineByID = nil
+        lastHardDeletedIDs.removeAll()
         clearBaseline()
         await transport.resetAccountState()
     }
@@ -1028,17 +1093,21 @@ final class ScriptSyncCoordinator {
 
         let task = Task { @MainActor [weak self] () -> [DanteScript] in
             guard let self else { return snapshotProvider() }
+            self.lastHardDeletedIDs.removeAll()
             var currentProvider = snapshotProvider
             var currentEnabled = enabled
             var currentPullOnly = pullOnly
+            var carryover: [DanteScript]? = nil
             var latestResult = currentProvider()
 
             while true {
                 latestResult = await self.performSyncPass(
                     snapshotProvider: currentProvider,
+                    carryoverScripts: carryover,
                     enabled: currentEnabled,
                     pullOnly: currentPullOnly
                 )
+                carryover = latestResult
                 guard let nextProvider = self.queuedSnapshotProvider else { break }
                 currentProvider = nextProvider
                 currentEnabled = self.queuedEnabled
@@ -1055,12 +1124,20 @@ final class ScriptSyncCoordinator {
 
     private func performSyncPass(
         snapshotProvider: @MainActor () -> [DanteScript],
+        carryoverScripts: [DanteScript]?,
         enabled: Bool,
         pullOnly: Bool
     ) async -> [DanteScript] {
+        let baseLocal: [DanteScript]
+        if let carryoverScripts {
+            baseLocal = DanteScript.merge(local: snapshotProvider(), remote: carryoverScripts)
+        } else {
+            baseLocal = snapshotProvider()
+        }
+
         guard enabled else {
             updateStatus(.disabled)
-            return snapshotProvider()
+            return baseLocal
         }
 
         switch await transport.availability() {
@@ -1068,13 +1145,14 @@ final class ScriptSyncCoordinator {
             break
         case .temporarilyUnavailable:
             updateStatus(.offline)
-            return snapshotProvider()
+            return baseLocal
         case .unavailable(let reason):
             updateStatus(.unavailable(reason))
-            return snapshotProvider()
+            return baseLocal
         }
 
         updateStatus(.syncing)
+        var fetchedMerged: [DanteScript]? = nil
         do {
             if !pullOnly {
                 try? await transport.ensureSubscription()
@@ -1092,19 +1170,33 @@ final class ScriptSyncCoordinator {
                 changesResult = try await transport.fetchChanges()
             }
 
-            // Re-read LIVE local scripts after the network await so in-flight typing is never lost.
-            let liveLocal = snapshotProvider()
-            var merged = DanteScript.merge(local: liveLocal, remote: changesResult.changedScripts)
+            // Re-read LIVE local scripts after the network await AND merge any prior
+            // coalesced pass result so neither typing nor Pass-1 deltas are ever lost.
+            let liveSnapshot = snapshotProvider()
+            let effectiveLocal: [DanteScript]
+            if let carryoverScripts {
+                effectiveLocal = DanteScript.merge(local: liveSnapshot, remote: carryoverScripts)
+            } else {
+                effectiveLocal = liveSnapshot
+            }
+            var merged = DanteScript.merge(local: effectiveLocal, remote: changesResult.changedScripts)
 
-            // Apply CloudKit hard-deletions only for locally present scripts that have no unpushed local edit.
+            // Apply CloudKit hard-deletions only for locally present scripts with no unpushed local edit.
             if !changesResult.deletedScriptIDs.isEmpty {
                 let deletedSet = Set(changesResult.deletedScriptIDs)
+                var appliedHardDeletes: Set<UUID> = []
                 merged.removeAll { script in
                     guard deletedSet.contains(script.id) else { return false }
                     guard let knownCloud = lastCloudBaselineByID?[script.id] else { return false }
-                    return SyncedScriptFingerprint(script: script) == knownCloud
+                    if SyncedScriptFingerprint(script: script) == knownCloud {
+                        appliedHardDeletes.insert(script.id)
+                        return true
+                    }
+                    return false
                 }
+                lastHardDeletedIDs.formUnion(appliedHardDeletes)
             }
+            fetchedMerged = merged
 
             // Update baseline cleanly: NEVER promote a nil baseline from a cold partial delta.
             if changesResult.isFullSnapshot {
@@ -1130,9 +1222,21 @@ final class ScriptSyncCoordinator {
                 let toPush = Self.scriptsNeedingPush(merged: merged, cloudBaseline: baseline)
                 if !toPush.isEmpty {
                     let pushOutcome = try await transport.pushWithResult(scripts: toPush)
+
+                    // Merge any server-winning .serverRecordChanged scripts back into our merged state
+                    // so local state and baseline stay aligned with CloudKit.
+                    let serverWinnersByID = Dictionary(
+                        uniqueKeysWithValues: pushOutcome.resolvedServerWinners.map { ($0.id, $0) }
+                    )
+                    if !serverWinnersByID.isEmpty {
+                        merged = DanteScript.merge(local: merged, remote: pushOutcome.resolvedServerWinners)
+                        fetchedMerged = merged
+                    }
+
                     if var updatedBaseline = lastCloudBaselineByID {
                         for script in toPush where pushOutcome.savedIDs.contains(script.id) {
-                            updatedBaseline[script.id] = SyncedScriptFingerprint(script: script)
+                            let canonical = serverWinnersByID[script.id] ?? script
+                            updatedBaseline[script.id] = SyncedScriptFingerprint(script: canonical)
                         }
                         lastCloudBaselineByID = updatedBaseline
                         saveBaseline(updatedBaseline)
@@ -1163,7 +1267,12 @@ final class ScriptSyncCoordinator {
             return merged
         } catch {
             updateStatus(.offline)
-            return snapshotProvider()
+            // Preserve already-fetched remote deltas even if a subsequent push failed,
+            // since CloudKit's zone change token already advanced past those deltas.
+            if let fetchedMerged {
+                return DanteScript.merge(local: snapshotProvider(), remote: fetchedMerged)
+            }
+            return baseLocal
         }
     }
 

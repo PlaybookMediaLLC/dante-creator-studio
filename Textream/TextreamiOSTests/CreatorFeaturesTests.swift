@@ -141,9 +141,10 @@ struct CreatorFeaturesTests {
         let summary = StudioRemoteScriptSummary(
             id: scriptID,
             title: "Studio Intro",
-            previewText: "Welcome back to the channel.",
+            previewSnippet: "Welcome back to the channel.",
             pageCount: 2,
-            wordCount: 180,
+            spokenWordCount: 180,
+            estimatedSeconds: 72,
             targetWPM: 150,
             presetID: .youtubeStudio,
             isPinned: true,
@@ -151,8 +152,9 @@ struct CreatorFeaturesTests {
         )
         let listData = try encoder.encode(
             StudioRemoteScriptListPayload(
-                scripts: [summary],
                 activeScriptID: scriptID,
+                isSessionActive: true,
+                scripts: [summary],
                 lanSyncEnabled: true
             )
         )
@@ -165,7 +167,7 @@ struct CreatorFeaturesTests {
             StudioRemoteCommandResult(
                 action: .startScript,
                 ok: false,
-                message: "Mac has unsaved changes."
+                error: "Mac has unsaved changes."
             )
         )
         client.handleIncomingData(errorResultData)
@@ -175,7 +177,7 @@ struct CreatorFeaturesTests {
             StudioRemoteCommandResult(
                 action: .auth,
                 ok: false,
-                message: "Invalid pairing PIN."
+                error: "Invalid pairing PIN."
             )
         )
         client.handleIncomingData(authFailData)
@@ -255,7 +257,7 @@ struct CreatorFeaturesTests {
 
 @MainActor
 private final class MockLANScriptSyncBridge: LANScriptSyncBridge {
-    var isLANSyncAvailable: Bool = true
+    var isLANSyncReady: Bool = true
     var connectedHostDisplayName: String?
     var remoteScripts: [DanteScript]
     private(set) var syncCallCount: Int = 0

@@ -88,7 +88,13 @@ final class ScriptLibraryStore {
             snapshotProvider: { [weak self] in self?.allScripts ?? [] },
             enabled: NotchSettings.shared.iCloudSyncEnabled
         )
-        let didChange = applyMergedScripts(merged, triggerCloudSync: false, notifyLANPeers: true)
+        let didChange = applyMergedScripts(
+            merged,
+            hardDeletedIDs: syncCoordinator.lastHardDeletedIDs,
+            enforceLANBounds: false,
+            triggerCloudSync: false,
+            notifyLANPeers: true
+        )
         if didChange && merged != allScripts {
             // Live edits arrived while CloudKit was in flight — follow up once.
             scheduleSync()
@@ -102,7 +108,13 @@ final class ScriptLibraryStore {
             snapshotProvider: { [weak self] in self?.allScripts ?? [] },
             enabled: true
         )
-        _ = applyMergedScripts(outcome.scripts, triggerCloudSync: false, notifyLANPeers: true)
+        _ = applyMergedScripts(
+            outcome.scripts,
+            hardDeletedIDs: syncCoordinator.lastHardDeletedIDs,
+            enforceLANBounds: false,
+            triggerCloudSync: false,
+            notifyLANPeers: true
+        )
     }
 
     func handleCloudAccountChanged() async {
@@ -114,19 +126,11 @@ final class ScriptLibraryStore {
 
     /// Merges incoming scripts from a PIN-authenticated iOS/iPadOS peer over LAN Bonjour
     /// using deterministic LWW + soft-delete tombstones, enforcing post-merge bounds.
-    func mergeFromLAN(
-        remoteScripts: [DanteScript],
-        excluding senderConnID: ObjectIdentifier? = nil
-    ) -> (scripts: [DanteScript], didChange: Bool) {
-        var merged = DanteScript.merge(local: allScripts, remote: remoteScripts)
-        let activeCount = merged.filter { !$0.isDeleted }.count
-        if activeCount > StudioBonjour.maxSyncScriptCount {
-            let activeCapped = Array(merged.filter { !$0.isDeleted }.prefix(StudioBonjour.maxSyncScriptCount))
-            let tombstones = merged.filter(\.isDeleted)
-            merged = ScriptLibraryPersistence.sorted(activeCapped + tombstones)
-        }
+    func mergeFromLAN(remoteScripts: [DanteScript]) -> (scripts: [DanteScript], didChange: Bool) {
         let didChange = applyMergedScripts(
-            merged,
+            remoteScripts,
+            hardDeletedIDs: [],
+            enforceLANBounds: true,
             triggerCloudSync: true,
             notifyLANPeers: false
         )
@@ -158,13 +162,30 @@ final class ScriptLibraryStore {
     @discardableResult
     private func applyMergedScripts(
         _ incoming: [DanteScript],
+        hardDeletedIDs: Set<UUID>,
+        enforceLANBounds: Bool,
         triggerCloudSync: Bool,
         notifyLANPeers: Bool
     ) -> Bool {
         // Re-merge against live local scripts so edits typed during async I/O are never lost.
         let previousAll = allScripts
         let previousActive = activeScript
-        var nextAll = DanteScript.merge(local: allScripts, remote: incoming)
+        let incomingByID = Dictionary(uniqueKeysWithValues: incoming.map { ($0.id, $0) })
+        let filteredLocal = hardDeletedIDs.isEmpty
+            ? allScripts
+            : allScripts.filter { script in
+                !(hardDeletedIDs.contains(script.id) && incomingByID[script.id] == nil)
+            }
+        var nextAll = DanteScript.merge(local: filteredLocal, remote: incoming)
+
+        if enforceLANBounds && nextAll.count > StudioBonjour.maxSyncScriptCount {
+            let active = nextAll.filter { !$0.isDeleted }
+            let tombstones = nextAll.filter(\.isDeleted).sorted { $0.syncTimestamp > $1.syncTimestamp }
+            let cappedActive = Array(active.prefix(StudioBonjour.maxSyncScriptCount))
+            let remainingBudget = max(0, StudioBonjour.maxSyncScriptCount - cappedActive.count)
+            nextAll = ScriptLibraryPersistence.sorted(cappedActive + Array(tombstones.prefix(remainingBudget)))
+        }
+
         var visible = nextAll.filter { !$0.isDeleted }
         if visible.isEmpty {
             let welcome = DanteScript.welcomeScript(forMac: true)

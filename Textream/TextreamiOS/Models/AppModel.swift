@@ -45,6 +45,7 @@ final class AppModel {
     @ObservationIgnored private var isSynchronizingLibrary = false
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var lanSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var diskSaveTask: Task<Void, Never>?
     @ObservationIgnored private var lastCloudSyncAttemptAt: Date?
 
     let studioRemoteClient = StudioRemoteClient()
@@ -53,7 +54,6 @@ final class AppModel {
     private(set) var lastLANSyncAt: Date?
     private(set) var isSyncingLAN = false
     private(set) var lastLANSyncError: String?
-    private(set) var lastActiveSyncChannel: ScriptSyncChannel = .none
     var selectedScriptID: UUID
 
     var script: String {
@@ -87,7 +87,7 @@ final class AppModel {
         didSet {
             defaults.set(iCloudSyncEnabled, forKey: Key.iCloudSyncEnabled)
             syncCoordinator.setEnabled(iCloudSyncEnabled)
-            if iCloudSyncEnabled {
+            if iCloudSyncEnabled && !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() {
                 Task { @MainActor [weak self] in
                     await self?.startCloudSyncOnLaunch()
                 }
@@ -97,7 +97,7 @@ final class AppModel {
     var lanSyncEnabled: Bool {
         didSet {
             defaults.set(lanSyncEnabled, forKey: Key.lanSyncEnabled)
-            if lanSyncEnabled && lanSyncBridge.isLANSyncAvailable {
+            if lanSyncEnabled && lanSyncBridge.isLANSyncReady {
                 scheduleLANSync(delayMilliseconds: 150)
             }
         }
@@ -229,7 +229,7 @@ final class AppModel {
     }
 
     var isLANSyncReady: Bool {
-        lanSyncEnabled && lanSyncBridge.isLANSyncAvailable
+        lanSyncEnabled && lanSyncBridge.isLANSyncReady
     }
 
     var syncSummary: SyncSummary {
@@ -281,11 +281,11 @@ final class AppModel {
                     isActive: true,
                     isError: false
                 )
-            case .offline(let reason):
+            case .offline:
                 return SyncSummary(
                     icon: "icloud.slash",
                     shortLabel: "iCloud Offline",
-                    accessibilityLabel: "iCloud sync offline: \(reason)",
+                    accessibilityLabel: "iCloud sync is offline. Changes will sync when reconnected.",
                     isActive: false,
                     isError: true
                 )
@@ -361,17 +361,19 @@ final class AppModel {
     /// Runs a 1-RTT Bonjour LAN merge when paired with a Mac that has Wi-Fi Sync enabled,
     /// followed by iCloud CloudKit sync when enabled.
     func syncScripts() async {
-        var usedLAN = false
-        if lanSyncEnabled && lanSyncBridge.isLANSyncAvailable {
+        if lanSyncEnabled && lanSyncBridge.isLANSyncReady {
             isSyncingLAN = true
             lastLANSyncError = nil
             defer { isSyncingLAN = false }
             do {
-                let mergedFromMac = try await lanSyncBridge.syncScripts(localScripts: allScripts)
-                _ = applyMergedScripts(mergedFromMac)
-                lastLANSyncAt = Date()
-                lastActiveSyncChannel = .bonjourLAN
-                usedLAN = true
+                let rawMerged = try await lanSyncBridge.syncScripts(localScripts: allScripts)
+                switch StudioRemotePayloadValidator.validateSyncScripts(rawMerged) {
+                case .success(let sanitized):
+                    _ = applyMergedScripts(sanitized, hardDeletedIDs: [])
+                    lastLANSyncAt = Date()
+                case .failure(let validationError):
+                    lastLANSyncError = validationError.localizedDescription
+                }
             } catch {
                 lastLANSyncError = error.localizedDescription
             }
@@ -379,9 +381,6 @@ final class AppModel {
 
         if iCloudSyncEnabled {
             await syncWithCloud()
-            if !usedLAN, case .idle = syncStatus {
-                lastActiveSyncChannel = .iCloud
-            }
         }
     }
 
@@ -391,7 +390,7 @@ final class AppModel {
             snapshotProvider: { [weak self] in self?.allScripts ?? [] },
             enabled: iCloudSyncEnabled
         )
-        let didChange = applyMergedScripts(merged)
+        let didChange = applyMergedScripts(merged, hardDeletedIDs: syncCoordinator.lastHardDeletedIDs)
         if didChange && merged != allScripts {
             scheduleSync()
         }
@@ -404,8 +403,11 @@ final class AppModel {
             snapshotProvider: { [weak self] in self?.allScripts ?? [] },
             enabled: true
         )
-        let didChange = applyMergedScripts(outcome.scripts)
-        if didChange && lanSyncEnabled && lanSyncBridge.isLANSyncAvailable {
+        let didChange = applyMergedScripts(
+            outcome.scripts,
+            hardDeletedIDs: syncCoordinator.lastHardDeletedIDs
+        )
+        if didChange && lanSyncEnabled && lanSyncBridge.isLANSyncReady {
             scheduleLANSync(delayMilliseconds: 300)
         }
         return outcome.result
@@ -417,7 +419,7 @@ final class AppModel {
     }
 
     func handleSceneDidBecomeActive() async {
-        if lanSyncEnabled && lanSyncBridge.isLANSyncAvailable {
+        if lanSyncEnabled && lanSyncBridge.isLANSyncReady {
             await syncScripts()
             return
         }
@@ -433,6 +435,7 @@ final class AppModel {
         syncTask = nil
         lanSyncTask?.cancel()
         lanSyncTask = nil
+        flushPendingDiskSave()
         studioRemoteClient.prepareForBackground()
     }
 
@@ -450,16 +453,25 @@ final class AppModel {
         lanSyncTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(delayMilliseconds))
             guard !Task.isCancelled, let self else { return }
-            guard self.lanSyncEnabled && self.lanSyncBridge.isLANSyncAvailable else { return }
+            guard self.lanSyncEnabled && self.lanSyncBridge.isLANSyncReady else { return }
             await self.syncScripts()
         }
     }
 
     @discardableResult
-    private func applyMergedScripts(_ incoming: [DanteScript]) -> Bool {
+    private func applyMergedScripts(
+        _ incoming: [DanteScript],
+        hardDeletedIDs: Set<UUID>
+    ) -> Bool {
         // Re-merge against live local scripts so edits typed during async I/O are never lost.
         let previousAll = allScripts
-        var nextAll = DanteScript.merge(local: allScripts, remote: incoming)
+        let incomingByID = Dictionary(uniqueKeysWithValues: incoming.map { ($0.id, $0) })
+        let filteredLocal = hardDeletedIDs.isEmpty
+            ? allScripts
+            : allScripts.filter { script in
+                !(hardDeletedIDs.contains(script.id) && incomingByID[script.id] == nil)
+            }
+        var nextAll = DanteScript.merge(local: filteredLocal, remote: incoming)
         var visible = nextAll.filter { !$0.isDeleted }
         if visible.isEmpty {
             let welcome = DanteScript.welcomeScript(forMac: false)
@@ -601,20 +613,40 @@ final class AppModel {
         }
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         refreshVisibleScripts()
-        persistLibrary()
+        persistLibrary(triggerSync: true, immediateDiskWrite: false)
     }
 
-    private func persistLibrary(triggerSync: Bool = true) {
+    private func persistLibrary(triggerSync: Bool = true, immediateDiskWrite: Bool = true) {
         defaults.set(selectedScriptID.uuidString, forKey: Key.selectedScriptID)
-        if let filePersistence {
-            filePersistence.save(allScripts)
-            // Keep UserDefaults under the 4 MB iOS ceiling once file storage owns the library.
-            defaults.removeObject(forKey: Key.scriptLibrary)
-        } else if let encoded = try? StudioRemoteCodec.makeEncoder().encode(allScripts) {
-            defaults.set(encoded, forKey: Key.scriptLibrary)
+        if immediateDiskWrite {
+            flushPendingDiskSave()
+        } else {
+            diskSaveTask?.cancel()
+            diskSaveTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, let self else { return }
+                self.writeLibraryToStorage()
+            }
         }
         if triggerSync {
             scheduleSync()
+        }
+    }
+
+    private func flushPendingDiskSave() {
+        diskSaveTask?.cancel()
+        diskSaveTask = nil
+        writeLibraryToStorage()
+    }
+
+    private func writeLibraryToStorage() {
+        if let filePersistence {
+            // Only remove legacy UserDefaults backup after atomic file write succeeds.
+            if filePersistence.save(allScripts) {
+                defaults.removeObject(forKey: Key.scriptLibrary)
+            }
+        } else if let encoded = try? StudioRemoteCodec.makeEncoder().encode(allScripts) {
+            defaults.set(encoded, forKey: Key.scriptLibrary)
         }
     }
 
@@ -640,8 +672,9 @@ final class AppModel {
             if let decoded, !decoded.isEmpty {
                 let sorted = ScriptLibraryPersistence.sorted(decoded)
                 if let filePersistence {
-                    filePersistence.save(sorted)
-                    defaults.removeObject(forKey: Key.scriptLibrary)
+                    if filePersistence.save(sorted) {
+                        defaults.removeObject(forKey: Key.scriptLibrary)
+                    }
                 }
                 return sorted
             }
