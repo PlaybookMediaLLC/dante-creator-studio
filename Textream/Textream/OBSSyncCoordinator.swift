@@ -375,8 +375,12 @@ final class OBSSyncCoordinator {
                 }
             } catch {
                 switch self.state {
-                case .awaitingOBSStop(let activeToken, _) where activeToken == stopToken:
+                case .awaitingOBSStop(let activeToken, let pendingTakeID) where activeToken == stopToken:
                     self.cancelTimer()
+                    if self.obsClient.isOBSRecording {
+                        self.hasPendingStaleStop = true
+                        self.pendingStaleStopTakeID = pendingTakeID
+                    }
                     self.state = .idle
                 case .awaitingOBSStopThenStart(let prevTakeID, let activeStopToken, let startToken)
                     where activeStopToken == stopToken:
@@ -456,8 +460,12 @@ final class OBSSyncCoordinator {
             } catch {
                 return
             }
-            guard case .awaitingOBSStop(let activeToken, _) = self.state,
+            guard case .awaitingOBSStop(let activeToken, let pendingTakeID) = self.state,
                   activeToken == token else { return }
+            if self.obsClient.isOBSRecording {
+                self.hasPendingStaleStop = true
+                self.pendingStaleStopTakeID = pendingTakeID
+            }
             self.state = .idle
         }
     }

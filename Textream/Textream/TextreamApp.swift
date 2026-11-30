@@ -180,12 +180,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 NSApp.activate(ignoringOtherApps: true)
             } else {
                 let wasExternal = TextreamService.shared.launchedExternally
-                TextreamService.shared.launchedExternally = true
-                if !wasExternal {
+                if TextreamService.shared.handleURL(url), !wasExternal {
                     NSApp.setActivationPolicy(.accessory)
                 }
-                TextreamService.shared.hideMainWindow()
-                TextreamService.shared.handleURL(url)
             }
         }
     }
@@ -196,6 +193,7 @@ struct TextreamApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var settings = NotchSettings.shared
     @State private var takeHistory = TakeHistoryStore.shared
+    @ObservedObject private var service = TextreamService.shared
     #if !APP_STORE
     @State private var updateController = AppUpdateController.shared
     #endif
@@ -208,7 +206,7 @@ struct TextreamApp: App {
                     if url.pathExtension.lowercased() == DanteAppLinks.fileExtension {
                         TextreamService.shared.openFileAtURL(url)
                     } else {
-                        TextreamService.shared.handleURL(url)
+                        _ = TextreamService.shared.handleURL(url)
                     }
                 }
         }
@@ -275,21 +273,27 @@ struct TextreamApp: App {
                 .keyboardShortcut("t", modifiers: [.command, .shift])
 
                 Menu("Export Last Take") {
+                    let activeRecord = service.lastTakeRecord
                     let latestEntry = takeHistory.latestExportableEntry
-                    let fallbackRecord = TextreamService.shared.lastTakeRecord
-                    let hasCaptions = latestEntry?.hasCaptions ?? !(fallbackRecord?.wordTimings.isEmpty ?? true)
-                    let hasMarkers = latestEntry?.hasMarkers ?? !(fallbackRecord?.markers.isEmpty ?? true)
+                    let hasCaptions: Bool = {
+                        if let activeRecord { return !activeRecord.wordTimings.isEmpty }
+                        return latestEntry?.hasCaptions ?? false
+                    }()
+                    let hasMarkers: Bool = {
+                        if let activeRecord { return !activeRecord.markers.isEmpty }
+                        return latestEntry?.hasMarkers ?? false
+                    }()
 
                     ForEach(TakeExportFormat.allCases) { format in
                         let isCaptionFormat = (format == .srt || format == .vtt)
                         let formatDisabled = isCaptionFormat ? !hasCaptions : !hasMarkers
                         Button(format.label) {
-                            TextreamService.shared.exportLastTake(format: format)
+                            service.exportLastTake(format: format)
                         }
                         .disabled(formatDisabled)
                     }
                 }
-                .disabled(takeHistory.latestExportableEntry == nil && TextreamService.shared.lastTakeRecord == nil)
+                .disabled(service.lastTakeRecord == nil && takeHistory.latestExportableEntry == nil)
 
                 Divider()
 

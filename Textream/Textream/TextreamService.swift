@@ -24,6 +24,7 @@ class TextreamService: NSObject, ObservableObject {
     var onOverlayDismissed: (() -> Void)?
     var canAutoStartPrompterFromOBS: (() -> Bool)?
     var launchedExternally = false
+    private var savedListeningModeBeforeDirector: ListeningMode? = nil
     @Published var directorIsReading = false
     @Published private(set) var isPrompterRunning = false
 
@@ -291,7 +292,7 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func advanceToNextPage() {
-        guard !overlayController.takeSession.isAwaitingOBSStart else { return }
+        guard !launchedExternally, !directorIsReading, !overlayController.takeSession.isAwaitingOBSStart else { return }
         // Skip empty pages
         var nextIndex = currentPageIndex + 1
         while nextIndex < pages.count {
@@ -304,7 +305,7 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func goToPreviousPage() {
-        guard !overlayController.takeSession.isAwaitingOBSStart else { return }
+        guard !launchedExternally, !directorIsReading, !overlayController.takeSession.isAwaitingOBSStart else { return }
         var prevIndex = currentPageIndex - 1
         while prevIndex >= 0 {
             let text = pages[prevIndex].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -316,7 +317,7 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func jumpToPage(index: Int) {
-        guard !overlayController.takeSession.isAwaitingOBSStart else { return }
+        guard !launchedExternally, !directorIsReading, !overlayController.takeSession.isAwaitingOBSStart else { return }
         guard index >= 0 && index < pages.count else { return }
         let text = pages[index].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -734,11 +735,16 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func setTextFromDirector(_ text: String) {
+        // Never allow an incoming Director command to abort an active local / OBS-synced studio take.
+        guard !overlayController.isActiveSession || directorIsReading else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        // Force word tracking mode for director without clobbering the user's open script or activeScriptID.
-        let savedMode = NotchSettings.shared.listeningMode
+        // Force word tracking mode for director without clobbering the user's open script, activeScriptID,
+        // or original listeningMode across consecutive Director setText commands.
+        if savedListeningModeBeforeDirector == nil {
+            savedListeningModeBeforeDirector = NotchSettings.shared.listeningMode
+        }
         NotchSettings.shared.listeningMode = .wordTracking
 
         directorIsReading = true
@@ -755,13 +761,16 @@ class TextreamService: NSObject, ObservableObject {
                 self?.obsSyncCoordinator.handlePrompterDismissed(persistedTakeID: persistedTakeID)
             },
             onComplete: { [weak self] in
-                self?.directorIsReading = false
-                self?.isPrompterRunning = false
-                self?.directorServer.hideContent()
-                self?.externalDisplayController.dismiss()
-                self?.browserServer.hideContent()
-                // Restore listening mode
-                NotchSettings.shared.listeningMode = savedMode
+                guard let self else { return }
+                self.directorIsReading = false
+                self.isPrompterRunning = false
+                self.directorServer.hideContent()
+                self.externalDisplayController.dismiss()
+                self.browserServer.hideContent()
+                if let savedMode = self.savedListeningModeBeforeDirector {
+                    NotchSettings.shared.listeningMode = savedMode
+                    self.savedListeningModeBeforeDirector = nil
+                }
             }
         )
         for content in [overlayController.overlayContent, externalDisplayController.overlayContent] {
@@ -963,14 +972,15 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     // URL scheme handler: dante://read?text=Hello%20World (never triggers OBS StartRecord, mutates activeScriptID, or interrupts an active take)
-    func handleURL(_ url: URL) {
-        guard url.scheme?.lowercased() == DanteAppLinks.urlScheme else { return }
-        guard !overlayController.isActiveSession, !directorIsReading else { return }
+    @discardableResult
+    func handleURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == DanteAppLinks.urlScheme else { return false }
+        guard !overlayController.isActiveSession, !directorIsReading else { return false }
 
         if url.host == "read" || url.path == "/read" {
             if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                let textParam = components.queryItems?.first(where: { $0.name == "text" })?.value {
-                _ = readText(
+                return readText(
                     textParam,
                     pageIndex: 0,
                     scriptIDOverride: .some(nil),
@@ -979,5 +989,6 @@ class TextreamService: NSObject, ObservableObject {
                 )
             }
         }
+        return false
     }
 }

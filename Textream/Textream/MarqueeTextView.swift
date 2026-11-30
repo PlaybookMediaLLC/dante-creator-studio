@@ -957,11 +957,13 @@ struct ElapsedTimeView: View {
             let elapsed = isHolding ? 0 : max(0, Int(context.date.timeIntervalSince(effectiveStart)))
             let minutes = elapsed / 60
             let seconds = elapsed % 60
+            let minuteUnit = minutes == 1 ? "minute" : "minutes"
+            let secondUnit = seconds == 1 ? "second" : "seconds"
             Text(String(format: "%02d:%02d", minutes, seconds))
                 .font(.system(size: fontSize, weight: .medium, design: .monospaced))
                 .foregroundStyle(color)
                 .accessibilityLabel("Elapsed time")
-                .accessibilityValue(String(format: "%d minutes %d seconds", minutes, seconds))
+                .accessibilityValue("\(minutes) \(minuteUnit) \(seconds) \(secondUnit)")
         }
     }
 }

@@ -51,13 +51,13 @@ struct TakesHistoryView: View {
 
     init(
         store: TakeHistoryStore? = nil,
-        settings: NotchSettings = .shared,
+        settings: NotchSettings? = nil,
         scriptID: UUID?,
         scriptTitle: String,
         onRequestExport: @escaping (TakeTranscriptRecord, TakeExportFormat, Int, String, Int) -> Void
     ) {
         self.store = store ?? .shared
-        self.settings = settings
+        self.settings = settings ?? .shared
         self.scriptID = scriptID
         self.scriptTitle = scriptTitle
         self.onRequestExport = onRequestExport
@@ -174,7 +174,7 @@ struct TakesHistoryView: View {
                 .fixedSize()
                 .accessibilityLabel("Export frame rate")
                 .accessibilityValue("\(settings.takeExportFrameRate) frames per second")
-                .help("Timecode frame rate for FCPXML and DaVinci EDL exports")
+                .help("Timecode frame rate for FCPXML, DaVinci EDL, and Premiere CSV exports")
             }
 
             if scriptID != nil {

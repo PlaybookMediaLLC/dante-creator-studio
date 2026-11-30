@@ -112,7 +112,11 @@ enum Bench {
     /// Called at the end of applicationDidFinishLaunching.
     static func didFinishLaunchingEnded() {
         log("launch.didFinishLaunchingEnd")
-        if hideMainWindow { TextreamService.shared.hideMainWindow() }
+        if hideMainWindow {
+            MainActor.assumeIsolated {
+                TextreamService.shared.hideMainWindow()
+            }
+        }
         startSampler()
         if quitAfter > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + quitAfter) { quit(reason: "quit-after") }
@@ -127,7 +131,9 @@ enum Bench {
         if let text = loadScript() {
             DispatchQueue.main.asyncAfter(deadline: .now() + readAfter) {
                 log("read.begin", ["words": text.split(whereSeparator: \.isWhitespace).count])
-                TextreamService.shared.readText(text)
+                MainActor.assumeIsolated {
+                    _ = TextreamService.shared.readText(text)
+                }
             }
         }
     }
@@ -521,7 +527,9 @@ final class BenchAudioSource {
         // The "speaker" starts the script over: jump to the top, as tapping the first
         // word does (a far jump restarts recognition; playback resumes in place).
         DispatchQueue.main.async {
-            TextreamService.shared.overlayController.speechRecognizer.jumpTo(charOffset: 0)
+            MainActor.assumeIsolated {
+                TextreamService.shared.overlayController.speechRecognizer.jumpTo(charOffset: 0)
+            }
         }
     }
 }

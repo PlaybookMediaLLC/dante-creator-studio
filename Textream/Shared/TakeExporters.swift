@@ -134,12 +134,13 @@ enum CaptionExporter {
         func flushBucket() {
             guard let first = bucket.first, let last = bucket.last else { return }
             let wrapped = wrapWords(bucket.map(\.text), maxCharsPerLine: maxCharsPerLine, maxLines: maxLines)
+            bucket.removeAll(keepingCapacity: true)
+            bucketCharCount = 0
+            guard !wrapped.isEmpty else { return }
             let start = first.startSeconds.isFinite ? max(0, first.startSeconds) : 0
             let rawEnd = last.endSeconds.isFinite ? last.endSeconds : start
             let end = max(start + 0.4, rawEnd)
             cues.append(CaptionCue(index: cues.count + 1, startSeconds: start, endSeconds: end, lines: wrapped))
-            bucket.removeAll(keepingCapacity: true)
-            bucketCharCount = 0
         }
 
         for sample in words {
@@ -255,10 +256,13 @@ enum CaptionExporter {
     private static func sanitizeCueText(_ text: String) -> String {
         let cleaned = text.unicodeScalars.filter { scalar in
             let v = scalar.value
-            return v >= 0x20 && v != 0x7F && !(0x80...0x9F).contains(v)
+            return v >= 0x20 && v != 0x7F && !(0x80...0x9F).contains(v) && v != 0x2028 && v != 0x2029
         }
-        return String(String.UnicodeScalarView(cleaned))
-            .replacingOccurrences(of: "-->", with: "->")
+        var result = String(String.UnicodeScalarView(cleaned))
+        while result.contains("-->") {
+            result = result.replacingOccurrences(of: "-->", with: "->")
+        }
+        return result
     }
 
     private static func endsSentence(_ text: String) -> Bool {

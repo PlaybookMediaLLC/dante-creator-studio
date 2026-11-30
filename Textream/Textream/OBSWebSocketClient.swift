@@ -191,7 +191,7 @@ final class OBSWebSocketClient {
               !resolved.contains("#"),
               !resolved.contains("%"),
               !resolved.contains(where: { $0.isWhitespace }),
-              resolved.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }) else {
+              resolved.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F && !(0x80...0x9F).contains($0.value) }) else {
             return nil
         }
 

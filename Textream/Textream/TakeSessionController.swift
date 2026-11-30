@@ -23,6 +23,7 @@ final class TakeSessionController {
     @ObservationIgnored private let clock: () -> TimeInterval
     @ObservationIgnored private var hasUnpersistedMutations: Bool = false
     @ObservationIgnored private var completedAt: TimeInterval? = nil
+    @ObservationIgnored private var lastRecordedCharacterOffset: Int = 0
     @ObservationIgnored private(set) var lastPersistedTakeID: UUID? = nil
 
     private(set) var scriptID: UUID? = nil
@@ -91,6 +92,7 @@ final class TakeSessionController {
         self.pendingOBSOutputFilename = nil
         self.didPersistLastTake = false
         self.completedAt = nil
+        self.lastRecordedCharacterOffset = 0
         self.lastPersistedTakeID = nil
         self.hasUnpersistedMutations = false
 
@@ -137,22 +139,25 @@ final class TakeSessionController {
     ) {
         guard !isAwaitingOBSStart else { return }
         let now = timestamp ?? clock()
+        let clampedOffset = max(0, characterOffset)
+        let prevRetakes = pacingEngine.retakeCount
         let snapshot = pacingEngine.recordProgress(
-            characterOffset: characterOffset,
+            characterOffset: clampedOffset,
             at: now,
             isRetake: isRetake
         )
         timelineRecorder.recordProgress(
-            characterOffset: characterOffset,
+            characterOffset: clampedOffset,
             at: now,
             isRetake: isRetake
         )
         if timelineRecorder.hasMeaningfulContent {
             hasUnpersistedMutations = true
         }
-        if isRetake {
+        if isRetake || pacingEngine.retakeCount > prevRetakes || (completedAt != nil && clampedOffset != lastRecordedCharacterOffset) {
             completedAt = nil
         }
+        lastRecordedCharacterOffset = clampedOffset
 
         // Only publish observable pace updates when visible display fields change (avoids 20 Hz redraws).
         if paceSnapshot == nil
@@ -181,6 +186,7 @@ final class TakeSessionController {
         pacingEngine.switchToPage(index: index, script: script, at: now)
         timelineRecorder.switchToPage(index: index, script: script, at: now)
         completedAt = nil
+        lastRecordedCharacterOffset = 0
         if timelineRecorder.hasMeaningfulContent {
             hasUnpersistedMutations = true
         }

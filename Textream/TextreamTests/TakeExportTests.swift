@@ -330,7 +330,7 @@ final class TakeExportTests: XCTestCase {
             durationSeconds: .infinity,
             targetWPM: 150,
             wordTimings: [
-                WordTimingSample(wordIndex: 0, text: "Safe --> arrow\u{0007}", startSeconds: 1e20, endSeconds: .nan, passIndex: 0)
+                WordTimingSample(wordIndex: 0, text: "Safe ---> arrow\u{0007}", startSeconds: 1e20, endSeconds: .nan, passIndex: 0)
             ],
             markers: [
                 TakeMarker(kind: .manual, timestampSeconds: 1e20, label: "=SUM(A1:A2)\r\nNext", wordIndex: 0),
@@ -342,7 +342,9 @@ final class TakeExportTests: XCTestCase {
         XCTAssertTrue(hostileCSV.contains("'+cmd|' /C calc'!A0"))
         XCTAssertFalse(hostileCSV.contains("\r"))
         let hostileVTT = CaptionExporter.exportVTT(from: hostileRecord)
+        XCTAssertTrue(hostileVTT.contains("Safe -> arrow"))
         XCTAssertFalse(hostileVTT.contains("Safe --> arrow"))
+        XCTAssertFalse(hostileVTT.contains("Safe ---> arrow"))
         XCTAssertFalse(hostileVTT.contains("\u{0007}"))
 
         XCTAssertEqual(
@@ -399,12 +401,25 @@ final class TakeExportTests: XCTestCase {
         XCTAssertEqual(secondSave?.summary.durationSeconds, firstSave?.summary.durationSeconds)
         XCTAssertEqual(store.entries.count, 1)
 
-        // 5. Live script update (Director Mode) preserves session and clamps cursor cleanly
-        controller.updateLiveScript(PromptScript("Short script"))
+        // 5. Post-completion progress & implicit backward rewind clears completedAt so duration reflects resumed read
+        controller.recordProgress(characterOffset: 20, at: 20.5, isRetake: false, overlayContent: nil)
         controller.recordProgress(characterOffset: 5, at: 21.0, isRetake: false, overlayContent: nil)
-        let updatedSave = controller.finalizeAndPersist(at: 22.0, store: store)
+        let resumedSave = controller.finalizeAndPersist(at: 25.0, store: store)
+        XCTAssertNotNil(resumedSave)
+        XCTAssertGreaterThan(resumedSave?.summary.durationSeconds ?? 0, firstSave?.summary.durationSeconds ?? 0)
+
+        // 6. Live script update (Director Mode) preserves session and clamps cursor cleanly
+        controller.updateLiveScript(PromptScript("Short script"))
+        controller.recordProgress(characterOffset: 5, at: 26.0, isRetake: false, overlayContent: nil)
+        let updatedSave = controller.finalizeAndPersist(at: 27.0, store: store)
         XCTAssertNotNil(updatedSave)
         XCTAssertEqual(store.entries.count, 1)
+
+        // 7. Invalid/empty dante:// URL returns false without mutating launchedExternally
+        let isolatedService = TextreamService(takeHistoryStore: store)
+        XCTAssertFalse(isolatedService.handleURL(URL(string: "dante://noop")!))
+        XCTAssertFalse(isolatedService.handleURL(URL(string: "dante://read?text=%20%20")!))
+        XCTAssertFalse(isolatedService.launchedExternally)
     }
 
     @MainActor
