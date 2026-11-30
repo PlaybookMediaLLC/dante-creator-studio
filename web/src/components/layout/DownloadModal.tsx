@@ -17,11 +17,11 @@ export function isIosDevice(
 }
 
 export function DownloadModal() {
-  const { isOpen, closeDownload, release } = useDownloadModal()
+  const { isOpen, closeDownload, release, returnFocusRef } = useDownloadModal()
   const [onIos, setOnIos] = useState(false)
   const cardRef = useRef<HTMLDivElement>(null)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
-  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const fallbackFocusRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     setOnIos(isIosDevice())
@@ -30,8 +30,10 @@ export function DownloadModal() {
   useEffect(() => {
     if (!isOpen) return
 
-    previousFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    if (!returnFocusRef?.current) {
+      fallbackFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null
+    }
     document.body.classList.add('dl-open')
     closeBtnRef.current?.focus()
 
@@ -63,9 +65,12 @@ export function DownloadModal() {
     return () => {
       document.body.classList.remove('dl-open')
       window.removeEventListener('keydown', onKey)
-      previousFocusRef.current?.focus()
+      const target = returnFocusRef?.current ?? fallbackFocusRef.current
+      if (returnFocusRef) returnFocusRef.current = null
+      fallbackFocusRef.current = null
+      target?.focus()
     }
-  }, [isOpen, closeDownload])
+  }, [isOpen, closeDownload, returnFocusRef])
 
   return (
     <div
@@ -102,7 +107,7 @@ export function DownloadModal() {
         </p>
 
         {onIos && (
-          <p className="dl-ios-note" role="status">
+          <p className="dl-ios-note" role="note">
             <strong>Viewing on iPhone or iPad?</strong> Dante for Mac is free on
             macOS; the iPhone &amp; iPad app is coming soon to the App Store.
           </p>

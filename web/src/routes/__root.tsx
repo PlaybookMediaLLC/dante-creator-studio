@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import {
   createRootRoute,
   HeadContent,
@@ -103,12 +103,17 @@ export const Route = createRootRoute({
 function RootDocument() {
   const { release } = Route.useLoaderData()
   const [isOpen, setIsOpen] = useState(false)
+  const returnFocusRef = useRef<HTMLElement | null>(null)
 
-  const openDownload = useCallback(() => setIsOpen(true), [])
+  const openDownload = useCallback(() => {
+    returnFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setIsOpen(true)
+  }, [])
   const closeDownload = useCallback(() => setIsOpen(false), [])
 
   const ctx = useMemo(
-    () => ({ release, isOpen, openDownload, closeDownload }),
+    () => ({ release, isOpen, openDownload, closeDownload, returnFocusRef }),
     [release, isOpen, openDownload, closeDownload],
   )
 

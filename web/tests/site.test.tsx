@@ -328,6 +328,7 @@ describe('Interactive UI & accessibility behaviors', () => {
 
     expect(screen.getByRole('heading', { level: 2, name: 'Download Dante for Mac' })).toBeTruthy()
     expect(screen.getByText('macOS 15 Sequoia or later')).toBeTruthy()
+    expect(screen.queryByText(/Viewing on iPhone or iPad\?/i)).toBeNull()
 
     // Direct .dmg download must not open a blank tab; GitHub release notes link still opens in a new tab.
     const dmgLink = screen.getByRole('link', { name: /Download v[\d.]+ for Mac \(\.dmg\)/i })
@@ -361,6 +362,49 @@ describe('Interactive UI & accessibility behaviors', () => {
         <DownloadModal />
       </DownloadContext.Provider>,
     )
+    expect(document.activeElement).toBe(trigger)
+    trigger.remove()
+  })
+
+  it('restores focus via returnFocusRef even when inert blurs activeElement before modal mount', () => {
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    trigger.focus()
+
+    // Simulate RootDocument capturing activeElement synchronously inside openDownload,
+    // followed by inert blurring activeElement back to document.body before modal useEffect runs.
+    const returnFocusRef = { current: document.activeElement as HTMLElement | null }
+    trigger.blur()
+    expect(document.activeElement).toBe(document.body)
+
+    const { rerender } = render(
+      <DownloadContext.Provider
+        value={{
+          release: FALLBACK_RELEASE,
+          isOpen: true,
+          openDownload: vi.fn(),
+          closeDownload: vi.fn(),
+          returnFocusRef,
+        }}
+      >
+        <DownloadModal />
+      </DownloadContext.Provider>,
+    )
+
+    rerender(
+      <DownloadContext.Provider
+        value={{
+          release: FALLBACK_RELEASE,
+          isOpen: false,
+          openDownload: vi.fn(),
+          closeDownload: vi.fn(),
+          returnFocusRef,
+        }}
+      >
+        <DownloadModal />
+      </DownloadContext.Provider>,
+    )
+
     expect(document.activeElement).toBe(trigger)
     trigger.remove()
   })
