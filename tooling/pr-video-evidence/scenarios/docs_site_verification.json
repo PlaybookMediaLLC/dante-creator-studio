@@ -54,9 +54,9 @@
       "expected_result": "Creator Guide renders on /docs with Smart Follow and export documentation",
       "assertion": {
         "type": "text_contains",
-        "selector": "main h1",
+        "selector": "main .eyebrow",
         "expected": "Creator Guide",
-        "description": "Creator Guide renders cleanly on /docs"
+        "description": "Creator Guide eyebrow renders cleanly on /docs"
       },
       "annotation": {
         "label": "Creator Guide on /docs",
