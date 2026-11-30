@@ -366,6 +366,7 @@ final class OBSWebSocketClient {
             }
             if response.statusCode == OBSRequestResponse.statusOutputRunning {
                 isOBSRecording = true
+                updateCompositeRecordingState()
                 return response
             }
             let err = OBSClientError.requestFailed(
@@ -394,6 +395,7 @@ final class OBSWebSocketClient {
             if response.statusCode == OBSRequestResponse.statusOutputNotRunning {
                 isOBSRecording = false
                 isOBSPaused = false
+                updateCompositeRecordingState()
                 return response
             }
             let err = OBSClientError.requestFailed(
