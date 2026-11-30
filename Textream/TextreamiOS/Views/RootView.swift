@@ -440,7 +440,7 @@ struct RootView: View {
             if let suggestion = languageSuggestions.suggestion {
                 LanguageSuggestionBanner(
                     suggestion: suggestion,
-                    currentLocaleIdentifier: model.speechLocaleIdentifier,
+                    currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier,
                     onUse: useSuggestedLanguage,
                     onDismiss: { languageSuggestions.dismiss(suggestion) }
                 )
@@ -879,7 +879,7 @@ private struct ExpandedScriptEditor: View {
                 if let suggestion = languageSuggestions.suggestion {
                     LanguageSuggestionBanner(
                         suggestion: suggestion,
-                        currentLocaleIdentifier: model.speechLocaleIdentifier,
+                        currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier,
                         onUse: useSuggestedLanguage,
                         onDismiss: { languageSuggestions.dismiss(suggestion) }
                     )

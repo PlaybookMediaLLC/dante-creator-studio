@@ -49,9 +49,18 @@ struct PhaseCDSPAndZipTests {
         let dbErrFS4 = abs(20.0 * log10(tpFS4))
         #expect(dbErrFS4 < 0.1, "fs/4 45-deg true-peak error was \(dbErrFS4) dB (must be < 0.1 dB)")
 
-        // 16 kHz sine at 48 kHz (fs/3)
-        let sig16k = (0..<128).map { n in
-            Float(sin(2.0 * Double.pi * (16_000.0 / 48_000.0) * Double(n) + 0.3))
+        // 16 kHz sine at 48 kHz (fs/3) with raised-cosine edge taper to avoid artificial step-discontinuity Gibbs ringing
+        let count16k = 256
+        let taper = 16
+        let sig16k: [Float] = (0..<count16k).map { n in
+            let s = sin(2.0 * Double.pi * (16_000.0 / 48_000.0) * Double(n) + 0.3)
+            var w = 1.0
+            if n < taper {
+                w = 0.5 * (1.0 - cos(Double.pi * Double(n) / Double(taper)))
+            } else if n >= count16k - taper {
+                w = 0.5 * (1.0 - cos(Double.pi * Double(count16k - 1 - n) / Double(taper)))
+            }
+            return Float(s * w)
         }
         let tp16k = VoiceoverDSP.measure4xTruePeakLinear(samples: sig16k)
         let dbErr16k = abs(20.0 * log10(tp16k))
@@ -96,7 +105,8 @@ struct PhaseCDSPAndZipTests {
         #expect(silentRes.preMeasurement.integratedLUFS == nil)
         #expect(silentRes.preMeasurement.finiteTruePeakDBTP == nil)
         #expect(silentRes.appliedMakeupGainDB == 0.0)
-        #expect(silentRes.samples.allSatisfy(\.isFinite))
+        let allFinite = silentRes.samples.allSatisfy(\.isFinite)
+        #expect(allFinite)
 
         // Quiet signal cap: <= +18 dB makeup gain
         let quietAmp: Float = powf(10.0, -50.0 / 20.0)

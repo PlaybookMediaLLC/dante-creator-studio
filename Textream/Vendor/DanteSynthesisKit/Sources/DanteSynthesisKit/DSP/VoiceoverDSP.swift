@@ -1074,19 +1074,21 @@ public enum VoiceoverDSP {
         _ chapters: [AudioChapterMarker],
         totalDuration: Double
     ) -> [AudioChapterMarker] {
-        guard !chapters.isEmpty, totalDuration > 0.05 else { return [] }
+        let minDur = 0.05
+        guard !chapters.isEmpty, totalDuration >= minDur else { return [] }
         let sorted = chapters.sorted { $0.startSeconds < $1.startSeconds }
         var result: [AudioChapterMarker] = []
         var cursor = 0.0
         for (idx, ch) in sorted.enumerated() {
-            let start = max(cursor, min(ch.startSeconds, totalDuration - 0.02))
+            let start = max(cursor, min(ch.startSeconds, totalDuration - minDur))
+            guard start + minDur <= totalDuration + 1e-6 else { break }
             let nextStart = (idx + 1 < sorted.count) ? min(sorted[idx + 1].startSeconds, totalDuration) : totalDuration
             let rawEnd = min(ch.endSeconds, nextStart, totalDuration)
-            let end = max(start + 0.02, rawEnd)
-            guard start < totalDuration && end > start else { continue }
-            result.append(AudioChapterMarker(id: ch.id, title: ch.title, startSeconds: start, endSeconds: min(end, totalDuration)))
-            cursor = min(end, totalDuration)
-            if cursor >= totalDuration - 0.01 { break }
+            let end = min(totalDuration, max(start + minDur, rawEnd))
+            let marker = AudioChapterMarker(id: ch.id, title: ch.title, startSeconds: start, endSeconds: end)
+            result.append(marker)
+            cursor = marker.endSeconds
+            if cursor + minDur > totalDuration { break }
         }
         return result
     }

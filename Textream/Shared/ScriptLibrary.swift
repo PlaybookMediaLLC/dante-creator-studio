@@ -6,9 +6,9 @@
 import Foundation
 
 struct ScriptMetrics: Equatable, Sendable {
-    static let defaultWPM = 150
-    static let minWPM = 90
-    static let maxWPM = 240
+    nonisolated static let defaultWPM = 150
+    nonisolated static let minWPM = 90
+    nonisolated static let maxWPM = 240
 
     let spokenWordCount: Int
     let characterCount: Int
@@ -27,7 +27,7 @@ struct ScriptMetrics: Equatable, Sendable {
         return "\(spokenWordCount) \(wordUnit) · ~\(formattedDuration)"
     }
 
-    static func clampedWPM(_ wpm: Int) -> Int {
+    nonisolated static func clampedWPM(_ wpm: Int) -> Int {
         min(max(wpm, minWPM), maxWPM)
     }
 

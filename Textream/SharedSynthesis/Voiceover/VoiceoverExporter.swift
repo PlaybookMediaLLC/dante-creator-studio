@@ -734,7 +734,7 @@ nonisolated enum VoiceoverExporter {
         provider: SpeechSynthesisProviderID
     ) -> [String: String] {
         switch provider {
-        case .fluidAudioKokoroV3:
+        case .fluidAudioKokoroV3, .fluidAudioKokoroLegacy:
             return unit.englishLexiconOverrides
         case .appleSystemSpeech:
             return unit.appleLexiconOverrides

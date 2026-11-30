@@ -175,7 +175,7 @@ nonisolated enum NarrationAssetStoreError: Error, LocalizedError, Equatable, Sen
 }
 
 actor NarrationAssetStore {
-    static let shared = NarrationAssetStore()
+    nonisolated static let shared = NarrationAssetStore()
 
     let rootDirectory: URL
     let maxQuotaBytes: UInt64

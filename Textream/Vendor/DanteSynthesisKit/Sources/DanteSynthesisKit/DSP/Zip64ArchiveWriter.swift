@@ -447,9 +447,9 @@ public final class Zip64ArchiveWriter {
         if cleaned.isEmpty {
             cleaned = fallback
         }
-        // Windows reserves device names matching the stem before the FIRST dot!
+        // Windows reserves device names matching the stem before the FIRST dot (even with trailing spaces)!
         let firstStem = cleaned.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? cleaned
-        if windowsReservedBasenames.contains(firstStem.uppercased()) {
+        if windowsReservedBasenames.contains(firstStem.trimmingCharacters(in: .whitespaces).uppercased()) {
             cleaned = "_\(cleaned)"
         }
         return cleaned

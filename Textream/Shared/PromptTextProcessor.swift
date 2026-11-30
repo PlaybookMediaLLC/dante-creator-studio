@@ -99,7 +99,7 @@ func splitPromptTextIntoWords(_ text: String) -> [String] {
     splitPromptTextWithRawUTF16Ranges(text).map(\.text)
 }
 
-enum PromptTextDirection: Equatable, Sendable {
+nonisolated enum PromptTextDirection: Equatable, Sendable {
     case leftToRight
     case rightToLeft
 
@@ -133,7 +133,7 @@ enum PromptTextDirection: Equatable, Sendable {
 }
 
 private extension Unicode.Scalar {
-    var isStrongRightToLeft: Bool {
+    nonisolated var isStrongRightToLeft: Bool {
         let value = value
         return (value >= 0x0590 && value <= 0x08FF)
             || (value >= 0xFB1D && value <= 0xFDFF)

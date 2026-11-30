@@ -58,6 +58,7 @@ nonisolated struct ScriptQueue: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+@MainActor
 extension ScriptQueue {
     /// Resolves ordered scripts from the provided library, dropping deleted/missing IDs cleanly.
     func resolvedScripts(from library: [DanteScript]) -> [DanteScript] {
