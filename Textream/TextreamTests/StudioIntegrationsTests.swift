@@ -691,7 +691,7 @@ final class StudioIntegrationsTests: XCTestCase {
         }
 
         let result = service.startLibraryScript(id: UUID())
-        XCTAssertEqual(result.action, .startScript)
+        XCTAssertEqual(result.action, StudioRemoteAction.startScript.rawValue)
         XCTAssertFalse(result.ok)
         XCTAssertEqual(result.error, "OBS recording is starting. Please wait a moment.")
     }
