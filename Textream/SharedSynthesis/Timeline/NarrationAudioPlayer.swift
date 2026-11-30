@@ -22,7 +22,7 @@ import os
 final class NarrationAudioPlayer {
     static let outputSampleRateHz: Double = 48_000
 
-    private struct TeardownState: @unchecked Sendable {
+    private nonisolated struct TeardownState: @unchecked Sendable {
         var configChangeObserver: NSObjectProtocol?
         var emergencyHaltToken: UUID?
         var playbackTickTask: Task<Void, Never>?

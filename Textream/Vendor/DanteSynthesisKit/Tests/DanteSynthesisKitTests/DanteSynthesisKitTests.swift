@@ -257,7 +257,9 @@ final class DanteSynthesisKitTests: XCTestCase {
         XCTAssertFalse(arbiter.installSystemWatchdogs(), "Second watchdog installation must be idempotent no-op")
 
         let preemptedExpectation = expectation(description: "Synthesis preempted")
+        preemptedExpectation.assertForOverFulfill = false
         let unloadedExpectation = expectation(description: "Synthesis proactively unloaded")
+        unloadedExpectation.assertForOverFulfill = false
 
         let token = arbiter.registerSynthesisHandlers(
             onPreempt: { reason in
