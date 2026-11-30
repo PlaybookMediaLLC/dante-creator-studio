@@ -9,8 +9,17 @@
 
 import AppKit
 import Foundation
+import os
 import XCTest
 @testable import Textream
+
+@MainActor
+private final class MainActorBox<Value> {
+    var value: Value
+    init(_ value: Value) {
+        self.value = value
+    }
+}
 
 @MainActor
 final class GlobalHotkeyAndPreRollTests: XCTestCase {
@@ -136,7 +145,7 @@ final class GlobalHotkeyAndPreRollTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        var trusted = false
+        let trusted = MainActorBox(false)
         var globalInstallShouldSucceed = true
         var localInstallCount = 0
         var globalInstallCount = 0
@@ -144,7 +153,7 @@ final class GlobalHotkeyAndPreRollTests: XCTestCase {
 
         let monitor = StudioKeyMonitor(
             defaults: defaults,
-            isTrusted: { trusted },
+            isTrusted: { trusted.value },
             isSecureInputEnabled: { false },
             isLocalControlFocused: { false },
             isForegroundTextInputFocused: { false },
@@ -175,7 +184,7 @@ final class GlobalHotkeyAndPreRollTests: XCTestCase {
         XCTAssertEqual(globalInstallCount, 0)
 
         // Trust flips while session is live -> upgrades to globalActive
-        trusted = true
+        trusted.value = true
         let upgradedStatus = monitor.refresh(globalEnabled: true)
         XCTAssertEqual(upgradedStatus, .globalActive)
         XCTAssertEqual(globalInstallCount, 1)
@@ -201,20 +210,20 @@ final class GlobalHotkeyAndPreRollTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        var secureInput = false
-        var foregroundTextFocused = true
-        var axQueryCount = 0
+        let secureInput = MainActorBox(false)
+        let foregroundTextFocused = MainActorBox(true)
+        let axQueryCount = MainActorBox(0)
         var capturedGlobalHandler: ((NSEvent) -> Void)?
         var receivedActions: [StudioKeyAction] = []
 
         let monitor = StudioKeyMonitor(
             defaults: defaults,
             isTrusted: { true },
-            isSecureInputEnabled: { secureInput },
+            isSecureInputEnabled: { secureInput.value },
             isLocalControlFocused: { false },
             isForegroundTextInputFocused: {
-                axQueryCount += 1
-                return foregroundTextFocused
+                axQueryCount.value += 1
+                return foregroundTextFocused.value
             },
             installLocalMonitor: { _ in "local" },
             installGlobalMonitor: { handler in
@@ -247,33 +256,33 @@ final class GlobalHotkeyAndPreRollTests: XCTestCase {
 
         // Unbound key ('A', keyCode 0) must NOT trigger any AX IPC query
         globalHandler(try makeKeyEvent(keyCode: 0))
-        XCTAssertEqual(axQueryCount, 0)
+        XCTAssertEqual(axQueryCount.value, 0)
         XCTAssertTrue(receivedActions.isEmpty)
 
         // Dedicated F13 foot pedal (keyCode 105) must fire even with foreground text focused AND incur 0 AX queries
         globalHandler(try makeKeyEvent(keyCode: 105, flags: [.function]))
-        XCTAssertEqual(axQueryCount, 0)
+        XCTAssertEqual(axQueryCount.value, 0)
         XCTAssertEqual(receivedActions, [.togglePause])
 
         // Bound typing key (Space, keyCode 49) queries AX once and is suppressed when foreground text is focused
         globalHandler(try makeKeyEvent(keyCode: 49))
-        XCTAssertEqual(axQueryCount, 1)
+        XCTAssertEqual(axQueryCount.value, 1)
         XCTAssertEqual(receivedActions, [.togglePause])
 
         // With foreground text unfocused, Space dispatches cleanly
-        foregroundTextFocused = false
+        foregroundTextFocused.value = false
         globalHandler(try makeKeyEvent(keyCode: 49))
-        XCTAssertEqual(axQueryCount, 2)
+        XCTAssertEqual(axQueryCount.value, 2)
         XCTAssertEqual(receivedActions, [.togglePause, .togglePause])
 
         // With Secure Event Input active, global events are suppressed before AX query
-        secureInput = true
+        secureInput.value = true
         globalHandler(try makeKeyEvent(keyCode: 105, flags: [.function]))
-        XCTAssertEqual(axQueryCount, 2)
+        XCTAssertEqual(axQueryCount.value, 2)
         XCTAssertEqual(receivedActions.count, 2)
 
         // Live binding reload via StudioControlBindings.save(to:) updates cached bindings
-        secureInput = false
+        secureInput.value = false
         var custom = StudioControlBindings()
         custom.bind(keyCode: 99, to: .dropMarker)
         custom.save(to: defaults)
@@ -314,13 +323,13 @@ final class GlobalHotkeyAndPreRollTests: XCTestCase {
 
         XCTAssertFalse(monitor.canMonitorGlobally)
 
-        var notificationCount = 0
+        let notificationCount = OSAllocatedUnfairLock(initialState: 0)
         let observer = NotificationCenter.default.addObserver(
             forName: .accessibilityTrustDidChange,
             object: monitor,
             queue: nil
         ) { _ in
-            notificationCount += 1
+            notificationCount.withLock { $0 += 1 }
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
@@ -334,52 +343,52 @@ final class GlobalHotkeyAndPreRollTests: XCTestCase {
         listenTrusted = true
         XCTAssertTrue(monitor.refresh())
         XCTAssertTrue(monitor.canMonitorGlobally)
-        XCTAssertEqual(notificationCount, 1)
+        XCTAssertEqual(notificationCount.withLock { $0 }, 1)
         monitor.stopPolling()
     }
 
     // MARK: - PreRollCountdownCoordinator
 
     func testPreRollCoordinatorOffCompletesSynchronouslyWithoutCountdown() {
-        var sleepCalls = 0
-        let coordinator = PreRollCountdownCoordinator(sleep: { _ in sleepCalls += 1 })
+        let sleepCalls = MainActorBox(0)
+        let coordinator = PreRollCountdownCoordinator(sleep: { _ in sleepCalls.value += 1 })
 
-        var states: [PreRollState] = []
-        var ticks: [Int] = []
-        var completedFlag: Bool?
+        let states = MainActorBox<[PreRollState]>([])
+        let ticks = MainActorBox<[Int]>([])
+        let completedFlag = MainActorBox<Bool?>(nil)
 
         coordinator.start(
             duration: .off,
-            onStateChange: { states.append($0) },
-            onTick: { ticks.append($0) },
-            onComplete: { completedFlag = $0 }
+            onStateChange: { states.value.append($0) },
+            onTick: { ticks.value.append($0) },
+            onComplete: { completedFlag.value = $0 }
         )
 
-        XCTAssertEqual(states, [.idle])
-        XCTAssertTrue(ticks.isEmpty)
-        XCTAssertEqual(completedFlag, false)
-        XCTAssertEqual(sleepCalls, 0)
+        XCTAssertEqual(states.value, [.idle])
+        XCTAssertTrue(ticks.value.isEmpty)
+        XCTAssertEqual(completedFlag.value, false)
+        XCTAssertEqual(sleepCalls.value, 0)
     }
 
     func testPreRollCoordinatorThreeSecondFullSequenceAndFinalSilenceWindow() async {
-        var recordedSleeps: [Duration] = []
+        let recordedSleeps = MainActorBox<[Duration]>([])
         let coordinator = PreRollCountdownCoordinator(sleep: { duration in
-            recordedSleeps.append(duration)
+            recordedSleeps.value.append(duration)
             await Task.yield()
         })
 
-        var states: [PreRollState] = []
-        var ticks: [Int] = []
-        var completionResult: Bool?
+        let states = MainActorBox<[PreRollState]>([])
+        let ticks = MainActorBox<[Int]>([])
+        let completionResult = MainActorBox<Bool?>(nil)
         let doneExpectation = expectation(description: "pre-roll completed")
 
         coordinator.start(
             duration: .threeSeconds,
             initialRevealDelay: .milliseconds(350),
-            onStateChange: { states.append($0) },
-            onTick: { ticks.append($0) },
+            onStateChange: { states.value.append($0) },
+            onTick: { ticks.value.append($0) },
             onComplete: { didCountDown in
-                completionResult = didCountDown
+                completionResult.value = didCountDown
                 doneExpectation.fulfill()
             }
         )
@@ -389,16 +398,16 @@ final class GlobalHotkeyAndPreRollTests: XCTestCase {
 
         await fulfillment(of: [doneExpectation], timeout: 2.0)
 
-        XCTAssertEqual(ticks, [3, 2, 1])
-        XCTAssertEqual(states, [
+        XCTAssertEqual(ticks.value, [3, 2, 1])
+        XCTAssertEqual(states.value, [
             .counting(remaining: 3, total: 3),
             .counting(remaining: 2, total: 3),
             .counting(remaining: 1, total: 3),
             .idle
         ])
         // 350ms reveal + 1s (3->2) + 1s (2->1) + 1s (1->0 silence window)
-        XCTAssertEqual(recordedSleeps, [.milliseconds(350), .seconds(1), .seconds(1), .seconds(1)])
-        XCTAssertEqual(completionResult, true)
+        XCTAssertEqual(recordedSleeps.value, [.milliseconds(350), .seconds(1), .seconds(1), .seconds(1)])
+        XCTAssertEqual(completionResult.value, true)
     }
 
     func testPreRollCoordinatorSkipAndCancelBehavior() async {
@@ -406,30 +415,30 @@ final class GlobalHotkeyAndPreRollTests: XCTestCase {
             try await Task.sleep(for: .seconds(60))
         })
 
-        var skipResult: Bool?
+        let skipResult = MainActorBox<Bool?>(nil)
         coordinator.start(
             duration: .fiveSeconds,
             onStateChange: { _ in },
             onTick: { _ in },
-            onComplete: { skipResult = $0 }
+            onComplete: { skipResult.value = $0 }
         )
         XCTAssertEqual(coordinator.state, .counting(remaining: 5, total: 5))
         coordinator.skip()
         XCTAssertEqual(coordinator.state, .idle)
-        XCTAssertEqual(skipResult, false)
+        XCTAssertEqual(skipResult.value, false)
 
         // Cancel must never invoke completion
-        var cancelCompleted = false
+        let cancelCompleted = MainActorBox(false)
         coordinator.start(
             duration: .threeSeconds,
             onStateChange: { _ in },
             onTick: { _ in },
-            onComplete: { _ in cancelCompleted = true }
+            onComplete: { _ in cancelCompleted.value = true }
         )
         XCTAssertTrue(coordinator.state.isActive)
         coordinator.cancel()
         XCTAssertEqual(coordinator.state, .idle)
-        XCTAssertFalse(cancelCompleted)
+        XCTAssertFalse(cancelCompleted.value)
     }
 
     // MARK: - PreRollAudioCueSynthesizer
