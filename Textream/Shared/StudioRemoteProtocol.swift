@@ -133,6 +133,15 @@ nonisolated struct StudioRemoteState: Codable, Equatable, Sendable {
     let preRollRemaining: Int?
     let activeScriptID: UUID?
 
+    // Optional Talking Points telemetry (nil in Teleprompter mode; zero wire overhead)
+    let displayMode: String?
+    let cardIndex: Int?
+    let cardCount: Int?
+    let cardTitle: String?
+    /// Signed remaining seconds on active Talking Point card (negative on overtime).
+    let cardRemainingSeconds: Int?
+    let cardTargetSeconds: Int?
+
     init(
         highlightedCharCount: Int,
         totalCharCount: Int,
@@ -152,7 +161,13 @@ nonisolated struct StudioRemoteState: Codable, Equatable, Sendable {
         scriptTitle: String? = nil,
         scrollSpeed: Double? = nil,
         preRollRemaining: Int? = nil,
-        activeScriptID: UUID? = nil
+        activeScriptID: UUID? = nil,
+        displayMode: String? = nil,
+        cardIndex: Int? = nil,
+        cardCount: Int? = nil,
+        cardTitle: String? = nil,
+        cardRemainingSeconds: Int? = nil,
+        cardTargetSeconds: Int? = nil
     ) {
         self.highlightedCharCount = highlightedCharCount
         self.totalCharCount = totalCharCount
@@ -173,9 +188,21 @@ nonisolated struct StudioRemoteState: Codable, Equatable, Sendable {
         self.scrollSpeed = scrollSpeed
         self.preRollRemaining = preRollRemaining
         self.activeScriptID = activeScriptID
+        self.displayMode = displayMode
+        self.cardIndex = cardIndex
+        self.cardCount = cardCount
+        self.cardTitle = cardTitle
+        self.cardRemainingSeconds = cardRemainingSeconds
+        self.cardTargetSeconds = cardTargetSeconds
     }
 
     var progress: Double {
+        if displayMode == PrompterDisplayMode.talkingPoints.rawValue,
+           let cardIndex,
+           let cardCount,
+           cardCount > 0 {
+            return min(1.0, max(0.0, Double(cardIndex + 1) / Double(cardCount)))
+        }
         guard totalCharCount > 0 else { return 0 }
         return min(1.0, max(0.0, Double(highlightedCharCount) / Double(totalCharCount)))
     }
@@ -522,7 +549,7 @@ extension Notification.Name {
     nonisolated static let studioControlBindingsDidChange = Notification.Name("dante.studio.controlBindingsDidChange")
 }
 
-enum StudioKeyAction: String, Codable, CaseIterable, Identifiable, Sendable {
+nonisolated enum StudioKeyAction: String, Codable, CaseIterable, Identifiable, Sendable {
     case togglePause
     case rewindSentence
     case nextPage
@@ -530,33 +557,36 @@ enum StudioKeyAction: String, Codable, CaseIterable, Identifiable, Sendable {
     case speedUp
     case speedDown
     case dropMarker
+    case editCurrentLine
     case stop
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .togglePause:    return "Play / Pause"
-        case .rewindSentence: return "Rewind Sentence"
-        case .nextPage:       return "Next Page"
-        case .previousPage:   return "Previous Page"
-        case .speedUp:        return "Increase Speed"
-        case .speedDown:      return "Decrease Speed"
-        case .dropMarker:     return "Drop Take Marker"
-        case .stop:           return "Stop Session"
+        case .togglePause:     return "Play / Pause"
+        case .rewindSentence:  return "Rewind Sentence"
+        case .nextPage:        return "Next Page"
+        case .previousPage:    return "Previous Page"
+        case .speedUp:         return "Increase Speed"
+        case .speedDown:       return "Decrease Speed"
+        case .dropMarker:      return "Drop Take Marker"
+        case .editCurrentLine: return "Edit Current Line"
+        case .stop:            return "Stop Session"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .togglePause:    return "playpause.fill"
-        case .rewindSentence: return "arrow.uturn.backward"
-        case .nextPage:       return "forward.end.fill"
-        case .previousPage:   return "backward.end.fill"
-        case .speedUp:        return "plus.circle"
-        case .speedDown:      return "minus.circle"
-        case .dropMarker:     return "flag.fill"
-        case .stop:           return "stop.fill"
+        case .togglePause:     return "playpause.fill"
+        case .rewindSentence:  return "arrow.uturn.backward"
+        case .nextPage:        return "forward.end.fill"
+        case .previousPage:    return "backward.end.fill"
+        case .speedUp:         return "plus.circle"
+        case .speedDown:       return "minus.circle"
+        case .dropMarker:      return "flag.fill"
+        case .editCurrentLine: return "pencil.line"
+        case .stop:            return "stop.fill"
         }
     }
 }
@@ -564,34 +594,35 @@ enum StudioKeyAction: String, Codable, CaseIterable, Identifiable, Sendable {
 /// Customizable macOS HID keyCode mapping supporting presenter clickers
 /// (PageUp/PageDown/Left/Right/Period), USB & Bluetooth foot pedals (F13–F19, Space),
 /// and keyboard shortcuts.
-struct StudioControlBindings: Codable, Equatable, Sendable {
-    nonisolated static let defaultsKey = "dante.studio.controlBindings"
+nonisolated struct StudioControlBindings: Codable, Equatable, Sendable {
+    static let defaultsKey = "dante.studio.controlBindings"
 
     /// Maps macOS virtual keyCode -> StudioKeyAction.
     var keyCodeMap: [UInt16: StudioKeyAction]
 
-    nonisolated init(keyCodeMap: [UInt16: StudioKeyAction] = StudioControlBindings.defaultKeyCodeMap) {
+    init(keyCodeMap: [UInt16: StudioKeyAction] = StudioControlBindings.defaultKeyCodeMap) {
         self.keyCodeMap = keyCodeMap
     }
 
-    nonisolated static let defaultKeyCodeMap: [UInt16: StudioKeyAction] = [
-        49:  .togglePause,    // Space / Foot pedal center
-        47:  .togglePause,    // Period (Logitech presenter blank/pause button)
-        53:  .stop,           // Escape
-        123: .rewindSentence, // Left Arrow
-        124: .nextPage,       // Right Arrow
-        121: .nextPage,       // Page Down (Presenter clicker forward)
-        116: .previousPage,   // Page Up (Presenter clicker back)
-        126: .speedUp,        // Up Arrow
-        125: .speedDown,      // Down Arrow
-        46:  .dropMarker,     // M key (Drop NLE marker)
-        105: .togglePause,    // F13 (Foot pedal 1)
-        107: .rewindSentence, // F14 (Foot pedal 2)
-        113: .dropMarker,     // F15 (Foot pedal 3)
-        106: .previousPage,   // F16
-        64:  .nextPage,       // F17
-        79:  .speedDown,      // F18
-        80:  .speedUp         // F19
+    static let defaultKeyCodeMap: [UInt16: StudioKeyAction] = [
+        49:  .togglePause,     // Space / Foot pedal center
+        47:  .togglePause,     // Period (Logitech presenter blank/pause button)
+        53:  .stop,            // Escape
+        14:  .editCurrentLine, // E key (Local-only mid-take inline edit)
+        123: .rewindSentence,  // Left Arrow
+        124: .nextPage,        // Right Arrow
+        121: .nextPage,        // Page Down (Presenter clicker forward)
+        116: .previousPage,    // Page Up (Presenter clicker back)
+        126: .speedUp,         // Up Arrow
+        125: .speedDown,       // Down Arrow
+        46:  .dropMarker,      // M key (Drop NLE marker)
+        105: .togglePause,     // F13 (Foot pedal 1)
+        107: .rewindSentence,  // F14 (Foot pedal 2)
+        113: .dropMarker,      // F15 (Foot pedal 3)
+        106: .previousPage,    // F16
+        64:  .nextPage,        // F17
+        79:  .speedDown,       // F18
+        80:  .speedUp          // F19
     ]
 
     func action(forKeyCode keyCode: UInt16) -> StudioKeyAction? {

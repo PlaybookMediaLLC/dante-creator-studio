@@ -324,6 +324,34 @@ final class SavedRecordingsStore {
         isEditing = false
     }
 
+    func saveStitchedVideo(
+        at videoURL: URL,
+        transcriptRecord: TakeTranscriptRecord? = nil
+    ) async throws -> SavedRecording {
+        let status = await Self.requestAddOnlyAuthorization()
+        guard status == .authorized || status == .limited else {
+            throw SavedRecordingsEditError.photosAccessDenied
+        }
+
+        let metadata = try await Self.editedVideoMetadata(at: videoURL)
+        let backgroundActivity = PhotosSaveBackgroundActivity()
+        defer { backgroundActivity.end() }
+        let identifier = try await Self.createPhotoAsset(fromVideoAt: videoURL)
+        remember(assetIdentifier: identifier)
+        if let transcriptRecord {
+            saveTakeRecord(transcriptRecord, for: identifier)
+        }
+
+        let recording = SavedRecording(
+            assetIdentifier: identifier,
+            thumbnail: metadata.thumbnail,
+            createdAt: .now,
+            duration: metadata.duration
+        )
+        cacheNewest(recording)
+        return recording
+    }
+
     func cacheNewest(_ recording: SavedRecording) {
         recordings.removeAll { $0.assetIdentifier == recording.assetIdentifier }
         recordings.insert(recording, at: 0)
@@ -438,6 +466,16 @@ final class SavedRecordingsStore {
         guard existing == .notDetermined else { return existing }
         return await withCheckedContinuation { continuation in
             PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+                continuation.resume(returning: status)
+            }
+        }
+    }
+
+    nonisolated private static func requestAddOnlyAuthorization() async -> PHAuthorizationStatus {
+        let existing = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        guard existing == .notDetermined else { return existing }
+        return await withCheckedContinuation { continuation in
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
                 continuation.resume(returning: status)
             }
         }

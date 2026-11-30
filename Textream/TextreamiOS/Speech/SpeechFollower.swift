@@ -49,6 +49,7 @@ final class SpeechFollower {
 
     @ObservationIgnored private var source = PromptScript("")
     @ObservationIgnored private var matcher = PromptMatcher(source: PromptScript(""), smartRetakeEnabled: true)
+    @ObservationIgnored private(set) var smartRetakeEnabled = true
     @ObservationIgnored private var mode: FollowMode = .classic
     @ObservationIgnored private var localeIdentifier = "en-US"
     @ObservationIgnored private var recognizer: SFSpeechRecognizer?
@@ -67,10 +68,16 @@ final class SpeechFollower {
     @ObservationIgnored nonisolated(unsafe) private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored nonisolated(unsafe) private var activeFormatFingerprint: AudioFormatFingerprint?
 
-    func prepare(source: PromptScript, mode: FollowMode, localeIdentifier: String) async -> Bool {
+    func prepare(
+        source: PromptScript,
+        mode: FollowMode,
+        localeIdentifier: String,
+        smartRetakeEnabled: Bool = true
+    ) async -> Bool {
         stop(resetProgress: true)
         self.source = source
-        self.matcher = PromptMatcher(source: source, smartRetakeEnabled: true)
+        self.smartRetakeEnabled = smartRetakeEnabled
+        self.matcher = PromptMatcher(source: source, smartRetakeEnabled: smartRetakeEnabled)
         self.mode = mode
         self.localeIdentifier = localeIdentifier
         recognizedCharacterCount = matcher.recognizedCharacterCount
@@ -90,6 +97,26 @@ final class SpeechFollower {
         }
         self.recognizer = recognizer
         return true
+    }
+
+    func updateSource(
+        _ newSource: PromptScript,
+        preservingCharacterCount preserved: Int,
+        smartRetakeEnabled: Bool? = nil
+    ) {
+        self.source = newSource
+        if let smartRetakeEnabled {
+            self.smartRetakeEnabled = smartRetakeEnabled
+        }
+        let clamped = max(0, min(preserved, newSource.characterCount))
+        self.matcher = PromptMatcher(source: newSource, smartRetakeEnabled: self.smartRetakeEnabled)
+        recognizedCharacterCount = matcher.jump(to: clamped)
+        lastMatchEvent = .unchanged
+        spokenAnchorPrefix = ""
+        lastJumpAt = Date.distantPast
+        if mode == .wordTracking, shouldFollow {
+            beginRecognition()
+        }
     }
 
     func start() {
@@ -121,9 +148,13 @@ final class SpeechFollower {
         cleanupRecognition()
     }
 
-    func resume() {
+    func resume(preservingOffset: Bool = false) {
         guard !source.text.isEmpty else { return }
-        recognizedCharacterCount = matcher.restartFromCurrentProgress()
+        if preservingOffset {
+            recognizedCharacterCount = matcher.jump(to: recognizedCharacterCount)
+        } else {
+            recognizedCharacterCount = matcher.restartFromCurrentProgress()
+        }
         start()
     }
 
@@ -139,12 +170,12 @@ final class SpeechFollower {
         }
     }
 
-    func jump(to characterOffset: Int) {
+    func jump(to characterOffset: Int, forceRestart: Bool = false) {
         let previous = recognizedCharacterCount
         recognizedCharacterCount = matcher.jump(to: characterOffset)
         let distance = abs(recognizedCharacterCount - previous)
         if mode == .wordTracking, shouldFollow {
-            if distance > 500 {
+            if forceRestart || distance > 500 {
                 beginRecognition()
             } else {
                 spokenAnchorPrefix = lastSpokenText
@@ -231,7 +262,9 @@ final class SpeechFollower {
         cleanupRecognition()
         generation &+= 1
         let currentGeneration = generation
-        recognizedCharacterCount = matcher.restartFromCurrentProgress()
+        recognizedCharacterCount = smartRetakeEnabled
+            ? matcher.restartFromCurrentProgress()
+            : matcher.jump(to: recognizedCharacterCount)
         spokenAnchorPrefix = ""
         lastSpokenText = ""
         isStarting = true
@@ -295,8 +328,8 @@ final class SpeechFollower {
     }
 
     private func handleTranscript(_ fullTranscript: String) {
-        guard Date().timeIntervalSince(lastJumpAt) > 0.3 else { return }
         lastSpokenText = fullTranscript
+        guard Date().timeIntervalSince(lastJumpAt) > 0.3 else { return }
         var transcript = fullTranscript
         if !spokenAnchorPrefix.isEmpty {
             let commonPrefixLength = zip(spokenAnchorPrefix, fullTranscript)

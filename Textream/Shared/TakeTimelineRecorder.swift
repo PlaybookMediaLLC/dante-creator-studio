@@ -9,7 +9,7 @@
 
 import Foundation
 
-enum TakeMarkerKind: String, Codable, Equatable, Sendable {
+nonisolated enum TakeMarkerKind: String, Codable, Equatable, Sendable {
     case goodTakeStart
     case retake
     case pageBreak
@@ -33,7 +33,7 @@ enum TakeMarkerKind: String, Codable, Equatable, Sendable {
     }
 }
 
-struct TakeMarker: Identifiable, Codable, Equatable, Sendable {
+nonisolated struct TakeMarker: Identifiable, Codable, Equatable, Sendable {
     let id: UUID
     let kind: TakeMarkerKind
     let timestampSeconds: Double
@@ -55,7 +55,7 @@ struct TakeMarker: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-struct WordTimingSample: Codable, Equatable, Sendable {
+nonisolated struct WordTimingSample: Codable, Equatable, Sendable {
     let wordIndex: Int
     let text: String
     let startSeconds: Double
@@ -64,7 +64,7 @@ struct WordTimingSample: Codable, Equatable, Sendable {
     let passIndex: Int
 }
 
-struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Sendable {
+nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Sendable {
     let id: UUID
     let scriptID: UUID?
     let scriptTitle: String
@@ -165,7 +165,7 @@ struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-struct TakeTimelineRecorder: Sendable {
+nonisolated struct TakeTimelineRecorder: Sendable {
     private var sessionID: UUID = UUID()
     private var script: PromptScript
     private var spokenWords: [PromptWord]
@@ -372,6 +372,40 @@ struct TakeTimelineRecorder: Sendable {
         lastSpokenWordCursor = min(lastSpokenWordCursor, spoken.count)
         if baseOffsetByPage.count <= 1 {
             nextPageWordOffset = max(nextPageWordOffset, currentPageWordOffset + spoken.count)
+        }
+    }
+
+    /// Updates the current page script in place after a mid-take inline edit, purging any
+    /// stale post-cursor word timings on the active page (preventing ghost deleted words in
+    /// caption export), incrementing `currentPassIndex` when rewound, and advancing `lastEventAt`
+    /// so time spent paused editing does not stretch the next word's timing backward.
+    mutating func updateScript(
+        _ script: PromptScript,
+        preservingCharacterOffset offset: Int,
+        at timestamp: TimeInterval? = nil
+    ) {
+        let spoken = script.words.filter { !$0.isAnnotation }
+        self.script = script
+        self.spokenWords = spoken
+
+        let clampedOffset = max(0, min(offset, script.characterCount))
+        let newCursor = spokenWordCount(upTo: clampedOffset)
+        let pageOffset = currentPageWordOffset
+        let nextPageBase = baseOffsetByPage.values.filter { $0 > pageOffset }.min() ?? Int.max
+        let purgeLower = pageOffset + newCursor
+        recordedTimings.removeAll { sample in
+            sample.wordIndex >= purgeLower && sample.wordIndex < nextPageBase
+        }
+
+        if newCursor < lastSpokenWordCursor {
+            currentPassIndex += 1
+        }
+        lastSpokenWordCursor = newCursor
+        if baseOffsetByPage.count <= 1 {
+            nextPageWordOffset = max(nextPageWordOffset, pageOffset + spoken.count)
+        }
+        if let timestamp, startedAt != nil {
+            lastEventAt = max(lastEventAt ?? timestamp, timestamp)
         }
     }
 

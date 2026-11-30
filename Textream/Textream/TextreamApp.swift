@@ -360,6 +360,13 @@ struct TextreamApp: App {
                     NotificationCenter.default.post(name: .startPrompter, object: nil)
                 }
                 .keyboardShortcut(.return, modifiers: .command)
+                .disabled(service.isPrompterActive)
+
+                Button("Edit Current Line") {
+                    service.requestInlineEditFromMenu()
+                }
+                .keyboardShortcut("e", modifiers: .command)
+                .disabled(!service.canEditCurrentLineInline)
             }
             CommandGroup(replacing: .windowArrangement) { }
             CommandGroup(replacing: .help) {

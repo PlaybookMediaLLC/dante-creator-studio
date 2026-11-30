@@ -295,6 +295,11 @@ struct PromptSessionConfiguration: Equatable {
     var preRollDuration: PreRollCountdownDuration = .off
     var preRollAudioCueEnabled: Bool = true
     var captureRigSettings: CaptureRigSettings = CaptureRigSettings()
+    var pages: [String] = []
+    var scriptID: UUID? = nil
+    var displayMode: PrompterDisplayMode = .teleprompter
+    var talkingPointsDefaultCardSeconds: Int = 20
+    var multiTakeEnabled: Bool = false
 
     var usesCamera: Bool { cameraEnabled || sessionMode == .record }
     var requiresAudioCapture: Bool { followMode.requiresMicrophone || sessionMode == .record }

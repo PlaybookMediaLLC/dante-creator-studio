@@ -1,7 +1,7 @@
 import Foundation
 
 extension Unicode.Scalar {
-    var isPromptCJK: Bool {
+    nonisolated var isPromptCJK: Bool {
         let value = value
         return (value >= 0x4E00 && value <= 0x9FFF)
             || (value >= 0x3400 && value <= 0x4DBF)
@@ -13,37 +13,10 @@ extension Unicode.Scalar {
 }
 
 func splitPromptTextIntoWords(_ text: String) -> [String] {
-    let tokens = text.replacingOccurrences(of: "\n", with: " ")
-        .split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-        .map(String.init)
-
-    var result: [String] = []
-    for token in tokens {
-        guard token.unicodeScalars.contains(where: \.isPromptCJK) else {
-            result.append(token)
-            continue
-        }
-
-        var buffer = ""
-        for character in token {
-            if character.unicodeScalars.first?.isPromptCJK == true {
-                if !buffer.isEmpty {
-                    result.append(buffer)
-                    buffer = ""
-                }
-                result.append(String(character))
-            } else {
-                buffer.append(character)
-            }
-        }
-        if !buffer.isEmpty {
-            result.append(buffer)
-        }
-    }
-    return result
+    PromptScript.splitWords(text)
 }
 
-enum PromptTextDirection: Equatable {
+nonisolated enum PromptTextDirection: Equatable, Sendable {
     case leftToRight
     case rightToLeft
 
@@ -66,7 +39,7 @@ enum PromptTextDirection: Equatable {
 }
 
 private extension Unicode.Scalar {
-    var isStrongRightToLeft: Bool {
+    nonisolated var isStrongRightToLeft: Bool {
         let value = value
         return (value >= 0x0590 && value <= 0x08FF)
             || (value >= 0xFB1D && value <= 0xFDFF)
@@ -76,14 +49,14 @@ private extension Unicode.Scalar {
     }
 }
 
-struct PromptWord: Identifiable, Equatable {
+nonisolated struct PromptWord: Identifiable, Equatable, Sendable {
     let id: Int
     let text: String
     let characterRange: Range<Int>
     let isAnnotation: Bool
 }
 
-struct PromptScript: Equatable {
+nonisolated struct PromptScript: Equatable, Sendable {
     let text: String
     let words: [PromptWord]
     let annotationRanges: [Range<Int>]
@@ -91,8 +64,39 @@ struct PromptScript: Equatable {
     let sentenceStartOffsets: [Int]
     let direction: PromptTextDirection
 
+    static func splitWords(_ text: String) -> [String] {
+        let tokens = text.replacingOccurrences(of: "\n", with: " ")
+            .split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
+            .map(String.init)
+
+        var result: [String] = []
+        for token in tokens {
+            guard token.unicodeScalars.contains(where: \.isPromptCJK) else {
+                result.append(token)
+                continue
+            }
+
+            var buffer = ""
+            for character in token {
+                if character.unicodeScalars.first?.isPromptCJK == true {
+                    if !buffer.isEmpty {
+                        result.append(buffer)
+                        buffer = ""
+                    }
+                    result.append(String(character))
+                } else {
+                    buffer.append(character)
+                }
+            }
+            if !buffer.isEmpty {
+                result.append(buffer)
+            }
+        }
+        return result
+    }
+
     init(_ rawText: String) {
-        let rawWords = splitPromptTextIntoWords(rawText)
+        let rawWords = Self.splitWords(rawText)
         let collapsed = rawWords.joined(separator: " ")
         let balancedAnnotationRanges = SpeechTextAlignment.annotationRanges(in: collapsed)
         // Split the word ranges at cue boundaries without adding spaces to the displayed text.
@@ -239,7 +243,7 @@ struct PromptScript: Equatable {
         let paragraphs = normalizedRaw.components(separatedBy: "\n\n")
         var rawWordCursor = 0
         for paragraph in paragraphs {
-            let count = splitPromptTextIntoWords(paragraph).count
+            let count = Self.splitWords(paragraph).count
             if count > 0 {
                 if rawWordCursor > 0 {
                     paragraphStartRawWordIndices.insert(rawWordCursor)

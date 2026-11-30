@@ -2,7 +2,7 @@ import Foundation
 
 /// `[bracketed cues]` in a script are shown but never spoken. Shared by the macOS and
 /// iOS apps so both treat cues identically.
-enum SpeechTextAlignment {
+nonisolated enum SpeechTextAlignment {
     /// Per-word flag: is this word part of a cue?
     static func annotationFlags(for words: [String]) -> [Bool] {
         var closingAtOrAfter = Array(repeating: false, count: words.count)

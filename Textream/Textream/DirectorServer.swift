@@ -1114,7 +1114,33 @@ class DirectorServer {
             isListeningNow = overlayContent?.isEffectivelyListening ?? (listeningMode == .classic)
         }
         let effective = min(rawCharCount, totalCharCount)
-        let isDone = totalCharCount > 0 && effective >= totalCharCount
+        let displayMode = NotchSettings.shared.displayMode
+        let isTalkingPoints = displayMode == .talkingPoints
+        let isPreRollActive = overlayContent?.isPreRollActive ?? false
+        let isInlineEditing = overlayContent?.isInlineEditing ?? false
+        let isDone = !isTalkingPoints && !isPreRollActive && !isInlineEditing
+            && totalCharCount > 0 && effective >= totalCharCount
+
+        var tpDisplayMode: String? = nil
+        var tpCardIndex: Int? = nil
+        var tpCardCount: Int? = nil
+        var tpCardTitle: String? = nil
+        var tpCardRemaining: Int? = nil
+        var tpCardTarget: Int? = nil
+
+        if isTalkingPoints {
+            tpDisplayMode = displayMode.rawValue
+            if let deck = overlayContent?.talkingPointsDeck, !deck.cards.isEmpty {
+                let idx = max(0, min(overlayContent?.activeCardIndex ?? 0, deck.cards.count - 1))
+                let card = deck.cards[idx]
+                let elapsed = max(0, overlayContent?.cardElapsedSeconds ?? 0)
+                tpCardIndex = idx
+                tpCardCount = deck.cards.count
+                tpCardTitle = card.headline
+                tpCardTarget = card.targetDurationSeconds
+                tpCardRemaining = card.targetDurationSeconds - elapsed
+            }
+        }
 
         let preRoll = (overlayContent?.preRollRemaining ?? 0) > 0 ? overlayContent?.preRollRemaining : nil
         return DirectorState(
@@ -1138,7 +1164,13 @@ class DirectorServer {
                 : serviceScriptTitle,
             scrollSpeed: NotchSettings.shared.scrollSpeed,
             preRollRemaining: preRoll,
-            activeScriptID: serviceScriptID
+            activeScriptID: serviceScriptID,
+            displayMode: tpDisplayMode,
+            cardIndex: tpCardIndex,
+            cardCount: tpCardCount,
+            cardTitle: tpCardTitle,
+            cardRemainingSeconds: tpCardRemaining,
+            cardTargetSeconds: tpCardTarget
         )
     }
 

@@ -42,6 +42,9 @@ final class AppModel {
         static let preferredAudioInputUID = "ios.preferredAudioInputUID"
         static let showSocialSafeZones = "ios.showSocialSafeZones"
         static let showRuleOfThirdsGrid = "ios.showRuleOfThirdsGrid"
+        static let displayMode = "ios.displayMode"
+        static let talkingPointsDefaultCardSeconds = "ios.talkingPointsDefaultCardSeconds"
+        static let multiTakeEnabled = "ios.multiTakeEnabled"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -111,6 +114,22 @@ final class AppModel {
     }
     var showRuleOfThirdsGrid: Bool {
         didSet { defaults.set(showRuleOfThirdsGrid, forKey: Key.showRuleOfThirdsGrid) }
+    }
+    var displayMode: PrompterDisplayMode {
+        didSet { defaults.set(displayMode.rawValue, forKey: Key.displayMode) }
+    }
+    var talkingPointsDefaultCardSeconds: Int {
+        didSet {
+            let clamped = max(5, min(300, talkingPointsDefaultCardSeconds))
+            if talkingPointsDefaultCardSeconds != clamped {
+                talkingPointsDefaultCardSeconds = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Key.talkingPointsDefaultCardSeconds)
+        }
+    }
+    var multiTakeEnabled: Bool {
+        didSet { defaults.set(multiTakeEnabled, forKey: Key.multiTakeEnabled) }
     }
     var iCloudSyncEnabled: Bool {
         didSet {
@@ -224,6 +243,14 @@ final class AppModel {
         }
         showSocialSafeZones = defaults.object(forKey: Key.showSocialSafeZones) as? Bool ?? false
         showRuleOfThirdsGrid = defaults.object(forKey: Key.showRuleOfThirdsGrid) as? Bool ?? false
+        displayMode = PrompterDisplayMode(
+            rawValue: defaults.string(forKey: Key.displayMode) ?? ""
+        ) ?? .teleprompter
+        let savedCardSeconds = defaults.integer(forKey: Key.talkingPointsDefaultCardSeconds)
+        talkingPointsDefaultCardSeconds = savedCardSeconds > 0
+            ? max(5, min(300, savedCardSeconds))
+            : 20
+        multiTakeEnabled = defaults.object(forKey: Key.multiTakeEnabled) as? Bool ?? false
         iCloudSyncEnabled = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
         lanSyncEnabled = defaults.object(forKey: Key.lanSyncEnabled) as? Bool ?? true
         preRollCountdown = PreRollCountdownDuration(
@@ -664,6 +691,27 @@ final class AppModel {
         persistLibrary()
     }
 
+    func updatePages(_ updatedPages: [String], forScriptID targetScriptID: UUID? = nil) {
+        let normalized = updatedPages.isEmpty ? [""] : updatedPages
+        let resolvedID = targetScriptID ?? selectedScriptID
+        if let idx = allScripts.firstIndex(where: { $0.id == resolvedID }) {
+            if allScripts[idx].pages != normalized {
+                allScripts[idx].pages = normalized
+                allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+                refreshVisibleScripts()
+                persistLibrary(triggerSync: true, immediateDiskWrite: true)
+            }
+        }
+        if resolvedID == selectedScriptID {
+            let nextFirst = normalized[0]
+            if script != nextFirst {
+                isSynchronizingLibrary = true
+                script = nextFirst
+                isSynchronizingLibrary = false
+            }
+        }
+    }
+
     private func syncScriptTextToActiveLibraryEntry(_ newText: String) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
         guard allScripts[idx].pages.first != newText else { return }
@@ -757,7 +805,13 @@ final class AppModel {
     }
 
     func configuration() -> PromptSessionConfiguration {
-        PromptSessionConfiguration(
+        var resolvedPages = activeScript?.pages ?? [script]
+        if resolvedPages.isEmpty {
+            resolvedPages = [script]
+        } else {
+            resolvedPages[0] = script
+        }
+        return PromptSessionConfiguration(
             script: script,
             sessionMode: sessionMode,
             cameraEnabled: cameraEnabled,
@@ -783,7 +837,12 @@ final class AppModel {
                 preferredAudioInputUID: preferredAudioInputUID,
                 showSocialSafeZones: showSocialSafeZones,
                 showRuleOfThirdsGrid: showRuleOfThirdsGrid
-            )
+            ),
+            pages: resolvedPages,
+            scriptID: activeScript?.id,
+            displayMode: displayMode,
+            talkingPointsDefaultCardSeconds: talkingPointsDefaultCardSeconds,
+            multiTakeEnabled: sessionMode == .record && multiTakeEnabled
         )
     }
 

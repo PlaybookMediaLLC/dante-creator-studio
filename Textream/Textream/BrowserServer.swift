@@ -10,6 +10,15 @@ import Network
 
 // MARK: - Browser State
 
+struct BrowserCueCard: Codable, Equatable, Sendable {
+    let index: Int
+    let sectionTitle: String?
+    let headline: String
+    let subBullets: [String]
+    let stageCues: [String]
+    let targetDurationSeconds: Int
+}
+
 /// Broadcast every 100 ms. `words` is only sent to connections that don't have the
 /// current script yet (new connections, or after the script changes); the page keeps
 /// the last words it received. Re-sending them every tick cost a full-script encode and
@@ -29,6 +38,11 @@ struct BrowserState: Codable {
     let lastSpokenText: String
     var preRollRemaining: Int?
     var preRollTotal: Int?
+    var wordsRevision: Int?
+    var displayMode: String?
+    var cueCards: [BrowserCueCard]?
+    var activeCardIndex: Int?
+    var cardElapsedSeconds: Int?
 
     init(
         words: [String]?,
@@ -44,7 +58,12 @@ struct BrowserState: Codable {
         highlightWords: Bool,
         lastSpokenText: String,
         preRollRemaining: Int? = nil,
-        preRollTotal: Int? = nil
+        preRollTotal: Int? = nil,
+        wordsRevision: Int? = nil,
+        displayMode: String? = nil,
+        cueCards: [BrowserCueCard]? = nil,
+        activeCardIndex: Int? = nil,
+        cardElapsedSeconds: Int? = nil
     ) {
         self.words = words
         self.highlightedCharCount = highlightedCharCount
@@ -60,6 +79,11 @@ struct BrowserState: Codable {
         self.lastSpokenText = lastSpokenText
         self.preRollRemaining = preRollRemaining
         self.preRollTotal = preRollTotal
+        self.wordsRevision = wordsRevision
+        self.displayMode = displayMode
+        self.cueCards = cueCards
+        self.activeCardIndex = activeCardIndex
+        self.cardElapsedSeconds = cardElapsedSeconds
     }
 }
 
@@ -84,6 +108,9 @@ class BrowserServer {
     private var timerWordProgress: Double = 0
     private var contentActive: Bool = false
     private var isHolding: (() -> Bool)?
+    private var wordsRevision: Int = 0
+    private var lastSentDisplayMode: PrompterDisplayMode = .teleprompter
+    private var lastSentDeckRevision: Int = -1
 
     var httpPort: UInt16 { NotchSettings.shared.browserServerPort }
     var wsPort: UInt16 { httpPort + 1 }
@@ -109,6 +136,8 @@ class BrowserServer {
 
         for conn in wsConnections { conn.cancel() }
         wsConnections.removeAll()
+        needsWords.removeAll()
+        lastBroadcast = nil
         overlayContent = nil
         contentActive = false
         isHolding = nil
@@ -132,6 +161,9 @@ class BrowserServer {
         self.timerWordProgress = 0
         self.isHolding = isHolding
         self.contentActive = true
+        self.wordsRevision &+= 1
+        self.lastSentDisplayMode = NotchSettings.shared.displayMode
+        self.lastSentDeckRevision = overlayContent?.talkingPointsDeckRevision ?? -1
         resendWordsToAll()
         startBroadcasting()
     }
@@ -141,7 +173,36 @@ class BrowserServer {
         self.totalCharCount = totalCharCount
         self.hasNextPage = hasNextPage
         self.timerWordProgress = 0
+        self.wordsRevision &+= 1
         resendWordsToAll()
+    }
+
+    /// Updates script words in place (for mid-take inline edits and live Director edits)
+    /// without resetting `timerWordProgress` to zero.
+    func updateContentPreservingProgress(
+        words: [String],
+        totalCharCount: Int,
+        hasNextPage: Bool,
+        wordProgress: Double
+    ) {
+        self.words = words
+        self.totalCharCount = totalCharCount
+        self.hasNextPage = hasNextPage
+        self.timerWordProgress = max(0, min(wordProgress, Double(words.count)))
+        self.wordsRevision &+= 1
+        resendWordsToAll()
+        if contentActive {
+            broadcastCurrentState()
+        }
+    }
+
+    /// Forces all connected browser clients to receive fresh words / cueCards on the next tick.
+    func invalidateScriptPayload() {
+        wordsRevision &+= 1
+        resendWordsToAll()
+        if contentActive {
+            broadcastCurrentState()
+        }
     }
 
     private func resendWordsToAll() {
@@ -191,7 +252,7 @@ class BrowserServer {
     private func buildHTTPResponse() -> Data {
         let html = Self.generateHTML(wsPort: wsPort)
         let body = Data(html.utf8)
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-cache\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
         return Data(header.utf8) + body
     }
 
@@ -248,7 +309,7 @@ class BrowserServer {
         }
     }
 
-    /// Pure timer-progression helper so pre-roll and classic-pause gating can be unit-tested directly.
+    /// Pure timer-progression helper so pre-roll, classic-pause, inline-edit, and Talking Points gating can be unit-tested directly.
     static func nextTimerWordProgress(
         current: Double,
         mode: ListeningMode,
@@ -258,9 +319,11 @@ class BrowserServer {
         isPreRollActive: Bool,
         isClassicPaused: Bool,
         isListening: Bool,
-        isSpeaking: Bool
+        isSpeaking: Bool,
+        isInlineEditing: Bool = false,
+        isTalkingPoints: Bool = false
     ) -> Double {
-        guard !scrollDone, !isPreRollActive else { return current }
+        guard !scrollDone, !isPreRollActive, !isInlineEditing, !isTalkingPoints else { return current }
         switch mode {
         case .wordTracking:
             return current
@@ -274,9 +337,20 @@ class BrowserServer {
     private func broadcastCurrentState() {
         guard contentActive, !wsConnections.isEmpty else { return }
 
+        let displayMode = NotchSettings.shared.displayMode
+        let isTalkingPoints = displayMode == .talkingPoints
+        let currentDeckRevision = overlayContent?.talkingPointsDeckRevision ?? -1
+        if displayMode != lastSentDisplayMode || currentDeckRevision != lastSentDeckRevision {
+            lastSentDisplayMode = displayMode
+            lastSentDeckRevision = currentDeckRevision
+            wordsRevision &+= 1
+            resendWordsToAll()
+        }
+
         let holding = isHolding?() ?? false
         let isPreRollActive = overlayContent?.isPreRollActive ?? false
         let isClassicPaused = overlayContent?.isClassicPaused ?? false
+        let isInlineEditing = overlayContent?.isInlineEditing ?? false
         let preRollRemaining = isPreRollActive ? overlayContent?.preRollRemaining : nil
         let preRollTotal = isPreRollActive ? overlayContent?.preRollTotal : nil
         let effectivelyHolding = holding || isPreRollActive
@@ -297,16 +371,18 @@ class BrowserServer {
                 isPreRollActive: effectivelyHolding,
                 isClassicPaused: isClassicPaused,
                 isListening: speechRecognizer?.isListening ?? false,
-                isSpeaking: speechRecognizer?.isSpeaking ?? false
+                isSpeaking: speechRecognizer?.isSpeaking ?? false,
+                isInlineEditing: isInlineEditing,
+                isTalkingPoints: isTalkingPoints
             )
             charCount = charOffsetForWordProgress(timerWordProgress)
         }
 
         let effective = min(charCount, totalCharCount)
         let rawDone = totalCharCount > 0 && effective >= totalCharCount
-        // In classic/silence-paused modes on the last page, suppress Done so the
-        // browser keeps showing the prompter text (speaker may still be talking).
-        let isDone = !effectivelyHolding && rawDone && (mode == .wordTracking || hasNextPage)
+        // Suppress Done in Talking Points, inline edit, pre-roll, or classic/silence-paused last page.
+        let isDone = !effectivelyHolding && !isInlineEditing && !isTalkingPoints
+            && rawDone && (mode == .wordTracking || hasNextPage)
 
         let highlightWords = mode == .wordTracking
 
@@ -324,7 +400,10 @@ class BrowserServer {
             highlightWords: highlightWords,
             lastSpokenText: effectivelyHolding ? "" : (speechRecognizer?.lastSpokenText ?? ""),
             preRollRemaining: preRollRemaining,
-            preRollTotal: preRollTotal
+            preRollTotal: preRollTotal,
+            displayMode: isTalkingPoints ? displayMode.rawValue : nil,
+            activeCardIndex: isTalkingPoints ? (overlayContent?.activeCardIndex ?? 0) : nil,
+            cardElapsedSeconds: isTalkingPoints ? (overlayContent?.cardElapsedSeconds ?? 0) : nil
         )
         broadcast(state)
     }
@@ -349,6 +428,20 @@ class BrowserServer {
         if !fresh.isEmpty, state.isActive {
             var full = state
             full.words = words
+            full.wordsRevision = wordsRevision
+            if state.displayMode == PrompterDisplayMode.talkingPoints.rawValue,
+               let deck = overlayContent?.talkingPointsDeck {
+                full.cueCards = deck.cards.map { card in
+                    BrowserCueCard(
+                        index: card.index,
+                        sectionTitle: card.sectionTitle,
+                        headline: card.headline,
+                        subBullets: card.subBullets.map(\.displayText),
+                        stageCues: card.stageCues,
+                        targetDurationSeconds: card.targetDurationSeconds
+                    )
+                }
+            }
             if let fullData = try? JSONEncoder().encode(full) {
                 for conn in fresh { conn.send(content: fullData, contentContext: ctx, completion: .idempotent) }
                 needsWords.subtract(fresh.map(ObjectIdentifier.init))
@@ -438,10 +531,30 @@ class BrowserServer {
 
         /* Main */
         #main{display:none;flex-direction:column;height:100%;position:relative}
-        #main.preroll-active #prompter-wrap{opacity:.28;transition:opacity .2s ease}
+        #main.preroll-active #prompter-wrap,#main.preroll-active #talking-points{opacity:.28;transition:opacity .2s ease}
         @media(prefers-reduced-motion:reduce){
-          #prompter-wrap,#main.preroll-active #prompter-wrap{transition:none}
+          #prompter-wrap,#talking-points,#main.preroll-active #prompter-wrap,#main.preroll-active #talking-points{transition:none}
         }
+        #talking-points{display:none;flex:1;flex-direction:column;padding:28px max(40px,8%) 16px;overflow-y:auto;gap:16px;transition:opacity .2s ease}
+        #talking-points::-webkit-scrollbar{display:none}
+        #tp-header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+        #tp-section{font-size:16px;font-weight:700;padding:4px 12px;border-radius:999px;background:rgba(255,255,255,.12);color:rgba(255,255,255,.85)}
+        #tp-counter{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;color:rgba(255,255,255,.65)}
+        #tp-timer{margin-left:auto;font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;padding:4px 12px;border-radius:999px;background:rgba(59,130,246,.22);color:#60a5fa}
+        #tp-timer.warn{background:rgba(245,158,11,.24);color:#fbbf24}
+        #tp-timer.over{background:rgba(239,68,68,.26);color:#f87171}
+        #tp-bar-track{height:6px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden;flex-shrink:0}
+        #tp-bar-fill{height:100%;width:0%;border-radius:999px;background:#60a5fa;transition:width 1s linear,background .2s ease}
+        #tp-bar-fill.warn{background:#fbbf24}
+        #tp-bar-fill.over{background:#f87171}
+        #tp-headline{font-size:clamp(36px,calc(100vw / 16),76px);font-weight:700;line-height:1.25;color:#fff}
+        #tp-cues{display:flex;flex-wrap:wrap;gap:8px}
+        .tp-cue{font-size:18px;font-weight:600;padding:4px 12px;border-radius:999px;background:rgba(250,204,21,.16);color:#facc15}
+        #tp-bullets{list-style:none;display:flex;flex-direction:column;gap:10px;padding:0;margin:0}
+        .tp-bullet{font-size:clamp(22px,calc(100vw / 28),40px);font-weight:500;line-height:1.35;color:rgba(255,255,255,.86);display:flex;gap:12px}
+        .tp-bullet-dot{color:#60a5fa;font-weight:700;flex-shrink:0}
+        #tp-next{margin-top:auto;padding-top:12px;font-size:18px;color:rgba(255,255,255,.45);display:none;gap:8px;align-items:baseline}
+        #tp-next-label{font-weight:700;text-transform:uppercase;letter-spacing:.08em;font-size:13px}
         #preroll{display:none;position:absolute;inset:0;z-index:5;pointer-events:none;
           flex-direction:column;align-items:center;justify-content:center;gap:14px;
           background:rgba(0,0,0,.42);backdrop-filter:blur(6px)}
@@ -546,6 +659,18 @@ class BrowserServer {
           <div id="prompter-wrap">
             <div id="prompter"><div id="text-container"></div></div>
           </div>
+          <div id="talking-points" aria-live="polite">
+            <div id="tp-header">
+              <span id="tp-section" style="display:none"></span>
+              <span id="tp-counter"></span>
+              <span id="tp-timer"></span>
+            </div>
+            <div id="tp-bar-track"><div id="tp-bar-fill"></div></div>
+            <div id="tp-headline"></div>
+            <div id="tp-cues"></div>
+            <ul id="tp-bullets"></ul>
+            <div id="tp-next"><span id="tp-next-label">Up next</span><span id="tp-next-text"></span></div>
+          </div>
           <div id="preroll" role="status" aria-live="polite">
             <div class="eyebrow">GET READY</div>
             <div class="num" id="preroll-num">3</div>
@@ -565,7 +690,7 @@ class BrowserServer {
         <script>
         const WSP=\(wsPort),host=location.hostname;
         const MIRROR_KEY='dante.remote.mirror';
-        let ws,rt,prevWordKey='',curWords=[],scrollTgt=null,mirrored=false;
+        let ws,rt,prevWordKey='',prevWordsRev=-1,curWords=[],curCards=[],prevCardRenderKey='',scrollTgt=null,mirrored=false;
 
         /* ---- helpers ---- */
 
@@ -581,6 +706,11 @@ class BrowserServer {
           return m?m.slice(0,3).map(Number):[255,255,255];
         }
         function rgba(rgb,a){return 'rgba('+rgb[0]+','+rgb[1]+','+rgb[2]+','+a+')';}
+        function fmtClock(sec){
+          const n=Math.max(0,Math.floor(sec));
+          const m=Math.floor(n/60),r=n%60;
+          return m+':'+(r<10?'0':'')+r;
+        }
 
         /* ---- mirror ---- */
 
@@ -627,6 +757,96 @@ class BrowserServer {
           return Math.max(1,n);
         }
 
+        function renderTalkingPoints(s,fc,cc){
+          if(Array.isArray(s.cueCards)){curCards=s.cueCards;prevCardRenderKey='';}
+          const idxRaw=typeof s.activeCardIndex==='number'?s.activeCardIndex:0;
+          const idx=(Number.isInteger(idxRaw)&&idxRaw>=0&&idxRaw<curCards.length)?idxRaw:0;
+          const card=curCards[idx]||null;
+          const secEl=document.getElementById('tp-section');
+          const cntEl=document.getElementById('tp-counter');
+          const timEl=document.getElementById('tp-timer');
+          const fillEl=document.getElementById('tp-bar-fill');
+          const hlEl=document.getElementById('tp-headline');
+          const cuesEl=document.getElementById('tp-cues');
+          const bulEl=document.getElementById('tp-bullets');
+          const nxtEl=document.getElementById('tp-next');
+          const nxtTxt=document.getElementById('tp-next-text');
+
+          if(!card){
+            secEl.style.display='none';
+            cntEl.textContent='';
+            timEl.textContent='';
+            fillEl.style.width='0%';
+            hlEl.textContent='No talking points';
+            cuesEl.replaceChildren();
+            bulEl.replaceChildren();
+            nxtEl.style.display='none';
+            return;
+          }
+
+          const target=Math.max(1,Number(card.targetDurationSeconds)||20);
+          const elapsed=Math.max(0,Number(s.cardElapsedSeconds)||0);
+          const rem=target-elapsed;
+          const isOver=rem<0;
+          const isWarn=!isOver&&(rem<=5||(rem/target)<=0.2);
+
+          timEl.textContent=isOver?('+'+fmtClock(-rem)):fmtClock(rem);
+          timEl.className=isOver?'over':(isWarn?'warn':'');
+          fillEl.style.width=Math.min(100,Math.max(0,(elapsed/target)*100))+'%';
+          fillEl.className=isOver?'over':(isWarn?'warn':'');
+
+          const cardKey=idx+'|'+curCards.length+'|'+fc+'|'+cc;
+          if(cardKey!==prevCardRenderKey){
+            prevCardRenderKey=cardKey;
+            if(card.sectionTitle){
+              secEl.textContent=String(card.sectionTitle);
+              secEl.style.display='inline-block';
+            } else {
+              secEl.textContent='';
+              secEl.style.display='none';
+            }
+            cntEl.textContent=(idx+1)+' / '+curCards.length;
+            hlEl.textContent=String(card.headline||'');
+            hlEl.style.color=fc;
+
+            cuesEl.replaceChildren();
+            if(Array.isArray(card.stageCues)){
+              for(const cue of card.stageCues){
+                const pill=document.createElement('span');
+                pill.className='tp-cue';
+                pill.style.color=cc;
+                pill.textContent=String(cue);
+                cuesEl.appendChild(pill);
+              }
+            }
+
+            bulEl.replaceChildren();
+            if(Array.isArray(card.subBullets)){
+              for(const b of card.subBullets){
+                const li=document.createElement('li');
+                li.className='tp-bullet';
+                const dot=document.createElement('span');
+                dot.className='tp-bullet-dot';
+                dot.textContent='•';
+                const txt=document.createElement('span');
+                txt.textContent=String(b);
+                li.appendChild(dot);
+                li.appendChild(txt);
+                bulEl.appendChild(li);
+              }
+            }
+
+            const nextCard=idx+1<curCards.length?curCards[idx+1]:null;
+            if(nextCard&&nextCard.headline){
+              nxtTxt.textContent=String(nextCard.headline);
+              nxtEl.style.display='flex';
+            } else {
+              nxtTxt.textContent='';
+              nxtEl.style.display='none';
+            }
+          }
+        }
+
         /* ---- connection ---- */
 
         function connect(){
@@ -647,7 +867,9 @@ class BrowserServer {
                 mEl=document.getElementById('main'),
                 dEl=document.getElementById('done'),
                 prEl=document.getElementById('preroll'),
-                prNum=document.getElementById('preroll-num');
+                prNum=document.getElementById('preroll-num'),
+                wrapEl=document.getElementById('prompter-wrap'),
+                tpEl=document.getElementById('talking-points');
 
           if(!s.isActive){wEl.style.display='flex';mEl.style.display='none';
             dEl.style.display='none';prEl.classList.remove('show');
@@ -668,105 +890,121 @@ class BrowserServer {
             mEl.classList.remove('preroll-active');
           }
 
-          const c=document.getElementById('text-container'),
-                words=(s.words?(curWords=s.words):curWords),
-                fc=s.fontColor||'#ffffff',
+          const fc=s.fontColor||'#ffffff',
                 cc=s.cueColor||fc,
-                rgb=parseColor(fc),
-                crgb=parseColor(cc),
-                hlWords=s.highlightWords!==false,
-                hcc=s.highlightedCharCount||0;
+                hlWords=s.highlightWords!==false;
 
-          // Rebuild spans only when words change
-          const wordKey=words.length+'|'+(words[0]||'')+'|'+(words[words.length-1]||'');
-          if(wordKey!==prevWordKey){
-            c.innerHTML='';
-            let cp=0;
-            for(let i=0;i<words.length;i++){
-              const wd=words[i],ann=isAnnotation(wd);
-              const sp=document.createElement('span');
-              sp.className=ann?'w ann':'w';
-              sp.dataset.s=cp;
-              sp.dataset.l=wd.length;
-              sp.dataset.lc=letterCount(wd);
-              sp.dataset.a=ann?'1':'0';
-              sp.textContent=wd+' ';
-              c.appendChild(sp);
-              cp+=wd.length+1;
+          if(s.displayMode==='talkingPoints'){
+            wrapEl.style.display='none';
+            tpEl.style.display='flex';
+            renderTalkingPoints(s,fc,cc);
+          } else {
+            tpEl.style.display='none';
+            wrapEl.style.display='block';
+
+            const c=document.getElementById('text-container'),
+                  hasFreshWords=Array.isArray(s.words),
+                  words=(hasFreshWords?(curWords=s.words):curWords),
+                  rgb=parseColor(fc),
+                  crgb=parseColor(cc),
+                  hcc=s.highlightedCharCount||0;
+
+            // Rebuild spans when words arrive, wordsRevision changes, or wordKey changes
+            const wordKey=words.length+'|'+(words[0]||'')+'|'+(words[words.length-1]||'');
+            const revChanged=(typeof s.wordsRevision==='number'&&s.wordsRevision!==prevWordsRev);
+            if(hasFreshWords||revChanged||wordKey!==prevWordKey){
+              c.replaceChildren();
+              let cp=0;
+              for(let i=0;i<words.length;i++){
+                const wd=words[i],ann=isAnnotation(wd);
+                const sp=document.createElement('span');
+                sp.className=ann?'w ann':'w';
+                sp.dataset.s=cp;
+                sp.dataset.l=wd.length;
+                sp.dataset.lc=letterCount(wd);
+                sp.dataset.a=ann?'1':'0';
+                sp.textContent=wd+' ';
+                c.appendChild(sp);
+                cp+=wd.length+1;
+              }
+              prevWordKey=wordKey;
+              if(typeof s.wordsRevision==='number')prevWordsRev=s.wordsRevision;
             }
-            prevWordKey=wordKey;
-          }
 
-          // Find the next-word index (first non-fully-lit non-annotation)
-          let nextIdx=-1;
-          if(hlWords){
+            // Find the next-word index (first non-fully-lit non-annotation)
+            let nextIdx=-1;
+            if(hlWords){
+              const spans=c.children;
+              for(let i=0;i<spans.length;i++){
+                const d=spans[i].dataset;
+                if(d.a==='1')continue;
+                const charOff=parseInt(d.s),wLen=parseInt(d.l),lc=parseInt(d.lc);
+                const litCount=Math.max(0,Math.min(wLen,hcc-charOff));
+                if(litCount<lc){nextIdx=i;break}
+              }
+            }
+
+            // Color each word to match native WordFlowLayout
+            scrollTgt=null;
             const spans=c.children;
             for(let i=0;i<spans.length;i++){
-              const d=spans[i].dataset;
-              if(d.a==='1')continue;
+              const sp=spans[i],d=sp.dataset;
               const charOff=parseInt(d.s),wLen=parseInt(d.l),lc=parseInt(d.lc);
+              const ann=d.a==='1';
               const litCount=Math.max(0,Math.min(wLen,hcc-charOff));
-              if(litCount<lc){nextIdx=i;break}
+              const isFullyLit=litCount>=lc;
+              const charsInto=hcc-charOff;
+              const isCurrent=(i===nextIdx)||(charsInto>=0&&!isFullyLit&&!ann);
+
+              let color,underline=false;
+
+              if(!hlWords){
+                // Classic / silence-paused: uniform color, no per-word highlight
+                color=ann?rgba(crgb,0.4):fc;
+              } else if(ann){
+                // Annotation: cue color with varying opacity
+                color=isFullyLit?rgba(crgb,0.5):rgba(crgb,0.2);
+              } else if(isFullyLit){
+                // Already read: dimmed
+                color=rgba(rgb,0.3);
+              } else if(isCurrent){
+                // Current / next word: medium + underline
+                color=rgba(rgb,0.6);
+                underline=true;
+              } else {
+                // Unread: full brightness
+                color=fc;
+              }
+
+              sp.style.color=color;
+              sp.style.textDecoration=underline?'underline':'none';
+              sp.style.textDecorationColor=underline?color:'';
+              sp.style.textUnderlineOffset=underline?'4px':'';
+
+              // Track the active word for scrolling
+              if(isCurrent||(!scrollTgt&&isFullyLit)){
+                scrollTgt=sp;
+              }
             }
-          }
 
-          // Color each word to match native WordFlowLayout
-          scrollTgt=null;
-          const spans=c.children;
-          for(let i=0;i<spans.length;i++){
-            const sp=spans[i],d=sp.dataset;
-            const charOff=parseInt(d.s),wLen=parseInt(d.l),lc=parseInt(d.lc);
-            const ann=d.a==='1';
-            const litCount=Math.max(0,Math.min(wLen,hcc-charOff));
-            const isFullyLit=litCount>=lc;
-            const charsInto=hcc-charOff;
-            const isCurrent=(i===nextIdx)||(charsInto>=0&&!isFullyLit&&!ann);
-
-            let color,underline=false;
-
-            if(!hlWords){
-              // Classic / silence-paused: uniform color, no per-word highlight
-              color=ann?rgba(crgb,0.4):fc;
-            } else if(ann){
-              // Annotation: cue color with varying opacity
-              color=isFullyLit?rgba(crgb,0.5):rgba(crgb,0.2);
-            } else if(isFullyLit){
-              // Already read: dimmed
-              color=rgba(rgb,0.3);
-            } else if(isCurrent){
-              // Current / next word: medium + underline
-              color=rgba(rgb,0.6);
-              underline=true;
-            } else {
-              // Unread: full brightness
-              color=fc;
+            // Auto-scroll: keep active word centered
+            if(scrollTgt){
+              const p=document.getElementById('prompter'),
+                    r=scrollTgt.getBoundingClientRect(),
+                    pr=p.getBoundingClientRect(),
+                    mid=pr.top+pr.height*0.4;
+              if(r.top>mid+40||r.bottom<pr.top)
+                scrollTgt.scrollIntoView({behavior:'smooth',block:'center'});
             }
-
-            sp.style.color=color;
-            sp.style.textDecoration=underline?'underline':'none';
-            sp.style.textDecorationColor=underline?color:'';
-            sp.style.textUnderlineOffset=underline?'4px':'';
-
-            // Track the active word for scrolling
-            if(isCurrent||(!scrollTgt&&isFullyLit)){
-              scrollTgt=sp;
-            }
-          }
-
-          // Auto-scroll: keep active word centered
-          if(scrollTgt){
-            const p=document.getElementById('prompter'),
-                  r=scrollTgt.getBoundingClientRect(),
-                  pr=p.getBoundingClientRect(),
-                  mid=pr.top+pr.height*0.4;
-            if(r.top>mid+40||r.bottom<pr.top)
-              scrollTgt.scrollIntoView({behavior:'smooth',block:'center'});
           }
 
           // Waveform with progress coloring (matches native AudioWaveformProgressView)
           const wf=document.getElementById('waveform'),
                 lv=s.audioLevels||[],
-                pct=s.totalCharCount>0?s.highlightedCharCount/s.totalCharCount:0;
+                tpIdx=curCards.length>0?Math.max(0,Math.min(curCards.length-1,Number(s.activeCardIndex)||0)):0,
+                pct=(s.displayMode==='talkingPoints'&&curCards.length>0)
+                  ?((tpIdx+1)/curCards.length)
+                  :(s.totalCharCount>0?s.highlightedCharCount/s.totalCharCount:0);
           while(wf.children.length<lv.length){
             const b=document.createElement('div');b.className='wf';wf.appendChild(b)}
           const barCount=wf.children.length;

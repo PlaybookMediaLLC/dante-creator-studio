@@ -9,7 +9,7 @@
 
 import Foundation
 
-enum PaceStatus: String, Equatable, Sendable {
+nonisolated enum PaceStatus: String, Equatable, Sendable {
     case slow
     case onPace
     case fast
@@ -23,7 +23,7 @@ enum PaceStatus: String, Equatable, Sendable {
     }
 }
 
-struct PaceSnapshot: Equatable, Sendable {
+nonisolated struct PaceSnapshot: Equatable, Sendable {
     let rollingWPM: Int
     let averageWPM: Int
     let targetWPM: Int
@@ -55,7 +55,7 @@ struct PaceSnapshot: Equatable, Sendable {
     }
 }
 
-struct TakeSummary: Equatable, Codable, Sendable {
+nonisolated struct TakeSummary: Equatable, Codable, Sendable {
     let durationSeconds: TimeInterval
     let averageWPM: Int
     let targetWPM: Int
@@ -125,7 +125,7 @@ struct TakeSummary: Equatable, Codable, Sendable {
     }
 }
 
-struct PacingCoachEngine: Sendable {
+nonisolated struct PacingCoachEngine: Sendable {
     private struct WordStep: Sendable {
         let timestamp: TimeInterval
         let wordsAdded: Int
@@ -255,6 +255,30 @@ struct PacingCoachEngine: Sendable {
         lastCharacterOffset = min(lastCharacterOffset, script.characterCount)
         let currentMax = maxReachedByPage[currentPageIndex] ?? 0
         maxReachedByPage[currentPageIndex] = min(currentMax, offsets.count)
+    }
+
+    /// Updates the active page's script in place after a mid-take inline edit, preserving
+    /// timing history, updating `lastCharacterOffset` to the preserved offset (avoiding false
+    /// retakes), clamping `maxReachedByPage`, and optionally advancing `lastEventAt` so pause
+    /// time spent editing does not inflate `longestPauseSeconds`.
+    mutating func updateScript(
+        _ script: PromptScript,
+        preservingCharacterOffset offset: Int,
+        at timestamp: TimeInterval? = nil
+    ) {
+        let offsets = script.words
+            .filter { !$0.isAnnotation }
+            .map { $0.characterRange.upperBound }
+        spokenWordEndOffsets = offsets
+        wordCountByPage[currentPageIndex] = offsets.count
+        let clamped = max(0, min(offset, script.characterCount))
+        lastCharacterOffset = clamped
+        let completedAtOffset = spokenWordsCompleted(at: clamped)
+        let currentMax = maxReachedByPage[currentPageIndex] ?? 0
+        maxReachedByPage[currentPageIndex] = min(offsets.count, max(currentMax, completedAtOffset))
+        if let timestamp, startedAt != nil {
+            lastEventAt = max(lastEventAt ?? timestamp, timestamp)
+        }
     }
 
     @discardableResult

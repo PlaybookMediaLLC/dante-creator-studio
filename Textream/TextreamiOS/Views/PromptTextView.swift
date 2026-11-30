@@ -289,7 +289,7 @@ struct PromptTextView: UIViewRepresentable {
                     prompt: self.parent.prompt,
                     highlightedCharacterCount: self.parent.highlightedCharacterCount,
                     continuousWordProgress: self.parent.continuousWordProgress,
-                    force: force || viewportGeometryChanged
+                    force: force || viewportGeometryChanged || needsTextUpdate
                 )
                 if self.parent.wordTracking,
                    self.parent.readingPosition == .nearCamera {

@@ -172,7 +172,7 @@ struct StudioRemoteView: View {
                         .accessibilityIdentifier("studioRemoteTabPicker")
 
                         if selectedTab == .controls {
-                            if horizontalSizeClass == .regular {
+                            if horizontalSizeClass == .regular && !dynamicTypeSize.isAccessibilitySize {
                                 HStack(alignment: .top, spacing: 16) {
                                     telemetryCard
                                         .frame(maxWidth: .infinity)
@@ -583,6 +583,7 @@ struct StudioRemoteView: View {
         let retakes = state?.retakeCount ?? 0
         let preRollRemaining = state?.preRollRemaining ?? 0
         let isPreRollActive = preRollRemaining > 0
+        let isTalkingPoints = state?.displayMode == PrompterDisplayMode.talkingPoints.rawValue
         let statusLabel: String
         let statusColor: Color
         if isPreRollActive {
@@ -617,9 +618,68 @@ struct StudioRemoteView: View {
                     .foregroundStyle(palette.accentText)
             }
 
+            if isTalkingPoints, let cardTitle = state?.cardTitle, !cardTitle.isEmpty {
+                let remaining = state?.cardRemainingSeconds ?? 0
+                let target = max(1, state?.cardTargetSeconds ?? 20)
+                let timerState = TalkingPointsTimerState(
+                    targetDurationSeconds: target,
+                    elapsedSeconds: max(0, target - remaining)
+                )
+                let timerColor: Color = switch timerState.urgency {
+                case .normal:   palette.accentText
+                case .warning:  palette.statusWarning
+                case .overtime: palette.statusDanger
+                }
+                let cardLabel = HStack(spacing: 6) {
+                    Image(systemName: "rectangle.stack")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accentText)
+                    Text(cardTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(2)
+                }
+                let timerBadge = HStack(spacing: 4) {
+                    if timerState.urgency == .overtime {
+                        Image(systemName: "clock.badge.exclamationmark.fill")
+                            .font(.caption2.weight(.bold))
+                    } else if timerState.urgency == .warning {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2.weight(.bold))
+                    }
+                    Text(timerState.formattedDisplay)
+                        .font(.caption.weight(.bold).monospacedDigit())
+                }
+                .foregroundStyle(timerColor)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(timerColor.opacity(0.16), in: Capsule())
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Card timer")
+                .accessibilityValue(timerState.accessibilityValue)
+
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 6) {
+                            cardLabel
+                            timerBadge
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            cardLabel
+                            Spacer(minLength: 6)
+                            timerBadge
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
             ProgressView(value: progress)
                 .tint(palette.accent)
-                .accessibilityLabel("Script progress")
+                .accessibilityLabel(isTalkingPoints ? "Deck progress" : "Script progress")
                 .accessibilityValue("\(Int(progress * 100)) percent")
 
             if dynamicTypeSize.isAccessibilitySize {
@@ -666,12 +726,13 @@ struct StudioRemoteView: View {
         let isActive = state?.isActive ?? false
         let isDone = state?.isDone ?? false
         let isListening = state?.isListening ?? false
-        let pageIndex = (state?.pageIndex ?? 0) + 1
-        let pageCount = max(1, state?.pageCount ?? 1)
+        let isTalkingPoints = state?.displayMode == PrompterDisplayMode.talkingPoints.rawValue
+        let itemIndex = isTalkingPoints ? ((state?.cardIndex ?? 0) + 1) : ((state?.pageIndex ?? 0) + 1)
+        let itemCount = isTalkingPoints ? max(1, state?.cardCount ?? 1) : max(1, state?.pageCount ?? 1)
         let speed = state?.scrollSpeed ?? 3.0
 
         let rewindButton = remoteButton(
-            title: "Rewind Sentence",
+            title: isTalkingPoints ? "Restart Card" : "Rewind Sentence",
             icon: "arrow.uturn.backward",
             isDisabled: isPreRollActive,
             accessibilityIdentifier: "studioRemoteRewindSentenceButton"
@@ -693,10 +754,10 @@ struct StudioRemoteView: View {
         }
 
         let prevPageButton = remoteButton(
-            title: "Prev Page",
+            title: isTalkingPoints ? "Prev Card" : "Prev Page",
             icon: "backward.end.fill",
             isDisabled: isPreRollActive,
-            accessibilityLabel: "Previous Page",
+            accessibilityLabel: isTalkingPoints ? "Previous Card" : "Previous Page",
             accessibilityIdentifier: "studioRemotePrevPageButton"
         ) {
             triggerHaptic(.light)
@@ -705,19 +766,19 @@ struct StudioRemoteView: View {
         }
 
         let pageReadout = VStack(spacing: 2) {
-            Text("PAGE")
+            Text(isTalkingPoints ? "CARD" : "PAGE")
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(palette.textTertiary)
-            Text("\(pageIndex) / \(pageCount)")
+            Text("\(itemIndex) / \(itemCount)")
                 .font(.subheadline.monospacedDigit().weight(.semibold))
                 .foregroundStyle(palette.textPrimary)
         }
         .frame(minWidth: 72)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Page \(pageIndex) of \(pageCount)")
+        .accessibilityLabel("\(isTalkingPoints ? "Card" : "Page") \(itemIndex) of \(itemCount)")
 
         let nextPageButton = remoteButton(
-            title: "Next Page",
+            title: isTalkingPoints ? "Next Card" : "Next Page",
             icon: "forward.end.fill",
             isDisabled: isPreRollActive,
             accessibilityIdentifier: "studioRemoteNextPageButton"
@@ -838,10 +899,12 @@ struct StudioRemoteView: View {
                     prevPageButton
                     nextPageButton
                 }
-                VStack(spacing: 10) {
-                    speedReadout
-                    slowerButton
-                    fasterButton
+                if !isTalkingPoints {
+                    VStack(spacing: 10) {
+                        speedReadout
+                        slowerButton
+                        fasterButton
+                    }
                 }
                 VStack(spacing: 10) {
                     restartButton
@@ -857,10 +920,12 @@ struct StudioRemoteView: View {
                     pageReadout
                     nextPageButton
                 }
-                HStack(spacing: 12) {
-                    slowerButton
-                    speedReadout
-                    fasterButton
+                if !isTalkingPoints {
+                    HStack(spacing: 12) {
+                        slowerButton
+                        speedReadout
+                        fasterButton
+                    }
                 }
                 HStack(spacing: 12) {
                     restartButton

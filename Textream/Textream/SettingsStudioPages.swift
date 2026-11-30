@@ -1138,22 +1138,22 @@ extension SettingsView {
                 )
                 SettingsRowDivider(palette: palette)
                 shortcutBindingRow(
-                    title: "Rewind sentence (Smart Retake)",
-                    subtitle: "Jump back cleanly to re-deliver the current sentence.",
+                    title: "Rewind sentence or restart card",
+                    subtitle: "Jump back cleanly to re-deliver the current sentence, or restart/go back in Talking Points mode.",
                     icon: "arrow.counterclockwise",
                     keys: ["←", "F14", "Btn B"]
                 )
                 SettingsRowDivider(palette: palette)
                 shortcutBindingRow(
-                    title: "Next page",
-                    subtitle: "Advance to the following script page or slide note.",
+                    title: "Next page or cue card",
+                    subtitle: "Advance to the following script page, slide note, or Talking Points card.",
                     icon: "arrow.right.square",
                     keys: ["PgDn", "→", "F17"]
                 )
                 SettingsRowDivider(palette: palette)
                 shortcutBindingRow(
-                    title: "Previous page",
-                    subtitle: "Return to the previous page in a multi-page script.",
+                    title: "Previous page or cue card",
+                    subtitle: "Return to the previous page or Talking Points card.",
                     icon: "arrow.left.square",
                     keys: ["PgUp", "F16"]
                 )
@@ -1170,6 +1170,13 @@ extension SettingsView {
                     subtitle: "Stamp a timestamped marker for Final Cut Pro / DaVinci / Premiere export.",
                     icon: "bookmark",
                     keys: ["M", "F15", "Btn X"]
+                )
+                SettingsRowDivider(palette: palette)
+                shortcutBindingRow(
+                    title: "Quick-edit current line or card",
+                    subtitle: "Local only — pause and fix wording inline without leaving the prompter (Save & Resume with ⌘↩, Cancel with Esc).",
+                    icon: "pencil.line",
+                    keys: ["E", "⌘E"]
                 )
                 SettingsRowDivider(palette: palette)
                 shortcutBindingRow(

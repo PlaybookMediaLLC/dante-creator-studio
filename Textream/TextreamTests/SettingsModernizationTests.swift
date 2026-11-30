@@ -95,6 +95,15 @@ final class SettingsModernizationTests: XCTestCase {
         let lanSyncResults = SettingsSearchIndex.search("local wifi bonjour")
         XCTAssertTrue(lanSyncResults.contains(where: { $0.id == "general.lanSync" }))
 
+        let talkingPointsResults = SettingsSearchIndex.search("talking points cue cards")
+        XCTAssertTrue(talkingPointsResults.contains(where: { $0.id == "teleprompter.displayMode" }))
+
+        let cardTimerResults = SettingsSearchIndex.search("card timer")
+        XCTAssertTrue(cardTimerResults.contains(where: { $0.id == "teleprompter.talkingPoints" }))
+
+        let inlineEditResults = SettingsSearchIndex.search("inline edit")
+        XCTAssertTrue(inlineEditResults.contains(where: { $0.id == "shortcuts.editInline" }))
+
         let noResults = SettingsSearchIndex.search("nonexistent-xyz-token-12345")
         XCTAssertTrue(noResults.isEmpty)
         XCTAssertTrue(SettingsSearchIndex.matchingTabs(for: "nonexistent-xyz-token-12345").isEmpty)
@@ -235,6 +244,10 @@ final class SettingsModernizationTests: XCTestCase {
         settings.globalHotkeysEnabled = !NotchSettings.defaultGlobalHotkeysEnabled
         settings.preRollCountdown = .fiveSeconds
         settings.preRollAudioCueEnabled = true
+        settings.displayMode = .talkingPoints
+        settings.talkingPointsDefaultCardSeconds = 45
+        settings.talkingPointsShowNextPreview = false
+        settings.talkingPointsAutoAdvanceOnVoice = false
 
         // Verify custom sizes & max OBS port 65535 round-trip across reload before reset
         let reloadedBeforeReset = NotchSettings(defaults: defaults, notifyServices: false)
@@ -245,6 +258,10 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(reloadedBeforeReset.preRollAudioCueEnabled)
         XCTAssertEqual(reloadedBeforeReset.globalHotkeysEnabled, !NotchSettings.defaultGlobalHotkeysEnabled)
         XCTAssertTrue(reloadedBeforeReset.lanScriptSyncEnabled)
+        XCTAssertEqual(reloadedBeforeReset.displayMode, .talkingPoints)
+        XCTAssertEqual(reloadedBeforeReset.talkingPointsDefaultCardSeconds, 45)
+        XCTAssertFalse(reloadedBeforeReset.talkingPointsShowNextPreview)
+        XCTAssertFalse(reloadedBeforeReset.talkingPointsAutoAdvanceOnVoice)
 
         settings.resetToDefaults()
 
@@ -303,6 +320,10 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(settings.globalHotkeysEnabled, NotchSettings.defaultGlobalHotkeysEnabled)
         XCTAssertEqual(settings.preRollCountdown, .off)
         XCTAssertFalse(settings.preRollAudioCueEnabled)
+        XCTAssertEqual(settings.displayMode, .teleprompter)
+        XCTAssertEqual(settings.talkingPointsDefaultCardSeconds, 20)
+        XCTAssertTrue(settings.talkingPointsShowNextPreview)
+        XCTAssertTrue(settings.talkingPointsAutoAdvanceOnVoice)
     }
 
     // MARK: - Opt-In Live Preview Policy

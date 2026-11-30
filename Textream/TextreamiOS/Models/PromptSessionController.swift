@@ -48,11 +48,14 @@ protocol PromptCaptureControlling: AnyObject {
     var isPhotosAccessReady: Bool { get }
     var isSwitchingCamera: Bool { get }
     var isConfiguringFormat: Bool { get }
+    var isPausedForReview: Bool { get }
     var canRetrySave: Bool { get }
     var isInterrupted: Bool { get }
     var elapsedRecordingTime: TimeInterval { get }
     var errorMessage: String? { get }
     var onInterrupted: (() -> Void)? { get set }
+    var stagedTakeHandler: (@MainActor (URL, TimeInterval) -> Void)? { get set }
+    var stagedTakeFailureHandler: (@MainActor (URL, String?) -> Void)? { get set }
 
     func connectSpeechFollower(_ follower: SpeechFollower)
     @discardableResult
@@ -77,15 +80,21 @@ protocol PromptCaptureControlling: AnyObject {
     func preparePhotosAccessForRecording() async -> Bool
     @discardableResult
     func startRecording() async -> Bool
+    @discardableResult
+    func startStagedTakeRecording(to destinationURL: URL) async -> Bool
     func stopRecording()
     func retrySaving() async
     func discardPendingRecording()
     func switchCamera()
+    func pauseSessionForReview()
+    func resumeSessionAfterReview()
+    func handleSceneDidBecomeActiveIfPendingReviewResume()
     func stopSession()
 }
 
 extension PromptCaptureControlling {
     var isConfiguringFormat: Bool { false }
+    var isPausedForReview: Bool { false }
 
     @discardableResult
     func prepare(
@@ -105,15 +114,29 @@ extension PromptCaptureControlling {
             cameraRequired: cameraRequired
         )
     }
+
+    func handleSceneDidBecomeActiveIfPendingReviewResume() {}
 }
 
 @Observable
 @MainActor
 final class PromptSessionController {
     let configuration: PromptSessionConfiguration
-    let prompt: PromptScript
     let speechFollower: SpeechFollower
     let captureController: CaptureController
+    let multiTakeStore: MultiTakeSessionStore
+
+    private(set) var prompt: PromptScript
+    private(set) var sessionPages: [String]
+    private(set) var talkingPointsDeck: TalkingPointsDeck
+    private(set) var activeCardIndex: Int = 0
+    private(set) var cardElapsedSeconds: TimeInterval = 0
+    private(set) var isInlineEditing = false
+    private(set) var inlineEditContext: PromptInlineEditContext?
+    private(set) var inlineEditError: String?
+    private(set) var isReviewingMultiTake = false
+    private(set) var multiTakeSession: MultiTakeSession?
+    private(set) var activeSceneIndex: Int = 0
 
     private(set) var isPrepared = false
     private(set) var isPromptRunning = false
@@ -132,6 +155,26 @@ final class PromptSessionController {
     var isPreRollActive: Bool { preRollState.isActive }
     var preRollRemaining: Int { preRollState.remainingSeconds }
     var preRollTotal: Int { preRollState.totalSeconds }
+    var isTalkingPoints: Bool { configuration.displayMode == .talkingPoints }
+    var isMultiTakeActive: Bool {
+        configuration.sessionMode == .record && configuration.multiTakeEnabled && multiTakeSession != nil
+    }
+
+    var activeScene: RecordingScene? {
+        guard let session = multiTakeSession,
+              session.scenes.indices.contains(activeSceneIndex) else {
+            return nil
+        }
+        return session.scenes[activeSceneIndex]
+    }
+
+    var activeCard: TalkingPointCard? {
+        guard talkingPointsDeck.cards.indices.contains(activeCardIndex) else { return nil }
+        return talkingPointsDeck.cards[activeCardIndex]
+    }
+
+    @ObservationIgnored var onPagesDidUpdate: (([String], UUID?) -> Void)?
+    @ObservationIgnored var onRequestOpenInlineEdit: (() -> Void)?
 
     @ObservationIgnored private let captureBridge: any PromptCaptureControlling
     @ObservationIgnored private let preRollCoordinator: PreRollCountdownCoordinator
@@ -143,41 +186,121 @@ final class PromptSessionController {
     @ObservationIgnored private var progressTimer: Timer?
     @ObservationIgnored private var lastTickTime: TimeInterval?
     @ObservationIgnored private var wasRunningBeforeManualScroll = false
+    @ObservationIgnored private var wasRunningBeforeInlineEdit = false
+    @ObservationIgnored private var inlineEditTargetPageIndex: Int = 0
+    @ObservationIgnored private var inlineEditSceneID: UUID?
+    @ObservationIgnored private var inlineEditSourceRawText: String = ""
     @ObservationIgnored private var scrollSpeedAtGestureStart: Double
     @ObservationIgnored private var launchRecordingTask: Task<Void, Never>?
     @ObservationIgnored private var launchGeneration: UInt64 = 0
     @ObservationIgnored private var isShutDown = false
+    @ObservationIgnored private var activeStagedTakeSceneID: UUID?
+    @ObservationIgnored private var activeStagedTakeURL: URL?
+    @ObservationIgnored private var activeStagedTakeID: UUID?
+    @ObservationIgnored private var activeStagedTakeRelativeFilename: String?
 
     init(
         configuration: PromptSessionConfiguration,
         captureBridge: (any PromptCaptureControlling)? = nil,
-        preRollCoordinator: PreRollCountdownCoordinator? = nil
+        preRollCoordinator: PreRollCountdownCoordinator? = nil,
+        multiTakeStore: MultiTakeSessionStore? = nil
     ) {
         self.configuration = configuration
         self.captureRigSettings = configuration.captureRigSettings
-        let builtPrompt = PromptScript(configuration.script)
-        prompt = builtPrompt
-        pacingEngine = PacingCoachEngine(
+        let store = multiTakeStore ?? MultiTakeSessionStore()
+        self.multiTakeStore = store
+
+        let rawPages = configuration.pages.isEmpty ? [configuration.script] : configuration.pages
+        let normalizedPages = rawPages.map { PromptInlineEditor.normalizeLineEndings($0) }
+        self.sessionPages = normalizedPages
+
+        // Build multi-take scenes when Record + Multi-Take is active.
+        var builtMultiTake: MultiTakeSession?
+        if configuration.sessionMode == .record && configuration.multiTakeEnabled {
+            let scenes = RecordingSceneBuilder.buildScenes(
+                pages: normalizedPages,
+                displayMode: configuration.displayMode,
+                targetWPM: configuration.targetWPM,
+                defaultCardSeconds: configuration.talkingPointsDefaultCardSeconds
+            )
+            if !scenes.isEmpty {
+                let session = MultiTakeSession(
+                    scriptTitle: configuration.scriptTitle,
+                    scenes: scenes
+                )
+                builtMultiTake = session
+                store.sweepExpiredSessions(excludingSessionID: session.id)
+                _ = store.saveSession(session)
+            }
+        }
+        self.multiTakeSession = builtMultiTake
+
+        // Derive initial deck & active PromptScript.
+        let initialDeck: TalkingPointsDeck
+        let builtPrompt: PromptScript
+        if let firstScene = builtMultiTake?.scenes.first {
+            if configuration.displayMode == .talkingPoints {
+                initialDeck = Self.buildSingleSceneTalkingPointsDeck(
+                    for: firstScene,
+                    targetWPM: configuration.targetWPM,
+                    defaultCardSeconds: configuration.talkingPointsDefaultCardSeconds
+                )
+                builtPrompt = initialDeck.spokenPromptScript
+            } else {
+                initialDeck = TalkingPointsDeck(
+                    cards: [],
+                    totalTargetSeconds: 0,
+                    hasStructuredBullets: false,
+                    spokenPromptScript: PromptScript("")
+                )
+                builtPrompt = PromptScript(firstScene.rawText)
+            }
+        } else if configuration.displayMode == .talkingPoints {
+            initialDeck = TalkingPointsParser.parse(
+                pages: normalizedPages,
+                targetWPM: configuration.targetWPM,
+                defaultCardSeconds: configuration.talkingPointsDefaultCardSeconds
+            )
+            builtPrompt = initialDeck.spokenPromptScript
+        } else {
+            initialDeck = TalkingPointsDeck(
+                cards: [],
+                totalTargetSeconds: 0,
+                hasStructuredBullets: false,
+                spokenPromptScript: PromptScript("")
+            )
+            builtPrompt = PromptScript(normalizedPages.first ?? configuration.script)
+        }
+
+        self.talkingPointsDeck = initialDeck
+        self.prompt = builtPrompt
+        self.pacingEngine = PacingCoachEngine(
             script: builtPrompt,
             targetWPM: configuration.targetWPM
         )
-        timelineRecorder = TakeTimelineRecorder(script: builtPrompt)
-        showsCamera = configuration.usesCamera
+        self.timelineRecorder = TakeTimelineRecorder(script: builtPrompt)
+        self.showsCamera = configuration.usesCamera
         let initialScrollSpeed = min(
             PromptScrollSpeedAdjustment.maximumSpeed,
             max(PromptScrollSpeedAdjustment.minimumSpeed, configuration.scrollSpeed)
         )
-        scrollSpeed = initialScrollSpeed
-        scrollSpeedAtGestureStart = initialScrollSpeed
-        speechFollower = SpeechFollower()
+        self.scrollSpeed = initialScrollSpeed
+        self.scrollSpeedAtGestureStart = initialScrollSpeed
+        self.speechFollower = SpeechFollower()
         let liveCapture = CaptureController()
-        captureController = liveCapture
+        self.captureController = liveCapture
         let activeBridge: any PromptCaptureControlling = captureBridge ?? liveCapture
         self.captureBridge = activeBridge
         self.preRollCoordinator = preRollCoordinator ?? PreRollCountdownCoordinator()
         activeBridge.connectSpeechFollower(speechFollower)
         activeBridge.onInterrupted = { [weak self] in
             self?.handleCaptureInterrupted()
+        }
+        activeBridge.stagedTakeHandler = { [weak self] url, duration in
+            self?.handleStagedTakeCompleted(url: url, duration: duration)
+        }
+        activeBridge.stagedTakeFailureHandler = { [weak self] url, message in
+            self?.handleStagedTakeFailed(url: url, message: message)
         }
     }
 
@@ -192,7 +315,7 @@ final class PromptSessionController {
     func makeTakeRecord() -> TakeTranscriptRecord {
         timelineRecorder.makeRecord(
             at: ProcessInfo.processInfo.systemUptime,
-            scriptTitle: configuration.scriptTitle,
+            scriptTitle: activeScene?.title ?? configuration.scriptTitle,
             targetWPM: configuration.targetWPM
         )
     }
@@ -210,34 +333,45 @@ final class PromptSessionController {
     /// Keeping this value fractional is important: a character offset only
     /// changes in integer steps and cannot drive a genuinely smooth scroll.
     var continuousWordProgress: Double? {
+        guard !isTalkingPoints else { return nil }
         switch configuration.followMode {
         case .classic, .voiceActivated:
-            timerWordProgress
+            return timerWordProgress
         case .wordTracking:
-            nil
+            return nil
         }
     }
 
     var progress: Double {
+        if isTalkingPoints {
+            let count = talkingPointsDeck.cards.count
+            guard count > 0 else { return 0 }
+            return min(1, Double(activeCardIndex + 1) / Double(count))
+        }
         guard prompt.characterCount > 0 else { return 0 }
         return min(1, Double(effectiveCharacterCount) / Double(prompt.characterCount))
     }
 
     var isFinished: Bool {
-        prompt.characterCount > 0 && effectiveCharacterCount >= prompt.characterCount
+        guard !isTalkingPoints else { return false }
+        return prompt.characterCount > 0 && effectiveCharacterCount >= prompt.characterCount
     }
 
     var canRecord: Bool {
-        isPrepared
+        let singleTakeReady = isMultiTakeActive
+            || (captureBridge.isPhotosAccessReady && !captureBridge.canRetrySave)
+        return isPrepared
             && captureBridge.recordingState == .idle
             && captureBridge.isCameraAvailable
             && captureBridge.isAudioAvailable
-            && captureBridge.isPhotosAccessReady
+            && singleTakeReady
             && !captureBridge.isSwitchingCamera
             && !captureBridge.isConfiguringFormat
-            && !captureBridge.canRetrySave
+            && !captureBridge.isPausedForReview
             && !captureBridge.isInterrupted
             && !isLaunchingRecording
+            && !isInlineEditing
+            && !isReviewingMultiTake
             && canStartPrompt
     }
 
@@ -248,8 +382,32 @@ final class PromptSessionController {
             && !captureBridge.isSaving
             && !captureBridge.isSwitchingCamera
             && !captureBridge.isConfiguringFormat
+            && !captureBridge.isPausedForReview
             && !isPreRollActive
             && !isLaunchingRecording
+            && !isInlineEditing
+            && !isReviewingMultiTake
+    }
+
+    var canEditInline: Bool {
+        isPrepared
+            && !isPreRollActive
+            && !isLaunchingRecording
+            && !captureBridge.isRecording
+            && !captureBridge.isSaving
+            && !isInlineEditing
+            && !isReviewingMultiTake
+            && !isShutDown
+    }
+
+    var canSwitchScene: Bool {
+        isMultiTakeActive
+            && !isPreRollActive
+            && !isLaunchingRecording
+            && !captureBridge.isRecording
+            && !captureBridge.isSaving
+            && !isInlineEditing
+            && !isReviewingMultiTake
     }
 
     var canStartPrompt: Bool {
@@ -259,14 +417,17 @@ final class PromptSessionController {
     }
 
     var canAdjustScrollSpeed: Bool {
-        configuration.followMode == .classic || configuration.followMode == .voiceActivated
+        !isTalkingPoints
+            && (configuration.followMode == .classic || configuration.followMode == .voiceActivated)
     }
 
     var errorMessage: String? {
-        captureBridge.errorMessage ?? speechFollower.errorMessage
+        captureBridge.errorMessage ?? speechFollower.errorMessage ?? multiTakeStore.lastPersistenceError
     }
 
     var statusText: String {
+        if isInlineEditing { return "Editing script" }
+        if isReviewingMultiTake { return "Reviewing takes" }
         if captureBridge.isSaving { return "Saving to Photos…" }
         if captureBridge.recordingState == .starting || isLaunchingRecording { return "Preparing recording…" }
         if captureBridge.recordingState == .stopping { return "Finishing recording…" }
@@ -278,11 +439,21 @@ final class PromptSessionController {
         if isFinished { return "Script complete" }
         if !isPromptRunning {
             if configuration.sessionMode == .record {
-                return captureBridge.canRetrySave
-                    ? "Recording pending"
-                    : (canRecord ? "Ready to record" : "Recording unavailable")
+                if !isMultiTakeActive && captureBridge.canRetrySave {
+                    return "Recording pending"
+                }
+                if isMultiTakeActive, let session = multiTakeSession {
+                    return canRecord
+                        ? "Scene \(activeSceneIndex + 1)/\(session.scenes.count)"
+                        : "Recording unavailable"
+                }
+                return canRecord ? "Ready to record" : "Recording unavailable"
             }
             return "Paused"
+        }
+        if isTalkingPoints {
+            let count = max(1, talkingPointsDeck.cards.count)
+            return "Card \(min(activeCardIndex + 1, count)) of \(count)"
         }
         switch configuration.followMode {
         case .classic:
@@ -300,7 +471,8 @@ final class PromptSessionController {
         let speechReady = await speechFollower.prepare(
             source: prompt,
             mode: configuration.followMode,
-            localeIdentifier: configuration.speechLocaleIdentifier
+            localeIdentifier: configuration.speechLocaleIdentifier,
+            smartRetakeEnabled: !isTalkingPoints
         )
 
         preparationMessage = showsCamera ? "Preparing camera…" : "Preparing microphone…"
@@ -314,7 +486,8 @@ final class PromptSessionController {
             preferredFrameRate: captureRigSettings.frameRate,
             preferredAudioInputUID: captureRigSettings.preferredAudioInputUID
         )
-        if configuration.sessionMode == .record, captureReady {
+        // Multi-take stages clips privately in Application Support; defer Photos permission until export!
+        if configuration.sessionMode == .record, !isMultiTakeActive, captureReady {
             preparationMessage = "Preparing Photos…"
             _ = await captureBridge.preparePhotosAccessForRecording()
         }
@@ -332,7 +505,7 @@ final class PromptSessionController {
             return
         }
 
-        if canStartPrompt && prompt.characterCount > 0 {
+        if canStartPrompt && (prompt.characterCount > 0 || (isTalkingPoints && !talkingPointsDeck.cards.isEmpty)) {
             beginReadTakeWithOptionalPreRoll()
         } else {
             isPromptRunning = false
@@ -350,27 +523,32 @@ final class PromptSessionController {
     }
 
     func restartScriptToTop() {
-        guard !isPreRollActive, !isLaunchingRecording, !captureBridge.isRecording else { return }
+        guard !isPreRollActive, !isLaunchingRecording, !captureBridge.isRecording, !isInlineEditing else { return }
         resetTakePositionToTop(resetPacingAndTimeline: true)
     }
 
     func toggleReadPause() {
-        guard !isShutDown else { return }
+        guard !isShutDown, !isInlineEditing, !isReviewingMultiTake else { return }
         if isPreRollActive {
             skipPreRoll()
             return
         }
         if isPromptRunning {
             pausePrompt()
-        } else if effectiveCharacterCount == 0 && configuration.preRollDuration.isEnabled {
-            beginReadTakeWithOptionalPreRoll()
         } else {
-            startPrompt()
+            let atVeryBeginning = isTalkingPoints
+                ? (effectiveCharacterCount == 0 && activeCardIndex == 0 && cardElapsedSeconds == 0)
+                : (effectiveCharacterCount == 0)
+            if atVeryBeginning && configuration.preRollDuration.isEnabled {
+                beginReadTakeWithOptionalPreRoll()
+            } else {
+                startPrompt()
+            }
         }
     }
 
     func toggleRecording() async {
-        guard configuration.sessionMode == .record, !isShutDown else { return }
+        guard configuration.sessionMode == .record, !isShutDown, !isInlineEditing, !isReviewingMultiTake else { return }
 
         // 1. Tap during active countdown cancels cleanly without starting a recording.
         if isPreRollActive {
@@ -388,8 +566,8 @@ final class PromptSessionController {
         // 3. Guard against duplicate launches, unavailable capture, or active interruption.
         guard !isLaunchingRecording, canRecord, !captureBridge.isInterrupted else { return }
 
-        // 4. Multi-take ergonomics: auto-rewind a completed script before pre-roll begins.
-        if isFinished {
+        // 4. Multi-take ergonomics: auto-rewind completed scripts or fresh scene takes before pre-roll begins.
+        if isFinished || isMultiTakeActive {
             resetTakePositionToTop(resetPacingAndTimeline: true)
         }
 
@@ -419,13 +597,495 @@ final class PromptSessionController {
                 if didCountDown {
                     self.audioCuePlayer.playGoHaptic()
                 }
-                guard !self.isShutDown, !self.captureBridge.isInterrupted else { return }
+                guard !self.isShutDown, !self.captureBridge.isInterrupted, !self.isInlineEditing else { return }
                 self.launchRecordingTask?.cancel()
                 self.launchRecordingTask = Task { @MainActor [weak self] in
                     await self?.launchRecordingTake()
                 }
             }
         )
+    }
+
+    // MARK: - Pillar 1: Mid-Take Inline Quick Edit
+
+    @discardableResult
+    func beginInlineEdit() -> PromptInlineEditContext? {
+        guard canEditInline else { return nil }
+        wasRunningBeforeInlineEdit = isPromptRunning
+        if isPromptRunning {
+            pausePrompt()
+        }
+        inlineEditError = nil
+
+        if isMultiTakeActive, let scene = activeScene {
+            inlineEditTargetPageIndex = scene.sourcePageIndex
+            inlineEditSceneID = scene.id
+            let normalizedScene = PromptInlineEditor.normalizeLineEndings(scene.rawText)
+            inlineEditSourceRawText = normalizedScene
+
+            let ctx: PromptInlineEditContext?
+            if isTalkingPoints {
+                ctx = PromptInlineEditor.extractContext(
+                    from: normalizedScene,
+                    at: effectiveCharacterCount,
+                    scope: .talkingPointCard(index: 0),
+                    talkingPointsDeck: talkingPointsDeck
+                ) ?? PromptInlineEditContext(
+                    rawSegmentStartOffset: 0,
+                    rawSegmentEndOffset: normalizedScene.count,
+                    segmentText: normalizedScene,
+                    leadingContextPreview: "",
+                    trailingContextPreview: "",
+                    segmentStartPromptOffset: 0,
+                    originalPromptOffset: effectiveCharacterCount,
+                    scope: .talkingPointCard(index: 0)
+                )
+            } else {
+                ctx = PromptInlineEditor.extractContext(
+                    from: normalizedScene,
+                    at: effectiveCharacterCount,
+                    scope: .sentence,
+                    talkingPointsDeck: nil
+                )
+            }
+            guard let ctx else { return nil }
+            inlineEditContext = ctx
+            isInlineEditing = true
+            return ctx
+        }
+
+        inlineEditSceneID = nil
+        if isTalkingPoints, let card = activeCard, sessionPages.indices.contains(card.sourcePageIndex) {
+            inlineEditTargetPageIndex = card.sourcePageIndex
+            let pageRaw = PromptInlineEditor.normalizeLineEndings(sessionPages[card.sourcePageIndex])
+            inlineEditSourceRawText = pageRaw
+            let ctx = PromptInlineEditor.extractContext(
+                from: pageRaw,
+                at: effectiveCharacterCount,
+                scope: .talkingPointCard(index: activeCardIndex),
+                talkingPointsDeck: talkingPointsDeck
+            )
+            guard let ctx else { return nil }
+            inlineEditContext = ctx
+            isInlineEditing = true
+            return ctx
+        }
+
+        inlineEditTargetPageIndex = 0
+        let pageRaw = PromptInlineEditor.normalizeLineEndings(sessionPages.first ?? "")
+        inlineEditSourceRawText = pageRaw
+        guard let ctx = PromptInlineEditor.extractContext(
+            from: pageRaw,
+            at: effectiveCharacterCount,
+            scope: .sentence,
+            talkingPointsDeck: nil
+        ) else {
+            return nil
+        }
+        inlineEditContext = ctx
+        isInlineEditing = true
+        return ctx
+    }
+
+    @discardableResult
+    func commitInlineEdit(editedText: String, resumeAfterSave: Bool) -> Bool {
+        guard isInlineEditing, let ctx = inlineEditContext else { return false }
+        let trimmed = editedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            inlineEditError = "Line cannot be empty."
+            return false
+        }
+
+        let editResult: PromptInlineEditResult
+        do {
+            editResult = try PromptInlineEditor.apply(
+                editedSegment: editedText,
+                to: inlineEditSourceRawText,
+                context: ctx
+            )
+        } catch PromptInlineEditError.emptyScriptNotAllowed {
+            inlineEditError = "Script cannot be empty."
+            return false
+        } catch {
+            inlineEditError = "Could not apply edit to this section."
+            return false
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+
+        if isMultiTakeActive,
+           var session = multiTakeSession,
+           let sceneID = inlineEditSceneID,
+           let sceneIdx = session.scenes.firstIndex(where: { $0.id == sceneID }) {
+            let oldScene = session.scenes[sceneIdx]
+            let updatedSceneRaw = editResult.updatedRawText
+            let pageIdx = oldScene.sourcePageIndex
+
+            // Splice the edited scene back into its exact provenance range in sessionPages[pageIdx].
+            if sessionPages.indices.contains(pageIdx) {
+                let normalizedPage = PromptInlineEditor.normalizeLineEndings(sessionPages[pageIdx])
+                let sOffset = max(0, min(oldScene.sourceRangeInPage.lowerBound, normalizedPage.count))
+                let eOffset = max(sOffset, min(oldScene.sourceRangeInPage.upperBound, normalizedPage.count))
+                let sIdx = normalizedPage.index(normalizedPage.startIndex, offsetBy: sOffset)
+                let eIdx = normalizedPage.index(normalizedPage.startIndex, offsetBy: eOffset)
+                var updatedPage = normalizedPage
+                updatedPage.replaceSubrange(sIdx..<eIdx, with: updatedSceneRaw)
+                sessionPages[pageIdx] = updatedPage
+
+                let delta = updatedSceneRaw.count - (eOffset - sOffset)
+                let newRange = sOffset..<(sOffset + updatedSceneRaw.count)
+                let updatedSpoken: String
+                let updatedTitle: String
+                if isTalkingPoints {
+                    let rebuiltDeck = Self.buildSingleSceneTalkingPointsDeck(
+                        for: RecordingScene(
+                            id: oldScene.id,
+                            index: oldScene.index,
+                            title: oldScene.title,
+                            rawText: updatedSceneRaw,
+                            spokenText: oldScene.spokenText,
+                            targetDurationSeconds: oldScene.targetDurationSeconds,
+                            sourcePageIndex: pageIdx,
+                            sourceRangeInPage: newRange
+                        ),
+                        targetWPM: configuration.targetWPM,
+                        defaultCardSeconds: configuration.talkingPointsDefaultCardSeconds
+                    )
+                    talkingPointsDeck = rebuiltDeck
+                    prompt = rebuiltDeck.spokenPromptScript
+                    updatedSpoken = rebuiltDeck.spokenPromptScript.text
+                    let rebuiltHeadline = rebuiltDeck.cards.first?.headline.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    updatedTitle = rebuiltHeadline.isEmpty ? oldScene.title : String(rebuiltHeadline.prefix(64))
+                } else {
+                    prompt = editResult.updatedPromptScript
+                    updatedSpoken = TalkingPointsParser.sanitizeForSpeech(updatedSceneRaw)
+                    updatedTitle = oldScene.title
+                }
+
+                let updatedScene = RecordingScene(
+                    id: oldScene.id,
+                    index: oldScene.index,
+                    title: updatedTitle,
+                    rawText: updatedSceneRaw,
+                    spokenText: updatedSpoken.isEmpty ? prompt.text : updatedSpoken,
+                    targetDurationSeconds: isTalkingPoints ? talkingPointsDeck.cards.first?.targetDurationSeconds : oldScene.targetDurationSeconds,
+                    sourcePageIndex: pageIdx,
+                    sourceRangeInPage: newRange
+                )
+                session.scenes[sceneIdx] = updatedScene
+
+                // Shift subsequent scenes on the same page by delta so their provenance stays exact.
+                if delta != 0 {
+                    for nextIdx in (sceneIdx + 1)..<session.scenes.count {
+                        let s = session.scenes[nextIdx]
+                        guard s.sourcePageIndex == pageIdx else { continue }
+                        let shiftedStart = max(0, s.sourceRangeInPage.lowerBound + delta)
+                        let shiftedEnd = max(shiftedStart, s.sourceRangeInPage.upperBound + delta)
+                        session.scenes[nextIdx] = RecordingScene(
+                            id: s.id,
+                            index: s.index,
+                            title: s.title,
+                            rawText: s.rawText,
+                            spokenText: s.spokenText,
+                            targetDurationSeconds: s.targetDurationSeconds,
+                            sourcePageIndex: s.sourcePageIndex,
+                            sourceRangeInPage: shiftedStart..<shiftedEnd
+                        )
+                    }
+                }
+                multiTakeSession = session
+                _ = multiTakeStore.saveSession(session)
+            }
+
+            let targetOffset = isTalkingPoints
+                ? 0
+                : max(0, min(editResult.preservedPromptOffset, prompt.characterCount))
+            applyPostEditTrackingState(targetOffset: targetOffset, at: now)
+            onPagesDidUpdate?(sessionPages, configuration.scriptID)
+        } else if isTalkingPoints {
+            if sessionPages.indices.contains(inlineEditTargetPageIndex) {
+                sessionPages[inlineEditTargetPageIndex] = editResult.updatedRawText
+            }
+            let rebuiltDeck = TalkingPointsParser.parse(
+                pages: sessionPages,
+                targetWPM: configuration.targetWPM,
+                defaultCardSeconds: configuration.talkingPointsDefaultCardSeconds
+            )
+            talkingPointsDeck = rebuiltDeck
+            if !rebuiltDeck.cards.isEmpty {
+                activeCardIndex = max(0, min(activeCardIndex, rebuiltDeck.cards.count - 1))
+            } else {
+                activeCardIndex = 0
+            }
+            prompt = rebuiltDeck.spokenPromptScript
+            let targetOffset = rebuiltDeck.cards.indices.contains(activeCardIndex)
+                ? rebuiltDeck.cards[activeCardIndex].promptCharacterRange.lowerBound
+                : 0
+            applyPostEditTrackingState(targetOffset: targetOffset, at: now)
+            onPagesDidUpdate?(sessionPages, configuration.scriptID)
+        } else {
+            if sessionPages.indices.contains(inlineEditTargetPageIndex) {
+                sessionPages[inlineEditTargetPageIndex] = editResult.updatedRawText
+            }
+            prompt = editResult.updatedPromptScript
+            let targetOffset = max(0, min(editResult.preservedPromptOffset, prompt.characterCount))
+            applyPostEditTrackingState(targetOffset: targetOffset, at: now)
+            onPagesDidUpdate?(sessionPages, configuration.scriptID)
+        }
+
+        isInlineEditing = false
+        inlineEditContext = nil
+        inlineEditError = nil
+
+        if resumeAfterSave && (configuration.sessionMode == .read || wasRunningBeforeInlineEdit) {
+            startPrompt()
+        }
+        return true
+    }
+
+    func cancelInlineEdit() {
+        guard isInlineEditing else { return }
+        // Cancel always leaves the prompter paused so the creator is never surprised.
+        isInlineEditing = false
+        inlineEditContext = nil
+        inlineEditError = nil
+    }
+
+    private func applyPostEditTrackingState(targetOffset: Int, at timestamp: TimeInterval) {
+        speechFollower.updateSource(
+            prompt,
+            preservingCharacterCount: targetOffset,
+            smartRetakeEnabled: !isTalkingPoints
+        )
+        timerWordProgress = prompt.wordProgress(forCharacterOffset: targetOffset)
+        lastPacedCharacterOffset = targetOffset
+        pacingEngine.updateScript(prompt, preservingCharacterOffset: targetOffset, at: timestamp)
+        timelineRecorder.updateScript(prompt, preservingCharacterOffset: targetOffset, at: timestamp)
+    }
+
+    // MARK: - Pillar 2: Talking Points Card Navigation
+
+    func advanceCard() {
+        guard isTalkingPoints, !isPreRollActive, !isInlineEditing else { return }
+        if isMultiTakeActive {
+            selectScene(at: activeSceneIndex + 1)
+            return
+        }
+        guard activeCardIndex + 1 < talkingPointsDeck.cards.count else { return }
+        selectCard(at: activeCardIndex + 1)
+    }
+
+    func rewindCard() {
+        guard isTalkingPoints, !isPreRollActive, !isInlineEditing else { return }
+        if isMultiTakeActive {
+            selectScene(at: activeSceneIndex - 1)
+            return
+        }
+        guard activeCardIndex > 0 else {
+            cardElapsedSeconds = 0
+            if let card = activeCard {
+                speechFollower.jump(to: card.promptCharacterRange.lowerBound, forceRestart: true)
+            }
+            return
+        }
+        selectCard(at: activeCardIndex - 1)
+    }
+
+    func restartOrPreviousCard() {
+        guard isTalkingPoints, !isPreRollActive, !isInlineEditing else { return }
+        if cardElapsedSeconds > 3.0 {
+            cardElapsedSeconds = 0
+            if let card = activeCard {
+                let startOffset = card.promptCharacterRange.lowerBound
+                speechFollower.jump(to: startOffset, forceRestart: true)
+                lastPacedCharacterOffset = startOffset
+            }
+        } else {
+            rewindCard()
+        }
+    }
+
+    func selectCard(at index: Int) {
+        guard isTalkingPoints,
+              talkingPointsDeck.cards.indices.contains(index) else { return }
+        activeCardIndex = index
+        cardElapsedSeconds = 0
+        let startOffset = talkingPointsDeck.cards[index].promptCharacterRange.lowerBound
+        speechFollower.jump(to: startOffset, forceRestart: true)
+        timerWordProgress = prompt.wordProgress(forCharacterOffset: startOffset)
+        lastPacedCharacterOffset = startOffset
+    }
+
+    // MARK: - Pillar 3: Multi-Take Scene Selection, Keeper Management & Review
+
+    func selectScene(at index: Int) {
+        guard canSwitchScene,
+              let session = multiTakeSession,
+              session.scenes.indices.contains(index) else { return }
+        guard index != activeSceneIndex else { return }
+        activeSceneIndex = index
+        let scene = session.scenes[index]
+        if isTalkingPoints {
+            talkingPointsDeck = Self.buildSingleSceneTalkingPointsDeck(
+                for: scene,
+                targetWPM: configuration.targetWPM,
+                defaultCardSeconds: configuration.talkingPointsDefaultCardSeconds
+            )
+            activeCardIndex = 0
+            cardElapsedSeconds = 0
+            prompt = talkingPointsDeck.spokenPromptScript
+        } else {
+            prompt = PromptScript(scene.rawText)
+        }
+        timerWordProgress = 0
+        lastPacedCharacterOffset = 0
+        speechFollower.updateSource(
+            prompt,
+            preservingCharacterCount: 0,
+            smartRetakeEnabled: !isTalkingPoints
+        )
+        pacingEngine.reset(script: prompt, targetWPM: configuration.targetWPM)
+        timelineRecorder.reset(script: prompt)
+        paceSnapshot = nil
+    }
+
+    private static func buildSingleSceneTalkingPointsDeck(
+        for scene: RecordingScene,
+        targetWPM: Int,
+        defaultCardSeconds: Int
+    ) -> TalkingPointsDeck {
+        let parsed = TalkingPointsParser.parse(
+            scene.rawText,
+            targetWPM: targetWPM,
+            defaultCardSeconds: defaultCardSeconds
+        )
+        guard let budgeted = scene.targetDurationSeconds,
+              budgeted > 0,
+              parsed.cards.count == 1,
+              parsed.cards[0].explicitDurationSeconds == nil else {
+            return parsed
+        }
+        let c = parsed.cards[0]
+        let adjustedCard = TalkingPointCard(
+            id: c.id,
+            index: c.index,
+            sourcePageIndex: c.sourcePageIndex,
+            sectionTitle: c.sectionTitle,
+            headline: c.headline,
+            subBullets: c.subBullets,
+            stageCues: c.stageCues,
+            explicitDurationSeconds: c.explicitDurationSeconds,
+            targetDurationSeconds: budgeted,
+            spokenWordCount: c.spokenWordCount,
+            rawSourceStartOffset: c.rawSourceStartOffset,
+            rawSourceEndOffset: c.rawSourceEndOffset,
+            promptCharacterRange: c.promptCharacterRange,
+            completionCharacterOffset: c.completionCharacterOffset,
+            isFallbackProse: c.isFallbackProse,
+            spokenText: c.spokenText
+        )
+        return TalkingPointsDeck(
+            cards: [adjustedCard],
+            totalTargetSeconds: budgeted,
+            hasStructuredBullets: parsed.hasStructuredBullets,
+            spokenPromptScript: parsed.spokenPromptScript
+        )
+    }
+
+    func selectKeeperTake(sceneID: UUID, takeID: UUID) {
+        guard var session = multiTakeSession,
+              var takes = session.takesBySceneID[sceneID],
+              takes.contains(where: { $0.id == takeID }) else { return }
+        for idx in takes.indices {
+            takes[idx].isKeeper = (takes[idx].id == takeID)
+        }
+        session.takesBySceneID[sceneID] = takes
+        multiTakeSession = session
+        _ = multiTakeStore.saveSession(session)
+    }
+
+    func deleteTake(sceneID: UUID, takeID: UUID) {
+        guard var session = multiTakeSession else { return }
+        if multiTakeStore.deleteTake(in: &session, sceneID: sceneID, takeID: takeID) {
+            multiTakeSession = session
+        }
+    }
+
+    func beginMultiTakeReview() {
+        guard isMultiTakeActive,
+              !captureBridge.isRecording,
+              !captureBridge.isSaving,
+              !isPreRollActive,
+              !isLaunchingRecording else { return }
+        if isPromptRunning {
+            pausePrompt()
+        }
+        isReviewingMultiTake = true
+        captureBridge.pauseSessionForReview()
+    }
+
+    func endMultiTakeReview() {
+        guard isReviewingMultiTake else { return }
+        isReviewingMultiTake = false
+        captureBridge.resumeSessionAfterReview()
+    }
+
+    func handleSceneDidBecomeActive() {
+        captureBridge.handleSceneDidBecomeActiveIfPendingReviewResume()
+    }
+
+    private func handleStagedTakeCompleted(url: URL, duration: TimeInterval) {
+        defer {
+            activeStagedTakeSceneID = nil
+            activeStagedTakeURL = nil
+            activeStagedTakeID = nil
+            activeStagedTakeRelativeFilename = nil
+        }
+        guard var session = multiTakeSession,
+              let sceneID = activeStagedTakeSceneID,
+              let takeID = activeStagedTakeID,
+              let relativeFilename = activeStagedTakeRelativeFilename,
+              activeStagedTakeURL?.standardizedFileURL == url.standardizedFileURL else {
+            return
+        }
+
+        let record: TakeTranscriptRecord? = timelineRecorder.hasRecordedContent ? makeTakeRecord() : nil
+        var existing = session.takesBySceneID[sceneID] ?? []
+        let nextNumber = (existing.map(\.takeNumber).max() ?? 0) + 1
+        for idx in existing.indices {
+            existing[idx].isKeeper = false
+        }
+        if let newTake = try? RecordedSceneTake(
+            id: takeID,
+            sceneID: sceneID,
+            takeNumber: nextNumber,
+            relativeFilename: relativeFilename,
+            recordedAt: Date(),
+            durationSeconds: duration,
+            transcriptRecord: record,
+            isKeeper: true
+        ) {
+            existing.append(newTake)
+            session.takesBySceneID[sceneID] = existing
+            multiTakeSession = session
+            _ = multiTakeStore.saveSession(session)
+            multiTakeStore.sweepOrphanedTakes(in: session.id, activeRecordingURL: nil)
+        }
+        if isPromptRunning {
+            pausePrompt()
+        }
+    }
+
+    private func handleStagedTakeFailed(url: URL, message: String?) {
+        _ = message
+        if activeStagedTakeURL?.standardizedFileURL == url.standardizedFileURL {
+            activeStagedTakeSceneID = nil
+            activeStagedTakeURL = nil
+            activeStagedTakeID = nil
+            activeStagedTakeRelativeFilename = nil
+        }
+        if isPromptRunning {
+            pausePrompt()
+        }
     }
 
     func retrySaving() async {
@@ -445,7 +1105,8 @@ final class PromptSessionController {
         guard configuration.sessionMode == .read,
               !captureBridge.isRecording,
               !isPreRollActive,
-              !isLaunchingRecording else { return }
+              !isLaunchingRecording,
+              !isInlineEditing else { return }
         showsCamera.toggle()
         _ = await captureBridge.prepare(
             cameraEnabled: showsCamera,
@@ -513,13 +1174,13 @@ final class PromptSessionController {
     #endif
 
     func beginManualScroll() {
-        guard !isUserScrolling, !isPreRollActive, !isLaunchingRecording else { return }
+        guard !isUserScrolling, !isPreRollActive, !isLaunchingRecording, !isInlineEditing else { return }
         wasRunningBeforeManualScroll = isPromptRunning
         isUserScrolling = true
     }
 
     func finishManualScroll(at characterOffset: Int) {
-        guard !isPreRollActive, !isLaunchingRecording else { return }
+        guard !isPreRollActive, !isLaunchingRecording, !isInlineEditing else { return }
         let clamped = max(0, min(characterOffset, prompt.characterCount))
         switch configuration.followMode {
         case .wordTracking:
@@ -547,7 +1208,11 @@ final class PromptSessionController {
     }
 
     func rewindSentence() {
-        guard !isPreRollActive, !isLaunchingRecording else { return }
+        guard !isPreRollActive, !isLaunchingRecording, !isInlineEditing else { return }
+        if isTalkingPoints {
+            restartOrPreviousCard()
+            return
+        }
         switch configuration.followMode {
         case .wordTracking:
             speechFollower.rewindSentence()
@@ -566,7 +1231,7 @@ final class PromptSessionController {
     }
 
     func beginScrollSpeedAdjustment() {
-        guard canAdjustScrollSpeed, !isPreRollActive, !isLaunchingRecording else { return }
+        guard canAdjustScrollSpeed, !isPreRollActive, !isLaunchingRecording, !isInlineEditing else { return }
         scrollSpeedAtGestureStart = scrollSpeed
         isAdjustingScrollSpeed = true
     }
@@ -642,6 +1307,8 @@ final class PromptSessionController {
         captureBridge.stopSession()
         isAdjustingScrollSpeed = false
         isPromptRunning = false
+        isInlineEditing = false
+        isReviewingMultiTake = false
     }
 
     private func beginReadTakeWithOptionalPreRoll() {
@@ -671,7 +1338,7 @@ final class PromptSessionController {
                 if didCountDown {
                     self.audioCuePlayer.playGoHaptic()
                 }
-                guard !self.isShutDown, self.canStartPrompt, !self.isFinished else { return }
+                guard !self.isShutDown, self.canStartPrompt, !self.isFinished, !self.isInlineEditing else { return }
                 self.startPrompt()
             }
         )
@@ -694,7 +1361,30 @@ final class PromptSessionController {
             }
         }
 
-        let started = await captureBridge.startRecording()
+        let started: Bool
+        if isMultiTakeActive, let session = multiTakeSession, let scene = activeScene {
+            let takeID = UUID()
+            guard let target = try? multiTakeStore.makeTakeURL(sessionID: session.id, takeID: takeID) else {
+                return
+            }
+            // Pin staged take identity & reset timeline BEFORE awaiting capture start.
+            activeStagedTakeSceneID = scene.id
+            activeStagedTakeURL = target.url
+            activeStagedTakeID = takeID
+            activeStagedTakeRelativeFilename = target.relativeFilename
+            timelineRecorder.reset(script: prompt)
+
+            started = await captureBridge.startStagedTakeRecording(to: target.url)
+            if !started {
+                activeStagedTakeSceneID = nil
+                activeStagedTakeURL = nil
+                activeStagedTakeID = nil
+                activeStagedTakeRelativeFilename = nil
+            }
+        } else {
+            started = await captureBridge.startRecording()
+        }
+
         if isShutDown || Task.isCancelled || launchGeneration != expectedGeneration || captureBridge.isInterrupted {
             if started {
                 captureBridge.stopRecording()
@@ -703,7 +1393,9 @@ final class PromptSessionController {
         }
 
         if started {
-            timelineRecorder.reset(script: prompt)
+            if !isMultiTakeActive {
+                timelineRecorder.reset(script: prompt)
+            }
             if effectiveCharacterCount == 0 {
                 pacingEngine.reset(script: prompt, targetWPM: configuration.targetWPM)
                 lastPacedCharacterOffset = 0
@@ -716,8 +1408,16 @@ final class PromptSessionController {
     }
 
     private func resetTakePositionToTop(resetPacingAndTimeline: Bool) {
-        speechFollower.jump(to: 0)
-        timerWordProgress = 0
+        if isTalkingPoints {
+            activeCardIndex = 0
+            cardElapsedSeconds = 0
+            let startOffset = talkingPointsDeck.cards.first?.promptCharacterRange.lowerBound ?? 0
+            speechFollower.jump(to: startOffset, forceRestart: true)
+            timerWordProgress = prompt.wordProgress(forCharacterOffset: startOffset)
+        } else {
+            speechFollower.jump(to: 0, forceRestart: true)
+            timerWordProgress = 0
+        }
         if resetPacingAndTimeline {
             pacingEngine.reset(script: prompt, targetWPM: configuration.targetWPM)
             timelineRecorder.reset(script: prompt)
@@ -727,8 +1427,12 @@ final class PromptSessionController {
         }
     }
 
-    private func handleHardwareAction(_ action: StudioKeyAction) {
-        guard !isShutDown, !isLaunchingRecording else { return }
+    func handleHardwareAction(_ action: StudioKeyAction) {
+        guard !isShutDown,
+              !isLaunchingRecording,
+              !isInlineEditing,
+              !isReviewingMultiTake,
+              !captureBridge.isPausedForReview else { return }
         if isPreRollActive {
             if action == .togglePause {
                 skipPreRoll()
@@ -738,9 +1442,31 @@ final class PromptSessionController {
 
         switch action {
         case .togglePause:
-            toggleReadPause()
+            if configuration.sessionMode == .record {
+                Task { @MainActor [weak self] in
+                    await self?.toggleRecording()
+                }
+            } else {
+                toggleReadPause()
+            }
         case .rewindSentence:
             rewindSentence()
+        case .nextPage:
+            if isTalkingPoints {
+                advanceCard()
+            } else if isMultiTakeActive {
+                selectScene(at: activeSceneIndex + 1)
+            }
+        case .previousPage:
+            if isTalkingPoints {
+                rewindCard()
+            } else if isMultiTakeActive {
+                selectScene(at: activeSceneIndex - 1)
+            }
+        case .editCurrentLine:
+            if canEditInline {
+                onRequestOpenInlineEdit?()
+            }
         case .speedUp:
             if canAdjustScrollSpeed {
                 scrollSpeed = min(PromptScrollSpeedAdjustment.maximumSpeed, scrollSpeed + PromptScrollSpeedAdjustment.speedStep)
@@ -754,13 +1480,13 @@ final class PromptSessionController {
                 label: "Hardware Marker",
                 at: ProcessInfo.processInfo.systemUptime
             )
-        case .nextPage, .previousPage, .stop:
+        case .stop:
             break
         }
     }
 
     private func startPrompt() {
-        guard canStartPrompt, !isFinished else { return }
+        guard canStartPrompt, !isFinished, !isInlineEditing else { return }
         isPromptRunning = true
         lastTickTime = ProcessInfo.processInfo.systemUptime
         switch configuration.followMode {
@@ -768,7 +1494,7 @@ final class PromptSessionController {
             break
         case .wordTracking, .voiceActivated:
             if speechFollower.isListening {
-                speechFollower.resume()
+                speechFollower.resume(preservingOffset: isTalkingPoints)
             } else {
                 speechFollower.start()
             }
@@ -797,24 +1523,46 @@ final class PromptSessionController {
     private func tick() {
         let now = ProcessInfo.processInfo.systemUptime
         defer { lastTickTime = now }
-        guard isPromptRunning, !isUserScrolling, !isFinished, !isPreRollActive else { return }
+        guard isPromptRunning, !isUserScrolling, !isFinished, !isPreRollActive, !isInlineEditing, !isReviewingMultiTake else { return }
         let elapsed = min(0.25, max(0, now - (lastTickTime ?? now)))
-        switch configuration.followMode {
-        case .classic:
-            timerWordProgress = min(
-                Double(prompt.words.count),
-                timerWordProgress + scrollSpeed * elapsed
-            )
-        case .voiceActivated:
-            if speechFollower.isListening && speechFollower.isSpeaking {
+
+        if isTalkingPoints {
+            // Card timer runs independently of VAD breath pauses and never mutates timerWordProgress.
+            if !talkingPointsDeck.cards.isEmpty {
+                cardElapsedSeconds += elapsed
+            }
+            // Auto-advance card on voice completion (disabled during multi-take scene recording).
+            if configuration.followMode == .wordTracking,
+               !isMultiTakeActive,
+               !talkingPointsDeck.cards.isEmpty {
+                let nextIdx = talkingPointsDeck.nextCardIndex(
+                    from: activeCardIndex,
+                    recognizedCharacterCount: speechFollower.recognizedCharacterCount
+                )
+                if nextIdx > activeCardIndex && talkingPointsDeck.cards.indices.contains(nextIdx) {
+                    activeCardIndex = nextIdx
+                    cardElapsedSeconds = 0
+                }
+            }
+        } else {
+            switch configuration.followMode {
+            case .classic:
                 timerWordProgress = min(
                     Double(prompt.words.count),
                     timerWordProgress + scrollSpeed * elapsed
                 )
+            case .voiceActivated:
+                if speechFollower.isListening && speechFollower.isSpeaking {
+                    timerWordProgress = min(
+                        Double(prompt.words.count),
+                        timerWordProgress + scrollSpeed * elapsed
+                    )
+                }
+            case .wordTracking:
+                break
             }
-        case .wordTracking:
-            break
         }
+
         let currentOffset = effectiveCharacterCount
         if currentOffset != lastPacedCharacterOffset {
             let isRetake = currentOffset < lastPacedCharacterOffset

@@ -2008,41 +2008,73 @@ struct ContentView: View {
             }
 
             // WPM / Read-time metrics popover (adapts cleanly down to 840px window width)
+            let talkingPointsDeck: TalkingPointsDeck? = settings.displayMode == .talkingPoints
+                ? TalkingPointsParser.parse(
+                    service.currentPageText,
+                    targetWPM: activeMetrics.targetWPM,
+                    defaultCardSeconds: settings.talkingPointsDefaultCardSeconds
+                )
+                : nil
             Button {
                 showTakesHistory = false
                 showWPMPopover.toggle()
             } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
+                if let deck = talkingPointsDeck {
+                    let cardWord = deck.cards.count == 1 ? "card" : "cards"
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(deck.cards.count) \(cardWord) · ~\(deck.formattedTotalDuration)")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize()
+                        Text("\(deck.cards.count) \(cardWord)")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            Text(activeMetrics.summaryLabel)
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(palette.textSecondary)
+                                .fixedSize()
+                            Text("· \(activeMetrics.targetWPM) WPM")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(palette.textTertiary)
+                                .fixedSize()
+                        }
                         Text(activeMetrics.summaryLabel)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .fixedSize()
-                        Text("· \(activeMetrics.targetWPM) WPM")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(palette.textTertiary)
+                        Text(activeMetrics.formattedDuration)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
                             .fixedSize()
                     }
-                    Text(activeMetrics.summaryLabel)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize()
-                    Text(activeMetrics.formattedDuration)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Speaking pace and read time")
-            .accessibilityValue("\(activeMetrics.summaryLabel), \(activeMetrics.targetWPM) words per minute")
+            .accessibilityLabel(talkingPointsDeck != nil ? "Talking Points card count and pace" : "Speaking pace and read time")
+            .accessibilityValue(
+                talkingPointsDeck.map {
+                    "\($0.cards.count) \($0.cards.count == 1 ? "card" : "cards"), estimated \($0.formattedTotalDuration), \(activeMetrics.targetWPM) words per minute"
+                } ?? "\(activeMetrics.summaryLabel), \(activeMetrics.targetWPM) words per minute"
+            )
             .popover(isPresented: $showWPMPopover, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -2078,9 +2110,48 @@ struct ContentView: View {
 
     private var editorFooterBar: some View {
         HStack(spacing: 10) {
-            Text("Use [brackets] for stage directions")
+            // Compact Teleprompter / Cue Cards mode pill (fits cleanly at 840pt window width)
+            HStack(spacing: 2) {
+                ForEach(PrompterDisplayMode.allCases) { mode in
+                    let selected = settings.displayMode == mode
+                    Button {
+                        settings.displayMode = mode
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: mode.systemImage)
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(mode == .teleprompter ? "Prompter" : "Cue Cards")
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        }
+                        .foregroundStyle(selected ? palette.textPrimary : palette.textTertiary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            selected ? palette.activeTabBackground : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(mode.label)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(2)
+            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+            .fixedSize()
+            .help("Switch between continuous Teleprompter and Talking Points cue cards")
+
+            Text(settings.displayMode == .talkingPoints
+                 ? "Use - bullets, ## sections, and [0:30] timers"
+                 : "Use [brackets] for stage directions")
                 .font(.system(size: 11))
                 .foregroundStyle(palette.textTertiary)
+                .lineLimit(1)
+                .truncationMode(.tail)
 
             Button {
                 withAnimation(.easeOut(duration: 0.16)) {
@@ -2095,8 +2166,9 @@ struct ContentView: View {
                 }
             }
             .buttonStyle(.plain)
+            .fixedSize()
 
-            Spacer()
+            Spacer(minLength: 4)
 
             // Dictate button
             Button {

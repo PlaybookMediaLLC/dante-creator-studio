@@ -11,7 +11,7 @@ import Foundation
 import CryptoKit
 #endif
 
-enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable {
     case srt
     case vtt
     case fcpxml
@@ -107,14 +107,14 @@ enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable {
 
 // MARK: - Caption Exporter (.srt / .vtt)
 
-struct CaptionCue: Equatable, Sendable {
+nonisolated struct CaptionCue: Equatable, Sendable {
     let index: Int
     let startSeconds: Double
     let endSeconds: Double
     let lines: [String]
 }
 
-enum CaptionExporter {
+nonisolated enum CaptionExporter {
     static func buildCues(
         from record: TakeTranscriptRecord,
         maxCharsPerLine: Int = 42,
@@ -275,7 +275,7 @@ enum CaptionExporter {
 
 // MARK: - NLE Marker Exporter (Final Cut Pro XML, DaVinci Resolve EDL, Premiere Pro CSV)
 
-enum NLEMarkerExporter {
+nonisolated enum NLEMarkerExporter {
     private static let maxExportSeconds: Double = 86_400.0 * 365.0
 
     private static func safeFrameIndex(_ seconds: Double, fps: Int) -> Int {
@@ -444,7 +444,7 @@ enum NLEMarkerExporter {
 
 // MARK: - Sidecar Persistence (Shared by iOS SavedRecordingsStore, macOS TakeHistoryPersistence & Tests)
 
-struct TakeSidecarPersistence: Sendable {
+nonisolated struct TakeSidecarPersistence: Sendable {
     let directoryURL: URL
 
     init(directoryURL: URL? = nil) {
