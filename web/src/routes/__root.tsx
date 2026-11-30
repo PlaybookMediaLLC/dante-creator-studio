@@ -12,6 +12,7 @@ import { SiteHeader } from '../components/layout/SiteHeader'
 import { safeJsonLd } from '../data/seo'
 import { FALLBACK_RELEASE, SITE } from '../data/site'
 import { getLatestRelease } from '../server/releases'
+import interLatinFontUrl from '@fontsource-variable/inter/files/inter-latin-standard-normal.woff2?url'
 import appCssUrl from '../styles/index.css?url'
 
 function buildSiteSchemas(version: string, dmgUrl: string) {
@@ -86,6 +87,13 @@ export const Route = createRootRoute({
         { name: 'twitter:card', content: 'summary_large_image' },
       ],
       links: [
+        {
+          rel: 'preload',
+          as: 'font',
+          type: 'font/woff2',
+          href: interLatinFontUrl,
+          crossOrigin: 'anonymous',
+        },
         { rel: 'stylesheet', href: appCssUrl },
         { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
         { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },

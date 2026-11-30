@@ -1,3 +1,4 @@
+import demosCssUrl from '../styles/demos.css?url'
 import { createFileRoute } from '@tanstack/react-router'
 import { EveryCreatorSection } from '../components/features/EveryCreatorSection'
 import { FeaturesBento } from '../components/features/FeaturesBento'
@@ -37,7 +38,10 @@ export const Route = createFileRoute('/')({
       { property: 'og:description', content: SITE.description },
       { property: 'og:url', content: SITE.origin },
     ],
-    links: [{ rel: 'canonical', href: SITE.origin }],
+    links: [
+      { rel: 'canonical', href: SITE.origin },
+      { rel: 'stylesheet', href: demosCssUrl },
+    ],
     scripts: [
       {
         type: 'application/ld+json',

@@ -118,7 +118,7 @@ export function TrustSection() {
               {pane.key === 'notarized' && (
                 <div className="gatekeeper-dlg" aria-hidden="true">
                   <img
-                    src="/apple-touch-icon.png"
+                    src="/images/dante-icon-108.webp"
                     alt=""
                     width={52}
                     height={52}

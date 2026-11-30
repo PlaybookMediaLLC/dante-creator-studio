@@ -94,7 +94,7 @@ export function DownloadModal() {
 
         <img
           className="dl-tile-icon"
-          src="/apple-touch-icon.png"
+          src="/images/dante-icon-108.webp"
           alt="Dante for Creators icon"
           width={54}
           height={54}
