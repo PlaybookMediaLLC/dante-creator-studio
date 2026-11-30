@@ -1,5 +1,8 @@
 @preconcurrency import AVFoundation
 import AVKit
+import CoreGraphics
+import Foundation
+import Observation
 import QuartzCore
 import SwiftUI
 import UIKit
@@ -16,10 +19,18 @@ struct CameraFacing: Equatable {
     var backwardDeviceIDs: Set<String> = []
 
     /// A preview reads as a mirror only when its camera faces the viewer.
-    func previewIsMirrored(deviceID: String?, position: AVCaptureDevice.Position) -> Bool {
+    func previewIsMirrored(
+        deviceID: String?,
+        position: AVCaptureDevice.Position,
+        constituentDeviceIDs: [String] = []
+    ) -> Bool {
         if let deviceID {
             if forwardDeviceIDs.contains(deviceID) { return true }
             if backwardDeviceIDs.contains(deviceID) { return false }
+        }
+        for constituentID in constituentDeviceIDs {
+            if forwardDeviceIDs.contains(constituentID) { return true }
+            if backwardDeviceIDs.contains(constituentID) { return false }
         }
         return position == .front
     }
@@ -51,18 +62,93 @@ struct CameraRotationState {
     }
 }
 
+/// Bridges SwiftUI overlays (`FocusReticleOverlay`, `PromptTextView`, `CameraFocusGestureView`)
+/// with the underlying `AVCaptureVideoPreviewLayer` coordinate space without storing stale
+/// pixel positions across rotation, mirroring, gravity changes, or fold transitions.
+@Observable
+@MainActor
+final class CameraPreviewCoordinateBridge {
+    private struct GeometrySignature: Equatable {
+        let width: Int
+        let height: Int
+        let angle: Int
+        let mirrored: Bool
+        let aspectFit: Bool
+    }
+
+    private(set) var geometryRevision: Int = 0
+    @ObservationIgnored private weak var previewView: CameraPreviewView?
+    @ObservationIgnored private var lastSignature: GeometrySignature?
+
+    func attach(_ view: CameraPreviewView) {
+        previewView = view
+    }
+
+    func detach(_ view: CameraPreviewView) {
+        guard previewView === view else { return }
+        previewView = nil
+    }
+
+    func notifyGeometryChangedIfNeeded(
+        size: CGSize,
+        angle: CGFloat,
+        mirrored: Bool,
+        aspectFit: Bool
+    ) {
+        guard size.width.isFinite, size.height.isFinite, angle.isFinite else { return }
+        let signature = GeometrySignature(
+            width: Int(size.width.rounded()),
+            height: Int(size.height.rounded()),
+            angle: Int(angle.rounded()),
+            mirrored: mirrored,
+            aspectFit: aspectFit
+        )
+        guard signature != lastSignature else { return }
+        lastSignature = signature
+        DispatchQueue.main.async { [weak self] in
+            self?.geometryRevision &+= 1
+        }
+    }
+
+    func devicePoint(forWindowPoint windowPoint: CGPoint) -> CGPoint? {
+        previewView?.devicePoint(forWindowPoint: windowPoint)
+    }
+
+    func layerPoint(forDevicePoint devicePoint: CGPoint) -> CGPoint? {
+        previewView?.layerPoint(forDevicePoint: devicePoint)
+    }
+
+    func videoPreviewRect() -> CGRect? {
+        previewView?.videoPreviewRect()
+    }
+}
+
 struct CameraPreview: UIViewRepresentable {
     let controller: CaptureController
+    var coordinateBridge: CameraPreviewCoordinateBridge? = nil
+    var usesAspectFitFraming: Bool = false
 
     func makeUIView(context: Context) -> CameraPreviewView {
         let view = CameraPreviewView()
-        view.configure(controller: controller)
+        view.configure(
+            controller: controller,
+            coordinateBridge: coordinateBridge,
+            usesAspectFitFraming: usesAspectFitFraming
+        )
         return view
     }
 
     func updateUIView(_ view: CameraPreviewView, context: Context) {
-        view.configure(controller: controller)
+        view.configure(
+            controller: controller,
+            coordinateBridge: coordinateBridge,
+            usesAspectFitFraming: usesAspectFitFraming
+        )
         view.refreshRotation()
+    }
+
+    static func dismantleUIView(_ uiView: CameraPreviewView, coordinator: ()) {
+        uiView.detachCoordinateBridge()
     }
 }
 
@@ -72,6 +158,7 @@ final class CameraPreviewView: UIView {
 
     private var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
     private weak var controller: CaptureController?
+    private weak var coordinateBridge: CameraPreviewCoordinateBridge?
     private var configuredDeviceID: String?
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var previewAngleObservation: NSKeyValueObservation?
@@ -79,6 +166,7 @@ final class CameraPreviewView: UIView {
     private var rotationObservationGeneration = 0
     private var rotationState = CameraRotationState()
     private var lastMirrored: Bool?
+    private var usesAspectFitFraming = false
     /// An `AVCaptureDeviceDirectionCoordinator` on iOS 27.1 and later.
     private var directionCoordinator: AnyObject?
     private var cameraFacing = CameraFacing()
@@ -112,10 +200,30 @@ final class CameraPreviewView: UIView {
         installDirectionCoordinatorIfPossible()
         installRotationCoordinatorIfPossible()
         refreshRotation()
+        notifyGeometryChanged()
     }
 
-    func configure(controller: CaptureController) {
+    func configure(
+        controller: CaptureController,
+        coordinateBridge: CameraPreviewCoordinateBridge? = nil,
+        usesAspectFitFraming: Bool = false
+    ) {
         self.controller = controller
+        if self.coordinateBridge !== coordinateBridge {
+            self.coordinateBridge?.detach(self)
+            self.coordinateBridge = coordinateBridge
+        }
+        self.coordinateBridge?.attach(self)
+
+        if self.usesAspectFitFraming != usesAspectFitFraming {
+            self.usesAspectFitFraming = usesAspectFitFraming
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            previewLayer.videoGravity = usesAspectFitFraming ? .resizeAspect : .resizeAspectFill
+            CATransaction.commit()
+            notifyGeometryChanged()
+        }
+
         if previewLayer.session !== controller.session {
             previewLayer.session = controller.session
         }
@@ -129,9 +237,56 @@ final class CameraPreviewView: UIView {
         refreshRotation()
     }
 
+    func detachCoordinateBridge() {
+        coordinateBridge?.detach(self)
+        coordinateBridge = nil
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         refreshRotation()
+        notifyGeometryChanged()
+    }
+
+    func devicePoint(forWindowPoint windowPoint: CGPoint) -> CGPoint? {
+        guard window != nil,
+              !bounds.isEmpty,
+              previewLayer.connection != nil else { return nil }
+        let localPoint = convert(windowPoint, from: nil)
+        guard localPoint.x.isFinite,
+              localPoint.y.isFinite,
+              bounds.contains(localPoint) else { return nil }
+        let devicePoint = previewLayer.captureDevicePointConverted(fromLayerPoint: localPoint)
+        guard devicePoint.x.isFinite, devicePoint.y.isFinite else { return nil }
+        return FocusExposureStateMachine.clampedDevicePoint(devicePoint)
+    }
+
+    func layerPoint(forDevicePoint devicePoint: CGPoint) -> CGPoint? {
+        guard window != nil,
+              !bounds.isEmpty,
+              previewLayer.connection != nil else { return nil }
+        let clamped = FocusExposureStateMachine.clampedDevicePoint(devicePoint)
+        let point = previewLayer.layerPointConverted(fromCaptureDevicePoint: clamped)
+        guard point.x.isFinite,
+              point.y.isFinite,
+              bounds.contains(point) else { return nil }
+        return point
+    }
+
+    func videoPreviewRect() -> CGRect? {
+        guard window != nil,
+              !bounds.isEmpty,
+              previewLayer.connection != nil else { return nil }
+        let rect = previewLayer.layerRectConverted(
+            fromMetadataOutputRect: CGRect(x: 0, y: 0, width: 1, height: 1)
+        )
+        guard rect.origin.x.isFinite,
+              rect.origin.y.isFinite,
+              rect.size.width.isFinite,
+              rect.size.height.isFinite,
+              rect.width > 1,
+              rect.height > 1 else { return nil }
+        return rect
     }
 
     func refreshRotation() {
@@ -144,6 +299,15 @@ final class CameraPreviewView: UIView {
         applyCaptureAngle(
             rotationCoordinator.videoRotationAngleForHorizonLevelCapture,
             generation: generation
+        )
+    }
+
+    private func notifyGeometryChanged() {
+        coordinateBridge?.notifyGeometryChangedIfNeeded(
+            size: bounds.size,
+            angle: rotationState.previewAngle ?? 0,
+            mirrored: lastMirrored ?? false,
+            aspectFit: usesAspectFitFraming
         )
     }
 
@@ -204,7 +368,7 @@ final class CameraPreviewView: UIView {
         // whenever a fold or unfold changes which cameras face the viewer.
         directionCoordinator = AVCaptureDeviceDirectionCoordinator(
             view: self,
-            deviceTypes: CaptureController.preferredCameraDeviceTypes
+            deviceTypes: CaptureController.directionCoordinatorDeviceTypes
         ) { [weak self] directions in
             let facing = CameraFacing(
                 forwardDeviceIDs: Set(directions.forwardFacingDeviceDescriptors.map(\.uniqueID)),
@@ -226,14 +390,17 @@ final class CameraPreviewView: UIView {
         guard let controller,
               let connection = previewLayer.connection,
               connection.isVideoMirroringSupported else { return }
+        let constituentIDs = controller.activeVideoDevice?.constituentDevices.map(\.uniqueID) ?? []
         let mirrored = cameraFacing.previewIsMirrored(
             deviceID: controller.activeVideoDevice?.uniqueID,
-            position: controller.cameraPosition
+            position: controller.cameraPosition,
+            constituentDeviceIDs: constituentIDs
         )
         guard lastMirrored != mirrored else { return }
         connection.automaticallyAdjustsVideoMirroring = false
         connection.isVideoMirrored = mirrored
         lastMirrored = mirrored
+        notifyGeometryChanged()
     }
 
     private func applyPreviewAngle(_ angle: CGFloat, generation: Int) {
@@ -244,12 +411,17 @@ final class CameraPreviewView: UIView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
+        var changed = false
         if connection.isVideoRotationAngleSupported(angle),
            let angle = rotationState.consumePreviewAngle(angle) {
             connection.videoRotationAngle = angle
+            changed = true
         }
 
         applyMirroring()
+        if changed {
+            notifyGeometryChanged()
+        }
     }
 
     private func applyCaptureAngle(_ angle: CGFloat, generation: Int) {

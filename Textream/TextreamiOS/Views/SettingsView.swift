@@ -175,6 +175,43 @@ struct SettingsView: View {
                     }
                 }
 
+                Section {
+                    Picker("Resolution", selection: $model.captureResolution) {
+                        ForEach(CaptureResolution.allCases) { resolution in
+                            Text(resolution.label).tag(resolution)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settingsCaptureResolutionPicker")
+
+                    Picker("Frame rate", selection: $model.captureFrameRate) {
+                        ForEach(CaptureFrameRate.allCases) { fps in
+                            Text(fps.label).tag(fps)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settingsCaptureFrameRatePicker")
+
+                    Toggle("9:16 social safe zones", isOn: $model.showSocialSafeZones)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsSocialSafeZonesToggle")
+
+                    Toggle("Rule of thirds grid", isOn: $model.showRuleOfThirdsGrid)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsRuleOfThirdsToggle")
+
+                    if model.preferredAudioInputUID != nil {
+                        Button("Reset Microphone to Automatic") {
+                            model.preferredAudioInputUID = nil
+                        }
+                        .accessibilityIdentifier("settingsResetAudioInputButton")
+                    }
+                } header: {
+                    Text("Camera & Audio Rig")
+                } footer: {
+                    Text("Unsupported formats automatically step down per lens without changing your saved preference. Framing guides appear in preview only and are never recorded into video.")
+                }
+
                 Section("Camera overlay") {
                     HStack {
                         Text("Opacity")
