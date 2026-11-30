@@ -141,4 +141,205 @@ struct CreatorFeaturesTests {
         #expect(!reloaded.script.isEmpty)
         #expect(reloaded.activeTargetWPM == preset.targetWPM)
     }
+
+    @MainActor
+    @Test
+    func sharedTakeHistoryAndOBSAnchoringCompileAndRoundTripUnderSwift6() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteiOSTakeHistory-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let script = PromptScript("Welcome back creators ready to film")
+        var recorder = TakeTimelineRecorder(script: script)
+        recorder.anchorStart(at: 10.0, label: "OBS Record Start", isOBSAnchored: true)
+        recorder.recordProgress(characterOffset: script.words[2].characterRange.upperBound, at: 12.0)
+
+        let scriptID = UUID()
+        let record = recorder.makeRecord(
+            at: 13.0,
+            scriptTitle: "iOS Shared Test",
+            targetWPM: 150,
+            scriptID: scriptID,
+            obsOutputFilename: "ios_take.mov"
+        )
+        let summary = TakeSummary(
+            durationSeconds: 3.0,
+            averageWPM: 150,
+            targetWPM: 150,
+            spokenWordsCompleted: 3,
+            totalSpokenWords: 6,
+            completionRatio: 0.5,
+            retakeCount: 0,
+            longestPauseSeconds: 0.4
+        )
+
+        let summaryData = try JSONEncoder().encode(summary)
+        let decodedSummary = try JSONDecoder().decode(TakeSummary.self, from: summaryData)
+        #expect(decodedSummary == summary)
+
+        let persistence = TakeHistoryPersistence(baseDirectoryURL: tempDir)
+        let merged = TakeHistoryPersistence.mergeUpsert(
+            record: record,
+            summary: summary,
+            scriptID: scriptID,
+            obsAnchored: true,
+            obsOutputFilename: "ios_take.mov",
+            into: []
+        )
+        #expect(persistence.saveSidecar(merged.effectiveRecord, for: merged.entry.id))
+        #expect(persistence.hasSidecar(for: merged.entry.id))
+        #expect(persistence.saveIndex(merged.entries))
+
+        let loaded = persistence.loadIndexResult()
+        if case .loaded(let entries) = loaded {
+            #expect(entries.count == 1)
+            #expect(entries[0].obsAnchored == true)
+            #expect(entries[0].obsOutputFilename == "ios_take.mov")
+        } else {
+            Issue.record("Expected .loaded index result")
+        }
+    }
+
+    @MainActor
+    @Test
+    func studioRemoteClientDecodesV2ScriptListAndCommandResults() throws {
+        let client = StudioRemoteClient()
+        let scriptID = UUID()
+        let encoder = StudioRemoteCodec.makeEncoder()
+
+        let summary = StudioRemoteScriptSummary(
+            id: scriptID,
+            title: "Studio Intro",
+            previewSnippet: "Welcome back to the channel.",
+            pageCount: 2,
+            spokenWordCount: 180,
+            estimatedSeconds: 72,
+            targetWPM: 150,
+            presetID: .youtubeStudio,
+            isPinned: true,
+            updatedAt: Date()
+        )
+        let listData = try encoder.encode(
+            StudioRemoteScriptListPayload(
+                activeScriptID: scriptID,
+                isSessionActive: true,
+                scripts: [summary],
+                lanSyncEnabled: true
+            )
+        )
+        client.handleIncomingData(listData)
+        #expect(client.remoteScripts.count == 1)
+        #expect(client.remoteActiveScriptID == scriptID)
+        #expect(client.serverSupportsLANSync)
+
+        let errorResultData = try encoder.encode(
+            StudioRemoteCommandResult(
+                action: .startScript,
+                ok: false,
+                error: "Mac has unsaved changes."
+            )
+        )
+        client.handleIncomingData(errorResultData)
+        #expect(client.lastCommandError == "Mac has unsaved changes.")
+
+        let authFailData = try encoder.encode(
+            StudioRemoteCommandResult(
+                action: .auth,
+                ok: false,
+                error: "Invalid pairing PIN."
+            )
+        )
+        client.handleIncomingData(authFailData)
+        if case .failed(let message) = client.connectionState {
+            #expect(message == "Invalid pairing PIN.")
+        } else {
+            Issue.record("Expected failed state after auth rejection, got \(client.connectionState)")
+        }
+        #expect(client.remoteScripts.isEmpty)
+        #expect(!client.serverSupportsLANSync)
+    }
+
+    @MainActor
+    @Test
+    func appModelPreservesMultiPageMacScriptsAndSyncsViaBonjourBridgeAndCloudKitPush() async {
+        let suiteName = "CreatorFeaturesTests.Sync.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteIOSSync-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let filePersistence = ScriptLibraryPersistence(fileURL: tempDir.appendingPathComponent("scripts.json"))
+        let cloudTransport = InMemoryScriptSyncTransport()
+        let coordinator = ScriptSyncCoordinator(transport: cloudTransport, baselineDefaults: defaults)
+
+        let macMultiPage = DanteScript(
+            title: "Multi-Page Mac Script",
+            pages: ["Mac Page 1", "Mac Page 2", "Mac Page 3"],
+            presetID: .keynoteLive,
+            targetWPM: 140
+        )
+        let mockBridge = MockLANScriptSyncBridge(
+            hostName: "Studio Mac",
+            remoteScripts: [macMultiPage]
+        )
+
+        let model = AppModel(
+            defaults: defaults,
+            filePersistence: filePersistence,
+            syncCoordinator: coordinator,
+            lanSyncBridge: mockBridge
+        )
+        model.iCloudSyncEnabled = false
+        model.lanSyncEnabled = true
+
+        // 1-RTT Bonjour LAN merge pulls Mac's 3-page script
+        await model.syncScripts()
+        #expect(mockBridge.syncCallCount == 1)
+        #expect(model.lastLANSyncAt != nil)
+        #expect(model.scripts.contains(where: { $0.id == macMultiPage.id }))
+        #expect(defaults.data(forKey: "ios.scriptLibrary") == nil)
+
+        // Editing page 1 on iOS must preserve pages 2 and 3 from Mac
+        if let pulled = model.scripts.first(where: { $0.id == macMultiPage.id }) {
+            model.selectScript(pulled)
+            model.script = "Edited Page 1 on iPhone"
+            let updated = model.scripts.first(where: { $0.id == macMultiPage.id })
+            #expect(updated?.pages == ["Edited Page 1 on iPhone", "Mac Page 2", "Mac Page 3"])
+        } else {
+            Issue.record("Expected pulled multi-page script in model.scripts")
+        }
+
+        // Silent CloudKit push pull returns .newData without echoing writes back
+        model.iCloudSyncEnabled = true
+        let cloudScript = DanteScript(title: "From CloudKit Push", pages: ["Instant push body"])
+        cloudTransport.seedRemote([cloudScript], markAsDelta: true)
+        let savesBefore = cloudTransport.pushCallCount
+        let pullResult = await model.handleRemoteCloudKitNotification()
+        #expect(pullResult == .newData)
+        #expect(cloudTransport.pushCallCount == savesBefore)
+        #expect(model.scripts.contains(where: { $0.id == cloudScript.id }))
+    }
+}
+
+@MainActor
+private final class MockLANScriptSyncBridge: LANScriptSyncBridge {
+    var isLANSyncReady: Bool = true
+    var connectedHostDisplayName: String?
+    var remoteScripts: [DanteScript]
+    private(set) var syncCallCount: Int = 0
+
+    init(hostName: String, remoteScripts: [DanteScript]) {
+        self.connectedHostDisplayName = hostName
+        self.remoteScripts = remoteScripts
+    }
+
+    func syncScripts(localScripts: [DanteScript]) async throws -> [DanteScript] {
+        syncCallCount += 1
+        let merged = DanteScript.merge(local: localScripts, remote: remoteScripts)
+        remoteScripts = merged
+        return merged
+    }
 }

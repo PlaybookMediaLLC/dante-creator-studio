@@ -17,8 +17,8 @@
 - **Age Rating:** `4+`
 - **Export Compliance:** `ITSAppUsesNonExemptEncryption = NO` (standard HTTPS / OS encryption only)
 - **App Privacy Nutrition Label:** **Data Not Collected** (zero analytics, zero tracking, zero user accounts)
-- **Privacy Policy URL:** `https://playbookmediallc.github.io/textream/privacy.html` *(update to final custom Playbook Interactive Media LLC domain if provisioned)*
-- **Support URL:** `https://playbookmediallc.github.io/textream/support.html`
+- **Privacy Policy URL:** `https://creators.usedante.app/privacy`
+- **Support URL:** `https://creators.usedante.app/support`
 
 ### Promotional Text (170 chars)
 > Stay locked to the lens. Smart Follow tracks your voice through pauses, ad-libs, and re-reads—with offline AI speech models on Mac and camera capture on iPhone & iPad.

@@ -1,9 +1,19 @@
-import { defineConfig } from 'vite'
+import { fileURLToPath } from 'node:url'
+import { defineConfig, searchForWorkspaceRoot } from 'vite'
 import { cloudflare } from '@cloudflare/vite-plugin'
 import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 import react from '@vitejs/plugin-react'
 
+// The changelog page imports ../CHANGELOG.md?raw (outside web/), so the dev
+// server must be allowed to read that single file.
+const repoChangelog = fileURLToPath(new URL('../CHANGELOG.md', import.meta.url))
+
 export default defineConfig({
+  server: {
+    fs: {
+      allow: [searchForWorkspaceRoot(process.cwd()), repoChangelog],
+    },
+  },
   plugins: [
     cloudflare({ viteEnvironment: { name: 'ssr' } }),
     tanstackStart(),

@@ -27,15 +27,15 @@
 }
 
 .badge:hover {
-  border-color: #d6d2cb;
+  border-color: var(--line-hover);
 }
 
 .badge-new {
   flex: none;
   padding: 4px 10px;
   border-radius: 999px;
-  background: #121212;
-  color: #ffffff;
+  background: var(--btn-dark-bg);
+  color: var(--btn-dark-fg);
   font-size: 12px;
   font-weight: 500;
   line-height: 1.25;
@@ -121,33 +121,104 @@
 }
 
 .stage {
-  margin-top: 56px;
+  margin-top: 48px;
 }
 
-.screens {
-  position: relative;
-  aspect-ratio: 3 / 2;
+.mac-showcase {
   border-radius: 16px;
-  overflow: hidden;
-  background:
-    radial-gradient(120% 95% at 15% 10%, #e7ddd1 0%, transparent 56%),
-    radial-gradient(110% 90% at 88% 18%, #d9e2ec 0%, transparent 54%),
-    radial-gradient(100% 85% at 50% 92%, #dfd6ca 0%, transparent 60%),
-    #e9e6e1;
   border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 16px;
+  box-shadow: var(--shadow-card);
 }
 
-.screens figure {
-  position: absolute;
-  inset: 0;
+.mac-showcase-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.mac-showcase-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--line-soft);
+}
+
+.mac-showcase-tabs button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 13px/1 var(--sans);
+  padding: 7px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.mac-showcase-tabs button.on {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.mac-showcase-mode {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink-2);
+  font: 500 12.5px/1 var(--sans);
+  padding: 7px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.mac-showcase-mode:hover {
+  color: var(--ink);
+  border-color: var(--ink-2);
+}
+
+.mac-showcase-panel {
   margin: 0;
-  padding: 5%;
+}
+
+.mac-showcase-frame {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  background: var(--bg);
   display: grid;
   place-items: center;
 }
 
-.screens figure .app-view {
+.mac-showcase-frame picture,
+.mac-showcase-frame img {
+  display: block;
   width: 100%;
+  height: auto;
+}
+
+.mac-showcase-panel.summary .mac-showcase-frame {
+  padding: 36px 20px;
+}
+
+.mac-showcase-panel.summary .mac-showcase-frame img {
+  max-width: 560px;
+  border-radius: 12px;
+  box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.22);
+}
+
+.mac-showcase-cap {
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: center;
 }
 
 /* 2. Editorial 3-column hairline workflow pillars (zero testimonials) */
@@ -494,7 +565,7 @@
   overflow: hidden;
   padding: 0;
   min-height: 540px;
-  background: radial-gradient(circle at 60% 35%, #f3f1ed 0%, #fbfbfa 72%);
+  background: radial-gradient(circle at 60% 35%, var(--art-grad-start) 0%, var(--art-grad-end) 72%);
 }
 
 .ios-works {
@@ -589,7 +660,7 @@
   flex: none;
   width: 27px;
   height: 50px;
-  color: #aeaba5;
+  color: var(--wreath);
 }
 
 .laurel > span {
@@ -623,7 +694,7 @@
   color: var(--muted);
 }
 
-/* 8. Free Editions Grid + Comparisons */
+/* 8. Pricing, availability & roadmap */
 .grid.plans {
   margin-top: 56px;
 }
@@ -695,35 +766,7 @@
 
 .plan.feature {
   background: var(--card);
-  border-color: #dcd8d1;
-}
-
-.plan .pills {
-  position: absolute;
-  top: -12px;
-  right: 20px;
-  display: flex;
-  gap: 6px;
-}
-
-.plan .pills span {
-  height: 24px;
-  padding: 0 11px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  color: #ffffff;
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.plan .pills .best {
-  background: var(--blue);
-}
-
-.plan .pills .offer {
-  background: var(--green);
+  border-color: var(--line-hover);
 }
 
 .pay-note {
@@ -749,52 +792,57 @@
   text-decoration-color: currentColor;
 }
 
-.vs-head {
+.plan.soon .amt b {
+  font-size: 32px;
+  color: var(--ink-2);
+}
+
+.plan.soon .ticks li {
+  color: var(--ink-2);
+}
+
+.roadmap {
   margin-top: 56px;
-  text-align: center;
-  font-size: 24px;
+  padding-top: 32px;
+  border-top: 1px solid var(--line-soft);
 }
 
-.grid.three.vs {
-  margin-top: 24px;
+.roadmap h3 {
+  margin: 0 0 6px;
+  font-size: 22px;
 }
 
-a.vs-card {
-  text-decoration: none;
-  color: inherit;
-  transition: border-color 0.15s, box-shadow 0.15s;
+.roadmap > p {
+  margin: 0 0 20px;
+  color: var(--muted);
+  font-size: 14px;
 }
 
-a.vs-card:hover {
-  border-color: rgba(0, 0, 0, 0.14);
-  box-shadow: 0 6px 20px -10px rgba(0, 0, 0, 0.14);
-}
-
-.visual.vs-box {
+.roadmap ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: grid;
-  place-items: center;
-  padding: 24px;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
 }
 
-.vs-box b {
-  font: 500 clamp(23px, 2.1vw, 30px)/1.12 var(--display);
-  letter-spacing: -0.03em;
-  color: #ffffff;
-  text-align: center;
-  text-wrap: balance;
-  text-shadow: 0 1px 14px rgba(0, 0, 0, 0.22);
+.roadmap li {
+  padding: 14px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  font-size: 14px;
 }
 
-.visual.bg-vs-elgato {
-  background: linear-gradient(135deg, #75564d 0%, #4e3f47 100%);
+.roadmap li b {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 500;
 }
 
-.visual.bg-vs-teleprompter {
-  background: linear-gradient(135deg, #4f5e6a 0%, #37434e 100%);
-}
-
-.visual.bg-vs-promptsmart {
-  background: linear-gradient(135deg, #825943 0%, #5c3f36 100%);
+.roadmap li span {
+  color: var(--muted);
+  font-size: 13px;
 }
 
 /* 9. FAQ */
@@ -862,7 +910,7 @@ a.vs-card:hover {
   margin-top: 0;
 }
 
-/* Editorial Subpages (/docs, /privacy, /support, /ios, /changelog, /compare/*) */
+/* Editorial Subpages (/docs, /privacy, /support, /ios, /changelog) */
 .subpage-hero {
   padding: 72px var(--gutter) 52px;
 }
@@ -911,42 +959,24 @@ a.vs-card:hover {
   border-radius: 6px;
   background: var(--panel);
   border: 1px solid var(--line-soft);
+  overflow-wrap: anywhere;
 }
 
-.table-scroll {
-  width: 100%;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
+.prose .release {
+  padding-bottom: 32px;
+  margin-bottom: 32px;
+  border-bottom: 1px solid var(--line-soft);
 }
 
-.compare-table {
-  width: 100%;
-  min-width: 560px;
-  border-collapse: collapse;
-  margin-top: 28px;
+.prose .release .eyebrow {
+  margin-bottom: 6px;
+}
+
+.prose .release h2 {
+  margin-top: 0;
+}
+
+.prose .release h3 {
   font-size: 15px;
-}
-
-.compare-table th,
-.compare-table td {
-  padding: 14px 16px;
-  text-align: left;
-  border-bottom: 1px solid var(--line);
-}
-
-.compare-table thead th {
-  font-family: var(--mono);
-  font-weight: 500;
-  color: var(--muted);
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.compare-table tbody th {
-  font-weight: 500;
-  color: var(--ink);
-  font-size: 15px;
-  text-transform: none;
-  letter-spacing: 0;
+  margin: 18px 0 4px;
 }

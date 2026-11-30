@@ -576,12 +576,14 @@ struct SettingsSegmentedPill<Option: Hashable & Identifiable>: View {
     @Binding var selection: Option
     let palette: DantePalette
     let labelForOption: (Option) -> String
+    var accessibilityLabelForOption: ((Option) -> String)? = nil
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(options) { option in
                 let isSelected = option == selection
                 let label = labelForOption(option)
+                let accessibilityLabel = accessibilityLabelForOption?(option) ?? label
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         selection = option
@@ -609,7 +611,7 @@ struct SettingsSegmentedPill<Option: Hashable & Identifiable>: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(label)
+                .accessibilityLabel(accessibilityLabel)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
@@ -746,7 +748,7 @@ struct SettingsCopyablePill: View {
         HStack(spacing: 8) {
             Text(value)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(accentValue ? palette.accent : palette.textPrimary)
+                .foregroundStyle(accentValue ? palette.accentText : palette.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)

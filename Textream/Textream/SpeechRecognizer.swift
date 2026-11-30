@@ -211,6 +211,54 @@ class SpeechRecognizer {
         lastJumpAt = Date()
     }
 
+    /// Returns true when macOS should skip pre-roll so first-run permission dialogs
+    /// or misconfigured-model errors surface immediately instead of after a 3–5s delay.
+    static func shouldBypassPreRoll(for settings: NotchSettings = .shared) -> Bool {
+        #if BENCHMARK
+        if BenchAudioSource.shared != nil {
+            return true
+        }
+        #endif
+        switch settings.listeningMode {
+        case .classic:
+            return false
+        case .silencePaused:
+            return AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
+        case .wordTracking:
+            guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+                return true
+            }
+            switch settings.speechEngine {
+            case .apple:
+                return SFSpeechRecognizer.authorizationStatus() != .authorized
+            case .local:
+                let filename = settings.localModelFilename
+                guard !filename.isEmpty else { return true }
+                let modelURL = LocalSpeechModelStore.modelsDirectory.appendingPathComponent(filename)
+                return !FileManager.default.fileExists(atPath: modelURL.path)
+            }
+        }
+    }
+
+    /// Warms up the selected local speech model on a background queue during pre-roll
+    /// without opening the microphone or `AVAudioEngine`, so `start(with:)` hits the
+    /// loaded-model cache in <1 ms at `t = 0`.
+    func preloadLocalModelIfNeeded() {
+        let settings = NotchSettings.shared
+        guard settings.listeningMode == .wordTracking,
+              settings.speechEngine == .local,
+              !settings.localModelFilename.isEmpty else { return }
+        let modelURL = LocalSpeechModelStore.modelsDirectory.appendingPathComponent(settings.localModelFilename)
+        guard FileManager.default.fileExists(atPath: modelURL.path) else { return }
+        let expectedGeneration = sessionGeneration
+        localModelOwnership = LocalSpeechEngine.shared.loadModel(at: modelURL.path) { [weak self] result in
+            guard let self, self.sessionGeneration == expectedGeneration else { return }
+            if case .success(let info) = result {
+                self.localEngineInfo = info
+            }
+        }
+    }
+
     func start(with text: String) {
         // Clean up any previous session immediately so pending restarts
         // and stale taps are removed before the async auth callback fires.
@@ -233,6 +281,12 @@ class SpeechRecognizer {
         )
         recognizedCharCount = matcher.recognizedCharacterCount
         lastMatchEvent = .unchanged
+        lastSpokenText = ""
+        audioLevels = Array(repeating: 0, count: 30)
+        shouldDismiss = false
+        shouldAdvancePage = false
+        spokenAnchorPrefix = ""
+        lastJumpAt = .distantPast
         retakeCount = 0
         retryCount = 0
         error = nil

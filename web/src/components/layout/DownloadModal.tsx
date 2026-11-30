@@ -1,23 +1,39 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { SITE } from '../../data/site'
-import { AppleIcon, DownloadIcon } from '../icons/Icons'
+import { DownloadIcon, ExternalLinkIcon } from '../icons/Icons'
 import { useDownloadModal } from './DownloadContext'
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+export function isIosDevice(
+  userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  platform = typeof navigator !== 'undefined' ? navigator.platform : '',
+  maxTouchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0,
+): boolean {
+  if (/iPhone|iPad|iPod/i.test(userAgent)) return true
+  return platform === 'MacIntel' && maxTouchPoints > 1
+}
+
 export function DownloadModal() {
-  const { isOpen, closeDownload, release } = useDownloadModal()
+  const { isOpen, closeDownload, release, returnFocusRef } = useDownloadModal()
+  const [onIos, setOnIos] = useState(false)
   const cardRef = useRef<HTMLDivElement>(null)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
-  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const fallbackFocusRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    setOnIos(isIosDevice())
+  }, [])
 
   useEffect(() => {
     if (!isOpen) return
 
-    previousFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    if (!returnFocusRef?.current) {
+      fallbackFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null
+    }
     document.body.classList.add('dl-open')
     closeBtnRef.current?.focus()
 
@@ -49,9 +65,12 @@ export function DownloadModal() {
     return () => {
       document.body.classList.remove('dl-open')
       window.removeEventListener('keydown', onKey)
-      previousFocusRef.current?.focus()
+      const target = returnFocusRef?.current ?? fallbackFocusRef.current
+      if (returnFocusRef) returnFocusRef.current = null
+      fallbackFocusRef.current = null
+      target?.focus()
     }
-  }, [isOpen, closeDownload])
+  }, [isOpen, closeDownload, returnFocusRef])
 
   return (
     <div
@@ -75,7 +94,7 @@ export function DownloadModal() {
 
         <img
           className="dl-tile-icon"
-          src="/apple-touch-icon.png"
+          src="/images/dante-icon-108.webp"
           alt="Dante for Creators icon"
           width={54}
           height={54}
@@ -83,17 +102,19 @@ export function DownloadModal() {
 
         <h2 id="dl-title">Download Dante for Mac</h2>
         <p className="dl-lede">
-          Signed with a Developer ID and notarized by Apple. 100% free — no
+          Signed with a Developer ID and notarized by Apple. Free — no
           account, watermark, or subscription required.
         </p>
 
+        {onIos && (
+          <p className="dl-ios-note" role="note">
+            <strong>Viewing on iPhone or iPad?</strong> Dante for Mac is free on
+            macOS; the iPhone &amp; iPad app is coming soon to the App Store.
+          </p>
+        )}
+
         <div className="dl-actions">
-          <a
-            className="btn dark wide"
-            href={release.dmgUrl}
-            target="_blank"
-            rel="noreferrer"
-          >
+          <a className="btn dark wide" href={release.dmgUrl}>
             <DownloadIcon />
             <span>Download v{release.version} for Mac (.dmg)</span>
           </a>
@@ -103,7 +124,7 @@ export function DownloadModal() {
             target="_blank"
             rel="noreferrer"
           >
-            <AppleIcon />
+            <ExternalLinkIcon />
             <span>View release notes &amp; checksums on GitHub</span>
           </a>
         </div>
@@ -117,11 +138,11 @@ export function DownloadModal() {
         </div>
 
         <p className="dl-alt">
-          Looking for the mobile app?{' '}
+          Dante for iPhone &amp; iPad is{' '}
           <Link to="/ios" onClick={closeDownload}>
-            Explore Dante for iPhone &amp; iPad
-          </Link>{' '}
-          or read the{' '}
+            coming soon to the App Store
+          </Link>
+          . New to Dante? Read the{' '}
           <Link to="/docs" onClick={closeDownload}>
             Creator Guide
           </Link>
