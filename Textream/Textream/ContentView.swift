@@ -35,6 +35,7 @@ private enum LibrarySegment: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var service = TextreamService.shared
     @State private var settings = NotchSettings.shared
     @State private var library = ScriptLibraryStore.shared
@@ -66,12 +67,14 @@ struct ContentView: View {
     @State private var showOnboarding = false
     @State private var showQuickComposer: Bool
     @State private var showTakesHistory = false
+    @State private var showSpeakabilityPopover: Bool
 
     init(
         initialWorkspaceView: StudioWorkspaceView = .editor,
         initialShowQuickComposer: Bool = false,
         initialShowSettings: Bool = false,
         initialSettingsTab: SettingsTab = .general,
+        initialShowSpeakabilityPopover: Bool = false,
         takeHistoryStore: TakeHistoryStore? = nil
     ) {
         self.takeHistoryStore = takeHistoryStore ?? .shared
@@ -79,6 +82,7 @@ struct ContentView: View {
         _showQuickComposer = State(initialValue: initialShowQuickComposer)
         _showSettings = State(initialValue: initialShowSettings)
         _settingsInitialTab = State(initialValue: initialSettingsTab)
+        _showSpeakabilityPopover = State(initialValue: initialShowSpeakabilityPopover)
     }
     @State private var showWPMPopover = false
     @State private var renamingScriptID: UUID?
@@ -86,6 +90,13 @@ struct ContentView: View {
     @State private var languageSuggestion: SpeechLanguageSuggestion?
     @State private var ignoredLanguageIdentifier: String?
     @State private var languageDetectionTask: Task<Void, Never>?
+    @State private var speakabilityReport: SpeakabilityReport = .empty()
+    @State private var speakabilityAnalysisTask: Task<Void, Never>?
+    @State private var speakabilityFormatRequest: SpeakabilityFormatCommand? = nil
+    @State private var speakabilityFocusRequest: SpeakabilityFocusRequest? = nil
+    @State private var editorHasSelection = false
+    @State private var formatFeedbackBanner: String? = nil
+    @State private var formatFeedbackTask: Task<Void, Never>? = nil
     @FocusState private var isTextFocused: Bool
 
     @State private var highlightClearTimer: Timer?
@@ -95,6 +106,31 @@ struct ContentView: View {
 
     private var isRunning: Bool {
         service.isPrompterActive
+    }
+
+    private var editorDocumentIdentity: String {
+        let base = service.activeScriptID?.uuidString ?? service.currentFileURL?.absoluteString ?? "adhoc"
+        return "\(base):\(service.currentPageIndex)"
+    }
+
+    private var canFormatCurrentPage: Bool {
+        !isRunning
+            && !isRecording
+            && !service.directorIsReading
+            && !settings.directorModeEnabled
+            && !service.currentPageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var canHandleFormatShortcut: Bool {
+        workspaceView == .editor
+            && !showSettings
+            && !showOnboarding
+            && !showAbout
+            && !showQuickComposer
+            && renamingScriptID == nil
+            && dropError == nil
+            && dictation.error == nil
+            && canFormatCurrentPage
     }
 
     private var isOBSTwoWayArmed: Bool {
@@ -248,9 +284,11 @@ struct ContentView: View {
         if showQuickComposer { showQuickComposer = false }
         if showTakesHistory { showTakesHistory = false }
         if showWPMPopover { showWPMPopover = false }
+        if showSpeakabilityPopover { showSpeakabilityPopover = false }
+        speakabilityFormatRequest = nil
         isTextFocused = false
         settingsInitialTab = tab
-        withAnimation(.easeInOut(duration: 0.16)) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
             showSettings = true
         }
     }
@@ -293,7 +331,7 @@ struct ContentView: View {
     }
 
     private func dismissQuickComposer() {
-        withAnimation(.easeOut(duration: 0.16)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
             showQuickComposer = false
         }
     }
@@ -354,14 +392,24 @@ struct ContentView: View {
     private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
         content
             .onChange(of: showSettings) { _, isShowing in
-                if isShowing && isRecording {
-                    stopRecording()
+                if isShowing {
+                    showSpeakabilityPopover = false
+                    speakabilityFormatRequest = nil
+                    if isRecording {
+                        stopRecording()
+                    }
                 }
+            }
+            .onChange(of: workspaceView) { _, _ in
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
             }
             .onChange(of: service.isPrompterActive) { _, active in
                 if active {
                     showTakesHistory = false
                     showWPMPopover = false
+                    showSpeakabilityPopover = false
+                    speakabilityFormatRequest = nil
                 } else if !isRecording && pendingRemoteReload {
                     applyRemoteReloadIfNeeded()
                 }
@@ -371,12 +419,18 @@ struct ContentView: View {
                 isTextFocused = false
                 run()
             }
+            .onReceive(NotificationCenter.default.publisher(for: .formatForTeleprompter)) { _ in
+                guard canHandleFormatShortcut else { return }
+                triggerFormatForTeleprompter()
+            }
             .onReceive(NotificationCenter.default.publisher(for: .openQuickComposer)) { _ in
                 guard !showSettings, !showOnboarding, !settings.directorModeEnabled else { return }
                 if isRecording { stopRecording() }
                 showTakesHistory = false
                 showWPMPopover = false
-                withAnimation(.easeOut(duration: 0.16)) {
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                     showQuickComposer.toggle()
                 }
             }
@@ -384,6 +438,7 @@ struct ContentView: View {
                 guard !showSettings, !showOnboarding, !showAbout, !isRunning, !settings.directorModeEnabled else { return }
                 showQuickComposer = false
                 showWPMPopover = false
+                showSpeakabilityPopover = false
                 if workspaceView != .editor {
                     workspaceView = .editor
                     DispatchQueue.main.async {
@@ -395,7 +450,7 @@ struct ContentView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { _ in
                 if showSettings {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
                         showSettings = false
                     }
                 } else {
@@ -403,13 +458,19 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openAbout)) { _ in
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
                 showAbout = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .openOnboarding)) { _ in
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
                 showOnboarding = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .newScript)) { _ in
                 guard !showSettings, !showOnboarding else { return }
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
                 createNewScript()
             }
             .onChange(of: library.remoteReloadRevision) { _, _ in
@@ -421,24 +482,39 @@ struct ContentView: View {
                 }
             }
             .onChange(of: isRecording) { _, recording in
-                if !recording && !service.isPrompterActive && pendingRemoteReload {
-                    applyRemoteReloadIfNeeded()
+                if recording {
+                    showSpeakabilityPopover = false
+                    speakabilityAnalysisTask?.cancel()
+                } else {
+                    if !service.isPrompterActive && pendingRemoteReload {
+                        applyRemoteReloadIfNeeded()
+                    }
+                    scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
                 }
             }
             .onChange(of: service.currentFileURL) { _, fileURL in
                 if fileURL != nil {
                     pendingRemoteReload = false
                 }
+                speakabilityFormatRequest = nil
+                scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
+            }
+            .onChange(of: service.activeScriptID) { _, _ in
+                speakabilityFormatRequest = nil
+                scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
             }
             .onChange(of: service.currentPageText, initial: true) { _, text in
                 scheduleLanguageDetection(for: text)
+                scheduleSpeakabilityAnalysis(for: text, immediate: false)
             }
             .onChange(of: service.currentPageIndex) { _, _ in
                 if isRecording {
                     stopRecording()
                 }
+                speakabilityFormatRequest = nil
                 ignoredLanguageIdentifier = nil
                 scheduleLanguageDetection(for: service.currentPageText)
+                scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
             }
             .onChange(of: settings.speechLocale) { _, _ in
                 if isRecording {
@@ -447,9 +523,22 @@ struct ContentView: View {
                 ignoredLanguageIdentifier = nil
                 scheduleLanguageDetection(for: service.currentPageText)
             }
+            .onChange(of: settings.speakabilityMaxWordsPerSentence) { _, _ in
+                scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
+            }
+            .onChange(of: settings.speakabilityLinterEnabled) { _, enabled in
+                if !enabled {
+                    showSpeakabilityPopover = false
+                } else {
+                    scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
+                }
+            }
             .onDisappear {
                 service.onBeforeRemoteScriptLaunch = nil
                 languageDetectionTask?.cancel()
+                speakabilityAnalysisTask?.cancel()
+                formatFeedbackTask?.cancel()
+                formatFeedbackTask = nil
                 service.canAutoStartPrompterFromOBS = nil
                 if isRecording {
                     stopRecording()
@@ -523,6 +612,7 @@ struct ContentView: View {
             }
             #endif
         }
+        scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
     }
 
     // MARK: - Studio Shell (Sidebar Rail + Top Tab Bar + Canvas)
@@ -1713,11 +1803,70 @@ struct ContentView: View {
                         editorCaretPosition: $editorCaretPosition,
                         onUserSelectionChange: {
                             if isRecording { stopRecording() }
+                        },
+                        documentIdentity: editorDocumentIdentity,
+                        speakabilityDiagnostics: settings.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
+                        speakabilityAnalyzedUTF16Length: speakabilityReport.analyzedUTF16Length,
+                        speakabilityHighlightsEnabled: settings.speakabilityLinterEnabled,
+                        isDictating: isRecording,
+                        formatRequest: speakabilityFormatRequest,
+                        focusRequest: speakabilityFocusRequest,
+                        onSelectionHasTextChanged: { hasSelection in
+                            editorHasSelection = hasSelection
+                        },
+                        onConsumeFormatRequest: { id in
+                            if speakabilityFormatRequest?.id == id {
+                                speakabilityFormatRequest = nil
+                            }
+                        },
+                        onFormatCompleted: { result, isSelection in
+                            handleFormatCompleted(result, isSelection: isSelection)
+                        },
+                        onConsumeFocusRequest: { id in
+                            if speakabilityFocusRequest?.id == id {
+                                speakabilityFocusRequest = nil
+                            }
                         }
                     )
                     .frame(maxWidth: 820, maxHeight: .infinity)
                     .padding(.horizontal, 28)
                     Spacer(minLength: 0)
+                }
+
+                // Subtle post-format confirmation toast (auto-dismissing)
+                if let banner = formatFeedbackBanner, !dictation.isRecording {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 8) {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.accent)
+                            Text(banner)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                            Button {
+                                dismissFormatFeedbackBanner()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(palette.textTertiary)
+                                    .frame(width: 18, height: 18)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss format status")
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(palette.elevatedSurface, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 10, y: 4)
+                        .padding(.bottom, 14)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
 
                 // Centered dictation waveform pill when recording
@@ -1726,7 +1875,7 @@ struct ContentView: View {
                         Spacer()
                         waveformPill
                             .padding(.bottom, 16)
-                            .transition(.scale(scale: 0.9).combined(with: .opacity))
+                            .transition(reduceMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
                     }
                 }
 
@@ -1790,7 +1939,8 @@ struct ContentView: View {
 
             editorFooterBar
         }
-        .animation(.easeInOut(duration: 0.2), value: isRecording)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isRecording)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatFeedbackBanner)
     }
 
     private var editorHeaderBar: some View {
@@ -1934,7 +2084,7 @@ struct ContentView: View {
             if let targetSeconds = activePreset?.targetDurationSeconds,
                activeMetrics.spokenWordCount > 0 {
                 let isWithinTarget = activeMetrics.estimatedSeconds <= targetSeconds
-                let tint = isWithinTarget ? palette.statusSuccess : palette.statusWarning
+                let tint = isWithinTarget ? palette.statusSuccess : palette.statusWarningText
                 Label(
                     isWithinTarget
                         ? "Fits \(targetSeconds)s"
@@ -1945,13 +2095,14 @@ struct ContentView: View {
                 .foregroundStyle(tint)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
-                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background((isWithinTarget ? palette.statusSuccess : palette.statusWarning).opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .fixedSize()
             }
 
             // Takes History pill + popover
             Button {
                 showWPMPopover = false
+                showSpeakabilityPopover = false
                 showTakesHistory.toggle()
             } label: {
                 ViewThatFits(in: .horizontal) {
@@ -2010,6 +2161,7 @@ struct ContentView: View {
             // WPM / Read-time metrics popover (adapts cleanly down to 840px window width)
             Button {
                 showTakesHistory = false
+                showSpeakabilityPopover = false
                 showWPMPopover.toggle()
             } label: {
                 ViewThatFits(in: .horizontal) {
@@ -2076,27 +2228,185 @@ struct ContentView: View {
         .background(palette.canvasBackground)
     }
 
-    private var editorFooterBar: some View {
-        HStack(spacing: 10) {
-            Text("Use [brackets] for stage directions")
-                .font(.system(size: 11))
-                .foregroundStyle(palette.textTertiary)
+    private var speakabilityPillColor: Color {
+        let score = speakabilityReport.metrics.speakabilityScore
+        if speakabilityReport.diagnostics.isEmpty && score >= 85 {
+            return palette.statusSuccess
+        }
+        if score >= 65 {
+            return palette.statusWarningText
+        }
+        return palette.statusDanger
+    }
 
-            Button {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    showQuickComposer = true
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    DanteKeycapBadge(label: "⌘K", palette: palette)
-                    Text("Quick Composer")
+    private var speakabilityPillIssueSummary: String {
+        let count = speakabilityReport.diagnostics.count
+        if count == 0 {
+            return "Ready"
+        }
+        return count == 1 ? "1 issue" : "\(count) issues"
+    }
+
+    private var editorFooterBar: some View {
+        HStack(spacing: 8) {
+            // Left adaptive studio helper (expands on wide windows, collapses cleanly to ⌘K at 840px)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    Text("Use [brackets] for stage directions")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.textTertiary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    Button {
+                        showSpeakabilityPopover = false
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            showQuickComposer = true
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            DanteKeycapBadge(label: "⌘K", palette: palette)
+                            Text("Quick Composer")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.textTertiary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    showSpeakabilityPopover = false
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                        showQuickComposer = true
+                    }
+                } label: {
+                    DanteKeycapBadge(label: "⌘K", palette: palette)
+                }
+                .buttonStyle(.plain)
+                .help("Quick Composer (⌘K)")
+                .accessibilityLabel("Quick Composer")
+            }
+
+            // Live Speakability score pill + single popover anchor (hidden when disabled or empty)
+            if settings.speakabilityLinterEnabled && speakabilityReport.metrics.spokenWordCount > 0 {
+                let score = speakabilityReport.metrics.speakabilityScore
+                let issueCount = speakabilityReport.diagnostics.count
+                Button {
+                    showTakesHistory = false
+                    showWPMPopover = false
+                    showSpeakabilityPopover.toggle()
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 5) {
+                            Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(speakabilityPillColor)
+                            Text(issueCount == 0 ? "Score \(score)" : "Score \(score) · \(speakabilityPillIssueSummary)")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(issueCount == 0 ? palette.textPrimary : speakabilityPillColor)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        HStack(spacing: 4) {
+                            Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(speakabilityPillColor)
+                            Text(issueCount == 0 ? "\(score)" : "\(score) · \(issueCount)")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(issueCount == 0 ? palette.textPrimary : speakabilityPillColor)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        issueCount > 0 ? palette.statusWarning.opacity(0.11) : palette.surfaceHover,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(
+                                showSpeakabilityPopover ? palette.accent : palette.borderSubtle,
+                                lineWidth: 1
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Speakability score")
+                .accessibilityValue(
+                    issueCount == 0
+                        ? "\(score) out of 100, ready to read aloud"
+                        : "\(score) out of 100, \(speakabilityPillIssueSummary)"
+                )
+                .help("Inspect Speakability score, breath traps, and read-aloud tips")
+                .popover(isPresented: $showSpeakabilityPopover, arrowEdge: .top) {
+                    SpeakabilityPopoverView(
+                        report: speakabilityReport,
+                        currentPageIndex: service.currentPageIndex,
+                        pages: service.pages,
+                        configuration: settings.speakabilityConfiguration,
+                        hasSelection: editorHasSelection,
+                        isFormatDisabled: !canFormatCurrentPage,
+                        includePronunciationHints: $settings.speakabilityIncludePronunciationHints,
+                        onSelectDiagnostic: { diagnostic in
+                            showSpeakabilityPopover = false
+                            speakabilityFocusRequest = SpeakabilityFocusRequest(
+                                utf16Range: diagnostic.utf16Range,
+                                diagnosticHeadline: diagnostic.headline
+                            )
+                        },
+                        onSwitchPage: { pageIndex in
+                            guard pageIndex >= 0 && pageIndex < service.pages.count else { return }
+                            if isRecording { stopRecording() }
+                            service.currentPageIndex = pageIndex
+                        },
+                        onFormat: {
+                            showSpeakabilityPopover = false
+                            triggerFormatForTeleprompter()
+                        },
+                        onOpenSettings: {
+                            showSpeakabilityPopover = false
+                            openSettings(tab: .reading)
+                        }
+                    )
+                    .preferredColorScheme(settings.appAppearance.colorScheme)
                 }
             }
-            .buttonStyle(.plain)
 
-            Spacer()
+            Spacer(minLength: 4)
+
+            // One-click Format for Teleprompter button (always available on-demand)
+            Button {
+                showSpeakabilityPopover = false
+                triggerFormatForTeleprompter()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                    Text(editorHasSelection ? "Format Selection" : "Format")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!canFormatCurrentPage)
+            .opacity(canFormatCurrentPage ? 1 : 0.45)
+            .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
+            .help("Format \(editorHasSelection ? "selection" : "script") into spoken lines (⇧⌘F). Preserves [stage cues] and Undo.")
 
             // Dictate button
             Button {
@@ -2106,7 +2416,7 @@ struct ContentView: View {
                     startRecording()
                 }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if dictation.isStarting || dictation.isFinalizing {
                         ProgressView()
                             .controlSize(.mini)
@@ -2118,8 +2428,10 @@ struct ContentView: View {
                     Text(dictation.isFinalizing ? "Finishing…" : (isRecording ? "Stop Dictation" : "Dictate"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .background(
                     isRecording ? palette.statusDanger.opacity(0.12) : palette.surfaceHover,
@@ -2143,21 +2455,24 @@ struct ContentView: View {
                     run()
                 }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"))
                         .font(.system(size: 10, weight: .semibold))
                     Text(isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start + OBS" : "Start Prompter"))
                         .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     if !isRunning {
                         Text("⌘↩")
                             .font(.system(size: 9, weight: .medium, design: .monospaced))
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 11)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(
                     isRunning ? palette.statusDanger : palette.accent,
@@ -2589,6 +2904,8 @@ struct ContentView: View {
         guard hasAnyContent else { return }
         showTakesHistory = false
         showWPMPopover = false
+        showSpeakabilityPopover = false
+        speakabilityFormatRequest = nil
         isTextFocused = false
         settings.hasCompletedFirstSession = true
         service.onOverlayDismissed = {
@@ -2635,6 +2952,86 @@ struct ContentView: View {
     private func stop() {
         service.overlayController.dismiss()
         service.readPages.removeAll()
+    }
+
+    // MARK: - Speakability Linter & Formatter
+
+    private func scheduleSpeakabilityAnalysis(for text: String, immediate: Bool) {
+        speakabilityAnalysisTask?.cancel()
+        speakabilityAnalysisTask = nil
+
+        guard !isRecording else { return }
+        let configuration = settings.speakabilityConfiguration
+
+        if immediate || text.utf16.count < 1_500 {
+            speakabilityReport = SpeakabilityAnalyzer.analyze(text, configuration: configuration)
+            return
+        }
+
+        speakabilityAnalysisTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, !isRecording, service.currentPageText == text else { return }
+            speakabilityReport = SpeakabilityAnalyzer.analyze(text, configuration: settings.speakabilityConfiguration)
+        }
+    }
+
+    private func triggerFormatForTeleprompter() {
+        guard canFormatCurrentPage else { return }
+        speakabilityFormatRequest = SpeakabilityFormatCommand(
+            configuration: settings.speakabilityConfiguration,
+            explicitSelectionUTF16Range: nil,
+            documentIdentity: editorDocumentIdentity
+        )
+    }
+
+    private func handleFormatCompleted(_ result: SpokenLineFormatResult, isSelection: Bool) {
+        let announcement = result.accessibilityAnnouncement(isSelection: isSelection, isMac: true)
+        NSAccessibility.post(
+            element: (NSApp.mainWindow ?? NSApp) as Any,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: announcement,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue
+            ]
+        )
+
+        let bannerText: String
+        if result.wasSkippedDueToSizeLimit {
+            bannerText = "Script exceeds 200k characters — select a section to format"
+        } else if !result.didChange {
+            bannerText = isSelection
+                ? "Selection is already formatted for teleprompter"
+                : "Script is already formatted for teleprompter"
+        } else {
+            var details: [String] = []
+            if result.sentencesSplit > 0 {
+                details.append("\(result.sentencesSplit) \(result.sentencesSplit == 1 ? "line" : "lines") split")
+            }
+            if result.paragraphBreaksAdded > 0 {
+                details.append("\(result.paragraphBreaksAdded) \(result.paragraphBreaksAdded == 1 ? "break" : "breaks") added")
+            }
+            if result.pronunciationHintsAdded > 0 {
+                details.append("\(result.pronunciationHintsAdded) \(result.pronunciationHintsAdded == 1 ? "hint" : "hints")")
+            }
+            let summary = details.isEmpty ? "Spacing cleaned" : details.joined(separator: " · ")
+            bannerText = "Formatted · \(summary) · Undo ⌘Z"
+        }
+
+        formatFeedbackTask?.cancel()
+        formatFeedbackBanner = bannerText
+        formatFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(4_500))
+            guard !Task.isCancelled else { return }
+            formatFeedbackBanner = nil
+            formatFeedbackTask = nil
+        }
+        scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
+    }
+
+    private func dismissFormatFeedbackBanner() {
+        formatFeedbackTask?.cancel()
+        formatFeedbackTask = nil
+        formatFeedbackBanner = nil
     }
 }
 

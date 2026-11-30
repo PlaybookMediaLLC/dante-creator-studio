@@ -160,6 +160,12 @@ jobs:
           capture "ios-light-remote.png"        light -DanteThemeLight -DanteStudioRemotePreview
           capture "ios-dark-remote-scripts.png"  dark  -DanteThemeDark  -DanteStudioRemoteScriptsPreview
           capture "ios-light-remote-scripts.png" light -DanteThemeLight -DanteStudioRemoteScriptsPreview
+          capture "ios-speakability-editor-dark.png"   dark  -DanteThemeDark  -DanteSpeakabilityEditorPreview
+          capture "ios-speakability-editor-light.png"  light -DanteThemeLight -DanteSpeakabilityEditorPreview
+          capture "ios-speakability-sheet-dark.png"    dark  -DanteThemeDark  -DanteSpeakabilitySheetPreview
+          capture "ios-speakability-sheet-light.png"   light -DanteThemeLight -DanteSpeakabilitySheetPreview
+          capture "ios-settings-speakability-dark.png"  dark  -DanteThemeDark  -TextreamSettingsPreview
+          capture "ios-settings-speakability-light.png" light -DanteThemeLight -TextreamSettingsPreview
 
           ls -lh "$OUT"
 

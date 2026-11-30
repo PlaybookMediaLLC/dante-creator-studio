@@ -5,6 +5,7 @@
 //  Created by Fatih Kadir Akın on 8.02.2026.
 //
 
+import Foundation
 import SwiftUI
 
 // MARK: - Font Size Preset
@@ -854,6 +855,36 @@ class NotchSettings {
         smartTextFitConfig = defaultsConfig
     }
 
+    // MARK: - Speakability Linter & Formatter Settings
+
+    /// Live Speakability linter underlines and score pill in the script editor.
+    var speakabilityLinterEnabled: Bool {
+        didSet { defaults.set(speakabilityLinterEnabled, forKey: "dante.mac.speakabilityLinterEnabled") }
+    }
+
+    /// Breath-trap word threshold (`12...40` spoken words per breath run, default `22`).
+    var speakabilityMaxWordsPerSentence: Int {
+        didSet {
+            let clamped = Self.clampedSpeakabilityMaxWords(speakabilityMaxWordsPerSentence)
+            if clamped != speakabilityMaxWordsPerSentence {
+                speakabilityMaxWordsPerSentence = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.speakabilityMaxWordsPerSentence")
+        }
+    }
+
+    /// Optional Smart-Follow-safe spoken pronunciation hints when formatting for teleprompter.
+    var speakabilityIncludePronunciationHints: Bool {
+        didSet { defaults.set(speakabilityIncludePronunciationHints, forKey: "dante.mac.speakabilityIncludePronunciationHints") }
+    }
+
+    var speakabilityConfiguration: SpeakabilityConfiguration {
+        SpeakabilityConfiguration(
+            maxWordsPerSentence: speakabilityMaxWordsPerSentence,
+            includePronunciationHints: speakabilityIncludePronunciationHints
+        )
+    }
     var font: NSFont {
         fontFamilyPreset.font(size: teleprompterFontSize)
     }
@@ -899,6 +930,10 @@ class NotchSettings {
     static func clampedEditorFontSize(_ value: CGFloat) -> CGFloat {
         guard value.isFinite else { return defaultEditorFontSize }
         return min(max(value.rounded(), minEditorFontSize), maxEditorFontSize)
+    }
+
+    static func clampedSpeakabilityMaxWords(_ value: Int) -> Int {
+        min(max(value, SpeakabilityConfiguration.minWordsPerSentence), SpeakabilityConfiguration.maxWordsPerSentenceLimit)
     }
 
     init(defaults: UserDefaults = .standard, notifyServices: Bool = true) {
@@ -998,7 +1033,6 @@ class NotchSettings {
             self.preRollCountdown = .off
         }
         self.preRollAudioCueEnabled = defaults.object(forKey: "dante.mac.preRollAudioCueEnabled") as? Bool ?? false
-
         let defaultFit = SmartTextFitConfiguration.defaultForMac()
         self.smartTextFitEnabled = defaults.object(forKey: "dante.mac.smartTextFitEnabled") as? Bool ?? defaultFit.isEnabled
         self.smartTextFitAutoFit = defaults.object(forKey: "dante.mac.smartTextFitAutoFit") as? Bool ?? defaultFit.autoFit
@@ -1025,6 +1059,15 @@ class NotchSettings {
             : presetZone.verticalOffsetRatio
         self.smartTextFitShowGuide = defaults.object(forKey: "dante.mac.smartTextFitShowGuide") as? Bool ?? defaultFit.showViewingGuide
         self.smartTextFitCenterText = defaults.object(forKey: "dante.mac.smartTextFitCenterText") as? Bool ?? defaultFit.centerTextInSafeZone
+        self.speakabilityLinterEnabled = defaults.object(forKey: "dante.mac.speakabilityLinterEnabled") as? Bool ?? true
+        if defaults.object(forKey: "dante.mac.speakabilityMaxWordsPerSentence") != nil {
+            self.speakabilityMaxWordsPerSentence = Self.clampedSpeakabilityMaxWords(
+                defaults.integer(forKey: "dante.mac.speakabilityMaxWordsPerSentence")
+            )
+        } else {
+            self.speakabilityMaxWordsPerSentence = SpeakabilityConfiguration.defaultMaxWordsPerSentence
+        }
+        self.speakabilityIncludePronunciationHints = defaults.object(forKey: "dante.mac.speakabilityIncludePronunciationHints") as? Bool ?? false
     }
 
     /// Restores every user-configurable preference to its factory default.
@@ -1088,5 +1131,8 @@ class NotchSettings {
         preRollCountdown = .off
         preRollAudioCueEnabled = false
         resetSmartTextFit()
+        speakabilityLinterEnabled = true
+        speakabilityMaxWordsPerSentence = SpeakabilityConfiguration.defaultMaxWordsPerSentence
+        speakabilityIncludePronunciationHints = false
     }
 }

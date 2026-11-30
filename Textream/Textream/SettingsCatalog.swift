@@ -452,6 +452,33 @@ enum SettingsSearchIndex {
             keywords: ["spoken", "transcript", "caption", "recognized", "feedback"],
             icon: "captions.bubble"
         ),
+        SettingsSearchItem(
+            id: "reading.speakability",
+            tab: .reading,
+            section: "Pre-production linter",
+            title: "Live Speakability Linter",
+            subtitle: "Highlight breath traps, tongue-twisters, and dense walls of text in the script editor.",
+            keywords: ["speakability", "linter", "breath", "breath trap", "tongue-twister", "wall of text", "read aloud", "score", "underline", "pre-production"],
+            icon: "waveform.and.magnifyingglass"
+        ),
+        SettingsSearchItem(
+            id: "reading.breathThreshold",
+            tab: .reading,
+            section: "Pre-production linter",
+            title: "Breath Trap Word Threshold",
+            subtitle: "Flag uninterrupted sentences longer than 12–40 spoken words (default 22).",
+            keywords: ["breath", "threshold", "sentence length", "words", "speakability", "linter", "22"],
+            icon: "lungs"
+        ),
+        SettingsSearchItem(
+            id: "reading.pronunciationHints",
+            tab: .reading,
+            section: "Pre-production linter",
+            title: "Pronunciation Hints on Format",
+            subtitle: "Optionally add bracketed spoken hints like [one thousand two hundred dollars] when formatting for teleprompter.",
+            keywords: ["pronunciation", "hints", "numbers", "currency", "format", "teleprompter", "speakability", "brackets"],
+            icon: "wand.and.stars"
+        ),
 
         // Guidance
         SettingsSearchItem(
@@ -609,6 +636,15 @@ enum SettingsSearchIndex {
             subtitle: "View key and button bindings for presenter clickers, foot pedals, and gamepads.",
             keywords: ["clicker", "pedal", "foot pedal", "controller", "gamepad", "bluetooth", "marker", "f13", "f14", "shortcuts", "keyboard", "takes", "history", "export"],
             icon: "gamecontroller"
+        ),
+        SettingsSearchItem(
+            id: "shortcuts.formatTeleprompter",
+            tab: .shortcuts,
+            section: "Studio workspace shortcuts",
+            title: "Format for Teleprompter (⌘⇧F)",
+            subtitle: "One-click spoken-line formatter that breaks long breath traps while preserving [stage cues] and Undo.",
+            keywords: ["format", "teleprompter", "spoken", "shortcut", "cmd+shift+f", "speakability", "breath", "undo"],
+            icon: "wand.and.stars"
         ),
 
         // About & Reset

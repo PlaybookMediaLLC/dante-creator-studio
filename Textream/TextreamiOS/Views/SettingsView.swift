@@ -124,6 +124,27 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle("Live speakability linter", isOn: $model.speakabilityLinterEnabled)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsSpeakabilityLinterToggle")
+
+                    Stepper(
+                        "Breath trap limit: \(model.speakabilityMaxWordsPerSentence) words",
+                        value: $model.speakabilityMaxWordsPerSentence,
+                        in: SpeakabilityConfiguration.minWordsPerSentence...SpeakabilityConfiguration.maxWordsPerSentenceLimit
+                    )
+                    .accessibilityIdentifier("settingsBreathThresholdStepper")
+
+                    Toggle("Pronunciation hints on format", isOn: $model.speakabilityIncludePronunciationHints)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsPronunciationHintsToggle")
+                } header: {
+                    Text("Script Speakability")
+                } footer: {
+                    Text("Highlights breath traps, tongue-twisters, and dense paragraphs while writing. Optional pronunciation hints add Smart-Follow-safe cues like [one thousand two hundred dollars] when formatting for teleprompter.")
+                }
+
+                Section {
                     Picker("Countdown", selection: $model.preRollCountdown) {
                         ForEach(PreRollCountdownDuration.allCases) { duration in
                             Text(duration.label)

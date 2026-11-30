@@ -5,6 +5,7 @@
 //  Created by Fatih Kadir Akın on 26.02.2026.
 //
 
+import Foundation
 import SwiftUI
 import AppKit
 
@@ -15,8 +16,109 @@ extension NSFont {
     }
 }
 
+/// Explicit TextKit 1 `NSTextView` subclass providing IME `unmarkText()` refresh,
+/// hover tracking for Speakability diagnostics, and glyph-accurate hit-testing.
+final class SpeakabilityTextView: NSTextView {
+    weak var speakabilityCoordinator: HighlightingTextEditor.Coordinator?
+    private var hoverTrackingArea: NSTrackingArea?
+
+    override func unmarkText() {
+        super.unmarkText()
+        speakabilityCoordinator?.handleIMEUnmarkText(self)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+        speakabilityCoordinator?.refreshScrollViewToolTip(for: self)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        let localPoint = convert(event.locationInWindow, from: nil)
+        let charIndex = characterIndexAtTextPoint(localPoint)
+        speakabilityCoordinator?.updateHoveredDiagnostic(atCharacterIndex: charIndex, in: self)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        speakabilityCoordinator?.updateHoveredDiagnostic(atCharacterIndex: nil, in: self)
+    }
+
+    /// Returns the UTF-16 character index strictly inside a laid-out glyph bounding rect,
+    /// or `nil` if the point lies in blank margin or past the end of a line.
+    func characterIndexAtTextPoint(_ point: NSPoint) -> Int? {
+        guard let layoutManager, let textContainer, let textStorage, textStorage.length > 0 else {
+            return nil
+        }
+        let origin = textContainerOrigin
+        let containerPoint = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+        guard containerPoint.x >= 0, containerPoint.y >= 0 else { return nil }
+
+        layoutManager.ensureLayout(for: textContainer)
+        var fraction: CGFloat = 0
+        let glyphIndex = layoutManager.glyphIndex(
+            for: containerPoint,
+            in: textContainer,
+            fractionOfDistanceBetweenInsertionPoints: &fraction
+        )
+        let glyphCount = layoutManager.numberOfGlyphs
+        guard glyphIndex < glyphCount else { return nil }
+
+        let lineRect = layoutManager.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+        guard lineRect.insetBy(dx: -3, dy: -2).contains(containerPoint) else { return nil }
+
+        let glyphRect = layoutManager.boundingRect(
+            forGlyphRange: NSRange(location: glyphIndex, length: 1),
+            in: textContainer
+        )
+        guard glyphRect.insetBy(dx: -4, dy: -3).contains(containerPoint) else { return nil }
+
+        let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        guard charIndex < textStorage.length else { return nil }
+        return charIndex
+    }
+}
+
+/// Dynamic tooltip owner attached to `enclosingScrollView` so macOS reliably displays
+/// Speakability explanations on hover across both macOS 15 and macOS 26.
+final class SpeakabilityScrollViewToolTipOwner: NSObject, NSViewToolTipOwner {
+    weak var coordinator: HighlightingTextEditor.Coordinator?
+    weak var textView: SpeakabilityTextView?
+
+    init(coordinator: HighlightingTextEditor.Coordinator, textView: SpeakabilityTextView) {
+        self.coordinator = coordinator
+        self.textView = textView
+    }
+
+    func view(
+        _ view: NSView,
+        stringForToolTip tag: NSView.ToolTipTag,
+        point: NSPoint,
+        userData data: UnsafeMutableRawPointer?
+    ) -> String {
+        guard let coordinator, let textView else { return "" }
+        let pointInTextView = textView.convert(point, from: view)
+        guard let charIndex = textView.characterIndexAtTextPoint(pointInTextView) else {
+            return ""
+        }
+        return coordinator.tooltipText(atCharacterIndex: charIndex, in: textView)
+    }
+}
+
 struct HighlightingTextEditor: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var text: String
     var font: NSFont = .systemFont(ofSize: 15, weight: .regular)
     var isFocused: FocusState<Bool>.Binding?
@@ -28,6 +130,19 @@ struct HighlightingTextEditor: NSViewRepresentable {
     @Binding var editorCaretPosition: Int
     var onUserSelectionChange: (() -> Void)? = nil
 
+    // Speakability Linter & Formatter integration (defaulted for full backward compatibility)
+    var documentIdentity: String = ""
+    var speakabilityDiagnostics: [SpeakabilityDiagnostic] = []
+    var speakabilityAnalyzedUTF16Length: Int? = nil
+    var speakabilityHighlightsEnabled: Bool = true
+    var isDictating: Bool = false
+    var formatRequest: SpeakabilityFormatCommand? = nil
+    var focusRequest: SpeakabilityFocusRequest? = nil
+    var onSelectionHasTextChanged: ((Bool) -> Void)? = nil
+    var onConsumeFormatRequest: ((UUID) -> Void)? = nil
+    var onFormatCompleted: ((SpokenLineFormatResult, Bool) -> Void)? = nil
+    var onConsumeFocusRequest: ((UUID) -> Void)? = nil
+
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
@@ -35,6 +150,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         context.coordinator.isUpdating = true
         defer { context.coordinator.isUpdating = false }
+
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
@@ -42,7 +158,20 @@ struct HighlightingTextEditor: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
 
-        let textView = NSTextView()
+        // Explicit TextKit 1 stack (NSTextStorage + NSLayoutManager + NSTextContainer)
+        // for deterministic glyph geometry and Layer-2 temporary attributes on macOS 15 & 26.
+        let textStorage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        layoutManager.allowsNonContiguousLayout = true
+        let textContainer = NSTextContainer(
+            containerSize: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        )
+        textContainer.widthTracksTextView = true
+        layoutManager.addTextContainer(textContainer)
+        textStorage.addLayoutManager(layoutManager)
+
+        let textView = SpeakabilityTextView(frame: .zero, textContainer: textContainer)
+        textView.speakabilityCoordinator = context.coordinator
         textView.isEditable = true
         textView.isSelectable = true
         textView.allowsUndo = true
@@ -55,51 +184,89 @@ struct HighlightingTextEditor: NSViewRepresentable {
         textView.isAutomaticTextReplacementEnabled = false
         textView.font = font
         textView.delegate = context.coordinator
-        textView.textContainer?.widthTracksTextView = true
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
+        textView.setAccessibilityHint("Use square brackets for stage directions. Press Shift Command F to format for teleprompter.")
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
+        context.coordinator.scrollView = scrollView
         context.coordinator.lastColorScheme = colorScheme
         context.coordinator.lastFont = font
+        context.coordinator.lastDocumentIdentity = documentIdentity
+        context.coordinator.installToolTipOwner(on: scrollView, textView: textView)
 
-        // Set initial text and apply highlighting
+        // Set initial text and apply Layer 1 + Layer 2 highlighting
         textView.string = text
         context.coordinator.applyHighlighting(textView)
+        context.coordinator.applyDiagnosticUnderlines(on: textView, colorScheme: colorScheme)
 
         updateWritingDirection(textView, text: text)
 
         return scrollView
     }
 
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.teardown()
+    }
+
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let textView = scrollView.documentView as? NSTextView else { return }
-        context.coordinator.parent = self
-        context.coordinator.isUpdating = true
-        defer { context.coordinator.isUpdating = false }
+        guard let textView = scrollView.documentView as? SpeakabilityTextView else { return }
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        coordinator.isUpdating = true
+        defer { coordinator.isUpdating = false }
         textView.insertionPointColor = .labelColor
 
-        let appearanceChanged = context.coordinator.lastColorScheme != colorScheme
-        let fontChanged = context.coordinator.lastFont != font
-        if textView.string != text {
-            let selectedRanges = textView.selectedRanges
+        let appearanceChanged = coordinator.lastColorScheme != colorScheme
+        let fontChanged = coordinator.lastFont != font
+        let documentChanged = coordinator.lastDocumentIdentity != documentIdentity
+
+        if documentChanged {
+            coordinator.lastDocumentIdentity = documentIdentity
+            coordinator.editorUndoManager.removeAllActions()
+            coordinator.clearHoverAndBump(on: textView)
+        }
+
+        if !textView.hasMarkedText() && textView.string != text {
+            // External text replacement (script switch, remote sync, Quick Composer, page switch).
+            coordinator.editorUndoManager.removeAllActions()
+            let previousSelection = textView.selectedRange()
             textView.string = text
-            textView.selectedRanges = selectedRanges
+            let newLength = (text as NSString).length
+            let restoredRange: NSRange
+            if documentChanged {
+                restoredRange = NSRange(location: 0, length: 0)
+            } else {
+                let clampedLoc = min(previousSelection.location, newLength)
+                let clampedLen = min(previousSelection.length, max(0, newLength - clampedLoc))
+                restoredRange = NSRange(location: clampedLoc, length: clampedLen)
+            }
+            textView.setSelectedRange(restoredRange)
             textView.font = font
-            context.coordinator.applyHighlighting(textView)
+            coordinator.applyHighlighting(textView)
+            coordinator.reportSelectionHasTextIfNeeded(restoredRange.length > 0)
         } else if appearanceChanged || fontChanged {
             textView.font = font
-            context.coordinator.applyHighlighting(textView)
+            if !textView.hasMarkedText() {
+                coordinator.applyHighlighting(textView)
+            }
         }
-        context.coordinator.lastColorScheme = colorScheme
-        context.coordinator.lastFont = font
+
+        coordinator.lastColorScheme = colorScheme
+        coordinator.lastFont = font
         updateWritingDirection(textView, text: text)
 
-        // Apply bump highlight on newly dictated range
+        // Apply Layer 2 diagnostic underlines (diffed by signature; zero layout invalidation)
+        coordinator.applyDiagnosticUnderlines(on: textView, colorScheme: colorScheme)
+        coordinator.refreshScrollViewToolTip(for: textView)
+
+        // Apply Layer 2 dictation bump highlight only when the range changes
         if let range = highlightRange, Range(range, in: textView.string) != nil {
-            context.coordinator.applyBumpHighlight(textView, range: range)
+            coordinator.applyBumpHighlightIfNeeded(textView, range: range)
+        } else {
+            coordinator.lastRequestedBumpRange = nil
         }
 
         // Move caret to requested position (one-shot)
@@ -114,12 +281,32 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 }
             }
         }
+
         // AppKit clamps a restored selection when a different document is shorter.
         let nativePosition = textView.selectedRange().location
         if editorCaretPosition != nativePosition {
             DispatchQueue.main.async {
                 guard textView.selectedRange().location == nativePosition else { return }
                 self.editorCaretPosition = nativePosition
+            }
+        }
+
+        // Handle one-shot Format for Teleprompter command asynchronously outside updateNSView
+        if let req = formatRequest, coordinator.lastHandledFormatRequestID != req.id {
+            coordinator.lastHandledFormatRequestID = req.id
+            DispatchQueue.main.async { [weak coordinator, weak textView] in
+                guard let coordinator, let textView else { return }
+                coordinator.performFormat(req, on: textView)
+            }
+        }
+
+        // Handle one-shot Jump-to-Diagnostic request asynchronously outside updateNSView
+        if let req = focusRequest, coordinator.lastHandledFocusRequestID != req.id {
+            coordinator.lastHandledFocusRequestID = req.id
+            let shouldAnimateFindIndicator = !reduceMotion
+            DispatchQueue.main.async { [weak coordinator, weak textView] in
+                guard let coordinator, let textView else { return }
+                coordinator.performFocus(req, on: textView, showFindIndicator: shouldAnimateFindIndicator)
             }
         }
     }
@@ -136,33 +323,100 @@ struct HighlightingTextEditor: NSViewRepresentable {
         }
     }
 
-    class Coordinator: NSObject, NSTextViewDelegate {
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        private struct DiagnosticsSignature: Equatable {
+            let enabled: Bool
+            let colorScheme: ColorScheme
+            let increaseContrast: Bool
+            let isDictating: Bool
+            let analyzedUTF16Length: Int?
+            let diagnostics: [SpeakabilityDiagnostic]
+        }
+
         var parent: HighlightingTextEditor
-        weak var textView: NSTextView?
+        weak var textView: SpeakabilityTextView?
+        weak var scrollView: NSScrollView?
         var lastColorScheme: ColorScheme?
         var lastFont: NSFont?
+        var lastDocumentIdentity: String = ""
         var isUpdating = false
 
-        private static let annotationPattern = try! NSRegularExpression(
-            pattern: "\\[[^\\]]+\\]",
-            options: []
-        )
+        /// Dedicated per-editor undo manager isolated from Rename/Search/Quick Composer fields
+        /// and guaranteed non-nil in headless XCTest runs.
+        let editorUndoManager = UndoManager()
+
+        var lastHandledFormatRequestID: UUID?
+        var lastHandledFocusRequestID: UUID?
+        var lastRequestedBumpRange: NSRange?
+
+        private var lastDiagnosticsSignature: DiagnosticsSignature?
+        private var appliedDiagnosticRanges: [NSRange] = []
+        private var hoveredDiagnosticRange: NSRange?
+        private var lastAppliedBumpRange: NSRange?
+        private var bumpTimer: Timer?
+        private var lastReportedSelectionHasText: Bool?
+        private var toolTipOwner: SpeakabilityScrollViewToolTipOwner?
+        private var lastToolTipBounds: NSRect = .zero
 
         init(_ parent: HighlightingTextEditor) {
             self.parent = parent
+        }
+
+        deinit {
+            bumpTimer?.invalidate()
+        }
+
+        func teardown() {
+            bumpTimer?.invalidate()
+            bumpTimer = nil
+            if let scrollView {
+                scrollView.removeAllToolTips()
+            }
+            toolTipOwner = nil
+        }
+
+        func installToolTipOwner(on scrollView: NSScrollView, textView: SpeakabilityTextView) {
+            let owner = SpeakabilityScrollViewToolTipOwner(coordinator: self, textView: textView)
+            toolTipOwner = owner
+            refreshScrollViewToolTip(for: textView)
+        }
+
+        func refreshScrollViewToolTip(for textView: SpeakabilityTextView) {
+            guard let scrollView, let owner = toolTipOwner else { return }
+            let bounds = scrollView.bounds
+            guard bounds.width > 0, bounds.height > 0 else { return }
+            if bounds != lastToolTipBounds {
+                scrollView.removeAllToolTips()
+                scrollView.addToolTip(bounds, owner: owner, userData: nil)
+                lastToolTipBounds = bounds
+            }
+        }
+
+        // MARK: - NSTextViewDelegate
+
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            editorUndoManager
         }
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
             parent.text = textView.string
             parent.updateWritingDirection(textView, text: textView.string)
-            applyHighlighting(textView)
+            if !textView.hasMarkedText() {
+                applyHighlighting(textView)
+            }
+            if let speakabilityTextView = textView as? SpeakabilityTextView {
+                clearHoveredRange(on: speakabilityTextView)
+            }
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !isUpdating else { return }
             guard let textView = notification.object as? NSTextView else { return }
-            let pos = textView.selectedRange().location
+            let selected = textView.selectedRange()
+            let pos = selected.location
+            let hasSelection = selected.length > 0
+            reportSelectionHasTextIfNeeded(hasSelection)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.parent.editorCaretPosition = pos
@@ -170,26 +424,37 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
         }
 
-        private var bumpTimer: Timer?
-
-        func applyBumpHighlight(_ textView: NSTextView, range: NSRange) {
-            guard let textStorage = textView.textStorage else { return }
-            guard range.length > 0, range.location + range.length <= textStorage.length else { return }
-
-            let bumpColor = NSColor.controlAccentColor.withAlphaComponent(0.15)
-            textStorage.beginEditing()
-            textStorage.addAttribute(.backgroundColor, value: bumpColor, range: range)
-            textStorage.endEditing()
-
-            // Fade out after a short delay
-            bumpTimer?.invalidate()
-            bumpTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self, weak textView] _ in
-                guard let self, let textView else { return }
-                self.applyHighlighting(textView)
+        func reportSelectionHasTextIfNeeded(_ hasSelection: Bool) {
+            guard lastReportedSelectionHasText != hasSelection else { return }
+            lastReportedSelectionHasText = hasSelection
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.onSelectionHasTextChanged?(hasSelection)
             }
         }
 
+        func handleIMEUnmarkText(_ textView: SpeakabilityTextView) {
+            guard !isUpdating else { return }
+            applyHighlighting(textView)
+            if let colorScheme = lastColorScheme {
+                lastDiagnosticsSignature = nil
+                applyDiagnosticUnderlines(on: textView, colorScheme: colorScheme)
+            }
+        }
+
+        // MARK: - Layer 1: Base Text + [Stage Cues] (O(N))
+
+        func defaultTypingAttributes() -> [NSAttributedString.Key: Any] {
+            let paragraphStyle = NSMutableParagraphStyle()
+            paragraphStyle.lineSpacing = 5
+            return [
+                .font: parent.font,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraphStyle
+            ]
+        }
+
         func applyHighlighting(_ textView: NSTextView) {
+            guard !textView.hasMarkedText() else { return }
             let wasUpdating = isUpdating
             isUpdating = true
             defer { isUpdating = wasUpdating }
@@ -197,39 +462,384 @@ struct HighlightingTextEditor: NSViewRepresentable {
             let fullRange = NSRange(location: 0, length: textStorage.length)
             let text = textStorage.string
 
-            // Preserve selection
             let selectedRanges = textView.selectedRanges
-
-            let paragraphStyle = NSMutableParagraphStyle()
-            paragraphStyle.lineSpacing = 5
+            let defaultAttributes = defaultTypingAttributes()
+            let paragraphStyle = defaultAttributes[.paragraphStyle] as! NSParagraphStyle
 
             textStorage.beginEditing()
-
-            // Reset to default style
-            let defaultAttributes: [NSAttributedString.Key: Any] = [
-                .font: parent.font,
-                .foregroundColor: NSColor.labelColor,
-                .paragraphStyle: paragraphStyle
-            ]
             textStorage.setAttributes(defaultAttributes, range: fullRange)
-            textView.typingAttributes = defaultAttributes
 
-            // Highlight [bracket] annotations
-            let matches = Self.annotationPattern.matches(in: text, options: [], range: fullRange)
-            for match in matches {
+            let cueRanges = SpeakabilityAnalyzer.nonEmptyBracketCueRanges(in: text)
+            if !cueRanges.isEmpty {
                 let annotationAttributes: [NSAttributedString.Key: Any] = [
                     .font: NSFontManager.shared.convert(parent.font, toHaveTrait: .italicFontMask),
                     .foregroundColor: NSColor.secondaryLabelColor,
                     .backgroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.08),
                     .paragraphStyle: paragraphStyle
                 ]
-                textStorage.addAttributes(annotationAttributes, range: match.range)
+                for range in cueRanges {
+                    if Self.isValidRange(range, length: textStorage.length) {
+                        textStorage.addAttributes(annotationAttributes, range: range)
+                    }
+                }
             }
-
             textStorage.endEditing()
 
-            // Restore selection
+            // Restore selection, then explicitly reset typingAttributes so formatting never leaks.
             textView.selectedRanges = selectedRanges
+            textView.typingAttributes = defaultAttributes
+        }
+
+        // MARK: - Layer 2: Temporary Speakability Underlines, Hover Tint & Dictation Bump
+
+        func applyDiagnosticUnderlines(on textView: SpeakabilityTextView, colorScheme: ColorScheme) {
+            guard let layoutManager = textView.layoutManager,
+                  let textStorage = textView.textStorage else { return }
+
+            let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let signature = DiagnosticsSignature(
+                enabled: parent.speakabilityHighlightsEnabled,
+                colorScheme: colorScheme,
+                increaseContrast: increaseContrast,
+                isDictating: parent.isDictating,
+                analyzedUTF16Length: parent.speakabilityAnalyzedUTF16Length,
+                diagnostics: parent.speakabilityDiagnostics
+            )
+            guard signature != lastDiagnosticsSignature else { return }
+            lastDiagnosticsSignature = signature
+
+            let storageLength = textStorage.length
+
+            // Clear previously applied diagnostic underlines safely.
+            for prior in appliedDiagnosticRanges {
+                if let clamped = Self.clampedRange(prior, length: storageLength) {
+                    layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: clamped)
+                    layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: clamped)
+                }
+            }
+            appliedDiagnosticRanges.removeAll(keepingCapacity: true)
+
+            guard parent.speakabilityHighlightsEnabled,
+                  !parent.isDictating,
+                  !textView.hasMarkedText(),
+                  storageLength > 0,
+                  !parent.speakabilityDiagnostics.isEmpty else {
+                clearHoveredRange(on: textView)
+                return
+            }
+
+            // Skip stale diagnostic ranges when the buffer has diverged from the analyzed length.
+            if let expectedLength = parent.speakabilityAnalyzedUTF16Length, expectedLength != storageLength {
+                clearHoveredRange(on: textView)
+                return
+            }
+
+            // Apply in specificity order: wallOfText -> breathTrap -> tongueTwister.
+            let ordered = parent.speakabilityDiagnostics.sorted { lhs, rhs in
+                let lp = Self.paintOrder(for: lhs.kind)
+                let rp = Self.paintOrder(for: rhs.kind)
+                if lp != rp { return lp < rp }
+                return lhs.utf16Range.location < rhs.utf16Range.location
+            }
+
+            for diag in ordered {
+                guard Self.isValidRange(diag.utf16Range, length: storageLength) else { continue }
+                let styleRaw = Self.underlineStyleRawValue(for: diag.kind, increaseContrast: increaseContrast)
+                let color = Self.underlineColor(
+                    for: diag.severity,
+                    colorScheme: colorScheme,
+                    increaseContrast: increaseContrast
+                )
+                layoutManager.addTemporaryAttributes(
+                    [
+                        .underlineStyle: styleRaw,
+                        .underlineColor: color
+                    ],
+                    forCharacterRange: diag.utf16Range
+                )
+                appliedDiagnosticRanges.append(diag.utf16Range)
+            }
+
+            // Strip underlines from [stage cues] so cues never look like speech warnings.
+            let cueRanges = SpeakabilityAnalyzer.nonEmptyBracketCueRanges(in: textStorage.string)
+            for cueRange in cueRanges {
+                if Self.isValidRange(cueRange, length: storageLength) {
+                    layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: cueRange)
+                    layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: cueRange)
+                }
+            }
+        }
+
+        func applyBumpHighlightIfNeeded(_ textView: SpeakabilityTextView, range: NSRange) {
+            guard lastRequestedBumpRange != range else { return }
+            lastRequestedBumpRange = range
+            guard let layoutManager = textView.layoutManager,
+                  let textStorage = textView.textStorage else { return }
+            guard Self.isValidRange(range, length: textStorage.length) else { return }
+
+            clearBumpRange(on: textView)
+            let bumpColor = NSColor.controlAccentColor.withAlphaComponent(0.15)
+            layoutManager.addTemporaryAttribute(.backgroundColor, value: bumpColor, forCharacterRange: range)
+            lastAppliedBumpRange = range
+
+            bumpTimer?.invalidate()
+            bumpTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.clearBumpRange(on: textView)
+            }
+        }
+
+        func clearHoverAndBump(on textView: SpeakabilityTextView) {
+            clearHoveredRange(on: textView)
+            clearBumpRange(on: textView)
+            lastRequestedBumpRange = nil
+            lastDiagnosticsSignature = nil
+        }
+
+        private func clearBumpRange(on textView: SpeakabilityTextView) {
+            bumpTimer?.invalidate()
+            bumpTimer = nil
+            guard let prior = lastAppliedBumpRange,
+                  let layoutManager = textView.layoutManager,
+                  let textStorage = textView.textStorage else {
+                lastAppliedBumpRange = nil
+                return
+            }
+            if let clamped = Self.clampedRange(prior, length: textStorage.length) {
+                layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: clamped)
+            }
+            lastAppliedBumpRange = nil
+        }
+
+        private func clearHoveredRange(on textView: SpeakabilityTextView) {
+            guard let prior = hoveredDiagnosticRange,
+                  let layoutManager = textView.layoutManager,
+                  let textStorage = textView.textStorage else {
+                hoveredDiagnosticRange = nil
+                return
+            }
+            if let clamped = Self.clampedRange(prior, length: textStorage.length) {
+                layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: clamped)
+            }
+            hoveredDiagnosticRange = nil
+        }
+
+        // MARK: - Hover Hit-Testing & Native Tooltip Resolution
+
+        func matchingDiagnostics(atCharacterIndex charIndex: Int, in textView: SpeakabilityTextView) -> [SpeakabilityDiagnostic] {
+            guard parent.speakabilityHighlightsEnabled,
+                  !parent.isDictating,
+                  let textStorage = textView.textStorage else { return [] }
+            if let expectedLength = parent.speakabilityAnalyzedUTF16Length, expectedLength != textStorage.length {
+                return []
+            }
+            let matches = parent.speakabilityDiagnostics.filter { diag in
+                NSLocationInRange(charIndex, diag.utf16Range)
+            }
+            // Smallest range wins primary focus; tie-break by highest severity.
+            return matches.sorted { lhs, rhs in
+                if lhs.utf16Range.length != rhs.utf16Range.length {
+                    return lhs.utf16Range.length < rhs.utf16Range.length
+                }
+                return lhs.severity > rhs.severity
+            }
+        }
+
+        func updateHoveredDiagnostic(atCharacterIndex charIndex: Int?, in textView: SpeakabilityTextView) {
+            guard let charIndex,
+                  let primary = matchingDiagnostics(atCharacterIndex: charIndex, in: textView).first,
+                  let layoutManager = textView.layoutManager,
+                  let textStorage = textView.textStorage,
+                  Self.isValidRange(primary.utf16Range, length: textStorage.length) else {
+                clearHoveredRange(on: textView)
+                return
+            }
+
+            if hoveredDiagnosticRange == primary.utf16Range { return }
+            clearHoveredRange(on: textView)
+            let tint = Self.hoverBackgroundColor(colorScheme: lastColorScheme ?? .dark)
+            layoutManager.addTemporaryAttribute(.backgroundColor, value: tint, forCharacterRange: primary.utf16Range)
+            hoveredDiagnosticRange = primary.utf16Range
+        }
+
+        func tooltipText(atCharacterIndex charIndex: Int, in textView: SpeakabilityTextView) -> String {
+            let matches = matchingDiagnostics(atCharacterIndex: charIndex, in: textView)
+            guard !matches.isEmpty else { return "" }
+            return matches
+                .map { "\($0.kind.label): \($0.headline)" }
+                .joined(separator: "\n")
+        }
+
+        // MARK: - One-Click Format for Teleprompter & Jump-to-Diagnostic
+
+        func performFormat(_ command: SpeakabilityFormatCommand, on textView: SpeakabilityTextView) {
+            defer { parent.onConsumeFormatRequest?(command.id) }
+            guard textView.isEditable,
+                  !textView.hasMarkedText(),
+                  command.documentIdentity == parent.documentIdentity,
+                  let textStorage = textView.textStorage else {
+                return
+            }
+
+            let selected = command.explicitSelectionUTF16Range ?? textView.selectedRange()
+            let wasSelection = selected.length > 0
+            let currentString = textView.string
+            let result = SpokenLineFormatter.format(
+                currentString,
+                selectedUTF16Range: wasSelection ? selected : nil,
+                configuration: command.configuration
+            )
+
+            guard result.didChange,
+                  Self.isValidRangeOrEmpty(result.targetUTF16Range, length: textStorage.length) else {
+                parent.onFormatCompleted?(result, wasSelection)
+                return
+            }
+
+            textView.window?.makeFirstResponder(textView)
+            textView.breakUndoCoalescing()
+            editorUndoManager.beginUndoGrouping()
+
+            let didReplace: Bool
+            if textView.shouldChangeText(in: result.targetUTF16Range, replacementString: result.replacementText) {
+                textStorage.beginEditing()
+                textStorage.replaceCharacters(in: result.targetUTF16Range, with: result.replacementText)
+                textStorage.endEditing()
+                textView.didChangeText()
+                didReplace = true
+            } else {
+                didReplace = false
+            }
+
+            if didReplace {
+                editorUndoManager.setActionName("Format for Teleprompter")
+            }
+            editorUndoManager.endUndoGrouping()
+            textView.breakUndoCoalescing()
+
+            guard didReplace else { return }
+
+            let newLength = textStorage.length
+            let restoredRange: NSRange
+            if wasSelection {
+                let replacementLength = (result.replacementText as NSString).length
+                let loc = min(result.targetUTF16Range.location, newLength)
+                let len = min(replacementLength, max(0, newLength - loc))
+                restoredRange = NSRange(location: loc, length: len)
+            } else {
+                let clampedCaret = min(selected.location, newLength)
+                restoredRange = NSRange(location: clampedCaret, length: 0)
+            }
+            textView.setSelectedRange(restoredRange)
+            textView.scrollRangeToVisible(restoredRange)
+            reportSelectionHasTextIfNeeded(restoredRange.length > 0)
+            parent.onFormatCompleted?(result, wasSelection)
+        }
+
+        func performFocus(
+            _ request: SpeakabilityFocusRequest,
+            on textView: SpeakabilityTextView,
+            showFindIndicator: Bool
+        ) {
+            defer { parent.onConsumeFocusRequest?(request.id) }
+            guard let textStorage = textView.textStorage, textStorage.length > 0 else { return }
+            guard let clamped = Self.clampedRange(request.utf16Range, length: textStorage.length) else { return }
+
+            textView.window?.makeFirstResponder(textView)
+            textView.setSelectedRange(clamped)
+            textView.scrollRangeToVisible(clamped)
+            if showFindIndicator {
+                textView.showFindIndicator(for: clamped)
+            }
+            reportSelectionHasTextIfNeeded(clamped.length > 0)
+        }
+
+        // MARK: - Styling & Range Helpers
+
+        static func paintOrder(for kind: SpeakabilityDiagnosticKind) -> Int {
+            switch kind {
+            case .wallOfText:    return 0
+            case .breathTrap:    return 1
+            case .tongueTwister: return 2
+            }
+        }
+
+        /// Distinct WCAG 1.4.1 underline patterns passed as raw `Int` (never raw OptionSet).
+        static func underlineStyleRawValue(for kind: SpeakabilityDiagnosticKind, increaseContrast: Bool) -> Int {
+            var style: NSUnderlineStyle
+            switch kind {
+            case .breathTrap:
+                style = [.single]
+            case .tongueTwister:
+                style = [.single, .patternDot]
+            case .wallOfText:
+                style = [.single, .patternDash]
+            }
+            if increaseContrast {
+                style.insert(.thick)
+            }
+            return style.rawValue
+        }
+
+        static func underlineColor(
+            for severity: SpeakabilitySeverity,
+            colorScheme: ColorScheme,
+            increaseContrast: Bool
+        ) -> NSColor {
+            switch colorScheme {
+            case .light:
+                switch severity {
+                case .warning:
+                    return NSColor(srgbRed: 146.0 / 255.0, green: 64.0 / 255.0, blue: 14.0 / 255.0, alpha: 1.0)
+                case .advisory:
+                    let alpha: CGFloat = increaseContrast ? 1.0 : 0.85
+                    return NSColor(srgbRed: 180.0 / 255.0, green: 83.0 / 255.0, blue: 9.0 / 255.0, alpha: alpha)
+                }
+            default:
+                switch severity {
+                case .warning:
+                    let alpha: CGFloat = increaseContrast ? 1.0 : 0.80
+                    return NSColor(srgbRed: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: alpha)
+                case .advisory:
+                    let alpha: CGFloat = increaseContrast ? 0.88 : 0.60
+                    return NSColor(srgbRed: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: alpha)
+                }
+            }
+        }
+
+        private static func hoverBackgroundColor(colorScheme: ColorScheme) -> NSColor {
+            switch colorScheme {
+            case .light:
+                return NSColor(srgbRed: 180.0 / 255.0, green: 83.0 / 255.0, blue: 9.0 / 255.0, alpha: 0.08)
+            default:
+                return NSColor(srgbRed: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: 0.06)
+            }
+        }
+
+        private static func isValidRange(_ range: NSRange, length: Int) -> Bool {
+            range.location != NSNotFound
+                && range.location >= 0
+                && range.length > 0
+                && range.location <= length
+                && range.length <= length - range.location
+        }
+
+        private static func isValidRangeOrEmpty(_ range: NSRange, length: Int) -> Bool {
+            range.location != NSNotFound
+                && range.location >= 0
+                && range.length >= 0
+                && range.location <= length
+                && range.length <= length - range.location
+        }
+
+        private static func clampedRange(_ range: NSRange, length: Int) -> NSRange? {
+            guard length > 0, range.location != NSNotFound, range.location >= 0, range.length > 0 else {
+                return nil
+            }
+            guard range.location < length else { return nil }
+            let clampedLength = min(range.length, length - range.location)
+            guard clampedLength > 0 else { return nil }
+            return NSRange(location: range.location, length: clampedLength)
         }
     }
 }

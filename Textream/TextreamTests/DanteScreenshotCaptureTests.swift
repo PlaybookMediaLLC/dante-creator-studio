@@ -302,6 +302,148 @@ final class DanteScreenshotCaptureTests: XCTestCase {
         }
 
         try captureIssue22Screenshots(outputDir: outputDir)
+        try captureIssue29Screenshots(outputDir: outputDir)
+    }
+
+    private func captureIssue29Screenshots(outputDir: URL) throws {
+        let suiteName = "DanteScreenshotCaptureTests.Issue29.\(UUID().uuidString)"
+        let tempDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer {
+            tempDefaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let isolatedSettings = NotchSettings(defaults: tempDefaults, notifyServices: false)
+        isolatedSettings.speakabilityLinterEnabled = true
+        isolatedSettings.speakabilityMaxWordsPerSentence = 22
+        isolatedSettings.speakabilityIncludePronunciationHints = false
+
+        let beforeScript = """
+        [smile at lens] Welcome back creators, today we are walking through the complete studio setup that lets you record crisp 4K episodes for under $1,200 while keeping natural eye contact and pacing every single beat without running out of breath on camera.
+
+        [pause] She sells seashells by the seashore while we regularly review rural revenue results.
+
+        When you write a dense wall of text without any line breaks or natural pause cues it looks fine in a document editor, yet the moment it starts scrolling across a teleprompter mirror every line blurs together. Adding short spoken beats keeps your delivery relaxed. Your audience hears confidence instead of rushed breathing. Give your eyes an easy anchor every few lines so you can stay connected to the lens.
+        """
+        let afterScript = SpokenLineFormatter.format(
+            beforeScript,
+            configuration: SpeakabilityConfiguration(maxWordsPerSentence: 22, includePronunciationHints: true)
+        ).replacementText
+
+        let service = TextreamService.shared
+        let savedPages = service.pages
+        let savedIndex = service.currentPageIndex
+        let savedTitle = service.activeScriptTitle
+        let savedLinterEnabled = NotchSettings.shared.speakabilityLinterEnabled
+        let savedThreshold = NotchSettings.shared.speakabilityMaxWordsPerSentence
+        let savedHints = NotchSettings.shared.speakabilityIncludePronunciationHints
+        defer {
+            service.pages = savedPages
+            service.currentPageIndex = savedIndex
+            service.activeScriptTitle = savedTitle
+            NotchSettings.shared.speakabilityLinterEnabled = savedLinterEnabled
+            NotchSettings.shared.speakabilityMaxWordsPerSentence = savedThreshold
+            NotchSettings.shared.speakabilityIncludePronunciationHints = savedHints
+        }
+
+        NotchSettings.shared.speakabilityLinterEnabled = true
+        NotchSettings.shared.speakabilityMaxWordsPerSentence = 22
+        NotchSettings.shared.speakabilityIncludePronunciationHints = false
+        service.activeScriptTitle = "4K Studio Desk Breakdown"
+
+        let schemes: [(suffix: String, appearance: AppAppearance, scheme: ColorScheme)] = [
+            ("dark", .dark, .dark),
+            ("light", .light, .light)
+        ]
+
+        let beforeReport = SpeakabilityAnalyzer.analyze(beforeScript)
+
+        for item in schemes {
+            NotchSettings.shared.appAppearance = item.appearance
+            isolatedSettings.appAppearance = item.appearance
+            item.appearance.applyToApplication()
+            let palette = DantePalette(colorScheme: item.scheme)
+
+            // 1. Before-format editor (1180x740 & compact 840x540)
+            service.pages = [beforeScript]
+            service.currentPageIndex = 0
+            for (name, size) in [
+                ("macos-speakability-before-\(item.suffix).png", NSSize(width: 1180, height: 740)),
+                ("macos-speakability-compact-\(item.suffix).png", NSSize(width: 840, height: 540))
+            ] {
+                let view = ContentView(initialWorkspaceView: .editor)
+                    .preferredColorScheme(item.scheme)
+                    .frame(width: size.width, height: size.height)
+                let png = try renderPNG(
+                    view: view,
+                    size: size,
+                    appearanceName: item.scheme == .dark ? .darkAqua : .aqua
+                )
+                try png.write(to: outputDir.appendingPathComponent(name))
+                XCTAssertGreaterThan(png.count, 10_000, "Screenshot \(name) unexpectedly small")
+            }
+
+            // 2. Speakability Popover staged cleanly
+            let popoverStage = ZStack {
+                palette.canvasBackground.ignoresSafeArea()
+                SpeakabilityPopoverView(
+                    report: beforeReport,
+                    currentPageIndex: 0,
+                    pages: [beforeScript],
+                    configuration: .default,
+                    hasSelection: false,
+                    isFormatDisabled: false,
+                    includePronunciationHints: .constant(true),
+                    onSelectDiagnostic: { _ in },
+                    onSwitchPage: { _ in },
+                    onFormat: {},
+                    onOpenSettings: {}
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.borderStrong, lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(item.scheme == .dark ? 0.55 : 0.14), radius: 20, y: 10)
+            }
+            .preferredColorScheme(item.scheme)
+            .frame(width: 460, height: 540)
+
+            let popoverPNG = try renderPNG(
+                view: popoverStage,
+                size: NSSize(width: 460, height: 540),
+                appearanceName: item.scheme == .dark ? .darkAqua : .aqua
+            )
+            try popoverPNG.write(to: outputDir.appendingPathComponent("macos-speakability-popover-\(item.suffix).png"))
+
+            // 3. After-format editor (1180x740)
+            service.pages = [afterScript]
+            service.currentPageIndex = 0
+            let afterView = ContentView(initialWorkspaceView: .editor)
+                .preferredColorScheme(item.scheme)
+                .frame(width: 1180, height: 740)
+            let afterPNG = try renderPNG(
+                view: afterView,
+                size: NSSize(width: 1180, height: 740),
+                appearanceName: item.scheme == .dark ? .darkAqua : .aqua
+            )
+            try afterPNG.write(to: outputDir.appendingPathComponent("macos-speakability-after-\(item.suffix).png"))
+
+            // 4. Settings -> Reading tab (Pre-production linter section)
+            let readingSettings = SettingsView(
+                settings: isolatedSettings,
+                initialTab: .reading,
+                isEmbeddedInWindow: true,
+                enableLivePreview: false
+            )
+            .preferredColorScheme(item.scheme)
+            .frame(width: 1180, height: 740)
+            let readingPNG = try renderPNG(
+                view: readingSettings,
+                size: NSSize(width: 1180, height: 740),
+                appearanceName: item.scheme == .dark ? .darkAqua : .aqua
+            )
+            try readingPNG.write(to: outputDir.appendingPathComponent("macos-settings-reading-\(item.suffix).png"))
+        }
     }
 
     private func captureIssue22Screenshots(outputDir: URL) throws {

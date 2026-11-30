@@ -85,8 +85,10 @@ private func wordsInPromptText(_ text: String) -> [String] {
     return result
 }
 
-/// Returns the word indices that begin a new paragraph. Consecutive and
-/// whitespace-only lines collapse into a single visual separator.
+/// Returns the word indices that begin a new paragraph. When a script uses
+/// blank lines (`\n\n`) to separate paragraphs (including scripts formatted with
+/// spoken-line `\n` breaks), only blank-line boundaries emit `• • •` paragraph
+/// dividers; legacy scripts with only single `\n` breaks retain per-line dividers.
 func paragraphBreakWordIndices(in text: String) -> Set<Int> {
     let normalizedLineEndings = separatingBracketCues(in: text)
         .replacingOccurrences(of: "\r\n", with: "\n")
@@ -95,6 +97,21 @@ func paragraphBreakWordIndices(in text: String) -> Set<Int> {
         separator: "\n",
         omittingEmptySubsequences: false
     )
+
+    let hasExplicitBlankLine: Bool = {
+        var sawContentBeforeBlank = false
+        var sawBlankAfterContent = false
+        for line in lines {
+            let trimmedEmpty = line.trimmingCharacters(in: .whitespaces).isEmpty
+            if !trimmedEmpty {
+                if sawBlankAfterContent { return true }
+                sawContentBeforeBlank = true
+            } else if sawContentBeforeBlank {
+                sawBlankAfterContent = true
+            }
+        }
+        return false
+    }()
 
     var result = Set<Int>()
     var wordCount = 0
@@ -110,9 +127,11 @@ func paragraphBreakWordIndices(in text: String) -> Set<Int> {
             wordCount += lineWords.count
             hasContent = true
             hasPendingBreak = false
+        } else if hasExplicitBlankLine && hasContent {
+            hasPendingBreak = true
         }
 
-        if index < lines.count - 1, hasContent {
+        if !hasExplicitBlankLine, index < lines.count - 1, hasContent {
             hasPendingBreak = true
         }
     }

@@ -95,6 +95,18 @@ final class SettingsModernizationTests: XCTestCase {
         let lanSyncResults = SettingsSearchIndex.search("local wifi bonjour")
         XCTAssertTrue(lanSyncResults.contains(where: { $0.id == "general.lanSync" }))
 
+        let speakabilityResults = SettingsSearchIndex.search("speakability breath trap")
+        XCTAssertTrue(speakabilityResults.contains(where: { $0.id == "reading.speakability" }))
+
+        let breathThresholdResults = SettingsSearchIndex.search("breath threshold 22")
+        XCTAssertTrue(breathThresholdResults.contains(where: { $0.id == "reading.breathThreshold" }))
+
+        let pronunciationResults = SettingsSearchIndex.search("pronunciation hints")
+        XCTAssertTrue(pronunciationResults.contains(where: { $0.id == "reading.pronunciationHints" }))
+
+        let formatShortcutResults = SettingsSearchIndex.search("format teleprompter")
+        XCTAssertTrue(formatShortcutResults.contains(where: { $0.id == "shortcuts.formatTeleprompter" }))
+
         let noResults = SettingsSearchIndex.search("nonexistent-xyz-token-12345")
         XCTAssertTrue(noResults.isEmpty)
         XCTAssertTrue(SettingsSearchIndex.matchingTabs(for: "nonexistent-xyz-token-12345").isEmpty)
@@ -235,6 +247,9 @@ final class SettingsModernizationTests: XCTestCase {
         settings.globalHotkeysEnabled = !NotchSettings.defaultGlobalHotkeysEnabled
         settings.preRollCountdown = .fiveSeconds
         settings.preRollAudioCueEnabled = true
+        settings.speakabilityLinterEnabled = false
+        settings.speakabilityMaxWordsPerSentence = 30
+        settings.speakabilityIncludePronunciationHints = true
 
         // Verify custom sizes & max OBS port 65535 round-trip across reload before reset
         let reloadedBeforeReset = NotchSettings(defaults: defaults, notifyServices: false)
@@ -245,6 +260,9 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(reloadedBeforeReset.preRollAudioCueEnabled)
         XCTAssertEqual(reloadedBeforeReset.globalHotkeysEnabled, !NotchSettings.defaultGlobalHotkeysEnabled)
         XCTAssertTrue(reloadedBeforeReset.lanScriptSyncEnabled)
+        XCTAssertFalse(reloadedBeforeReset.speakabilityLinterEnabled)
+        XCTAssertEqual(reloadedBeforeReset.speakabilityMaxWordsPerSentence, 30)
+        XCTAssertTrue(reloadedBeforeReset.speakabilityIncludePronunciationHints)
 
         settings.resetToDefaults()
 
@@ -303,6 +321,26 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(settings.globalHotkeysEnabled, NotchSettings.defaultGlobalHotkeysEnabled)
         XCTAssertEqual(settings.preRollCountdown, .off)
         XCTAssertFalse(settings.preRollAudioCueEnabled)
+        XCTAssertTrue(settings.speakabilityLinterEnabled)
+        XCTAssertEqual(settings.speakabilityMaxWordsPerSentence, SpeakabilityConfiguration.defaultMaxWordsPerSentence)
+        XCTAssertFalse(settings.speakabilityIncludePronunciationHints)
+    }
+
+    func testSpeakabilitySettingsClampingAndDefaultGuard() throws {
+        let suiteName = "com.dante.tests.speakability.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fresh = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertTrue(fresh.speakabilityLinterEnabled)
+        XCTAssertEqual(fresh.speakabilityMaxWordsPerSentence, SpeakabilityConfiguration.defaultMaxWordsPerSentence)
+        XCTAssertFalse(fresh.speakabilityIncludePronunciationHints)
+
+        fresh.speakabilityMaxWordsPerSentence = 3
+        XCTAssertEqual(fresh.speakabilityMaxWordsPerSentence, SpeakabilityConfiguration.minWordsPerSentence)
+
+        fresh.speakabilityMaxWordsPerSentence = 999
+        XCTAssertEqual(fresh.speakabilityMaxWordsPerSentence, SpeakabilityConfiguration.maxWordsPerSentenceLimit)
     }
 
     // MARK: - Opt-In Live Preview Policy
