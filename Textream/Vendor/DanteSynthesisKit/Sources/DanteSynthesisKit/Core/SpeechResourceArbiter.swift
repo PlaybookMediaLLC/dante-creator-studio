@@ -60,7 +60,7 @@ public final class SpeechResourceArbiter: Sendable {
         var thermalState: ProcessInfo.ThermalState = .nominal
     }
 
-    private struct WatchdogState {
+    private struct WatchdogState: @unchecked Sendable {
         var installed: Bool = false
         var memorySource: DispatchSourceMemoryPressure?
         var notificationTokens: [NSObjectProtocol] = []

@@ -59,7 +59,7 @@ public final class AppleSpeechEngine: NSObject, LiveUtterancePlaybackEngine, @un
         }
     }
 
-    private struct LockState {
+    private struct LockState: @unchecked Sendable {
         var synthesizer: AVSpeechSynthesizer = AVSpeechSynthesizer()
         var activeRequestID: UUID?
         var activeRenderHandle: ActiveRenderHandle?
@@ -306,8 +306,11 @@ public final class AppleSpeechEngine: NSObject, LiveUtterancePlaybackEngine, @un
             utterance = AVSpeechUtterance(attributedString: attributed)
 
         case .plainText(let text), .sanitizedSSML(let text):
-            let clean = applyWholeWordLexiconOverrides(text: text, overrides: request.lexiconOverrides)
-            utterance = AVSpeechUtterance(string: clean)
+            let attributed = Self.buildAttributedStringWithLexicon(
+                text: text,
+                overrides: request.lexiconOverrides
+            )
+            utterance = AVSpeechUtterance(attributedString: attributed)
         }
 
         if !request.voiceID.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: request.voiceID) {
@@ -321,6 +324,67 @@ public final class AppleSpeechEngine: NSObject, LiveUtterancePlaybackEngine, @un
         let mappedRate = Float(AVSpeechUtteranceDefaultSpeechRate) * Float(request.speakingRate)
         utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, mappedRate))
         return utterance
+    }
+
+    private static let ipaIndicatorScalars: Set<Unicode.Scalar> = Set(
+        "ˈˌəɪʃʧʤŋθðɡɹɑɔʊæɛɜʌʒːɾʔɲʎʝɣβɸχʁħʕ".unicodeScalars
+    )
+
+    private static func looksLikeIPANotation(_ value: String) -> Bool {
+        if value.hasPrefix("/") && value.hasSuffix("/") && value.count > 2 {
+            return true
+        }
+        return value.unicodeScalars.contains { ipaIndicatorScalars.contains($0) }
+    }
+
+    /// Applies plain-text spoken aliases via whole-word replacement and attaches
+    /// `AVSpeechSynthesisIPANotationAttribute` on matched whole-word ranges for IPA overrides.
+    static func buildAttributedStringWithLexicon(
+        text: String,
+        overrides: [String: String]
+    ) -> NSAttributedString {
+        guard !overrides.isEmpty else {
+            return NSAttributedString(string: text)
+        }
+        let sortedEntries = overrides
+            .filter { !$0.key.isEmpty && !$0.value.isEmpty }
+            .sorted { lhs, rhs in
+                if lhs.key.count != rhs.key.count { return lhs.key.count > rhs.key.count }
+                return lhs.key < rhs.key
+            }
+
+        var plainTextOverrides: [(String, String)] = []
+        var ipaOverrides: [(String, String)] = []
+        for (term, replacement) in sortedEntries {
+            if looksLikeIPANotation(replacement) {
+                let stripped = replacement.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !stripped.isEmpty {
+                    ipaOverrides.append((term, stripped))
+                }
+            } else {
+                plainTextOverrides.append((term, replacement))
+            }
+        }
+
+        let rewritten = applyWholeWordLexiconOverrides(
+            text: text,
+            overrides: Dictionary(uniqueKeysWithValues: plainTextOverrides)
+        )
+        let attributed = NSMutableAttributedString(string: rewritten)
+        guard !ipaOverrides.isEmpty else { return attributed }
+
+        let ipaKey = NSAttributedString.Key(rawValue: AVSpeechSynthesisIPANotationAttribute)
+        let fullNSRange = NSRange(rewritten.startIndex..<rewritten.endIndex, in: rewritten)
+        for (term, ipa) in ipaOverrides {
+            let escaped = NSRegularExpression.escapedPattern(for: term)
+            let pattern = "(?<![\\p{L}\\p{N}_])\(escaped)(?![\\p{L}\\p{N}_])"
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                for match in regex.matches(in: rewritten, options: [], range: fullNSRange) {
+                    attributed.addAttribute(ipaKey, value: ipa, range: match.range)
+                }
+            }
+        }
+        return attributed
     }
 
     /// Applies lexicon overrides on whole-word boundaries sorted longest-key-first so short keys
@@ -459,8 +523,8 @@ public final class AppleSpeechEngine: NSObject, LiveUtterancePlaybackEngine, @un
                     let ns = UInt64(max(0.1, timeoutSec) * 1_000_000_000)
                     try? await Task.sleep(nanoseconds: ns)
                     guard !Task.isCancelled else { return }
-                    self?.cancel(requestID: requestID)
                     handle.finish(.failure(SpeechSynthesisError.inferenceFailed("Apple Speech render timed out (stalled system voice).")))
+                    self?.cancel(requestID: requestID)
                 }
                 handle.attach(continuation: continuation, timeoutTask: timeoutTask)
 

@@ -534,6 +534,13 @@ class SpeechRecognizer {
             isStarting = false
             return
         }
+        #if !BENCHMARK
+        guard AudioRoutingCoordinator.shared.isMicCaptureAllowed else {
+            isListening = false
+            isStarting = false
+            return
+        }
+        #endif
         // Engine switched to Local mid-session (or a restart raced the first
         // load): load the model before starting, rather than falling back to
         // Apple Speech while the user selected local.
@@ -899,6 +906,7 @@ class SpeechRecognizer {
             modelOwner: modelOwner,
             onText: { [weak self] text, _, _, isNewWindow, engineSessionID in
                 guard let self,
+                      AudioInputGate.shared.isOpen,
                       self.shouldListen,
                       self.sessionGeneration == generation,
                       self.currentLocalSessionIDMatches(engineSessionID),
@@ -1135,7 +1143,8 @@ class SpeechRecognizer {
                 let spoken = result.bestTranscription.formattedString
                 benchLog("asr.partial", ["engine": "apple", "len": spoken.count])
                 DispatchQueue.main.async {
-                    guard self.sessionGeneration == currentGeneration,
+                    guard AudioInputGate.shared.isOpen,
+                          self.sessionGeneration == currentGeneration,
                           self.recognitionGeneration == currentRecognitionGeneration else { return }
                     self.retryCount = 0
                     self.lastSpokenText = spoken
@@ -1187,7 +1196,10 @@ class SpeechRecognizer {
         preemptiveRestartTimer?.invalidate()
         restartPolicy.sessionStarted(at: ProcessInfo.processInfo.systemUptime)
         preemptiveRestartTimer = Timer.scheduledTimer(withTimeInterval: 58.0, repeats: true) { [weak self] _ in
-            guard let self, self.isListening, !self.sourceText.isEmpty else { return }
+            guard let self,
+                  AudioInputGate.shared.isOpen,
+                  self.isListening,
+                  !self.sourceText.isEmpty else { return }
             self.restartTask()
         }
     }
@@ -1200,6 +1212,9 @@ class SpeechRecognizer {
     // MARK: - Fuzzy character-level matching
 
     private func matchCharacters(spoken fullSpoken: String) {
+        #if !BENCHMARK
+        guard AudioInputGate.shared.isOpen else { return }
+        #endif
         // Results computed before a jump can be delivered just after it —
         // don't match pre-jump speech against the text at the new offset.
         guard Date().timeIntervalSince(lastJumpAt) > 0.3 else { return }

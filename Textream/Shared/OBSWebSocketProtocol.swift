@@ -32,7 +32,7 @@ enum OBSConnectionState: Equatable, Sendable {
     }
 }
 
-enum OBSRecordingState: Equatable, Sendable {
+nonisolated enum OBSRecordingState: Equatable, Sendable {
     case idle
     case active(recording: Bool, streaming: Bool)
     case unknownDisconnected
@@ -49,7 +49,7 @@ enum OBSRecordingState: Equatable, Sendable {
     }
 }
 
-struct OBSInputDescriptor: Equatable, Sendable {
+nonisolated struct OBSInputDescriptor: Equatable, Sendable {
     let inputName: String
     let inputKind: String
     let isMuted: Bool

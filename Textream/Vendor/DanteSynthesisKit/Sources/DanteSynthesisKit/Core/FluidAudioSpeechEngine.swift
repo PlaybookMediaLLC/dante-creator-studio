@@ -23,7 +23,7 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
 
     public static let nativeSampleRateHz: Int = 24_000
 
-    private struct ControlState {
+    private struct ControlState: Sendable {
         var preemptionEpoch: UInt64 = 0
         var unloadEpoch: UInt64 = 0
         var activeRequestID: UUID?
@@ -291,7 +291,7 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
             let manager = self.getOrCreateManager()
             do {
                 let vocab = try await manager.vocabularyMap()
-                return Set(vocab.keys.compactMap { $0.count == 1 ? $0.first : nil })
+                return Set(vocab.keys)
             } catch {
                 throw Self.mapUpstreamError(error)
             }
@@ -376,7 +376,7 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
                 let detailed: KokoroAneSynthesisResult
                 do {
                     detailed = try await manager.synthesizeFromPhonemesDetailed(
-                        phonemes: ipa,
+                        ipa,
                         voice: request.voiceID,
                         speed: Float(request.speakingRate)
                     )
@@ -389,18 +389,18 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
                     chunkIndex: 0,
                     pcmSamples: trimmed.samples,
                     sampleRateHz: Self.nativeSampleRateHz,
-                    tokenIDs: trimmed.tokenIds,
+                    tokenIDs: trimmed.inputIds,
                     predictedDurations: trimmed.predictedDurations,
-                    normalizedText: nil,
+                    normalizedText: trimmed.normalizedText,
                     phonemes: ipa,
-                    droppedLeadingSilenceFrames: detailed.samples.count - trimmed.samples.count,
+                    droppedLeadingSilenceFrames: max(0, detailed.samples.count - trimmed.samples.count),
                     timingProvenance: .providerTokenDurations,
                     isFinal: true
                 )
                 continuation.yield(chunk)
 
             case .plainText(let text), .sanitizedSSML(let text):
-                let upstreamStream = await manager.synthesizeStreaming(
+                let upstreamStream = manager.synthesizeStreaming(
                     text: text,
                     voice: request.voiceID,
                     speed: Float(request.speakingRate)
@@ -410,18 +410,17 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
                 do {
                     for try await rawResult in upstreamStream {
                         try self.checkInterruption(requestID: request.id, enqueueEpoch: enqueueEpoch)
-                        let result = chunkIndex > 0 ? rawResult.droppingLeadingSilence() : rawResult
-                        let droppedSamples = max(0, rawResult.samples.count - result.samples.count)
+                        // FluidAudio's synthesizeV3Chunks already trims utterance-initial silence on chunkIndex > 0.
                         let chunk = SpeechSynthesisChunk(
                             requestID: request.id,
                             chunkIndex: chunkIndex,
-                            pcmSamples: result.samples,
+                            pcmSamples: rawResult.samples,
                             sampleRateHz: Self.nativeSampleRateHz,
-                            tokenIDs: result.tokenIds,
-                            predictedDurations: result.predictedDurations,
-                            normalizedText: nil,
-                            phonemes: result.phonemes,
-                            droppedLeadingSilenceFrames: droppedSamples,
+                            tokenIDs: rawResult.inputIds,
+                            predictedDurations: rawResult.predictedDurations,
+                            normalizedText: rawResult.normalizedText,
+                            phonemes: rawResult.phonemes,
+                            droppedLeadingSilenceFrames: 0,
                             timingProvenance: .providerTokenDurations,
                             isFinal: false
                         )
@@ -477,10 +476,11 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
             if let existing { return existing }
             let computeUnits: KokoroAneComputeUnits = routeProfile.usesGPUForTail ? .aneTailGpu : .aneTailCpu
             let created = KokoroAneManager(
-                directory: storage.modelsRoot,
                 variant: .english,
-                version: .v3,
+                defaultVoice: SpeechVoiceCatalog.defaultKokoroEnglishVoiceID,
+                directory: storage.modelsRoot,
                 computeUnits: computeUnits,
+                version: .v3,
                 vocoderPrecision: .automatic,
                 foldedGenerator: false,
                 offlineOnly: offlineOnly
@@ -510,11 +510,11 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
             await manager.setEnglishCustomLexicon(lexiconOverrides)
         }
         if diff.pausesChanged {
-            let floatPauses = punctuationPauses.mapValues { Float($0) }
-            await manager.setPunctuationPauses(floatPauses)
+            let durationPauses = punctuationPauses.mapValues { Duration.seconds($0) }
+            await manager.setPunctuationPauses(durationPauses)
         }
         if diff.policyChanged {
-            let upstreamPolicy: KokoroAneSentenceChunker.ChunkPolicy
+            let upstreamPolicy: KokoroAneChunkPolicy
             switch chunkPolicy {
             case .sentencePerChunk:
                 upstreamPolicy = .sentencePerChunk
@@ -534,12 +534,12 @@ public final class FluidAudioSpeechEngine: PhonemeInspectableEngine, @unchecked 
 /// Serializes async Core ML / speech turns with FIFO waiters, cancellation-safe wakeups
 /// (even when cancellation fires before registration), and single-resume protection.
 public final class SerialAsyncTurnGate: Sendable {
-    private struct Waiter {
+    private struct Waiter: Sendable {
         let id: UUID
         let continuation: CheckedContinuation<Void, Error>
     }
 
-    private struct GateState {
+    private struct GateState: Sendable {
         var isBusy: Bool = false
         var waiters: [Waiter] = []
         var preCancelledIDs: Set<UUID> = []

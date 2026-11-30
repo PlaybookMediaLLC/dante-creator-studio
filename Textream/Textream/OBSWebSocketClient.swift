@@ -42,6 +42,7 @@ final class OBSWebSocketClient {
     @ObservationIgnored private var wasConnectedBeforeDrop: Bool = false
     @ObservationIgnored private var pendingMuteRequestMap: [String: String] = [:]
     @ObservationIgnored private var obsRecordingLease: SpeechResourceLease?
+    @ObservationIgnored private var hasNotifiedRecordingStarted: Bool = false
 
     nonisolated init() {}
 
@@ -84,6 +85,7 @@ final class OBSWebSocketClient {
         wasConnectedBeforeDrop = false
         isOBSRecording = false
         isOBSStreaming = false
+        hasNotifiedRecordingStarted = false
         isInputsAuditComplete = true
         trackedInputs = []
         pendingMuteRequestMap = [:]
@@ -111,6 +113,7 @@ final class OBSWebSocketClient {
                 if !Task.isCancelled && webSocketTask === task {
                     isOBSRecording = false
                     isOBSStreaming = false
+                    hasNotifiedRecordingStarted = false
                     isInputsAuditComplete = false
                     state = .error("Connection closed")
                     webSocketTask = nil
@@ -165,21 +168,7 @@ final class OBSWebSocketClient {
 
         case 5: // Event
             if let recordState = OBSWebSocketProtocol.parseRecordStateEvent(from: data) {
-                switch recordState {
-                case .starting, .started, .resumed:
-                    let wasActive = isOBSRecording
-                    isOBSRecording = true
-                    updateCompositeRecordingState()
-                    if !wasActive && recordState == .started {
-                        onRecordingStarted?()
-                    }
-                case .stopped:
-                    isOBSRecording = false
-                    updateCompositeRecordingState()
-                    onRecordingStopped?()
-                case .stopping, .paused:
-                    break
-                }
+                applyRecordStateEvent(recordState)
             } else if let streamActive = OBSWebSocketProtocol.parseStreamStateEvent(from: data) {
                 isOBSStreaming = streamActive
                 updateCompositeRecordingState()
@@ -237,6 +226,32 @@ final class OBSWebSocketClient {
         if let payload = OBSWebSocketProtocol.makeGetInputMutePayload(inputName: inputName, requestId: reqID),
            let text = String(data: payload, encoding: .utf8) {
             try? await task.send(.string(text))
+        }
+    }
+
+    func applyRecordStateEvent(_ recordState: OBSRecordOutputState) {
+        switch recordState {
+        case .starting:
+            // Acquire recording resource lease early before output buffers spin up
+            isOBSRecording = true
+            updateCompositeRecordingState()
+        case .started:
+            isOBSRecording = true
+            updateCompositeRecordingState()
+            if !hasNotifiedRecordingStarted {
+                hasNotifiedRecordingStarted = true
+                onRecordingStarted?()
+            }
+        case .resumed:
+            isOBSRecording = true
+            updateCompositeRecordingState()
+        case .stopped:
+            isOBSRecording = false
+            hasNotifiedRecordingStarted = false
+            updateCompositeRecordingState()
+            onRecordingStopped?()
+        case .stopping, .paused:
+            break
         }
     }
 

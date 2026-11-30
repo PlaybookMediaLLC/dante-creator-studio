@@ -8,7 +8,7 @@
 
 import Foundation
 
-enum DanteAudioOrigin: String, Codable, Equatable, Hashable, Sendable {
+nonisolated enum DanteAudioOrigin: String, Codable, Equatable, Hashable, Sendable {
     case humanRecording
     case syntheticReference
     case syntheticVoiceover
@@ -32,7 +32,7 @@ enum DanteAudioOrigin: String, Codable, Equatable, Hashable, Sendable {
     }
 }
 
-enum DanteTimingProvenance: String, Codable, Equatable, Hashable, Sendable {
+nonisolated enum DanteTimingProvenance: String, Codable, Equatable, Hashable, Sendable {
     /// Derived directly from neural TTS provider token duration frames.
     case providerTokenDurations
     /// Derived from offline forced alignment against rendered PCM.
@@ -41,7 +41,7 @@ enum DanteTimingProvenance: String, Codable, Equatable, Hashable, Sendable {
     case segmentEstimated
 }
 
-struct DanteAudioProvenance: Codable, Equatable, Hashable, Sendable {
+nonisolated struct DanteAudioProvenance: Codable, Equatable, Hashable, Sendable {
     let origin: DanteAudioOrigin
     let providerID: String?
     let modelRevision: String?

@@ -37,7 +37,7 @@ enum StudioRemoteAction: String, Codable, CaseIterable, Sendable {
 /// - Strips Unicode bidirectional override/isolate characters (`U+202A–U+202E`, `U+2066–U+2069`, `U+200E`, `U+200F`, `U+061C`).
 /// - Strips XML/SSML angle-bracket tags (`<...>`) and bracketed cue tags (`[...]`) to prevent markup injection.
 /// - Collapses repeated whitespace and returns `nil` if empty after sanitization.
-enum StudioProducerCueSanitizer {
+nonisolated enum StudioProducerCueSanitizer {
     static let maxPayloadUTF8Bytes = 200
     static let maxSpokenCharacters = 120
 

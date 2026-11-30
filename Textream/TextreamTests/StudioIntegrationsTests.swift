@@ -482,4 +482,36 @@ final class StudioIntegrationsTests: XCTestCase {
         XCTAssertEqual(renamed.oldName, "Desktop")
         XCTAssertEqual(renamed.newName, "ScreenAudio")
     }
+
+    @MainActor
+    func testOBSWebSocketStartingThenStartedFiresOnRecordingStartedOnce() {
+        let client = OBSWebSocketClient()
+        var startedCount = 0
+        var stoppedCount = 0
+        client.onRecordingStarted = { startedCount += 1 }
+        client.onRecordingStopped = { stoppedCount += 1 }
+
+        // OBS v5 emits STARTING immediately before STARTED
+        client.applyRecordStateEvent(.starting)
+        XCTAssertTrue(client.isOBSRecording)
+        XCTAssertEqual(startedCount, 0)
+
+        client.applyRecordStateEvent(.started)
+        XCTAssertTrue(client.isOBSRecording)
+        XCTAssertEqual(startedCount, 1)
+
+        // Duplicate started/resumed events do not double-fire
+        client.applyRecordStateEvent(.resumed)
+        XCTAssertEqual(startedCount, 1)
+
+        client.applyRecordStateEvent(.stopped)
+        XCTAssertFalse(client.isOBSRecording)
+        XCTAssertEqual(stoppedCount, 1)
+
+        // A subsequent recording cycle fires again cleanly
+        client.applyRecordStateEvent(.starting)
+        client.applyRecordStateEvent(.started)
+        XCTAssertEqual(startedCount, 2)
+        client.disconnect()
+    }
 }
