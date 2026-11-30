@@ -157,8 +157,26 @@ final class PhaseCProductionTests: XCTestCase {
         XCTAssertEqual(rev2.revisionNumber, 2)
         XCTAssertEqual(mockEngine.synthesizeCallCount, 4) // Only 1 new synthesis call!
 
+        // Default export MUST NOT link synthetic tracks into FCPXML unless user explicitly opted in (#105)
+        var optOutOpts = VoiceoverExportOptions()
+        optOutOpts.timebase = .fps29_97DF
+        optOutOpts.includeM4A = false
+        let optOutBundle = try await VoiceoverExporter.exportBundle(
+            revision: rev2,
+            scriptTitle: "Creator Podcast Ep 1",
+            pages: pagesV2,
+            assetStore: store,
+            baseExportDirectory: tempDir.appendingPathComponent("exports-optout"),
+            options: optOutOpts
+        )
+        let optOutXML = try String(contentsOf: try XCTUnwrap(optOutBundle.fcpxmlURL), encoding: .utf8)
+        XCTAssertFalse(optOutXML.contains("dialogue.synthetic-final"))
+        XCTAssertFalse(optOutXML.contains("dialogue.audio-description"))
+
+        // Explicit opt-in links synthetic narration on lane -1 and Audio Description on lane -2
         var opts = VoiceoverExportOptions()
         opts.timebase = .fps29_97DF
+        opts.userApprovedSyntheticNLETrack = true
         let bundle = try await VoiceoverExporter.exportBundle(
             revision: rev2,
             scriptTitle: "Creator Podcast Ep 1",
@@ -196,9 +214,72 @@ final class PhaseCProductionTests: XCTestCase {
 
         // Verify .transcriptJSON preserves provenance and does NOT fabricate word timings
         let tData = try Data(contentsOf: try XCTUnwrap(bundle.transcriptJSONURL))
-        let tDoc = try JSONDecoder().decode(TranscriptJSONDocument.self, from: tData)
+        let isoDecoder = JSONDecoder()
+        isoDecoder.dateDecodingStrategy = .iso8601
+        let tDoc = try isoDecoder.decode(TranscriptJSONDocument.self, from: tData)
         XCTAssertEqual(tDoc.timingProvenance, DanteTimingProvenance.segmentEstimated.rawValue)
         XCTAssertTrue(tDoc.segments.allSatisfy { $0.words.isEmpty })
+
+        // Verify provenance manifest encodes finite truePeakDBTP and decodes cleanly
+        let mData = try Data(contentsOf: bundle.manifestURL)
+        let manifest = try isoDecoder.decode(VoiceoverProvenanceManifest.self, from: mData)
+        XCTAssertNotNil(manifest.truePeakDBTP)
+    }
+
+    func testVoiceoverExporterDuplicateSentencesSingleSpeakerADAndSilentManifest() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-vo-edge-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = NarrationAssetStore(rootDirectory: tempDir.appendingPathComponent("assets"))
+        let mockEngine = PhaseCMockSynthesisEngine()
+        let scriptID = UUID()
+
+        // Duplicate identical sentences + embedded [AD:] cue in single-speaker mode MUST NOT crash Dictionary init!
+        let pages = [
+            "Welcome back. Welcome back.",
+            "[AD: Cut to wide studio shot.]",
+        ]
+        let rev1 = try await VoiceoverExporter.renderRevision(
+            scriptID: scriptID,
+            pages: pages,
+            engine: mockEngine,
+            assetStore: store
+        )
+        let rev2 = try await VoiceoverExporter.renderRevision(
+            scriptID: scriptID,
+            pages: pages,
+            previousRevision: rev1,
+            engine: mockEngine,
+            assetStore: store
+        )
+        XCTAssertEqual(rev2.revisionNumber, 2)
+        XCTAssertTrue(rev2.segments.contains(where: \.isAudioDescription))
+
+        // Silent / empty revision MUST serialize manifest.json with `truePeakDBTP == nil` (zero -infinity JSON error)
+        let silentRev = try await VoiceoverExporter.renderRevision(
+            scriptID: UUID(),
+            pages: ["[pause 1s]"],
+            engine: mockEngine,
+            assetStore: store
+        )
+        var silentOpts = VoiceoverExportOptions()
+        silentOpts.includeM4A = false
+        let silentBundle = try await VoiceoverExporter.exportBundle(
+            revision: silentRev,
+            scriptTitle: "Silent Hold",
+            pages: ["[pause 1s]"],
+            assetStore: store,
+            baseExportDirectory: tempDir.appendingPathComponent("silent-export"),
+            options: silentOpts
+        )
+        let isoDecoder = JSONDecoder()
+        isoDecoder.dateDecodingStrategy = .iso8601
+        let silentManifest = try isoDecoder.decode(
+            VoiceoverProvenanceManifest.self,
+            from: try Data(contentsOf: silentBundle.manifestURL)
+        )
+        XCTAssertNil(silentManifest.truePeakDBTP)
+        XCTAssertNil(silentManifest.integratedLUFS)
     }
 
     // MARK: - #102 Multi-Speaker Rehearsal & Free-Form Q&A Gate Isolation
@@ -245,13 +326,53 @@ final class PhaseCProductionTests: XCTestCase {
         XCTAssertTrue(fallbackID.contains("com.apple.voice"))
         XCTAssertFalse(engine.fallbackWarnings.isEmpty)
 
-        // Pause / resume / cancel lifecycle
+        // Pause / resume / repeat / skip / cancel lifecycle
         engine.pause()
         XCTAssertEqual(engine.state, .paused)
         engine.resume()
         if case .playingCounterpart = engine.state {} else { XCTFail("Expected resumed playingCounterpart") }
+        engine.repeatCurrentTurn()
+        if case .playingCounterpart = engine.state {} else { XCTFail("Expected repeated playingCounterpart") }
+        engine.skipCurrentTurn()
+        XCTAssertEqual(engine.state, .completed)
+
+        // Scripted `.practiceMyLines` & `.listenToAll` with case-variant assignments
+        let scriptedPages = ["HOST: Welcome to the episode.\nGUEST: Glad to join today."]
+        let startedPractice = engine.startScriptedSession(
+            scriptID: UUID(),
+            pages: scriptedPages,
+            mode: .practiceMyLines,
+            assignments: [
+                "host": .syntheticStockVoice(voiceID: "af_heart", displayName: "Heart"),
+                "GUEST": .humanRole,
+            ]
+        )
+        XCTAssertTrue(startedPractice)
+        if case .playingCounterpart(let role, _) = engine.state {
+            XCTAssertEqual(role, "HOST")
+        } else {
+            XCTFail("Expected HOST counterpart turn first")
+        }
+        engine.completeCounterpartTurnAndDrain()
+        XCTAssertEqual(engine.state, .awaitingHumanLine(role: "GUEST"))
+        XCTAssertTrue(engine.beginHumanLine())
+        engine.finishHumanLine(transcript: "Glad to join today", durationSeconds: 2.0)
+        XCTAssertEqual(engine.scriptedTurnMetrics.count, 1)
+        XCTAssertEqual(engine.state, .completed)
+
+        let startedListen = engine.startScriptedSession(
+            scriptID: UUID(),
+            pages: scriptedPages,
+            mode: .listenToAll,
+            assignments: [
+                "HOST": .syntheticStockVoice(voiceID: "af_heart", displayName: "Heart"),
+                "GUEST": .humanRole,
+            ]
+        )
+        XCTAssertTrue(startedListen)
         engine.cancel()
         if case .cancelled = engine.state {} else { XCTFail("Expected cancelled") }
+        XCTAssertTrue(coord.isMicCaptureAllowed)
     }
 
     // MARK: - #103 Multilingual Gating, CJK/RTL Captions & Duration Reconciliation
@@ -276,6 +397,12 @@ final class PhaseCProductionTests: XCTestCase {
         let jaPolicy = LocalizedNarrationCoordinator.evaluatePolicy(localeIdentifier: "ja-JP")
         if case .gatedHardwareSoak = jaPolicy.rolloutStatus {} else { XCTFail("ja-JP must be Wave 3 gated") }
 
+        // 3-letter ISO-639-2 codes MUST NOT false-match 2-letter prefixes ("est" != "es", "jav" != "ja")
+        let estPolicy = LocalizedNarrationCoordinator.evaluatePolicy(localeIdentifier: "est-EE")
+        if case .fallbackToAppleSpeech = estPolicy.rolloutStatus {} else { XCTFail("est-EE must fallback, not match Spanish") }
+        let javPolicy = LocalizedNarrationCoordinator.evaluatePolicy(localeIdentifier: "jav-ID")
+        if case .fallbackToAppleSpeech = javPolicy.rolloutStatus {} else { XCTFail("jav-ID must fallback, not match Japanese") }
+
         // Per-script locale precedence never mutates global
         XCTAssertEqual(LocalizedNarrationCoordinator.effectiveLocale(scriptLocaleIdentifier: "ja-JP", globalSpeechLocale: "en-US"), "ja-JP")
         XCTAssertEqual(LocalizedNarrationCoordinator.effectiveLocale(scriptLocaleIdentifier: nil, globalSpeechLocale: "fr-FR"), "fr-FR")
@@ -292,6 +419,10 @@ final class PhaseCProductionTests: XCTestCase {
         XCTAssertFalse(cjkWrapped.joined().contains("今 日"))
         XCTAssertEqual(cjkWrapped.count, 2)
         XCTAssertLessThanOrEqual(CaptionWrapPolicy.displayColumnWidth(of: cjkWrapped[0]), 12)
+
+        // Korean Hangul MUST preserve spaces between words!
+        let koWrapped = CaptionWrapPolicy.wrap(tokens: ["안녕", "하세요"], maxColumns: 42, maxLines: 2, localeIdentifier: "ko-KR")
+        XCTAssertEqual(koWrapped, ["안녕 하세요"])
 
         // RTL bidi isolates
         let rtlWrapped = CaptionWrapPolicy.wrap(tokens: ["مرحبا", "بكم"], localeIdentifier: "ar-SA")
@@ -385,6 +516,57 @@ final class PhaseCProductionTests: XCTestCase {
             XCTAssertTrue(completed?.isStale(currentScriptRevisionHash: "different-hash") == true)
         }
 
+        // Permanent failure (missing model pack) MUST NOT be retryable
+        let permFailed = await queue.processNextAvailable(
+            arbiter: arbiter,
+            thermalStateProvider: { .nominal },
+            freeDiskBytesProvider: { 10_000_000_000 }
+        ) { _ in
+            throw SynthesisJobQueueError.missingModelPack("kokoro-ja")
+        }
+        XCTAssertEqual(permFailed?.status, .failedPermanent)
+        let retriedPerm = await queue.retryRecoverableJob(id: try XCTUnwrap(permFailed?.id))
+        XCTAssertFalse(retriedPerm)
+
+        // Cancel a queued job & test background/sleep pause
+        let remainingQueued = await queue.allJobs().first(where: { $0.status == .queued })
+        if let qID = remainingQueued?.id {
+            await queue.cancelJob(id: qID)
+            let updated = await queue.allJobs().first(where: { $0.id == qID })
+            XCTAssertEqual(updated?.status, .cancelled)
+        }
+        await queue.handleAppEnteringBackgroundOrSleep()
+        let pausedResult = await queue.processNextAvailable(arbiter: arbiter) { _ in tempDir }
+        XCTAssertNil(pausedResult)
+
+        // Crash recovery: persisted `.running` job recovers to `.queued` on reload
+        let crashFile = tempDir.appendingPathComponent("crash-jobs.json")
+        let crashedJob = SynthesisJobRecord(
+            id: UUID(),
+            idempotencyKey: "crash-key",
+            scriptID: UUID(),
+            scriptTitle: "Interrupted Ep",
+            scriptRevisionHash: "abc",
+            voiceID: "af_heart",
+            speakingRate: 1.0,
+            localeIdentifier: "en-US",
+            outputKind: .voiceoverBundle,
+            priority: 0,
+            status: .running,
+            attemptCount: 1,
+            maxAttempts: 3,
+            errorMessage: nil,
+            outputDirectoryPath: nil,
+            createdAt: Date(),
+            updatedAt: Date()
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        try enc.encode([crashedJob]).write(to: crashFile)
+        let recoveredQueue = SynthesisJobQueue(storageFileURL: crashFile)
+        let recoveredJobs = await recoveredQueue.allJobs()
+        XCTAssertEqual(recoveredJobs.first?.status, .queued)
+
         let batchZip = tempDir.appendingPathComponent("batch.zip")
         let packed = try await queue.exportCompletedBatchToZip64(destinationURL: batchZip, forceZip64: true)
         XCTAssertEqual(packed, 2)
@@ -431,9 +613,9 @@ final class PhaseCProductionTests: XCTestCase {
         XCTAssertEqual(relaunched.currentSampleOffset, 48_000)
     }
 
-    // MARK: - #105 SMPTE ST 12-1 Drop-Frame EDL, XML Control-Char Strip & CSV Formula Injection Guard
+    // MARK: - #105 SMPTE ST 12-1 Drop-Frame EDL, XML Control-Char Strip, CSV Safety & DanteScript Round-Trip
 
-    func testDropFrameSMPTETimecodeXMLControlStrippingAndCSVFormulaSafety() {
+    func testDropFrameSMPTETimecodeXMLControlStrippingCSVFormulaSafetyAndScriptRoundTrip() throws {
         // SMPTE ST 12-1 29.97 DF: frame 1799 is 00:00:59;29, frame 1800 skips ;00 & ;01 -> 00:01:00;02!
         XCTAssertEqual(NLEMarkerExporter.formatSMPTE(frameNumber: 1799, timebase: .fps29_97DF), "00:00:59;29")
         XCTAssertEqual(NLEMarkerExporter.formatSMPTE(frameNumber: 1800, timebase: .fps29_97DF), "00:01:00;02")
@@ -443,9 +625,10 @@ final class PhaseCProductionTests: XCTestCase {
         // XML 1.0 illegal control char stripping + &apos; escaping
         XCTAssertEqual(NLEMarkerExporter.xmlEscape("It's\u{0000}\u{0007} <clean>"), "It&apos;s &lt;clean&gt;")
 
-        // CSV spreadsheet formula-injection guard & CR quoting
+        // CSV spreadsheet formula-injection guard & CR/leading-whitespace quoting
         XCTAssertEqual(NLEMarkerExporter.csvEscape("=SUM(A1:A2)"), "'=SUM(A1:A2)")
         XCTAssertEqual(NLEMarkerExporter.csvEscape("+cmd|'/C calc'!A0"), "'+cmd|'/C calc'!A0")
+        XCTAssertEqual(NLEMarkerExporter.csvEscape("  =HYPERLINK(\"x\")"), "\"'  =HYPERLINK(\"\"x\"\")\"")
         XCTAssertEqual(NLEMarkerExporter.csvEscape("Line1\rLine2"), "\"Line1\rLine2\"")
 
         // EDL newline stripping and CMX 3600 999-event cap
@@ -462,6 +645,24 @@ final class PhaseCProductionTests: XCTestCase {
         XCTAssertTrue(edl.contains("TITLE: SHOW INJECTED"))
         XCTAssertTrue(edl.contains("FCM: DROP FRAME"))
         XCTAssertTrue(edl.contains("|M:Cue Name-Pipe"))
+
+        // DanteScript new Phase C optional fields round-trip cleanly
+        let folderID = UUID()
+        let script = DanteScript(
+            title: "Podcast Ep 7",
+            pages: ["HOST: Welcome.\nGUEST: Thanks!"],
+            folderID: folderID,
+            localeIdentifier: "ja-JP",
+            speakerVoiceAssignments: [
+                "HOST": .syntheticStockVoice(voiceID: "af_heart", displayName: "Heart"),
+                "GUEST": .humanRole,
+            ]
+        )
+        let data = try JSONEncoder().encode(script)
+        let decoded = try JSONDecoder().decode(DanteScript.self, from: data)
+        XCTAssertEqual(decoded.folderID, folderID)
+        XCTAssertEqual(decoded.localeIdentifier, "ja-JP")
+        XCTAssertEqual(decoded.speakerVoiceAssignments?["GUEST"], .humanRole)
     }
 }
 

@@ -89,6 +89,8 @@ actor SynthesisJobQueue {
     private var jobs: [SynthesisJobRecord] = []
     private var isPaused: Bool = false
     private var isRunningWorker: Bool = false
+    private var activeExecutorTask: Task<URL, Error>?
+    private var activeJobID: UUID?
 
     init(
         storageFileURL: URL? = nil,
@@ -118,7 +120,7 @@ actor SynthesisJobQueue {
         }
     }
 
-    static func computeIdempotencyKey(
+    nonisolated static func computeIdempotencyKey(
         scriptID: UUID,
         scriptRevisionHash: String,
         voiceID: String,
@@ -130,7 +132,7 @@ actor SynthesisJobQueue {
         return SHA256.hash(data: Data(payload.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func revisionHash(forPages pages: [String]) -> String {
+    nonisolated static func revisionHash(forPages pages: [String]) -> String {
         SHA256.hash(data: Data(pages.joined(separator: "\u{1E}").utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -215,6 +217,11 @@ actor SynthesisJobQueue {
         guard let idx = jobs.firstIndex(where: { $0.id == id }) else { return }
         jobs[idx].status = .cancelled
         jobs[idx].updatedAt = Date()
+        if activeJobID == id {
+            activeExecutorTask?.cancel()
+            activeExecutorTask = nil
+            activeJobID = nil
+        }
         Self.persistJobs(jobs, to: storageFileURL)
     }
 
@@ -235,12 +242,28 @@ actor SynthesisJobQueue {
     }
 
     /// Handles iOS `didEnterBackground` / macOS `willSleepNotification` cleanly:
-    /// pauses queued work and marks any running job back to `.queued` so disk checkpoints are preserved
-    /// without attempting unattended background ANE inference (`#104`).
+    /// cancels any in-flight inference task immediately, pauses the queue, and marks running jobs
+    /// back to `.queued` so disk checkpoints are preserved without unattended background ANE inference (`#104`).
     func handleAppEnteringBackgroundOrSleep() {
         isPaused = true
+        activeExecutorTask?.cancel()
+        activeExecutorTask = nil
+        activeJobID = nil
         for i in jobs.indices where jobs[i].status == .running {
             jobs[i].status = .queued
+            jobs[i].updatedAt = Date()
+        }
+        Self.persistJobs(jobs, to: storageFileURL)
+    }
+
+    /// Preempts any running batch job immediately when recording/rehearsal takes priority.
+    func handleRecordingPreemption() {
+        activeExecutorTask?.cancel()
+        activeExecutorTask = nil
+        activeJobID = nil
+        for i in jobs.indices where jobs[i].status == .running {
+            jobs[i].status = .paused
+            jobs[i].errorMessage = SynthesisJobQueueError.preemptedByRecording.localizedDescription
             jobs[i].updatedAt = Date()
         }
         Self.persistJobs(jobs, to: storageFileURL)
@@ -252,7 +275,7 @@ actor SynthesisJobQueue {
         arbiter: SpeechResourceArbiter = .shared,
         thermalStateProvider: @Sendable () -> ProcessInfo.ThermalState = { ProcessInfo.processInfo.thermalState },
         freeDiskBytesProvider: @Sendable () -> UInt64 = { SynthesisJobQueue.defaultFreeDiskBytes() },
-        executor: @Sendable (SynthesisJobRecord) async throws -> URL
+        executor: @escaping @Sendable (SynthesisJobRecord) async throws -> URL
     ) async -> SynthesisJobRecord? {
         guard !isPaused, !isRunningWorker else { return nil }
         sortJobsByPriorityAndAge()
@@ -261,6 +284,7 @@ actor SynthesisJobQueue {
         // Thermal guardrail (>= .serious pauses batch synthesis)
         let thermal = thermalStateProvider()
         if thermal == .serious || thermal == .critical {
+            isPaused = true
             jobs[nextIdx].status = .paused
             jobs[nextIdx].errorMessage = SynthesisJobQueueError.thermalThrottled.localizedDescription
             jobs[nextIdx].updatedAt = Date()
@@ -289,12 +313,20 @@ actor SynthesisJobQueue {
             Self.persistJobs(jobs, to: storageFileURL)
             return jobs[nextIdx]
         }
-        defer { arbiter.releaseLease(lease) }
+        let preemptionToken = arbiter.registerSynthesisHandlers(
+            onPreempt: { [weak self] _ in
+                Task { await self?.handleRecordingPreemption() }
+            },
+            onProactiveUnload: {}
+        )
+        defer {
+            arbiter.unregisterSynthesisHandlers(preemptionToken)
+            arbiter.releaseLease(lease)
+        }
 
         isRunningWorker = true
-        defer { isRunningWorker = false }
-
         let jobID = jobs[nextIdx].id
+        activeJobID = jobID
         jobs[nextIdx].status = .running
         jobs[nextIdx].attemptCount += 1
         jobs[nextIdx].errorMessage = nil
@@ -302,8 +334,21 @@ actor SynthesisJobQueue {
         Self.persistJobs(jobs, to: storageFileURL)
 
         let runningSnapshot = jobs[nextIdx]
+        let task = Task<URL, Error> {
+            try await executor(runningSnapshot)
+        }
+        activeExecutorTask = task
+
+        defer {
+            if activeJobID == jobID {
+                activeExecutorTask = nil
+                activeJobID = nil
+            }
+            isRunningWorker = false
+        }
+
         do {
-            let outputDir = try await executor(runningSnapshot)
+            let outputDir = try await task.value
             if let idx = jobs.firstIndex(where: { $0.id == jobID }), jobs[idx].status == .running {
                 jobs[idx].status = .completed
                 jobs[idx].outputDirectoryPath = outputDir.path
@@ -311,8 +356,18 @@ actor SynthesisJobQueue {
                 Self.persistJobs(jobs, to: storageFileURL)
                 return jobs[idx]
             }
-        } catch let queueErr as SynthesisJobQueueError {
+        } catch is CancellationError {
+            // Preserve the status set by cancelJob / handleAppEnteringBackgroundOrSleep / handleRecordingPreemption
             if let idx = jobs.firstIndex(where: { $0.id == jobID }) {
+                if jobs[idx].status == .running {
+                    jobs[idx].status = .queued
+                    jobs[idx].updatedAt = Date()
+                    Self.persistJobs(jobs, to: storageFileURL)
+                }
+                return jobs[idx]
+            }
+        } catch let queueErr as SynthesisJobQueueError {
+            if let idx = jobs.firstIndex(where: { $0.id == jobID }), jobs[idx].status == .running {
                 switch queueErr {
                 case .missingModelPack:
                     jobs[idx].status = .failedPermanent
@@ -327,7 +382,7 @@ actor SynthesisJobQueue {
                 return jobs[idx]
             }
         } catch {
-            if let idx = jobs.firstIndex(where: { $0.id == jobID }) {
+            if let idx = jobs.firstIndex(where: { $0.id == jobID }), jobs[idx].status == .running {
                 jobs[idx].status = jobs[idx].attemptCount < jobs[idx].maxAttempts ? .failedRecoverable : .failedPermanent
                 jobs[idx].errorMessage = error.localizedDescription
                 jobs[idx].updatedAt = Date()
@@ -335,17 +390,37 @@ actor SynthesisJobQueue {
                 return jobs[idx]
             }
         }
-        return nil
+        return jobs.first(where: { $0.id == jobID })
+    }
+
+    func snapshotCompletedJobs() -> [SynthesisJobRecord] {
+        jobs.filter { $0.status == .completed && $0.outputDirectoryPath != nil }
     }
 
     /// Packages completed batch job output directories into a single streaming ZIP64 archive
-    /// using collision-proof `01-<slug>-<shortUUID>/` subfolders (`#104`).
-    func exportCompletedBatchToZip64(destinationURL: URL, forceZip64: Bool = false) throws -> Int {
-        let completed = jobs.filter { $0.status == .completed && $0.outputDirectoryPath != nil }
+    /// using collision-proof `01-<slug>-<shortUUID>/` subfolders (`#104`), running heavy disk/DEFLATE
+    /// I/O off the actor executor so queue management stays responsive.
+    func exportCompletedBatchToZip64(destinationURL: URL, forceZip64: Bool = false) async throws -> Int {
+        let completed = snapshotCompletedJobs()
+        return try await Task.detached(priority: .utility) {
+            try Self.writeCompletedBatchToZip64(
+                completedJobs: completed,
+                destinationURL: destinationURL,
+                forceZip64: forceZip64
+            )
+        }.value
+    }
+
+    nonisolated static func writeCompletedBatchToZip64(
+        completedJobs: [SynthesisJobRecord],
+        destinationURL: URL,
+        forceZip64: Bool = false
+    ) throws -> Int {
         let writer = try Zip64ArchiveWriter(destinationURL: destinationURL, forceZip64: forceZip64)
         var packedFiles = 0
 
-        for (idx, job) in completed.enumerated() {
+        for (idx, job) in completedJobs.enumerated() {
+            try Task.checkCancellation()
             guard let dirPath = job.outputDirectoryPath else { continue }
             let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
             let folder = Zip64ArchiveWriter.batchFolderName(
@@ -379,14 +454,14 @@ actor SynthesisJobQueue {
         }
     }
 
-    private static func loadJobs(from url: URL) -> [SynthesisJobRecord] {
+    private nonisolated static func loadJobs(from url: URL) -> [SynthesisJobRecord] {
         guard let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([SynthesisJobRecord].self, from: data)) ?? []
     }
 
-    private static func persistJobs(_ jobs: [SynthesisJobRecord], to url: URL) {
+    private nonisolated static func persistJobs(_ jobs: [SynthesisJobRecord], to url: URL) {
         do {
             let dir = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -411,12 +486,13 @@ actor SynthesisJobQueue {
         }
     }
 
-    static func defaultFreeDiskBytes() -> UInt64 {
+    nonisolated static func defaultFreeDiskBytes() -> UInt64 {
         let home = URL(fileURLWithPath: NSHomeDirectory())
         if let values = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
            let cap = values.volumeAvailableCapacityForImportantUsage, cap > 0 {
             return UInt64(cap)
         }
-        return 1024 * 1024 * 1024
+        // Fail closed rather than pretending 1 GiB is available when volume capacity cannot be queried
+        return 0
     }
 }

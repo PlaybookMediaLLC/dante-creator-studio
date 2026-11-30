@@ -118,7 +118,7 @@ nonisolated struct TimedCaptionSegment: Equatable, Codable, Sendable {
 /// - Measures East Asian full-width scalars as 2 display columns (`<= 42` display columns per line).
 /// - Applies basic kinsoku shori (no leading closing punctuation / no trailing opening brackets).
 /// - Wraps RTL lines with Unicode bidi isolates (`\u{2068}` FSI / `\u{200F}` RLM / `\u{2069}` PDI).
-enum CaptionWrapPolicy {
+nonisolated enum CaptionWrapPolicy {
     private static let kinsokuNoLineStart: Set<Character> = [
         "。", "、", "，", "．", "！", "？", "」", "』", "】", "）", "》", "»", "”", "’", ".", ",", "!", "?", ";", ":"
     ]
@@ -146,16 +146,31 @@ enum CaptionWrapPolicy {
             || (0x20000...0x2FFFD).contains(v)
     }
 
+    /// True for unspaced CJK scripts (Han/Kanji/Hiragana/Katakana) — excludes Korean Hangul, which IS space-delimited!
+    static func isUnspacedCJK(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        return (0x2E80...0xA4CF).contains(v)
+            || (0xF900...0xFAFF).contains(v)
+            || (0xFE30...0xFE4F).contains(v)
+            || (0x20000...0x2FFFD).contains(v)
+    }
+
+    static func containsUnspacedCJK(_ text: String) -> Bool {
+        text.unicodeScalars.contains(where: isUnspacedCJK)
+    }
+
     static func containsCJK(_ text: String) -> Bool {
         text.unicodeScalars.contains(where: isEastAsianWide)
     }
 
     static func isRTLLocale(_ localeIdentifier: String?) -> Bool {
         guard let loc = localeIdentifier?.lowercased() else { return false }
-        return loc.hasPrefix("ar") || loc.hasPrefix("he") || loc.hasPrefix("fa") || loc.hasPrefix("ur")
+        let primary = loc.replacingOccurrences(of: "_", with: "-").split(separator: "-").first.map(String.init) ?? loc
+        return primary == "ar" || primary == "he" || primary == "fa" || primary == "ur"
     }
 
-    /// Joins tokens without corrupting CJK text with spaces, inserting spaces only at non-CJK boundaries.
+    /// Joins tokens without corrupting Chinese/Japanese text with spaces, while preserving spaces
+    /// for space-delimited scripts (English, Korean Hangul, Latin, etc.).
     static func joinTokens(_ tokens: [String]) -> String {
         var result = ""
         for token in tokens where !token.isEmpty {
@@ -163,9 +178,9 @@ enum CaptionWrapPolicy {
                 result = token
                 continue
             }
-            let prevLastWide = result.unicodeScalars.last.map(isEastAsianWide) ?? false
-            let nextFirstWide = token.unicodeScalars.first.map(isEastAsianWide) ?? false
-            if prevLastWide || nextFirstWide {
+            let prevLastUnspaced = result.unicodeScalars.last.map(isUnspacedCJK) ?? false
+            let nextFirstUnspaced = token.unicodeScalars.first.map(isUnspacedCJK) ?? false
+            if prevLastUnspaced || nextFirstUnspaced {
                 result += token
             } else {
                 result += " " + token
@@ -175,7 +190,7 @@ enum CaptionWrapPolicy {
     }
 
     /// Wraps text into `<= maxLines` lines respecting East Asian 2-column width (`<= maxColumns`),
-    /// kinsoku shori rules, and optional RTL Unicode bidi isolates.
+    /// kinsoku shori rules, Korean word spacing, and optional RTL Unicode bidi isolates.
     static func wrap(
         tokens: [String],
         maxColumns: Int = 42,
@@ -185,10 +200,10 @@ enum CaptionWrapPolicy {
         let joined = joinTokens(tokens)
         guard !joined.isEmpty else { return [] }
 
-        let useCJKCharWrap = containsCJK(joined)
+        let useUnspacedCharWrap = containsUnspacedCJK(joined)
         var rawLines: [String] = []
 
-        if useCJKCharWrap {
+        if useUnspacedCharWrap {
             var current = ""
             var currentCols = 0
             let chars = Array(joined)
@@ -207,7 +222,6 @@ enum CaptionWrapPolicy {
                     currentCols += chCols
                     idx += 1
                 } else {
-                    // Kinsoku shori: avoid starting next line with prohibited closer
                     if kinsokuNoLineStart.contains(ch) {
                         current.append(ch)
                         rawLines.append(current.trimmingCharacters(in: .whitespaces))
@@ -215,7 +229,6 @@ enum CaptionWrapPolicy {
                         currentCols = 0
                         idx += 1
                     } else if let last = current.last, kinsokuNoLineEnd.contains(last), current.count > 1 {
-                        // Move trailing opening bracket to start of next line
                         let moved = current.removeLast()
                         rawLines.append(current.trimmingCharacters(in: .whitespaces))
                         current = String(moved) + String(ch)
@@ -253,14 +266,13 @@ enum CaptionWrapPolicy {
 
         let rtl = isRTLLocale(localeIdentifier) || PromptTextDirection.inferred(from: joined) == .rightToLeft
         if rtl {
-            // Wrap each RTL line in Unicode First-Strong Isolate + RLM + Pop Directional Isolate
             return rawLines.map { "\u{2068}\u{200F}\($0)\u{2069}" }
         }
         return rawLines
     }
 }
 
-enum CaptionExporter {
+nonisolated enum CaptionExporter {
     static func buildCues(
         from record: TakeTranscriptRecord,
         maxCharsPerLine: Int = 42,
@@ -297,7 +309,7 @@ enum CaptionExporter {
             let wordCols = CaptionWrapPolicy.displayColumnWidth(of: sample.text)
             if let first = bucket.first, let previous = bucket.last {
                 let gap = sample.startSeconds - previous.endSeconds
-                let spaceCost = (CaptionWrapPolicy.containsCJK(sample.text) || CaptionWrapPolicy.containsCJK(previous.text)) ? 0 : 1
+                let spaceCost = (CaptionWrapPolicy.containsUnspacedCJK(sample.text) || CaptionWrapPolicy.containsUnspacedCJK(previous.text)) ? 0 : 1
                 let projectedCols = bucketColCount + spaceCost + wordCols
                 let projectedDuration = sample.endSeconds - first.startSeconds
                 let previousEndedSentence = endsSentence(previous.text)
@@ -310,7 +322,7 @@ enum CaptionExporter {
                 }
             }
 
-            let spaceCost = bucket.isEmpty ? 0 : (CaptionWrapPolicy.containsCJK(sample.text) ? 0 : 1)
+            let spaceCost = bucket.isEmpty ? 0 : (CaptionWrapPolicy.containsUnspacedCJK(sample.text) ? 0 : 1)
             bucketColCount += spaceCost + wordCols
             bucket.append(sample)
         }
@@ -331,7 +343,7 @@ enum CaptionExporter {
         for seg in segments.sorted(by: { $0.startSeconds < $1.startSeconds }) {
             let trimmed = seg.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            let tokens = CaptionWrapPolicy.containsCJK(trimmed)
+            let tokens = CaptionWrapPolicy.containsUnspacedCJK(trimmed)
                 ? [trimmed]
                 : trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
             let lines = CaptionWrapPolicy.wrap(
@@ -362,7 +374,6 @@ enum CaptionExporter {
             let current = normalized[i]
             let next = normalized[i + 1]
             if current.endSeconds > next.startSeconds {
-                // Clamp current end strictly <= next.startSeconds (preserving >= 0.02s gap when possible)
                 let candidateEnd = next.startSeconds - 0.02
                 if candidateEnd > current.startSeconds + 0.02 {
                     normalized[i] = CaptionCue(
@@ -373,7 +384,6 @@ enum CaptionExporter {
                         speakerRole: current.speakerRole
                     )
                 } else {
-                    // Tightly packed cues: abut exactly at next.startSeconds (or nudge next start if equal)
                     let boundary = max(current.startSeconds + 0.02, next.startSeconds)
                     normalized[i] = CaptionCue(
                         index: current.index,
@@ -433,24 +443,31 @@ enum CaptionExporter {
         }.joined(separator: "\n\n") + (cues.isEmpty ? "" : "\n")
     }
 
-    /// Renders WebVTT from pre-built cues with optional ISO-639 `Language: <tag>` header (`#103`)
-    /// and `<v ROLE>` speaker voice spans (`#102`).
+    /// Renders WebVTT from pre-built cues with optional ISO-639 `Language: <tag>` header (`#103`),
+    /// W3C cue-text entity escaping (`&amp;`, `&lt;`, `&gt;`), and sanitized `<v ROLE>` spans (`#102`).
     static func renderVTT(cues: [CaptionCue], languageTag: String? = nil) -> String {
         let header: String
         if let tag = languageTag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
-            header = "WEBVTT\nLanguage: \(tag)"
+            let safeTag = tag.replacingOccurrences(of: "\n", with: "").replacingOccurrences(of: "\r", with: "")
+            header = "WEBVTT\nLanguage: \(safeTag)"
         } else {
             header = "WEBVTT"
         }
         guard !cues.isEmpty else { return "\(header)\n" }
         let body = cues.map { cue in
-            let text = cue.lines.joined(separator: "\n")
+            let escapedText = vttEscape(cue.lines.joined(separator: "\n"))
             let formattedText: String
             if let role = cue.speakerRole, !role.isEmpty {
-                let safeRole = role.replacingOccurrences(of: ">", with: "")
-                formattedText = "<v \(safeRole)>\(text)"
+                let safeRole = role
+                    .replacingOccurrences(of: "&", with: "")
+                    .replacingOccurrences(of: "<", with: "")
+                    .replacingOccurrences(of: ">", with: "")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .replacingOccurrences(of: "\r", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                formattedText = safeRole.isEmpty ? escapedText : "<v \(safeRole)>\(escapedText)"
             } else {
-                formattedText = text
+                formattedText = escapedText
             }
             return """
             \(formatVTTTimestamp(cue.startSeconds)) --> \(formatVTTTimestamp(cue.endSeconds))
@@ -458,6 +475,12 @@ enum CaptionExporter {
             """
         }.joined(separator: "\n\n")
         return "\(header)\n\n\(body)\n"
+    }
+
+    private static func vttEscape(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
     }
 
     static func formatSRTTimestamp(_ seconds: Double) -> String {
@@ -469,7 +492,8 @@ enum CaptionExporter {
     }
 
     private static func formatSubtitleTimestamp(_ seconds: Double, millisecondSeparator: String) -> String {
-        let totalMillis = max(0, Int((seconds * 1000.0).rounded()))
+        let safeSec = seconds.isFinite ? max(0, seconds) : 0
+        let totalMillis = max(0, Int((safeSec * 1000.0).rounded()))
         let hours = totalMillis / 3_600_000
         let minutes = (totalMillis % 3_600_000) / 60_000
         let secs = (totalMillis % 60_000) / 1_000
@@ -500,6 +524,21 @@ nonisolated enum VideoTimebase: String, CaseIterable, Identifiable, Codable, Sen
     case fps60
 
     var id: String { rawValue }
+
+    var displayLabel: String {
+        switch self {
+        case .fps23_976:   return "23.976 fps (Cinema NTSC)"
+        case .fps24:       return "24 fps (True Cinema)"
+        case .fps25:       return "25 fps (PAL)"
+        case .fps29_97DF:  return "29.97 fps (Drop Frame)"
+        case .fps29_97NDF: return "29.97 fps (Non-Drop Frame)"
+        case .fps30:       return "30 fps"
+        case .fps50:       return "50 fps (PAL High Frame Rate)"
+        case .fps59_94DF:  return "59.94 fps (Drop Frame)"
+        case .fps59_94NDF: return "59.94 fps (Non-Drop Frame)"
+        case .fps60:       return "60 fps"
+        }
+    }
 
     /// Exact rational frame duration numerator (seconds = numerator / denominator).
     var frameDurationNumerator: Int64 {
@@ -560,14 +599,18 @@ nonisolated enum VideoTimebase: String, CaseIterable, Identifiable, Codable, Sen
         }
     }
 
+    func snappedFrameCount(seconds: Double) -> Int64 {
+        guard seconds.isFinite else { return 0 }
+        return max(0, Int64((max(0, seconds) * exactFPS).rounded()))
+    }
+
     /// Snaps `seconds` to the nearest integer frame count and formats as a GCD-reduced FCPXML rational string.
     func snappedFCPXMLTime(seconds: Double) -> String {
-        let frames = max(0, Int64((seconds * exactFPS).rounded()))
-        return fcpxmlTime(forFrameCount: frames)
+        fcpxmlTime(forFrameCount: snappedFrameCount(seconds: seconds))
     }
 
     func fcpxmlTime(forFrameCount frames: Int64) -> String {
-        if frames == 0 { return "0s" }
+        if frames <= 0 { return "0s" }
         let num = frames * frameDurationNumerator
         let den = frameDurationDenominator
         let g = Self.gcd(abs(num), abs(den))
@@ -667,16 +710,18 @@ nonisolated struct TranscriptJSONDocument: Codable, Equatable, Sendable {
 
 // MARK: - NLE Marker Exporter (Final Cut Pro XML, DaVinci Resolve EDL, Premiere Pro CSV)
 
-enum NLEMarkerExporter {
+nonisolated enum NLEMarkerExporter {
     /// Legacy integer-FPS FCPXML overload preserving exact `TakeExportTests` compatibility.
     static func exportFCPXML(from record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
         let fps = max(24, min(60, frameRate))
-        let totalFrames = max(fps, Int((record.durationSeconds * Double(fps)).rounded()))
+        let safeDur = record.durationSeconds.isFinite ? max(0, record.durationSeconds) : 0
+        let totalFrames = max(fps, Int((safeDur * Double(fps)).rounded()))
         let titleEscaped = xmlEscape(record.scriptTitle)
 
         var markerLines: [String] = []
         for marker in record.markers.sorted(by: { $0.timestampSeconds < $1.timestampSeconds }) {
-            let startFrames = max(0, Int((marker.timestampSeconds * Double(fps)).rounded()))
+            let safeTS = marker.timestampSeconds.isFinite ? max(0, marker.timestampSeconds) : 0
+            let startFrames = min(max(0, totalFrames - 1), max(0, Int((safeTS * Double(fps)).rounded())))
             let valueEscaped = xmlEscape(marker.label)
             let noteEscaped = xmlEscape(marker.kind.displayLabel)
             if marker.kind == .pageBreak || marker.kind == .goodTakeStart {
@@ -716,16 +761,18 @@ enum NLEMarkerExporter {
 
     /// DTD-valid FCPXML v1.10 exporter with exact rational `VideoTimebase` frame snapping,
     /// linked 48 kHz 24-bit WAV synthetic narration (`dialogue.synthetic-final`, `lane="-1"`),
-    /// optional Audio Description lane (`dialogue.audio-description`, `lane="-2"`), and `<marker completed="0">` B-roll shot markers (`#105`).
+    /// optional Audio Description lane (`dialogue.audio-description`, `lane="-2"`), and `<marker completed="0">`
+    /// B-roll shot markers strictly clamped inside `[0, totalFrames]` (`#105`).
     static func exportFCPXML(
         from record: TakeTranscriptRecord,
         timebase: VideoTimebase,
         linkedAudioTracks: [FCPXMLLinkedAudioTrack] = [],
         shotMarkers: [FCPXMLShotMarker] = []
     ) -> String {
-        let maxAudioDur = linkedAudioTracks.map(\.durationSeconds).max() ?? 0
-        let totalDurationSec = max(record.durationSeconds, maxAudioDur, 1.0)
-        let totalFrames = max(Int64(timebase.nominalIntegerFPS), Int64((totalDurationSec * timebase.exactFPS).rounded()))
+        let maxAudioDur = linkedAudioTracks.map(\.durationSeconds).filter(\.isFinite).max() ?? 0
+        let safeRecordDur = record.durationSeconds.isFinite ? record.durationSeconds : 0
+        let totalDurationSec = max(safeRecordDur, maxAudioDur, 1.0)
+        let totalFrames = max(Int64(timebase.nominalIntegerFPS), timebase.snappedFrameCount(seconds: totalDurationSec))
         let totalTimeStr = timebase.fcpxmlTime(forFrameCount: totalFrames)
         let titleEscaped = xmlEscape(record.scriptTitle)
         let tcFormat = timebase.isDropFrame ? "DF" : "NDF"
@@ -735,7 +782,7 @@ enum NLEMarkerExporter {
 
         for (idx, track) in linkedAudioTracks.enumerated() {
             let rid = track.assetID.isEmpty ? "r\(idx + 2)" : xmlEscape(track.assetID)
-            let trackFrames = max(1, Int64((track.durationSeconds * timebase.exactFPS).rounded()))
+            let trackFrames = max(1, min(totalFrames, timebase.snappedFrameCount(seconds: track.durationSeconds)))
             let trackDurStr = timebase.fcpxmlTime(forFrameCount: trackFrames)
             let srcURI = xmlEscape(track.fileURL.absoluteString)
             let safeName = xmlEscape(track.name)
@@ -755,7 +802,8 @@ enum NLEMarkerExporter {
 
         var markerLines: [String] = []
         for marker in record.markers.sorted(by: { $0.timestampSeconds < $1.timestampSeconds }) {
-            let startStr = timebase.snappedFCPXMLTime(seconds: marker.timestampSeconds)
+            let clampedStart = min(max(0, totalFrames - 1), timebase.snappedFrameCount(seconds: marker.timestampSeconds))
+            let startStr = timebase.fcpxmlTime(forFrameCount: clampedStart)
             let oneFrameStr = timebase.fcpxmlTime(forFrameCount: 1)
             let valueEscaped = xmlEscape(marker.label)
             let noteEscaped = xmlEscape(marker.kind.displayLabel)
@@ -771,9 +819,12 @@ enum NLEMarkerExporter {
         }
 
         for shot in shotMarkers.sorted(by: { $0.startSeconds < $1.startSeconds }) {
-            let startStr = timebase.snappedFCPXMLTime(seconds: shot.startSeconds)
-            let durFrames = max(1, Int64((shot.durationSeconds * timebase.exactFPS).rounded()))
-            let durStr = timebase.fcpxmlTime(forFrameCount: durFrames)
+            let clampedStart = min(max(0, totalFrames - 1), timebase.snappedFrameCount(seconds: shot.startSeconds))
+            let maxRemainingFrames = max(1, totalFrames - clampedStart)
+            let rawDurFrames = max(1, timebase.snappedFrameCount(seconds: shot.durationSeconds))
+            let clampedDur = min(rawDurFrames, maxRemainingFrames)
+            let startStr = timebase.fcpxmlTime(forFrameCount: clampedStart)
+            let durStr = timebase.fcpxmlTime(forFrameCount: clampedDur)
             let valueEscaped = xmlEscape(shot.label)
             let noteEscaped = xmlEscape(shot.note)
             if shot.isTodoBroll {
@@ -815,15 +866,7 @@ enum NLEMarkerExporter {
     }
 
     static func exportDaVinciEDL(from record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
-        let tb: VideoTimebase
-        switch frameRate {
-        case 24: tb = .fps24
-        case 25: tb = .fps25
-        case 50: tb = .fps50
-        case 60: tb = .fps60
-        default: tb = .fps30
-        }
-        return exportDaVinciEDL(from: record, timebase: tb)
+        exportDaVinciEDL(from: record, timebase: timebase(forIntegerFPS: frameRate))
     }
 
     /// CMX 3600 / DaVinci Resolve EDL exporter with exact SMPTE ST 12-1 drop-frame timecode (`;`, `FCM: DROP FRAME`),
@@ -836,13 +879,12 @@ enum NLEMarkerExporter {
             "FCM: \(fcm)",
             ""
         ]
-        // CMX 3600 strictly supports 3-digit event numbers 001..999
         let sortedMarkers = record.markers
             .sorted { $0.timestampSeconds < $1.timestampSeconds }
             .prefix(999)
         for (idx, marker) in sortedMarkers.enumerated() {
             let eventNum = String(format: "%03d", idx + 1)
-            let inFrame = max(0, Int((marker.timestampSeconds * timebase.exactFPS).rounded()))
+            let inFrame = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
             let outFrame = inFrame + 1
             let tcIn = formatSMPTE(frameNumber: inFrame, timebase: timebase)
             let tcOut = formatSMPTE(frameNumber: outFrame, timebase: timebase)
@@ -863,15 +905,14 @@ enum NLEMarkerExporter {
     }
 
     static func exportPremiereCSV(from record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
-        let tb: VideoTimebase = (frameRate == 24) ? .fps24 : (frameRate == 25 ? .fps25 : (frameRate == 60 ? .fps60 : .fps30))
-        return exportPremiereCSV(from: record, timebase: tb)
+        exportPremiereCSV(from: record, timebase: timebase(forIntegerFPS: frameRate))
     }
 
     static func exportPremiereCSV(from record: TakeTranscriptRecord, timebase: VideoTimebase) -> String {
         var lines: [String] = ["Marker Name,Description,In,Out,Duration,Marker Type"]
         let zeroTC = timebase.isDropFrame ? "00:00:00;00" : "00:00:00:00"
         for marker in record.markers.sorted(by: { $0.timestampSeconds < $1.timestampSeconds }) {
-            let frameNum = max(0, Int((marker.timestampSeconds * timebase.exactFPS).rounded()))
+            let frameNum = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
             let tc = formatSMPTE(frameNumber: frameNum, timebase: timebase)
             let name = csvEscape(marker.label)
             let desc = csvEscape(marker.kind.displayLabel)
@@ -881,9 +922,20 @@ enum NLEMarkerExporter {
         return lines.joined(separator: "\n") + "\n"
     }
 
+    private static func timebase(forIntegerFPS frameRate: Int) -> VideoTimebase {
+        switch frameRate {
+        case 24: return .fps24
+        case 25: return .fps25
+        case 50: return .fps50
+        case 60: return .fps60
+        default: return .fps30
+        }
+    }
+
     static func formatSMPTE(_ seconds: Double, fps: Int) -> String {
         let safeFPS = max(1, fps)
-        let totalFrames = max(0, Int((seconds * Double(safeFPS)).rounded()))
+        let safeSec = seconds.isFinite ? max(0, seconds) : 0
+        let totalFrames = max(0, Int((safeSec * Double(safeFPS)).rounded()))
         let frames = totalFrames % safeFPS
         let totalSeconds = totalFrames / safeFPS
         let secs = totalSeconds % 60
@@ -907,7 +959,6 @@ enum NLEMarkerExporter {
             return String(format: "%02d:%02d:%02d:%02d", hours, minutes, secs, frames)
         }
 
-        // SMPTE ST 12-1 Drop-Frame algorithm (29.97 DF: dropFrames = 2; 59.94 DF: dropFrames = 4)
         let dropFrames = (timebase == .fps59_94DF) ? 4 : 2
         let framesPer10Min = (fps * 60 * 10) - (dropFrames * 9)
         let framesPerMin = (fps * 60) - dropFrames
@@ -927,13 +978,14 @@ enum NLEMarkerExporter {
         return String(format: "%02d:%02d:%02d;%02d", hours, minutes, secs, frames)
     }
 
-    /// Strips XML 1.0 illegal control characters (`0x00-0x08`, `0x0B`, `0x0C`, `0x0E-0x1F`) and escapes all 5 XML entities (`&`, `"`, `'`, `<`, `>`).
+    /// Strips XML 1.0 illegal control characters (`0x00-0x08`, `0x0B`, `0x0C`, `0x0E-0x1F`, `U+FFFE`, `U+FFFF`)
+    /// and escapes all 5 XML entities (`&`, `"`, `'`, `<`, `>`).
     static func xmlEscape(_ text: String) -> String {
         var cleaned = ""
         cleaned.reserveCapacity(text.count)
         for scalar in text.unicodeScalars {
             let v = scalar.value
-            let isIllegalControl = (v <= 0x08) || v == 0x0B || v == 0x0C || (v >= 0x0E && v <= 0x1F)
+            let isIllegalControl = (v <= 0x08) || v == 0x0B || v == 0x0C || (v >= 0x0E && v <= 0x1F) || v == 0xFFFE || v == 0xFFFF
             if isIllegalControl { continue }
             switch scalar {
             case "&": cleaned += "&amp;"
@@ -955,10 +1007,14 @@ enum NLEMarkerExporter {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Quotes `,`, `"`, `\n`, `\r` and neutralizes leading spreadsheet formula characters (`=`, `+`, `-`, `@`, `\t`, `\r`, `#105`).
+    /// Quotes `,`, `"`, `\n`, `\r` and neutralizes leading spreadsheet formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`, or leading spaces before them, `#105`).
     static func csvEscape(_ text: String) -> String {
         var safe = text
-        if let first = safe.first, first == "=" || first == "+" || first == "-" || first == "@" || first == "\t" || first == "\r" {
+        let trimmedLeadingSpaces = safe.drop(while: { $0 == " " })
+        if let first = safe.first, first == "\t" || first == "\r" || first == "\n" {
+            safe = "'" + safe
+        } else if let firstNonSpace = trimmedLeadingSpaces.first,
+                  firstNonSpace == "=" || firstNonSpace == "+" || firstNonSpace == "-" || firstNonSpace == "@" {
             safe = "'" + safe
         }
         let escaped = safe.replacingOccurrences(of: "\"", with: "\"\"")
@@ -1036,7 +1092,12 @@ struct TakeSidecarPersistence: Sendable {
             try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
             let destination = exportDir.appendingPathComponent(filename)
             let content = format.render(record: record, frameRate: frameRate)
-            try content.write(to: destination, atomically: true, encoding: .utf8)
+            let data = Data(content.utf8)
+            #if os(iOS)
+            try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try data.write(to: destination, options: .atomic)
+            #endif
             return destination
         } catch {
             return nil

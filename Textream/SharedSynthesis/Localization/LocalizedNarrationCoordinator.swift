@@ -70,9 +70,19 @@ nonisolated struct DurationReconciliationPlan: Equatable, Sendable {
     let userFacingSummary: String
 }
 
-enum LocalizedNarrationCoordinator {
+nonisolated enum LocalizedNarrationCoordinator {
     static let minSafeRateMultiplier: Double = 0.85
     static let maxSafeRateMultiplier: Double = 1.15
+
+    /// Extracts the normalized lowercase BCP-47 primary language subtag (e.g. `"en"`, `"es"`, `"ja"`),
+    /// preventing 3-letter ISO-639-2 codes such as `"est"`, `"fry"`, or `"jav"` from false-matching 2-letter prefixes.
+    private static func primaryLanguageSubtag(of localeIdentifier: String) -> String {
+        let normalized = localeIdentifier
+            .replacingOccurrences(of: "_", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return normalized.split(separator: "-").first.map(String.init) ?? ""
+    }
 
     /// Resolves effective script locale using strict `#103` precedence:
     /// `script.localeIdentifier ?? globalSpeechLocale` (never mutating global default).
@@ -97,9 +107,10 @@ enum LocalizedNarrationCoordinator {
             .replacingOccurrences(of: "_", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = normalized.lowercased()
+        let primary = primaryLanguageSubtag(of: normalized)
 
-        // Wave 1: English (`en-*`)
-        if lower.hasPrefix("en") {
+        // Wave 1: English (`en` / `en-*`)
+        if primary == "en" {
             let isBritishVoice = voiceID.hasPrefix("bf_") || voiceID.hasPrefix("bm_")
             let disclosure = isBritishVoice
                 ? "British voice timbre rendered with US English (en-US) G2P lexicon."
@@ -125,7 +136,7 @@ enum LocalizedNarrationCoordinator {
                 recommendedFallbackProvider: .appleSystemSpeech
             )
         }
-        if lower.hasPrefix("es") {
+        if primary == "es" {
             return LocaleNarrationPolicy(
                 requestedLocale: localeIdentifier,
                 canonicalLocale: normalized,
@@ -136,7 +147,7 @@ enum LocalizedNarrationCoordinator {
                 recommendedFallbackProvider: .appleSystemSpeech
             )
         }
-        if lower.hasPrefix("fr") {
+        if primary == "fr" {
             return LocaleNarrationPolicy(
                 requestedLocale: localeIdentifier,
                 canonicalLocale: "fr-FR",
@@ -149,7 +160,7 @@ enum LocalizedNarrationCoordinator {
         }
 
         // Wave 3: Japanese & Mandarin — gated pending NINJAL BSD-3 notice & physical device soak
-        if lower.hasPrefix("ja") {
+        if primary == "ja" {
             return LocaleNarrationPolicy(
                 requestedLocale: localeIdentifier,
                 canonicalLocale: "ja-JP",
@@ -160,7 +171,7 @@ enum LocalizedNarrationCoordinator {
                 recommendedFallbackProvider: .appleSystemSpeech
             )
         }
-        if lower.hasPrefix("zh") {
+        if primary == "zh" {
             return LocaleNarrationPolicy(
                 requestedLocale: localeIdentifier,
                 canonicalLocale: "zh-CN",
@@ -192,8 +203,8 @@ enum LocalizedNarrationCoordinator {
         text: String,
         localeIdentifier: String
     ) -> [MixedLocaleRun] {
-        let lower = localeIdentifier.lowercased()
-        let isJapaneseOrChinese = lower.hasPrefix("ja") || lower.hasPrefix("zh")
+        let primary = primaryLanguageSubtag(of: localeIdentifier)
+        let isJapaneseOrChinese = (primary == "ja" || primary == "zh")
         guard isJapaneseOrChinese else {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? [] : [MixedLocaleRun(kind: .nativeScript, text: trimmed, requiresAlternatePhonemizer: false)]

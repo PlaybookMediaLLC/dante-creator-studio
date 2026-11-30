@@ -56,10 +56,15 @@ nonisolated struct ScriptQueue: Identifiable, Codable, Equatable, Sendable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
+}
 
+extension ScriptQueue {
     /// Resolves ordered scripts from the provided library, dropping deleted/missing IDs cleanly.
     func resolvedScripts(from library: [DanteScript]) -> [DanteScript] {
-        let byID = Dictionary(uniqueKeysWithValues: library.filter { !$0.isDeleted }.map { ($0.id, $0) })
+        let byID = Dictionary(
+            library.filter { !$0.isDeleted }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         return scriptIDs.compactMap { byID[$0] }
     }
 }

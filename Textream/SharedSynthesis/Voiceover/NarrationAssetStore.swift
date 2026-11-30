@@ -52,6 +52,7 @@ nonisolated struct NarrationSegmentAssetRef: Identifiable, Codable, Equatable, S
     let blobSHA256: String
     let sampleRateHz: Int
     let sampleCount: Int
+    let leadingSilenceSeconds: Double
     let trailingSilenceSeconds: Double
     let timingProvenance: DanteTimingProvenance
     let isAudioDescription: Bool
@@ -65,6 +66,7 @@ nonisolated struct NarrationSegmentAssetRef: Identifiable, Codable, Equatable, S
         blobSHA256: String,
         sampleRateHz: Int = 24_000,
         sampleCount: Int,
+        leadingSilenceSeconds: Double = 0,
         trailingSilenceSeconds: Double = 0,
         timingProvenance: DanteTimingProvenance = .segmentEstimated,
         isAudioDescription: Bool = false
@@ -77,9 +79,26 @@ nonisolated struct NarrationSegmentAssetRef: Identifiable, Codable, Equatable, S
         self.blobSHA256 = blobSHA256
         self.sampleRateHz = sampleRateHz
         self.sampleCount = sampleCount
-        self.trailingSilenceSeconds = trailingSilenceSeconds
+        self.leadingSilenceSeconds = max(0, leadingSilenceSeconds)
+        self.trailingSilenceSeconds = max(0, trailingSilenceSeconds)
         self.timingProvenance = timingProvenance
         self.isAudioDescription = isAudioDescription
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        pageIndex = try c.decode(Int.self, forKey: .pageIndex)
+        speakerRole = try c.decodeIfPresent(String.self, forKey: .speakerRole)
+        text = try c.decode(String.self, forKey: .text)
+        contextHash = try c.decode(String.self, forKey: .contextHash)
+        blobSHA256 = try c.decode(String.self, forKey: .blobSHA256)
+        sampleRateHz = try c.decode(Int.self, forKey: .sampleRateHz)
+        sampleCount = try c.decode(Int.self, forKey: .sampleCount)
+        leadingSilenceSeconds = max(0, try c.decodeIfPresent(Double.self, forKey: .leadingSilenceSeconds) ?? 0)
+        trailingSilenceSeconds = max(0, try c.decodeIfPresent(Double.self, forKey: .trailingSilenceSeconds) ?? 0)
+        timingProvenance = try c.decode(DanteTimingProvenance.self, forKey: .timingProvenance)
+        isAudioDescription = try c.decode(Bool.self, forKey: .isAudioDescription)
     }
 }
 
@@ -156,6 +175,8 @@ nonisolated enum NarrationAssetStoreError: Error, LocalizedError, Equatable, Sen
 }
 
 actor NarrationAssetStore {
+    static let shared = NarrationAssetStore()
+
     let rootDirectory: URL
     let maxQuotaBytes: UInt64
 
@@ -175,6 +196,13 @@ actor NarrationAssetStore {
                 .appendingPathComponent("VoiceoverAssets", isDirectory: true)
         }
         self.maxQuotaBytes = maxQuotaBytes
+    }
+
+    nonisolated static func isValidSHA256Hex(_ value: String) -> Bool {
+        guard value.utf8.count == 64 else { return false }
+        return value.utf8.allSatisfy { b in
+            (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x66)
+        }
     }
 
     // MARK: - Leases (Live Root Set)
@@ -209,8 +237,13 @@ actor NarrationAssetStore {
             return sha256
         }
 
-        let currentBytes = totalDiskUsageBytes()
         let requiredBytes = UInt64(pcmData.count)
+        var currentBytes = totalDiskUsageBytes()
+        if currentBytes + requiredBytes > maxQuotaBytes {
+            // Reclaim expired unreferenced blobs and orphaned `.tmp` files first (never evicting pinned blobs)
+            _ = runMarkAndSweepGC(forScriptID: scriptID)
+            currentBytes = totalDiskUsageBytes()
+        }
         if currentBytes + requiredBytes > maxQuotaBytes {
             let remaining = maxQuotaBytes > currentBytes ? (maxQuotaBytes - currentBytes) : 0
             throw NarrationAssetStoreError.storageQuotaExceeded(
@@ -238,6 +271,9 @@ actor NarrationAssetStore {
     }
 
     func loadPCMBlob(sha256: String, forScriptID scriptID: UUID) throws -> [Float] {
+        guard Self.isValidSHA256Hex(sha256) else {
+            throw NarrationAssetStoreError.missingBlob(sha256)
+        }
         let url = blobsDirectory(forScriptID: scriptID).appendingPathComponent("\(sha256).pcm")
         guard let data = try? Data(contentsOf: url) else {
             throw NarrationAssetStoreError.missingBlob(sha256)
@@ -253,6 +289,9 @@ actor NarrationAssetStore {
         let fm = FileManager.default
         let blobsDir = blobsDirectory(forScriptID: revision.scriptID)
         for hash in revision.referencedBlobHashes {
+            guard Self.isValidSHA256Hex(hash) else {
+                throw NarrationAssetStoreError.missingBlob(hash)
+            }
             let blobPath = blobsDir.appendingPathComponent("\(hash).pcm").path
             guard fm.fileExists(atPath: blobPath) else {
                 throw NarrationAssetStoreError.missingBlob(hash)
@@ -268,12 +307,13 @@ actor NarrationAssetStore {
             let data = try encoder.encode(revision)
 
             let revURL = scriptDir.appendingPathComponent("revision-\(revision.id.uuidString).json")
-            let tmpURL = scriptDir.appendingPathComponent("revision-\(revision.id.uuidString).json.tmp")
+            let tmpURL = scriptDir.appendingPathComponent("revision-\(revision.id.uuidString).\(UUID().uuidString).json.tmp")
             try writeProtectedData(data, to: tmpURL)
             if fm.fileExists(atPath: revURL.path) {
-                try fm.removeItem(at: revURL)
+                _ = try fm.replaceItemAt(revURL, withItemAt: tmpURL)
+            } else {
+                try fm.moveItem(at: tmpURL, to: revURL)
             }
-            try fm.moveItem(at: tmpURL, to: revURL)
             excludeFromBackup(revURL)
         } catch let err as NarrationAssetStoreError {
             throw err

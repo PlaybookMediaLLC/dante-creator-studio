@@ -98,8 +98,15 @@ struct ContentView: View {
         DantePalette(colorScheme: colorScheme)
     }
 
+    private var effectiveSpeechLocaleIdentifier: String {
+        LocalizedNarrationCoordinator.effectiveLocale(
+            scriptLocaleIdentifier: library.activeScript?.localeIdentifier,
+            globalSpeechLocale: settings.speechLocale
+        )
+    }
+
     private var languageLabel: String {
-        let locale = settings.speechLocale
+        let locale = effectiveSpeechLocaleIdentifier
         return Locale.current.localizedString(forIdentifier: locale) ?? locale
     }
 
@@ -239,10 +246,7 @@ struct ContentView: View {
             PronunciationEditorSheet(
                 scriptID: library.selectedScriptID,
                 rawScriptText: service.pages.joined(separator: "\n\n"),
-                localeIdentifier: LocalizedNarrationCoordinator.effectiveLocale(
-                    scriptLocaleIdentifier: library.activeScript?.localeIdentifier,
-                    globalSpeechLocale: settings.speechLocale
-                ),
+                localeIdentifier: effectiveSpeechLocaleIdentifier,
                 dictionary: $pronunciationDictionary,
                 onSave: { updated in
                     PronunciationDictionaryPersistence().save(updated)
@@ -254,6 +258,7 @@ struct ContentView: View {
                 scriptID: library.selectedScriptID,
                 scriptTitle: library.activeScript?.displayTitle ?? "Current Script",
                 pages: service.pages,
+                localeIdentifier: effectiveSpeechLocaleIdentifier,
                 dictionary: pronunciationDictionary,
                 speakerAssignments: library.activeScript?.speakerVoiceAssignments,
                 installedModelRevision: "kokoro-v3",
@@ -1917,7 +1922,7 @@ struct ContentView: View {
                 if tableRead.isPlaying || tableRead.isSynthesizing {
                     tableRead.stop()
                 } else {
-                    tableRead.localeIdentifier = settings.speechLocale
+                    tableRead.localeIdentifier = effectiveSpeechLocaleIdentifier
                     tableRead.startTableRead(
                         scriptID: library.selectedScriptID,
                         pages: service.pages,
@@ -1996,7 +2001,7 @@ struct ContentView: View {
             .disabled(isRunning)
             .help("Open Rehearsal Studio (⇧⌘R)")
 
-            // Voiceover Studio (⇧⌘V)
+            // Voiceover Studio (⌥⌘V)
             Button {
                 tableRead.stop()
                 showVoiceoverStudio = true
@@ -2018,9 +2023,9 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
-            .keyboardShortcut("v", modifiers: [.command, .shift])
+            .keyboardShortcut("v", modifiers: [.command, .option])
             .disabled(isRunning || !hasAnyContent)
-            .help("Open Voiceover Studio & Production Export (⇧⌘V)")
+            .help("Open Voiceover Studio & Production Export (⌥⌘V)")
 
             // Dictate button
             Button {
@@ -2303,7 +2308,7 @@ struct ContentView: View {
         languageDetectionTask?.cancel()
         languageSuggestion = nil
         let pageIndex = service.currentPageIndex
-        let localeIdentifier = settings.speechLocale
+        let localeIdentifier = effectiveSpeechLocaleIdentifier
 
         languageDetectionTask = Task { @MainActor in
             do {
@@ -2314,7 +2319,7 @@ struct ContentView: View {
             guard !Task.isCancelled,
                   service.currentPageIndex == pageIndex,
                   service.currentPageText == text,
-                  settings.speechLocale == localeIdentifier else { return }
+                  effectiveSpeechLocaleIdentifier == localeIdentifier else { return }
 
             let suggestion = SpeechLanguageDetector.suggestion(
                 for: text,

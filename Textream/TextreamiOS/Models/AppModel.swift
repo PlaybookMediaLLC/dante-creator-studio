@@ -371,7 +371,10 @@ final class AppModel {
             pages: existing.pages,
             presetID: existing.presetID,
             targetWPM: existing.targetWPM,
-            isPinned: false
+            isPinned: false,
+            folderID: existing.folderID,
+            localeIdentifier: existing.localeIdentifier,
+            speakerVoiceAssignments: existing.speakerVoiceAssignments
         )
         allScripts.insert(copy, at: 0)
         refreshVisibleScripts()
@@ -493,7 +496,7 @@ final class AppModel {
             cueColor: cueColor,
             cueBrightness: cueBrightness,
             overlayOpacity: overlayOpacity,
-            speechLocaleIdentifier: speechLocaleIdentifier,
+            speechLocaleIdentifier: effectiveSpeechLocaleIdentifier,
             targetWPM: activeTargetWPM,
             scriptTitle: activeScript?.displayTitle ?? "Untitled Take"
         )

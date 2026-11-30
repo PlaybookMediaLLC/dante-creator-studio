@@ -65,15 +65,35 @@ final class ListeningPlaylistController {
     @ObservationIgnored private let routingCoordinator: AudioRoutingCoordinator
     @ObservationIgnored private let registerSystemMediaControls: Bool
 
-    private final class ObserverBox: @unchecked Sendable {
-        var routeChangeObserver: NSObjectProtocol?
+    private nonisolated final class ObserverBox: @unchecked Sendable {
+        var notificationObservers: [NSObjectProtocol] = []
+        var emergencyHaltToken: UUID?
+        var routingCoordinator: AudioRoutingCoordinator?
+        var playTarget: Any?
+        var pauseTarget: Any?
+        var nextTarget: Any?
+        var previousTarget: Any?
         var remoteCommandTargetsRegistered: Bool = false
         let registerSystemMediaControls: Bool
 
-        init(registerSystemMediaControls: Bool) {
+        init(registerSystemMediaControls: Bool, routingCoordinator: AudioRoutingCoordinator) {
             self.registerSystemMediaControls = registerSystemMediaControls
+            self.routingCoordinator = routingCoordinator
         }
     }
+
+    private nonisolated final class CleanupPayload: @unchecked Sendable {
+        var observers: [NSObjectProtocol] = []
+        var emergencyHaltToken: UUID?
+        var routingCoordinator: AudioRoutingCoordinator?
+        var playTarget: Any?
+        var pauseTarget: Any?
+        var nextTarget: Any?
+        var previousTarget: Any?
+        var hadCommands: Bool = false
+        var useSystem: Bool = false
+    }
+
     @ObservationIgnored private let observerLock: OSAllocatedUnfairLock<ObserverBox>
 
     init(
@@ -93,7 +113,12 @@ final class ListeningPlaylistController {
         }
         self.routingCoordinator = routingCoordinator
         self.registerSystemMediaControls = registerSystemMediaControls
-        self.observerLock = OSAllocatedUnfairLock(initialState: ObserverBox(registerSystemMediaControls: registerSystemMediaControls))
+        self.observerLock = OSAllocatedUnfairLock(
+            initialState: ObserverBox(
+                registerSystemMediaControls: registerSystemMediaControls,
+                routingCoordinator: routingCoordinator
+            )
+        )
 
         if let saved = loadPersistedCursor() {
             self.currentItemIndex = saved.itemIndex
@@ -101,8 +126,13 @@ final class ListeningPlaylistController {
             self.currentSampleOffset = saved.sampleOffset
         }
 
+        let haltToken = routingCoordinator.registerEmergencyHaltHandler { [weak self] _ in
+            self?.suspendForCaptureOrRehearsal()
+        }
+        observerLock.withLockUnchecked { $0.emergencyHaltToken = haltToken }
+
         #if os(iOS)
-        let token = NotificationCenter.default.addObserver(
+        let routeToken = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: nil,
             queue: .main
@@ -115,24 +145,63 @@ final class ListeningPlaylistController {
                 }
             }
         }
-        observerLock.withLock { $0.routeChangeObserver = token }
+        let interruptToken = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let typeValue = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+            if type == .began {
+                Task { @MainActor [weak self] in
+                    self?.pause(reason: "Audio interrupted")
+                }
+            }
+        }
+        observerLock.withLockUnchecked {
+            $0.notificationObservers.append(contentsOf: [routeToken, interruptToken])
+        }
         #endif
     }
 
     deinit {
-        let (observer, hadCommands, useSystem) = observerLock.withLock { box -> (NSObjectProtocol?, Bool, Bool) in
-            let obs = box.routeChangeObserver
-            let had = box.remoteCommandTargetsRegistered
-            box.routeChangeObserver = nil
+        let payload = CleanupPayload()
+        observerLock.withLockUnchecked { box in
+            payload.observers = box.notificationObservers
+            payload.emergencyHaltToken = box.emergencyHaltToken
+            payload.routingCoordinator = box.routingCoordinator
+            payload.playTarget = box.playTarget
+            payload.pauseTarget = box.pauseTarget
+            payload.nextTarget = box.nextTarget
+            payload.previousTarget = box.previousTarget
+            payload.hadCommands = box.remoteCommandTargetsRegistered
+            payload.useSystem = box.registerSystemMediaControls
+            box.notificationObservers.removeAll()
+            box.emergencyHaltToken = nil
+            box.routingCoordinator = nil
+            box.playTarget = nil
+            box.pauseTarget = nil
+            box.nextTarget = nil
+            box.previousTarget = nil
             box.remoteCommandTargetsRegistered = false
-            return (obs, had, box.registerSystemMediaControls)
         }
-        if let observer {
+
+        for observer in payload.observers {
             NotificationCenter.default.removeObserver(observer)
         }
-        if hadCommands && useSystem {
+        if let haltToken = payload.emergencyHaltToken, let coord = payload.routingCoordinator {
             Task { @MainActor in
-                ListeningPlaylistController.clearSystemMediaControls()
+                coord.unregisterEmergencyHaltHandler(haltToken)
+            }
+        }
+        if payload.hadCommands && payload.useSystem {
+            Task { @MainActor in
+                ListeningPlaylistController.clearSystemMediaControls(
+                    playTarget: payload.playTarget,
+                    pauseTarget: payload.pauseTarget,
+                    nextTarget: payload.nextTarget,
+                    previousTarget: payload.previousTarget
+                )
             }
         }
     }
@@ -218,7 +287,7 @@ final class ListeningPlaylistController {
     }
 
     /// Hard `#104` invariant: entering recording or rehearsal MUST stop playlist playback,
-    /// clear `MPNowPlayingInfoCenter.default().nowPlayingInfo`, and unregister all
+    /// clear `MPNowPlayingInfoCenter.default().nowPlayingInfo`, and unregister all owned
     /// `MPRemoteCommandCenter` targets so AirPod taps cannot restart playback mid-take.
     func suspendForCaptureOrRehearsal() {
         isPlaying = false
@@ -240,45 +309,79 @@ final class ListeningPlaylistController {
     private func installRemoteCommandsIfNeeded() {
         guard !areRemoteCommandsRegistered else { return }
         areRemoteCommandsRegistered = true
-        observerLock.withLock { $0.remoteCommandTargetsRegistered = true }
-        guard registerSystemMediaControls else { return }
+        guard registerSystemMediaControls else {
+            observerLock.withLockUnchecked { $0.remoteCommandTargetsRegistered = true }
+            return
+        }
 
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.isEnabled = true
-        center.playCommand.addTarget { [weak self] _ in
+        let playTarget = center.playCommand.addTarget { [weak self] _ in
             Task { @MainActor in _ = self?.play() }
             return .success
         }
         center.pauseCommand.isEnabled = true
-        center.pauseCommand.addTarget { [weak self] _ in
+        let pauseTarget = center.pauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.pause(reason: "Remote pause") }
             return .success
         }
         center.nextTrackCommand.isEnabled = true
-        center.nextTrackCommand.addTarget { [weak self] _ in
+        let nextTarget = center.nextTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.nextItem() }
             return .success
         }
         center.previousTrackCommand.isEnabled = true
-        center.previousTrackCommand.addTarget { [weak self] _ in
+        let previousTarget = center.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.previousItem() }
             return .success
+        }
+
+        observerLock.withLockUnchecked { box in
+            box.remoteCommandTargetsRegistered = true
+            box.playTarget = playTarget
+            box.pauseTarget = pauseTarget
+            box.nextTarget = nextTarget
+            box.previousTarget = previousTarget
         }
     }
 
     private func teardownRemoteCommands() {
         areRemoteCommandsRegistered = false
-        observerLock.withLock { $0.remoteCommandTargetsRegistered = false }
+        var playTarget: Any?
+        var pauseTarget: Any?
+        var nextTarget: Any?
+        var previousTarget: Any?
+        observerLock.withLockUnchecked { box in
+            box.remoteCommandTargetsRegistered = false
+            playTarget = box.playTarget
+            pauseTarget = box.pauseTarget
+            nextTarget = box.nextTarget
+            previousTarget = box.previousTarget
+            box.playTarget = nil
+            box.pauseTarget = nil
+            box.nextTarget = nil
+            box.previousTarget = nil
+        }
         guard registerSystemMediaControls else { return }
-        Self.clearSystemMediaControls()
+        Self.clearSystemMediaControls(
+            playTarget: playTarget,
+            pauseTarget: pauseTarget,
+            nextTarget: nextTarget,
+            previousTarget: previousTarget
+        )
     }
 
-    private static func clearSystemMediaControls() {
+    private static func clearSystemMediaControls(
+        playTarget: Any?,
+        pauseTarget: Any?,
+        nextTarget: Any?,
+        previousTarget: Any?
+    ) {
         let center = MPRemoteCommandCenter.shared()
-        center.playCommand.removeTarget(nil)
-        center.pauseCommand.removeTarget(nil)
-        center.nextTrackCommand.removeTarget(nil)
-        center.previousTrackCommand.removeTarget(nil)
+        if let playTarget { center.playCommand.removeTarget(playTarget) }
+        if let pauseTarget { center.pauseCommand.removeTarget(pauseTarget) }
+        if let nextTarget { center.nextTrackCommand.removeTarget(nextTarget) }
+        if let previousTarget { center.previousTrackCommand.removeTarget(previousTarget) }
         center.playCommand.isEnabled = false
         center.pauseCommand.isEnabled = false
         center.nextTrackCommand.isEnabled = false

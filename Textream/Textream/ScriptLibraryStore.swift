@@ -209,7 +209,10 @@ final class ScriptLibraryStore {
             pages: existing.pages,
             presetID: existing.presetID,
             targetWPM: existing.targetWPM,
-            isPinned: false
+            isPinned: false,
+            folderID: existing.folderID,
+            localeIdentifier: existing.localeIdentifier,
+            speakerVoiceAssignments: existing.speakerVoiceAssignments
         )
         allScripts.insert(copy, at: 0)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)

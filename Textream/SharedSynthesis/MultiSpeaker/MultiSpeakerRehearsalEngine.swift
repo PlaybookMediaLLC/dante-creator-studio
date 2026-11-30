@@ -14,6 +14,7 @@
 import DanteSynthesisKit
 import Foundation
 import Observation
+import os
 
 nonisolated enum MultiSpeakerMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case listenToAll
@@ -54,9 +55,18 @@ final class MultiSpeakerRehearsalEngine {
     private(set) var scriptedTurnMetrics: [RehearsalTurnMetrics] = []
     private(set) var fallbackWarnings: [String] = []
 
+    private nonisolated final class GateHoldBox: @unchecked Sendable {
+        let inputGate: AudioInputGate
+        var token: UUID?
+
+        init(inputGate: AudioInputGate) {
+            self.inputGate = inputGate
+        }
+    }
+
     @ObservationIgnored private let routingCoordinator: AudioRoutingCoordinator
     @ObservationIgnored private let transcriber: FreeformSpeechTranscriber
-    @ObservationIgnored private var activeGateHold: AudioInputGateHold?
+    @ObservationIgnored private let gateHoldLock: OSAllocatedUnfairLock<GateHoldBox>
     @ObservationIgnored private var targetWPM: Int = ScriptMetrics.defaultWPM
     @ObservationIgnored private var dictionary: PronunciationDictionary = PronunciationDictionary()
     @ObservationIgnored private var scriptID: UUID?
@@ -64,6 +74,18 @@ final class MultiSpeakerRehearsalEngine {
     init(routingCoordinator: AudioRoutingCoordinator = .shared) {
         self.routingCoordinator = routingCoordinator
         self.transcriber = FreeformSpeechTranscriber(routingCoordinator: routingCoordinator)
+        self.gateHoldLock = OSAllocatedUnfairLock(initialState: GateHoldBox(inputGate: routingCoordinator.inputGate))
+    }
+
+    deinit {
+        let (gate, token) = gateHoldLock.withLock { box -> (AudioInputGate, UUID?) in
+            let existing = box.token
+            box.token = nil
+            return (box.inputGate, existing)
+        }
+        if let token {
+            _ = gate.open(token: token)
+        }
     }
 
     var currentTurn: SpeakerScriptTurn? {
@@ -107,7 +129,8 @@ final class MultiSpeakerRehearsalEngine {
     ) -> Bool {
         releaseGateHoldIfNeeded()
         let normalizedMap = Dictionary(
-            uniqueKeysWithValues: assignments.map { (SpeakerScriptParser.normalizeRoleName($0.key), $0.value) }
+            assignments.map { (SpeakerScriptParser.normalizeRoleName($0.key), $0.value) },
+            uniquingKeysWith: { _, latest in latest }
         )
         let parsed = SpeakerScriptParser.parseTurns(
             pages: pages,
@@ -151,15 +174,27 @@ final class MultiSpeakerRehearsalEngine {
         self.mode = .interviewQA
         self.preparedQuestions = valid
         self.freeformAnswers = []
-        self.voiceAssignments = [
-            "INTERVIEWER": .syntheticStockVoice(voiceID: interviewerVoiceID, displayName: interviewerDisplayName),
+        let interviewerAssignment: SpeakerVoiceAssignment = .syntheticStockVoice(
+            voiceID: interviewerVoiceID,
+            displayName: interviewerDisplayName
+        )
+        var assignmentsMap: [String: SpeakerVoiceAssignment] = [
+            "INTERVIEWER": interviewerAssignment,
             "GUEST": .humanRole,
         ]
+        for q in valid {
+            let normRole = SpeakerScriptParser.normalizeRoleName(q.speakerRole)
+            if !normRole.isEmpty && normRole != "GUEST" {
+                assignmentsMap[normRole] = interviewerAssignment
+            }
+        }
+        self.voiceAssignments = assignmentsMap
         self.turns = valid.enumerated().map { idx, q in
-            SpeakerScriptTurn(
+            let normRole = SpeakerScriptParser.normalizeRoleName(q.speakerRole)
+            return SpeakerScriptTurn(
                 id: "q-\(idx)-\(q.id.uuidString)",
                 pageIndex: 0,
-                speakerRole: q.speakerRole,
+                speakerRole: normRole.isEmpty ? "INTERVIEWER" : normRole,
                 spokenText: q.questionText,
                 rawLineUTF16Location: 0,
                 rawLineUTF16Length: (q.questionText as NSString).length,
@@ -194,7 +229,7 @@ final class MultiSpeakerRehearsalEngine {
             } else {
                 voiceName = "Interviewer"
             }
-            activeGateHold = routingCoordinator.inputGate.close()
+            acquireGateHold()
             state = .playingCounterpart(role: turn.speakerRole, voiceDisplayName: voiceName)
             return
         }
@@ -208,7 +243,7 @@ final class MultiSpeakerRehearsalEngine {
             } else {
                 voiceName = "Stock Voice"
             }
-            activeGateHold = routingCoordinator.inputGate.close()
+            acquireGateHold()
             state = .playingCounterpart(role: turn.speakerRole, voiceDisplayName: voiceName)
         }
     }
@@ -317,10 +352,22 @@ final class MultiSpeakerRehearsalEngine {
         state = .completed
     }
 
+    private func acquireGateHold() {
+        releaseGateHoldIfNeeded()
+        let hold = routingCoordinator.inputGate.close()
+        gateHoldLock.withLock { box in
+            box.token = hold.token
+        }
+    }
+
     private func releaseGateHoldIfNeeded() {
-        if let hold = activeGateHold {
-            activeGateHold = nil
-            routingCoordinator.inputGate.open(token: hold.token)
+        let token = gateHoldLock.withLock { box -> UUID? in
+            let existing = box.token
+            box.token = nil
+            return existing
+        }
+        if let token {
+            _ = routingCoordinator.inputGate.open(token: token)
         }
     }
 }

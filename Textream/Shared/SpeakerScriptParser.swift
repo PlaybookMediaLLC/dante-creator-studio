@@ -67,7 +67,7 @@ nonisolated struct PreparedQuestionItem: Identifiable, Equatable, Codable, Senda
     }
 }
 
-enum SpeakerScriptParser {
+nonisolated enum SpeakerScriptParser {
     /// Standard uppercase speaker role prefix at raw line start (`HOST:`, `GUEST:`, `CO-HOST:`, `INTERVIEWER:`, etc.).
     private static let lineStartRoleRegex = try! NSRegularExpression(
         pattern: "^[ \\t]*([A-Z][A-Z0-9 _-]{1,23})[ \\t]*:[ \\t]*(.*)$",
@@ -77,6 +77,12 @@ enum SpeakerScriptParser {
     /// User-authored Audio Description bracket cue (`[AD: ...]` for `#105`).
     private static let audioDescriptionRegex = try! NSRegularExpression(
         pattern: "\\[\\s*AD\\s*:\\s*([^\\]]+)\\]",
+        options: [.caseInsensitive]
+    )
+
+    /// Matches a line whose ENTIRE trimmed content is a single `[AD: ...]` cue.
+    private static let standaloneADLineRegex = try! NSRegularExpression(
+        pattern: "^\\[\\s*AD\\s*:\\s*([^\\]]+)\\]$",
         options: [.caseInsensitive]
     )
 
@@ -99,7 +105,6 @@ enum SpeakerScriptParser {
         var activeRole = "HOST"
 
         for (pageIdx, rawPage) in pages.enumerated() {
-            let nsPage = rawPage as NSString
             var lineOffset = 0
             let lines = rawPage.components(separatedBy: "\n")
 
@@ -110,12 +115,17 @@ enum SpeakerScriptParser {
                 let trimmedLine = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmedLine.isEmpty else { continue }
 
-                // Check for standalone `[AD: ...]` line
-                let adMatches = extractAudioDescriptionSegments(from: rawLine)
-                if !adMatches.isEmpty && trimmedLine.hasPrefix("[") && trimmedLine.hasSuffix("]") {
-                    for (adIdx, adText) in adMatches.enumerated() {
+                // Standalone `[AD: ...]` line ONLY (never dropping spoken text on mixed lines)
+                let nsTrimmed = trimmedLine as NSString
+                if let adMatch = standaloneADLineRegex.firstMatch(
+                    in: trimmedLine,
+                    options: [],
+                    range: NSRange(location: 0, length: nsTrimmed.length)
+                ), adMatch.numberOfRanges >= 2 {
+                    let adText = nsTrimmed.substring(with: adMatch.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !adText.isEmpty {
                         turns.append(SpeakerScriptTurn(
-                            id: "p\(pageIdx)-l\(lineIdx)-ad\(adIdx)",
+                            id: "p\(pageIdx)-l\(lineIdx)-ad0",
                             pageIndex: pageIdx,
                             speakerRole: "AD",
                             spokenText: adText,
@@ -123,8 +133,8 @@ enum SpeakerScriptParser {
                             rawLineUTF16Length: lineLengthUTF16,
                             isAudioDescription: true
                         ))
+                        continue
                     }
-                    continue
                 }
 
                 let nsLine = rawLine as NSString
@@ -133,7 +143,9 @@ enum SpeakerScriptParser {
                    match.numberOfRanges >= 3 {
                     let candidateRole = normalizeRoleName(nsLine.substring(with: match.range(at: 1)))
                     let bodyText = nsLine.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if allowedRoles.contains(candidateRole) || forceMultiSpeaker {
+                    // When configuredRoles are explicitly provided, only match configured + default roles
+                    // so notes like `NOTE:` or `STEP 1:` never spawn phantom speaker stems!
+                    if allowedRoles.contains(candidateRole) {
                         activeRole = candidateRole
                         if !bodyText.isEmpty {
                             turns.append(SpeakerScriptTurn(
@@ -193,13 +205,13 @@ enum SpeakerScriptParser {
     }
 
     static func normalizeRoleName(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "  ", with: " ")
+        raw.split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
             .uppercased()
     }
 }
 
-enum PreparedQuestionImporter {
+nonisolated enum PreparedQuestionImporter {
     private static let markdownPrefixRegex = try! NSRegularExpression(
         pattern: "^[ \\t]*(?:[-*+]\\s+|\\d+[.)]\\s+|#{1,6}\\s+|Q\\d*[:.)]\\s*)",
         options: [.caseInsensitive]

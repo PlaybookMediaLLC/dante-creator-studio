@@ -4,12 +4,14 @@
 //
 //  Streaming pure-Swift + Apple Compression ZIP64 batch archive writer (`#104`):
 //  - Streams entries in 64 KB chunks (zero full-file RAM buffering).
-//  - Supports > 4 GiB archives via ZIP64 extra field (`0x0001`), ZIP64 EOCD (`0x06064b50`),
-//    ZIP64 EOCD Locator (`0x07064b50`), and UTF-8 filename flag (`0x0800`).
-//  - Uses STORE (method 0) for already-compressed/large media (`.wav`, `.m4a`) and
-//    raw DEFLATE (`COMPRESSION_ZLIB`, method 8) for text/captions/manifests.
-//  - Cross-platform collision-proof filename sanitizer preventing path traversal and
-//    Windows reserved device names (`CON`, `NUL`, `PRN`, `AUX`, `COM1-9`, `LPT1-9`).
+//  - Strictly PKWARE APPNOTE §4.3.9.2 compliant: patches exact CRC-32, sizes, and LFH ZIP64
+//    extra field (`0x0001`) back into the Local File Header so both sequential (`libarchive` /
+//    macOS Archive Utility / `bsdtar`) and random-access (`zipfile` / `unzip`) readers decode
+//    both STORE and DEFLATE entries up to > 4 GiB cleanly with zero Bit-3 desync.
+//  - Sets standard Unix POSIX permissions (`0o100644 << 16`) and UTF-8 flag (`0x0800`).
+//  - Cross-platform collision-proof filename sanitizer preventing `..` traversal, duplicate
+//    paths, trailing dots/spaces after truncation, and Windows reserved device names across
+//    compound extensions (`CON.tar.gz`, `NUL.txt`, `COM1.wav`).
 //
 
 import Compression
@@ -26,6 +28,7 @@ public enum Zip64WriterError: Error, LocalizedError, Equatable, Sendable {
     case compressionFailed
     case archiveAlreadyFinalized
     case invalidEntryPath(String)
+    case duplicateEntryPath(String)
 
     public var errorDescription: String? {
         switch self {
@@ -34,6 +37,7 @@ public enum Zip64WriterError: Error, LocalizedError, Equatable, Sendable {
         case .compressionFailed: return "DEFLATE compression stream failed."
         case .archiveAlreadyFinalized: return "ZIP64 archive has already been finalized."
         case .invalidEntryPath(let path): return "Unsafe ZIP64 entry path: \(path)"
+        case .duplicateEntryPath(let path): return "Duplicate ZIP64 entry path: \(path)"
         }
     }
 }
@@ -41,6 +45,7 @@ public enum Zip64WriterError: Error, LocalizedError, Equatable, Sendable {
 public final class Zip64ArchiveWriter {
     public static let chunkSizeBytes = 65_536
     private static let zip64Cutoff: UInt64 = 0xFFFF_FFFF
+    private static let unixFileMode644: UInt32 = 0o100644 << 16
 
     private struct CentralRecord {
         let nameUTF8: Data
@@ -51,12 +56,14 @@ public final class Zip64ArchiveWriter {
         let localHeaderOffset: UInt64
         let modTime: UInt16
         let modDate: UInt16
+        let usedZip64LocalHeader: Bool
     }
 
     private let fileHandle: FileHandle
     private let forceZip64: Bool
     private var bytesWritten: UInt64 = 0
     private var records: [CentralRecord] = []
+    private var seenPaths = Set<String>()
     private var isFinalized = false
 
     public init(destinationURL: URL, forceZip64: Bool = false) throws {
@@ -70,6 +77,9 @@ public final class Zip64ArchiveWriter {
             guard fm.createFile(atPath: destinationURL.path, contents: nil) else {
                 throw Zip64WriterError.cannotCreateArchive("FileManager.createFile returned false.")
             }
+            #if os(iOS)
+            try? fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: destinationURL.path)
+            #endif
             self.fileHandle = try FileHandle(forWritingTo: destinationURL)
         } catch let err as Zip64WriterError {
             throw err
@@ -92,6 +102,9 @@ public final class Zip64ArchiveWriter {
     ) throws {
         guard !isFinalized else { throw Zip64WriterError.archiveAlreadyFinalized }
         let sanitizedPath = try Self.validateArchivePath(archivePath)
+        guard seenPaths.insert(sanitizedPath).inserted else {
+            throw Zip64WriterError.duplicateEntryPath(sanitizedPath)
+        }
         let resolvedMethod = method ?? Self.defaultMethod(forPath: sanitizedPath)
 
         guard let reader = try? FileHandle(forReadingFrom: sourceURL) else {
@@ -101,13 +114,15 @@ public final class Zip64ArchiveWriter {
 
         let attrs = try? FileManager.default.attributesOfItem(atPath: sourceURL.path)
         let modDateVal = (attrs?[.modificationDate] as? Date) ?? Date()
+        let fileSizeHint = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
         let (dosTime, dosDate) = Self.dosDateTime(from: modDateVal)
 
         try streamEntry(
             archivePath: sanitizedPath,
             method: resolvedMethod,
             dosTime: dosTime,
-            dosDate: dosDate
+            dosDate: dosDate,
+            expectedUncompressedSize: fileSizeHint
         ) {
             try reader.read(upToCount: Self.chunkSizeBytes)
         }
@@ -122,6 +137,9 @@ public final class Zip64ArchiveWriter {
     ) throws {
         guard !isFinalized else { throw Zip64WriterError.archiveAlreadyFinalized }
         let sanitizedPath = try Self.validateArchivePath(archivePath)
+        guard seenPaths.insert(sanitizedPath).inserted else {
+            throw Zip64WriterError.duplicateEntryPath(sanitizedPath)
+        }
         let resolvedMethod = method ?? Self.defaultMethod(forPath: sanitizedPath)
         let (dosTime, dosDate) = Self.dosDateTime(from: modificationDate)
 
@@ -130,7 +148,8 @@ public final class Zip64ArchiveWriter {
             archivePath: sanitizedPath,
             method: resolvedMethod,
             dosTime: dosTime,
-            dosDate: dosDate
+            dosDate: dosDate,
+            expectedUncompressedSize: UInt64(data.count)
         ) {
             guard cursor < data.count else { return nil }
             let end = min(data.count, cursor + Self.chunkSizeBytes)
@@ -151,7 +170,7 @@ public final class Zip64ArchiveWriter {
         let cdOffset = bytesWritten
         for rec in records {
             var entry = Data()
-            let needsZip64Size = forceZip64 || rec.uncompressedSize >= Self.zip64Cutoff || rec.compressedSize >= Self.zip64Cutoff
+            let needsZip64Size = rec.usedZip64LocalHeader || rec.uncompressedSize >= Self.zip64Cutoff || rec.compressedSize >= Self.zip64Cutoff
             let needsZip64Offset = forceZip64 || rec.localHeaderOffset >= Self.zip64Cutoff
 
             var extra = Data()
@@ -173,7 +192,7 @@ public final class Zip64ArchiveWriter {
             Self.appendLE(UInt32(0x0201_4b50), to: &entry) // Central Directory signature
             Self.appendLE(UInt16(0x032D), to: &entry)      // Version made by: Unix, ZIP 4.5
             Self.appendLE(versionNeeded, to: &entry)
-            Self.appendLE(UInt16(0x0808), to: &entry)      // Bit 3 (data descriptor) + Bit 11 (UTF-8)
+            Self.appendLE(UInt16(0x0800), to: &entry)      // Bit 11 (UTF-8); sizes/CRC patched directly in LFH
             Self.appendLE(rec.method, to: &entry)
             Self.appendLE(rec.modTime, to: &entry)
             Self.appendLE(rec.modDate, to: &entry)
@@ -185,7 +204,7 @@ public final class Zip64ArchiveWriter {
             Self.appendLE(UInt16(0), to: &entry)           // comment length
             Self.appendLE(UInt16(0), to: &entry)           // disk number start
             Self.appendLE(UInt16(0), to: &entry)           // internal file attrs
-            Self.appendLE(UInt32(0), to: &entry)           // external file attrs
+            Self.appendLE(Self.unixFileMode644, to: &entry) // Unix regular file 0644
             Self.appendLE(needsZip64Offset ? UInt32(0xFFFF_FFFF) : UInt32(rec.localHeaderOffset), to: &entry)
             entry.append(rec.nameUTF8)
             entry.append(extra)
@@ -204,7 +223,7 @@ public final class Zip64ArchiveWriter {
             var z64 = Data()
             Self.appendLE(UInt32(0x0606_4b50), to: &z64) // ZIP64 EOCD signature
             Self.appendLE(UInt64(44), to: &z64)          // Size of remaining ZIP64 EOCD record
-            Self.appendLE(UInt16(45), to: &z64)          // Version made by
+            Self.appendLE(UInt16(0x032D), to: &z64)      // Version made by: Unix, ZIP 4.5
             Self.appendLE(UInt16(45), to: &z64)          // Version needed
             Self.appendLE(UInt32(0), to: &z64)           // Disk number
             Self.appendLE(UInt32(0), to: &z64)           // Disk with start of CD
@@ -234,33 +253,42 @@ public final class Zip64ArchiveWriter {
         try writeData(eocd)
     }
 
-    // MARK: - Streaming Core
+    // MARK: - Streaming Core (APPNOTE §4.3.9.2 Compliant LFH Patching)
 
     private func streamEntry(
         archivePath: String,
         method: ZipCompressionMethod,
         dosTime: UInt16,
         dosDate: UInt16,
+        expectedUncompressedSize: UInt64,
         nextChunk: () throws -> Data?
     ) throws {
         let nameUTF8 = Data(archivePath.utf8)
         let localOffset = bytesWritten
+        // Reserve 20-byte ZIP64 extra field in LFH whenever forceZip64 or large entry so sizes
+        // can be patched cleanly in-place with zero Bit-3 ambiguity for STORE or DEFLATE readers.
+        let useZip64LFH = forceZip64 || expectedUncompressedSize >= Self.zip64Cutoff
+        let versionNeeded: UInt16 = useZip64LFH ? 45 : 20
 
-        // Local File Header with Bit 3 (data descriptor) + Bit 11 (UTF-8) so we stream in 1 pass
-        // without seeking backward; version 45 declares ZIP64 data descriptor compatibility.
         var lfh = Data()
         Self.appendLE(UInt32(0x0403_4b50), to: &lfh)
-        Self.appendLE(UInt16(45), to: &lfh)           // version needed (4.5 for ZIP64)
-        Self.appendLE(UInt16(0x0808), to: &lfh)       // bit 3 (data descriptor) | bit 11 (UTF-8)
+        Self.appendLE(versionNeeded, to: &lfh)
+        Self.appendLE(UInt16(0x0800), to: &lfh) // Bit 11 (UTF-8), exact sizes patched after streaming
         Self.appendLE(method.rawValue, to: &lfh)
         Self.appendLE(dosTime, to: &lfh)
         Self.appendLE(dosDate, to: &lfh)
-        Self.appendLE(UInt32(0), to: &lfh)            // crc32 deferred to data descriptor
-        Self.appendLE(UInt32(0), to: &lfh)            // compressed size deferred
-        Self.appendLE(UInt32(0), to: &lfh)            // uncompressed size deferred
+        Self.appendLE(UInt32(0), to: &lfh) // crc32 placeholder (offset +14)
+        Self.appendLE(useZip64LFH ? UInt32(0xFFFF_FFFF) : UInt32(0), to: &lfh) // compressed placeholder (+18)
+        Self.appendLE(useZip64LFH ? UInt32(0xFFFF_FFFF) : UInt32(0), to: &lfh) // uncompressed placeholder (+22)
         Self.appendLE(UInt16(nameUTF8.count), to: &lfh)
-        Self.appendLE(UInt16(0), to: &lfh)            // extra length
+        Self.appendLE(useZip64LFH ? UInt16(20) : UInt16(0), to: &lfh) // ZIP64 extra field = 4 + 16 bytes
         lfh.append(nameUTF8)
+        if useZip64LFH {
+            Self.appendLE(UInt16(0x0001), to: &lfh)
+            Self.appendLE(UInt16(16), to: &lfh)
+            Self.appendLE(UInt64(0), to: &lfh) // uncompressedSize placeholder
+            Self.appendLE(UInt64(0), to: &lfh) // compressedSize placeholder
+        }
         try writeData(lfh)
 
         var crc: UInt32 = 0xFFFF_FFFF
@@ -345,18 +373,29 @@ public final class Zip64ArchiveWriter {
         }
 
         let finalCRC = crc ^ 0xFFFF_FFFF
-        let use64BitDescriptor = forceZip64 || compressedSize >= Self.zip64Cutoff || uncompressedSize >= Self.zip64Cutoff
-        var dd = Data()
-        Self.appendLE(UInt32(0x0807_4b50), to: &dd)
-        Self.appendLE(finalCRC, to: &dd)
-        if use64BitDescriptor {
-            Self.appendLE(compressedSize, to: &dd)
-            Self.appendLE(uncompressedSize, to: &dd)
+        let endOfEntryOffset = bytesWritten
+
+        // Patch exact CRC-32 and sizes directly into the Local File Header
+        try fileHandle.seek(toOffset: localOffset + 14)
+        var patch = Data()
+        Self.appendLE(finalCRC, to: &patch)
+        if useZip64LFH {
+            Self.appendLE(UInt32(0xFFFF_FFFF), to: &patch)
+            Self.appendLE(UInt32(0xFFFF_FFFF), to: &patch)
+            try fileHandle.write(contentsOf: patch)
+
+            let zip64PayloadOffset = localOffset + 30 + UInt64(nameUTF8.count) + 4
+            try fileHandle.seek(toOffset: zip64PayloadOffset)
+            var z64Sizes = Data()
+            Self.appendLE(uncompressedSize, to: &z64Sizes)
+            Self.appendLE(compressedSize, to: &z64Sizes)
+            try fileHandle.write(contentsOf: z64Sizes)
         } else {
-            Self.appendLE(UInt32(compressedSize), to: &dd)
-            Self.appendLE(UInt32(uncompressedSize), to: &dd)
+            Self.appendLE(UInt32(compressedSize), to: &patch)
+            Self.appendLE(UInt32(uncompressedSize), to: &patch)
+            try fileHandle.write(contentsOf: patch)
         }
-        try writeData(dd)
+        try fileHandle.seek(toOffset: endOfEntryOffset)
 
         records.append(CentralRecord(
             nameUTF8: nameUTF8,
@@ -366,7 +405,8 @@ public final class Zip64ArchiveWriter {
             uncompressedSize: uncompressedSize,
             localHeaderOffset: localOffset,
             modTime: dosTime,
-            modDate: dosDate
+            modDate: dosDate,
+            usedZip64LocalHeader: useZip64LFH
         ))
     }
 
@@ -385,8 +425,9 @@ public final class Zip64ArchiveWriter {
     ]
 
     /// Sanitizes a single path component for macOS, iOS, Linux, and Windows filesystems:
-    /// strips `/ \ : * ? " < > |`, control chars, `..`, trailing dots/spaces, and neutralizes
-    /// Windows reserved device basenames (`CON`, `NUL`, `PRN`, `AUX`, `COM1-9`, `LPT1-9`).
+    /// strips `/ \ : * ? " < > |`, control chars, `..`, truncates to <= 64 chars BEFORE final
+    /// trailing dot/space trim, and neutralizes Windows reserved device stems even with compound
+    /// extensions (`CON.tar.gz` -> `_CON.tar.gz`, `NUL.txt` -> `_NUL.txt`).
     public static func sanitizeFilenameComponent(_ raw: String, fallback: String = "untitled") -> String {
         let forbidden: Set<Unicode.Scalar> = ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"]
         var cleaned = ""
@@ -398,18 +439,20 @@ public final class Zip64ArchiveWriter {
             }
         }
         cleaned = cleaned.replacingOccurrences(of: "..", with: "-")
-        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n\r"))
         while cleaned.contains("--") {
             cleaned = cleaned.replacingOccurrences(of: "--", with: "-")
         }
-        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        cleaned = String(cleaned.prefix(64))
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n\r-"))
         if cleaned.isEmpty {
             cleaned = fallback
         }
-        if windowsReservedBasenames.contains(cleaned.uppercased()) {
+        // Windows reserves device names matching the stem before the FIRST dot!
+        let firstStem = cleaned.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? cleaned
+        if windowsReservedBasenames.contains(firstStem.uppercased()) {
             cleaned = "_\(cleaned)"
         }
-        return String(cleaned.prefix(64))
+        return cleaned
     }
 
     /// Generates a deterministic, collision-proof folder prefix `01-<slug>-<shortUUID>` for batch exports.
@@ -420,25 +463,21 @@ public final class Zip64ArchiveWriter {
     }
 
     private static func validateArchivePath(_ path: String) throws -> String {
-        let normalized = path
-            .replacingOccurrences(of: "\\", with: "/")
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !normalized.isEmpty else {
+        let normalized = path.replacingOccurrences(of: "\\", with: "/")
+        if normalized.hasPrefix("/") || normalized.isEmpty {
             throw Zip64WriterError.invalidEntryPath(path)
         }
-        let segments = normalized.split(separator: "/").map(String.init)
-        guard !segments.isEmpty else {
+        let rawSegments = normalized.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !rawSegments.isEmpty else {
             throw Zip64WriterError.invalidEntryPath(path)
         }
-        let safeSegments = segments.map { seg -> String in
-            let parts = seg.split(separator: ".", omittingEmptySubsequences: false)
-            if parts.count >= 2, let ext = parts.last, !ext.isEmpty {
-                let base = parts.dropLast().joined(separator: ".")
-                let safeBase = sanitizeFilenameComponent(base, fallback: "file")
-                let safeExt = sanitizeFilenameComponent(String(ext), fallback: "bin")
-                return "\(safeBase).\(safeExt)"
+        var safeSegments: [String] = []
+        for seg in rawSegments {
+            // Explicitly reject empty, ".", or ".." path traversal segments
+            if seg.isEmpty || seg == "." || seg == ".." {
+                throw Zip64WriterError.invalidEntryPath(path)
             }
-            return sanitizeFilenameComponent(seg, fallback: "item")
+            safeSegments.append(sanitizeFilenameComponent(seg, fallback: "item"))
         }
         return safeSegments.joined(separator: "/")
     }

@@ -140,6 +140,7 @@ struct RootView: View {
                 scriptID: model.selectedScriptID,
                 scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
                 pages: model.activePages,
+                localeIdentifier: model.effectiveSpeechLocaleIdentifier,
                 dictionary: pronunciationDictionary,
                 speakerAssignments: model.activeScript?.speakerVoiceAssignments,
                 installedModelRevision: "kokoro-v3",
@@ -175,14 +176,14 @@ struct RootView: View {
             tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
             languageSuggestions.schedule(
                 text: script,
-                currentLocaleIdentifier: model.speechLocaleIdentifier
+                currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier
             )
         }
         .onChange(of: tableRead.activePageIndex) { _, pageIndex in
             guard tableRead.isPlaying, pageIndex != model.currentPageIndex else { return }
             model.selectPage(at: pageIndex)
         }
-        .onChange(of: model.speechLocaleIdentifier) { _, localeIdentifier in
+        .onChange(of: model.effectiveSpeechLocaleIdentifier) { _, localeIdentifier in
             guard !isShowingExpandedScriptEditor else { return }
             languageSuggestions.reset(
                 text: model.script,
@@ -923,10 +924,10 @@ private struct ExpandedScriptEditor: View {
         .onChange(of: draft, initial: true) { _, text in
             languageSuggestions.schedule(
                 text: text,
-                currentLocaleIdentifier: model.speechLocaleIdentifier
+                currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier
             )
         }
-        .onChange(of: model.speechLocaleIdentifier) { _, localeIdentifier in
+        .onChange(of: model.effectiveSpeechLocaleIdentifier) { _, localeIdentifier in
             languageSuggestions.reset(
                 text: draft,
                 currentLocaleIdentifier: localeIdentifier
@@ -942,7 +943,7 @@ private struct ExpandedScriptEditor: View {
 
     private func useSuggestedLanguage() {
         guard let localeIdentifier = languageSuggestions.useSuggestedLocale() else { return }
-        model.speechLocaleIdentifier = localeIdentifier
+        model.setActiveLocaleIdentifier(localeIdentifier)
     }
 }
 
