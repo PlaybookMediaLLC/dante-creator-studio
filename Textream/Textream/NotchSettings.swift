@@ -643,6 +643,24 @@ class NotchSettings {
         didSet { defaults.set(obsAutoStopTeleprompter, forKey: "dante.mac.obsAutoStopTeleprompter") }
     }
 
+    var obsTriggerRecordingOnStart: Bool {
+        didSet { defaults.set(obsTriggerRecordingOnStart, forKey: "dante.mac.obsTriggerRecordingOnStart") }
+    }
+
+    var obsStopRecordingOnStop: Bool {
+        didSet { defaults.set(obsStopRecordingOnStop, forKey: "dante.mac.obsStopRecordingOnStop") }
+    }
+
+    var takeExportFrameRate: Int {
+        didSet {
+            let normalized = TakeExportFormat.normalizedFrameRate(takeExportFrameRate)
+            if normalized != takeExportFrameRate {
+                takeExportFrameRate = normalized
+            }
+            defaults.set(normalized, forKey: "dante.mac.takeExportFrameRate")
+        }
+    }
+
     var font: NSFont {
         fontFamilyPreset.font(size: teleprompterFontSize)
     }
@@ -772,6 +790,13 @@ class NotchSettings {
         self.obsPassword = defaults.string(forKey: "dante.mac.obsPassword") ?? ""
         self.obsAutoStartTeleprompter = defaults.object(forKey: "dante.mac.obsAutoStartTeleprompter") as? Bool ?? true
         self.obsAutoStopTeleprompter = defaults.object(forKey: "dante.mac.obsAutoStopTeleprompter") as? Bool ?? true
+        self.obsTriggerRecordingOnStart = defaults.object(forKey: "dante.mac.obsTriggerRecordingOnStart") as? Bool ?? false
+        self.obsStopRecordingOnStop = defaults.object(forKey: "dante.mac.obsStopRecordingOnStop") as? Bool ?? true
+        if defaults.object(forKey: "dante.mac.takeExportFrameRate") != nil {
+            self.takeExportFrameRate = TakeExportFormat.normalizedFrameRate(defaults.integer(forKey: "dante.mac.takeExportFrameRate"))
+        } else {
+            self.takeExportFrameRate = 30
+        }
     }
 
     /// Restores every user-configurable preference to its factory default.
@@ -827,5 +852,8 @@ class NotchSettings {
         obsPassword = ""
         obsAutoStartTeleprompter = true
         obsAutoStopTeleprompter = true
+        obsTriggerRecordingOnStart = false
+        obsStopRecordingOnStop = true
+        takeExportFrameRate = 30
     }
 }

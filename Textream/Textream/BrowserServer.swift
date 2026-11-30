@@ -48,6 +48,7 @@ class BrowserServer {
     private weak var speechRecognizer: SpeechRecognizer?
     private var timerWordProgress: Double = 0
     private var contentActive: Bool = false
+    private var isHolding: (() -> Bool)?
 
     var httpPort: UInt16 { NotchSettings.shared.browserServerPort }
     var wsPort: UInt16 { httpPort + 1 }
@@ -74,16 +75,24 @@ class BrowserServer {
         for conn in wsConnections { conn.cancel() }
         wsConnections.removeAll()
         contentActive = false
+        isHolding = nil
     }
 
     // MARK: - Content Management
 
-    func showContent(speechRecognizer: SpeechRecognizer, words: [String], totalCharCount: Int, hasNextPage: Bool) {
+    func showContent(
+        speechRecognizer: SpeechRecognizer,
+        words: [String],
+        totalCharCount: Int,
+        hasNextPage: Bool,
+        isHolding: (() -> Bool)? = nil
+    ) {
         self.speechRecognizer = speechRecognizer
         self.words = words
         self.totalCharCount = totalCharCount
         self.hasNextPage = hasNextPage
         self.timerWordProgress = 0
+        self.isHolding = isHolding
         self.contentActive = true
         resendWordsToAll()
         startBroadcasting()
@@ -104,6 +113,7 @@ class BrowserServer {
 
     func hideContent() {
         contentActive = false
+        isHolding = nil
         broadcastTimer?.invalidate()
         broadcastTimer = nil
         broadcastInactive()
@@ -202,20 +212,21 @@ class BrowserServer {
     private func broadcastCurrentState() {
         guard contentActive, !wsConnections.isEmpty else { return }
 
+        let holding = isHolding?() ?? false
         let charCount: Int
         let mode = NotchSettings.shared.listeningMode
         // Check if scroll already reached the end, to stop advancing the timer
         let scrollDone = totalCharCount > 0 && charOffsetForWordProgress(timerWordProgress) >= totalCharCount
         switch mode {
         case .wordTracking:
-            charCount = speechRecognizer?.recognizedCharCount ?? 0
+            charCount = holding ? 0 : (speechRecognizer?.recognizedCharCount ?? 0)
         case .classic:
-            if !scrollDone {
+            if !holding && !scrollDone {
                 timerWordProgress += NotchSettings.shared.scrollSpeed * 0.1
             }
             charCount = charOffsetForWordProgress(timerWordProgress)
         case .silencePaused:
-            if !scrollDone && speechRecognizer?.isListening == true && (speechRecognizer?.isSpeaking ?? false) {
+            if !holding && !scrollDone && speechRecognizer?.isListening == true && (speechRecognizer?.isSpeaking ?? false) {
                 timerWordProgress += NotchSettings.shared.scrollSpeed * 0.1
             }
             charCount = charOffsetForWordProgress(timerWordProgress)

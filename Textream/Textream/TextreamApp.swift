@@ -14,6 +14,7 @@ extension Notification.Name {
     static let openAbout = Notification.Name("openAbout")
     static let openOnboarding = Notification.Name("openOnboarding")
     static let openQuickComposer = Notification.Name("openQuickComposer")
+    static let openTakesHistory = Notification.Name("openTakesHistory")
     static let newScript = Notification.Name("newScript")
     static let startPrompter = Notification.Name("startPrompter")
 }
@@ -140,6 +141,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        TextreamService.shared.overlayController.finalizeBeforeTermination()
+        TakeHistoryStore.shared.flushBackgroundIO()
+        TextreamService.shared.obsClient.disconnect()
         // Release the local model while the process is still fully alive: the
         // native Metal backend asserts if its device tears down during static
         // destruction while a model is still loaded (upstream ggml constraint).
@@ -191,6 +195,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 struct TextreamApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var settings = NotchSettings.shared
+    @State private var takeHistory = TakeHistoryStore.shared
     #if !APP_STORE
     @State private var updateController = AppUpdateController.shared
     #endif
@@ -264,14 +269,27 @@ struct TextreamApp: App {
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
 
+                Button("Takes History…") {
+                    NotificationCenter.default.post(name: .openTakesHistory, object: nil)
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+
                 Menu("Export Last Take") {
+                    let latestEntry = takeHistory.latestExportableEntry
+                    let fallbackRecord = TextreamService.shared.lastTakeRecord
+                    let hasCaptions = latestEntry?.hasCaptions ?? !(fallbackRecord?.wordTimings.isEmpty ?? true)
+                    let hasMarkers = latestEntry?.hasMarkers ?? !(fallbackRecord?.markers.isEmpty ?? true)
+
                     ForEach(TakeExportFormat.allCases) { format in
+                        let isCaptionFormat = (format == .srt || format == .vtt)
+                        let formatDisabled = isCaptionFormat ? !hasCaptions : !hasMarkers
                         Button(format.label) {
                             TextreamService.shared.exportLastTake(format: format)
                         }
+                        .disabled(formatDisabled)
                     }
                 }
-                .disabled(TextreamService.shared.lastTakeRecord == nil)
+                .disabled(takeHistory.latestExportableEntry == nil && TextreamService.shared.lastTakeRecord == nil)
 
                 Divider()
 

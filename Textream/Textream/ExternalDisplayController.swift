@@ -34,7 +34,8 @@ class ExternalDisplayController {
         words: [String],
         totalCharCount: Int,
         paragraphBreakBeforeWordIndices: Set<Int> = [],
-        hasNextPage: Bool = false
+        hasNextPage: Bool = false,
+        takeSession: TakeSessionController? = nil
     ) {
         let settings = NotchSettings.shared
         guard settings.externalDisplayMode != .off else { return }
@@ -54,10 +55,13 @@ class ExternalDisplayController {
             content: overlayContent,
             speechRecognizer: speechRecognizer,
             mirrorAxis: mirrorAxis,
-            handlesAutoNextPage: false
+            handlesAutoNextPage: false,
+            takeSession: takeSession
         )
+        .preferredColorScheme(.dark)
 
         let hostingView = NSHostingView(rootView: content)
+        hostingView.appearance = NSAppearance(named: .darkAqua)
 
         let panel = PrompterPanel(
             contentRect: screenFrame,
@@ -65,6 +69,7 @@ class ExternalDisplayController {
             backing: .buffered,
             defer: false
         )
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.isOpaque = true
         panel.backgroundColor = .black
         panel.hasShadow = false
@@ -89,6 +94,10 @@ class ExternalDisplayController {
                 }
             }
             .store(in: &cancellables)
+    }
+
+    var isShowing: Bool {
+        panel != nil
     }
 
     func dismiss() {
@@ -120,6 +129,8 @@ struct ExternalDisplayView: View {
     @Bindable var speechRecognizer: SpeechRecognizer
     let mirrorAxis: MirrorAxis?
     let handlesAutoNextPage: Bool
+    var takeSession: TakeSessionController? = nil
+    var takeHistoryStore: TakeHistoryStore = .shared
 
     private var words: [String] { content.words }
     private var totalCharCount: Int { content.totalCharCount }
@@ -130,6 +141,10 @@ struct ExternalDisplayView: View {
     @State private var isUserScrolling: Bool = false
     @State private var countdownRemaining: Int = 0
     @State private var countdownTimer: Timer? = nil
+
+    private var isAwaitingOBSStart: Bool {
+        takeSession?.isAwaitingOBSStart ?? false
+    }
 
     private var listeningMode: ListeningMode {
         NotchSettings.shared.listeningMode
@@ -177,6 +192,9 @@ struct ExternalDisplayView: View {
     }
 
     private var isEffectivelyListening: Bool {
+        if isAwaitingOBSStart {
+            return false
+        }
         switch listeningMode {
         case .wordTracking, .silencePaused:
             return speechRecognizer.isListening
@@ -195,11 +213,22 @@ struct ExternalDisplayView: View {
                 prompterView
             }
         }
+        .overlay(alignment: .topLeading) {
+            if handlesAutoNextPage {
+                fullscreenOBSStatusPill
+                    .padding(.top, 20)
+                    .padding(.leading, 40)
+            }
+        }
         .overlay(alignment: .topTrailing) {
             if NotchSettings.shared.showElapsedTime {
-                ElapsedTimeView(fontSize: 24)
-                    .padding(.top, 20)
-                    .padding(.trailing, 40)
+                ElapsedTimeView(
+                    fontSize: 24,
+                    anchorDate: takeSession?.timerAnchorDate,
+                    isHolding: isAwaitingOBSStart
+                )
+                .padding(.top, 20)
+                .padding(.trailing, 40)
             }
         }
         .scaleEffect(x: mirrorAxis?.scaleX ?? 1, y: mirrorAxis?.scaleY ?? 1)
@@ -209,8 +238,18 @@ struct ExternalDisplayView: View {
                 if listeningMode == .wordTracking {
                     speechRecognizer.stop()
                 }
-                if handlesAutoNextPage && hasNextPage && NotchSettings.shared.autoNextPage {
-                    startCountdown()
+                if handlesAutoNextPage {
+                    if hasNextPage {
+                        if NotchSettings.shared.autoNextPage {
+                            startCountdown()
+                        }
+                    } else if let result = takeSession?.finalizeAndPersist(
+                        at: ProcessInfo.processInfo.systemUptime,
+                        store: takeHistoryStore,
+                        isCompletionFreeze: true
+                    ) {
+                        TextreamService.shared.recordLastTake(result.record)
+                    }
                 }
             } else {
                 cancelCountdown()
@@ -228,7 +267,7 @@ struct ExternalDisplayView: View {
                 let now = ContinuousClock.now
                 let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
                 last = now
-                guard !isDone, !isUserScrolling else { continue }
+                guard !isDone, !isUserScrolling, !isAwaitingOBSStart else { continue }
                 let speed = NotchSettings.shared.scrollSpeed // words per second
                 switch listeningMode {
                 case .classic:
@@ -246,6 +285,73 @@ struct ExternalDisplayView: View {
             timerWordProgress = 0
             isUserScrolling = false
             cancelCountdown()
+        }
+        .onChange(of: effectiveCharCount) { _, newOffset in
+            guard handlesAutoNextPage, !isAwaitingOBSStart else { return }
+            takeSession?.recordProgress(
+                characterOffset: newOffset,
+                at: ProcessInfo.processInfo.systemUptime,
+                isRetake: false,
+                overlayContent: content
+            )
+        }
+        .onChange(of: content.manualMarkerRevision) { _, _ in
+            guard handlesAutoNextPage, !isAwaitingOBSStart else { return }
+            takeSession?.addManualMarker(
+                label: content.lastMarkerLabel,
+                at: ProcessInfo.processInfo.systemUptime
+            )
+        }
+        .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
+            guard handlesAutoNextPage, !isAwaitingOBSStart else { return }
+            if listeningMode != .wordTracking {
+                let targetOffset = content.promptScript.previousSentenceStartOffset(before: effectiveCharCount)
+                timerWordProgress = wordProgressForCharOffset(targetOffset)
+                speechRecognizer.retakeCount += 1
+                speechRecognizer.retakeBannerRevision &+= 1
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var fullscreenOBSStatusPill: some View {
+        if isAwaitingOBSStart {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color.orange)
+                    .frame(width: 9, height: 9)
+                Text("Starting OBS…")
+                    .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color.white.opacity(0.12), in: Capsule())
+        } else if takeSession?.isOBSAnchored == true {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 9, height: 9)
+                Text("OBS REC")
+                    .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color.white.opacity(0.12), in: Capsule())
+        } else if let warning = takeSession?.obsSyncStatusMessage, !warning.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.orange)
+                Text(warning)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.82))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.1), in: Capsule())
         }
     }
 
@@ -266,6 +372,7 @@ struct ExternalDisplayView: View {
                     cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
                     cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
                     onWordTap: { charOffset in
+                        guard !isAwaitingOBSStart else { return }
                         if listeningMode == .wordTracking {
                             speechRecognizer.jumpTo(charOffset: charOffset)
                         } else {
@@ -273,6 +380,7 @@ struct ExternalDisplayView: View {
                         }
                     },
                     onManualScroll: { scrolling, newProgress in
+                        guard !isAwaitingOBSStart else { return }
                         isUserScrolling = scrolling
                         if !scrolling {
                             timerWordProgress = max(0, min(Double(words.count), newProgress))
@@ -314,6 +422,7 @@ struct ExternalDisplayView: View {
 
                     if listeningMode != .classic {
                         Button {
+                            guard !isAwaitingOBSStart else { return }
                             if speechRecognizer.isListening {
                                 speechRecognizer.stop()
                             } else {
@@ -328,6 +437,9 @@ struct ExternalDisplayView: View {
                                 .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(isAwaitingOBSStart)
+                        .opacity(isAwaitingOBSStart ? 0.35 : 1)
+                        .accessibilityLabel(speechRecognizer.isListening ? "Mute microphone" : "Unmute microphone")
                     }
                 }
                 .padding(.horizontal, hPad)

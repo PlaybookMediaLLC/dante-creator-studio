@@ -5,6 +5,7 @@
 //  Navigation structure and live search index for the modernized Settings workspace.
 //
 
+import Darwin
 import Foundation
 
 // MARK: - Settings Tabs
@@ -544,6 +545,15 @@ enum SettingsSearchIndex {
             keywords: ["obs", "auto-start", "auto-stop", "record", "automation", "sync"],
             icon: "bolt.horizontal"
         ),
+        SettingsSearchItem(
+            id: "obs.twoWaySync",
+            tab: .obs,
+            section: "Recording automation",
+            title: "Two-Way OBS Recording Control",
+            subtitle: "Start and stop OBS recording from the teleprompter and anchor captions to 00:00:00:00.",
+            keywords: ["obs", "two-way", "startrecord", "stoprecord", "trigger", "frame-aligned", "timecode", "captions", "markers", "sync"],
+            icon: "arrow.left.arrow.right.circle"
+        ),
 
         // Shortcuts & Hardware
         SettingsSearchItem(
@@ -552,7 +562,7 @@ enum SettingsSearchIndex {
             section: "Live session controls",
             title: "Clickers, Foot Pedals & Controllers",
             subtitle: "View key and button bindings for presenter clickers, foot pedals, and gamepads.",
-            keywords: ["clicker", "pedal", "foot pedal", "controller", "gamepad", "bluetooth", "marker", "f13", "f14", "shortcuts", "keyboard"],
+            keywords: ["clicker", "pedal", "foot pedal", "controller", "gamepad", "bluetooth", "marker", "f13", "f14", "shortcuts", "keyboard", "takes", "history", "export"],
             icon: "gamecontroller"
         ),
 
@@ -647,20 +657,57 @@ enum SettingsNetworkValidator {
         abs(Int(portA) - Int(portB)) <= 1
     }
 
-    /// Trims whitespace and rejects embedded schemes, paths, or spaces for OBS host input.
+    /// Trims whitespace and rejects embedded schemes, paths, authority/query/fragment markers,
+    /// percent-encoding, control characters, embedded `host:port`, or spaces for OBS host input.
     static func sanitizeOBSHost(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "127.0.0.1" }
         guard !trimmed.contains("://"),
               !trimmed.contains("/"),
-              !trimmed.contains(where: { $0.isWhitespace }) else {
+              !trimmed.contains("\\"),
+              !trimmed.contains("@"),
+              !trimmed.contains("?"),
+              !trimmed.contains("#"),
+              !trimmed.contains("%"),
+              !trimmed.contains(where: { $0.isWhitespace }),
+              trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }) else {
             return nil
         }
-        return trimmed
+
+        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+            let inner = String(trimmed.dropFirst().dropLast())
+            let colonCount = inner.filter { $0 == ":" }.count
+            guard !inner.isEmpty, colonCount >= 2 else { return nil }
+            var addr = in6_addr()
+            guard inet_pton(AF_INET6, inner, &addr) == 1 else {
+                return nil
+            }
+            return trimmed
+        } else {
+            guard !trimmed.contains("["), !trimmed.contains("]") else { return nil }
+            let colonCount = trimmed.filter { $0 == ":" }.count
+            guard colonCount == 0 || colonCount >= 2 else { return nil }
+            if colonCount >= 2 {
+                var addr = in6_addr()
+                guard inet_pton(AF_INET6, trimmed, &addr) == 1 else {
+                    return nil
+                }
+                return trimmed
+            }
+            var components = URLComponents()
+            components.scheme = "ws"
+            components.host = trimmed
+            components.port = 4455
+            guard components.url != nil else { return nil }
+            return trimmed
+        }
     }
 
     static func isLoopbackHost(_ host: String) -> Bool {
-        let lower = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var lower = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("[") && lower.hasSuffix("]") {
+            lower = String(lower.dropFirst().dropLast())
+        }
         return lower.isEmpty || lower == "127.0.0.1" || lower == "localhost" || lower == "::1"
     }
 }

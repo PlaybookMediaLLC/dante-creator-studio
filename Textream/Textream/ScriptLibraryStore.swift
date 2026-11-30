@@ -13,6 +13,7 @@ final class ScriptLibraryStore {
 
     private let persistence: ScriptLibraryPersistence
     private let syncCoordinator: ScriptSyncCoordinator
+    private let notifyService: Bool
     private var allScripts: [DanteScript] = []
     private(set) var scripts: [DanteScript] = []
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
@@ -22,9 +23,11 @@ final class ScriptLibraryStore {
 
     init(
         persistence: ScriptLibraryPersistence = ScriptLibraryPersistence(),
-        syncCoordinator: ScriptSyncCoordinator? = nil
+        syncCoordinator: ScriptSyncCoordinator? = nil,
+        notifyService: Bool = true
     ) {
         self.persistence = persistence
+        self.notifyService = notifyService
         let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
         self.syncCoordinator = coordinator
         var loaded = persistence.load()
@@ -39,12 +42,18 @@ final class ScriptLibraryStore {
         self.allScripts = loaded
         self.scripts = visible
         self.selectedScriptID = visible[0].id
-        TextreamService.shared.activeTargetWPM = visible[0].targetWPM
-        TextreamService.shared.activeScriptTitle = visible[0].displayTitle
+        syncActiveScriptToService(visible[0])
 
         coordinator.onStatusChange = { [weak self] status in
             self?.syncStatus = status
         }
+    }
+
+    private func syncActiveScriptToService(_ script: DanteScript) {
+        guard notifyService else { return }
+        TextreamService.shared.activeScriptID = script.id
+        TextreamService.shared.activeTargetWPM = script.targetWPM
+        TextreamService.shared.activeScriptTitle = script.displayTitle
     }
 
     var filteredScripts: [DanteScript] {
@@ -73,6 +82,7 @@ final class ScriptLibraryStore {
     }
 
     private func applyMergedScripts(_ merged: [DanteScript]) {
+        let previousSelectedID = selectedScriptID
         var nextAll = ScriptLibraryPersistence.sorted(merged)
         var visible = nextAll.filter { !$0.isDeleted }
         if visible.isEmpty {
@@ -85,8 +95,18 @@ final class ScriptLibraryStore {
         scripts = visible
         if !visible.contains(where: { $0.id == selectedScriptID }), let first = visible.first {
             selectedScriptID = first.id
-            TextreamService.shared.activeTargetWPM = first.targetWPM
-            TextreamService.shared.activeScriptTitle = first.displayTitle
+            if notifyService,
+               TextreamService.shared.currentFileURL == nil,
+               !TextreamService.shared.directorIsReading,
+               TextreamService.shared.activeScriptID == previousSelectedID {
+                syncActiveScriptToService(first)
+            }
+        } else if let current = visible.first(where: { $0.id == selectedScriptID }),
+                  notifyService,
+                  TextreamService.shared.currentFileURL == nil,
+                  !TextreamService.shared.directorIsReading,
+                  TextreamService.shared.activeScriptID == current.id {
+            syncActiveScriptToService(current)
         }
         persistence.save(allScripts)
     }
@@ -108,8 +128,7 @@ final class ScriptLibraryStore {
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
         selectedScriptID = script.id
-        TextreamService.shared.activeTargetWPM = script.targetWPM
-        TextreamService.shared.activeScriptTitle = script.displayTitle
+        syncActiveScriptToService(script)
         persistence.save(allScripts)
         scheduleSync()
         return script
@@ -117,8 +136,7 @@ final class ScriptLibraryStore {
 
     func selectScript(_ script: DanteScript) {
         selectedScriptID = script.id
-        TextreamService.shared.activeTargetWPM = script.targetWPM
-        TextreamService.shared.activeScriptTitle = script.displayTitle
+        syncActiveScriptToService(script)
     }
 
     func updateActivePages(_ pages: [String]) {
@@ -153,12 +171,16 @@ final class ScriptLibraryStore {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
         if let title {
             allScripts[idx].title = title
-            TextreamService.shared.activeScriptTitle = allScripts[idx].displayTitle
+            if notifyService && TextreamService.shared.activeScriptID == selectedScriptID {
+                TextreamService.shared.activeScriptTitle = allScripts[idx].displayTitle
+            }
         }
         if let targetWPM {
             let clamped = ScriptMetrics.clampedWPM(targetWPM)
             allScripts[idx].targetWPM = clamped
-            TextreamService.shared.activeTargetWPM = clamped
+            if notifyService && TextreamService.shared.activeScriptID == selectedScriptID {
+                TextreamService.shared.activeTargetWPM = clamped
+            }
         }
         if let presetID {
             allScripts[idx].presetID = presetID
@@ -173,7 +195,7 @@ final class ScriptLibraryStore {
     func renameScript(id: UUID, to newTitle: String) {
         guard let idx = allScripts.firstIndex(where: { $0.id == id }) else { return }
         allScripts[idx].title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if id == selectedScriptID {
+        if notifyService, id == selectedScriptID, TextreamService.shared.activeScriptID == id {
             TextreamService.shared.activeScriptTitle = allScripts[idx].displayTitle
         }
         allScripts[idx].updatedAt = Date()
@@ -207,6 +229,7 @@ final class ScriptLibraryStore {
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
         selectedScriptID = copy.id
+        syncActiveScriptToService(copy)
         persistence.save(allScripts)
         scheduleSync()
         return copy
@@ -221,8 +244,7 @@ final class ScriptLibraryStore {
         scripts = allScripts.filter { !$0.isDeleted }
         if selectedScriptID == id, let first = scripts.first {
             selectedScriptID = first.id
-            TextreamService.shared.activeTargetWPM = first.targetWPM
-            TextreamService.shared.activeScriptTitle = first.displayTitle
+            syncActiveScriptToService(first)
         }
         persistence.save(allScripts)
         scheduleSync()
