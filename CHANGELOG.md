@@ -1,3 +1,10 @@
+# [1.11.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.10.0...v1.11.0) (2026-11-30)
+
+
+### Features
+
+* iOS Studio Remote script browser & session launcher + real-time CloudKit/Bonjour sync ([#24](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/24)) ([#111](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/111)) ([24f7258](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/24f72584128a72d1a4e85cff710f6d735d38381b))
+
 # [1.10.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.9.4...v1.10.0) (2026-11-30)
 
 
