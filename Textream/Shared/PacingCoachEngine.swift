@@ -55,7 +55,7 @@ struct PaceSnapshot: Equatable, Sendable {
     }
 }
 
-struct TakeSummary: Equatable, Sendable {
+struct TakeSummary: Equatable, Codable, Sendable {
     let durationSeconds: TimeInterval
     let averageWPM: Int
     let targetWPM: Int
@@ -64,6 +64,52 @@ struct TakeSummary: Equatable, Sendable {
     let completionRatio: Double
     let retakeCount: Int
     let longestPauseSeconds: TimeInterval
+
+    init(
+        durationSeconds: TimeInterval,
+        averageWPM: Int,
+        targetWPM: Int,
+        spokenWordsCompleted: Int,
+        totalSpokenWords: Int,
+        completionRatio: Double,
+        retakeCount: Int,
+        longestPauseSeconds: TimeInterval
+    ) {
+        self.durationSeconds = Self.sanitizedNonNegative(durationSeconds)
+        self.averageWPM = max(0, averageWPM)
+        self.targetWPM = ScriptMetrics.clampedWPM(targetWPM)
+        self.spokenWordsCompleted = max(0, spokenWordsCompleted)
+        self.totalSpokenWords = max(0, totalSpokenWords)
+        self.completionRatio = min(1.0, Self.sanitizedNonNegative(completionRatio))
+        self.retakeCount = max(0, retakeCount)
+        self.longestPauseSeconds = Self.sanitizedNonNegative(longestPauseSeconds)
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let duration = try container.decodeIfPresent(TimeInterval.self, forKey: .durationSeconds) ?? 0
+        let avgWPM = try container.decodeIfPresent(Int.self, forKey: .averageWPM) ?? 0
+        let target = try container.decodeIfPresent(Int.self, forKey: .targetWPM) ?? ScriptMetrics.defaultWPM
+        let completed = try container.decodeIfPresent(Int.self, forKey: .spokenWordsCompleted) ?? 0
+        let total = try container.decodeIfPresent(Int.self, forKey: .totalSpokenWords) ?? 0
+        let ratio = try container.decodeIfPresent(Double.self, forKey: .completionRatio) ?? 0
+        let retakes = try container.decodeIfPresent(Int.self, forKey: .retakeCount) ?? 0
+        let pause = try container.decodeIfPresent(TimeInterval.self, forKey: .longestPauseSeconds) ?? 0
+        self.init(
+            durationSeconds: duration,
+            averageWPM: avgWPM,
+            targetWPM: target,
+            spokenWordsCompleted: completed,
+            totalSpokenWords: total,
+            completionRatio: ratio,
+            retakeCount: retakes,
+            longestPauseSeconds: pause
+        )
+    }
+
+    private static func sanitizedNonNegative(_ value: Double) -> Double {
+        value.isFinite ? max(0, value) : 0
+    }
 
     var formattedDuration: String {
         ScriptMetrics.formattedDuration(seconds: Int(durationSeconds.rounded()))
@@ -80,21 +126,26 @@ struct TakeSummary: Equatable, Sendable {
 }
 
 struct PacingCoachEngine: Sendable {
-    private struct WordStep {
+    private struct WordStep: Sendable {
         let timestamp: TimeInterval
         let wordsAdded: Int
         let activeInterval: TimeInterval
     }
 
-    private let spokenWordEndOffsets: [Int]
-    let targetWPM: Int
+    private var spokenWordEndOffsets: [Int]
+    private(set) var targetWPM: Int
     private let windowSeconds: TimeInterval
     private let maxActiveGapSeconds: TimeInterval
 
+    private var currentPageIndex: Int
+    private var visitedPages: Set<Int>
+    private var wordCountByPage: [Int: Int]
+    private var maxReachedByPage: [Int: Int]
+
     private var startedAt: TimeInterval?
+    private var hasSpokenFirstWord: Bool = false
     private var lastEventAt: TimeInterval?
     private var lastCharacterOffset: Int = 0
-    private var maxSpokenWordsReached: Int = 0
     private var totalForwardWordsSpoken: Int = 0
     private var totalActiveSpeakingSeconds: TimeInterval = 0
     private var longestPauseSeconds: TimeInterval = 0
@@ -104,42 +155,106 @@ struct PacingCoachEngine: Sendable {
     init(
         script: PromptScript,
         targetWPM: Int = ScriptMetrics.defaultWPM,
+        initialPageIndex: Int = 0,
         windowSeconds: TimeInterval = 15.0,
         maxActiveGapSeconds: TimeInterval = 4.0
     ) {
-        self.spokenWordEndOffsets = script.words
+        let offsets = script.words
             .filter { !$0.isAnnotation }
             .map { $0.characterRange.upperBound }
+        let safePage = max(0, initialPageIndex)
+        self.spokenWordEndOffsets = offsets
         self.targetWPM = ScriptMetrics.clampedWPM(targetWPM)
         self.windowSeconds = max(5.0, windowSeconds)
         self.maxActiveGapSeconds = max(1.5, maxActiveGapSeconds)
+        self.currentPageIndex = safePage
+        self.visitedPages = [safePage]
+        self.wordCountByPage = [safePage: offsets.count]
+        self.maxReachedByPage = [safePage: 0]
     }
 
     var totalSpokenWords: Int {
-        spokenWordEndOffsets.count
+        wordCountByPage.values.reduce(0, +)
     }
 
-    mutating func reset(script: PromptScript? = nil, targetWPM: Int? = nil) {
-        let nextScript = script
-        let nextTarget = targetWPM ?? self.targetWPM
-        if let nextScript {
+    mutating func reset(
+        script: PromptScript? = nil,
+        targetWPM: Int? = nil,
+        initialPageIndex: Int? = nil
+    ) {
+        let nextTarget = ScriptMetrics.clampedWPM(targetWPM ?? self.targetWPM)
+        let nextPage = max(0, initialPageIndex ?? currentPageIndex)
+        if let script {
             self = PacingCoachEngine(
-                script: nextScript,
+                script: script,
                 targetWPM: nextTarget,
+                initialPageIndex: nextPage,
                 windowSeconds: windowSeconds,
                 maxActiveGapSeconds: maxActiveGapSeconds
             )
         } else {
+            self.targetWPM = nextTarget
+            currentPageIndex = nextPage
+            visitedPages = [nextPage]
+            wordCountByPage = [nextPage: spokenWordEndOffsets.count]
+            maxReachedByPage = [nextPage: 0]
             startedAt = nil
+            hasSpokenFirstWord = false
             lastEventAt = nil
             lastCharacterOffset = 0
-            maxSpokenWordsReached = 0
             totalForwardWordsSpoken = 0
             totalActiveSpeakingSeconds = 0
             longestPauseSeconds = 0
             retakeCount = 0
             recentSteps.removeAll(keepingCapacity: true)
         }
+    }
+
+    /// Anchors pacing start time (for example, to a confirmed OBS recording start event)
+    /// without poisoning first-word WPM seeding or pre-speech pause metrics.
+    mutating func anchorStart(at timestamp: TimeInterval) {
+        startedAt = timestamp
+        lastEventAt = max(lastEventAt ?? timestamp, timestamp)
+        recentSteps.removeAll { $0.timestamp < timestamp }
+        if !hasSpokenFirstWord {
+            longestPauseSeconds = 0
+        }
+    }
+
+    /// Transitions to another script page within the same continuous take, preserving elapsed
+    /// time, active speaking history, and cumulative spoken-word counts across pages.
+    mutating func switchToPage(index: Int, script: PromptScript, at timestamp: TimeInterval) {
+        let safePage = max(0, index)
+        let offsets = script.words
+            .filter { !$0.isAnnotation }
+            .map { $0.characterRange.upperBound }
+
+        visitedPages.insert(safePage)
+
+        currentPageIndex = safePage
+        spokenWordEndOffsets = offsets
+        wordCountByPage[safePage] = offsets.count
+        if maxReachedByPage[safePage] == nil {
+            maxReachedByPage[safePage] = 0
+        }
+        lastCharacterOffset = 0
+        if startedAt != nil {
+            lastEventAt = max(lastEventAt ?? timestamp, timestamp)
+        }
+        pruneWindow(at: timestamp)
+    }
+
+    /// Updates the active page's script in place (for example, Director Mode live edits)
+    /// while preserving timing history and clamping cursors safely.
+    mutating func updateLiveScript(_ script: PromptScript) {
+        let offsets = script.words
+            .filter { !$0.isAnnotation }
+            .map { $0.characterRange.upperBound }
+        spokenWordEndOffsets = offsets
+        wordCountByPage[currentPageIndex] = offsets.count
+        lastCharacterOffset = min(lastCharacterOffset, script.characterCount)
+        let currentMax = maxReachedByPage[currentPageIndex] ?? 0
+        maxReachedByPage[currentPageIndex] = min(currentMax, offsets.count)
     }
 
     @discardableResult
@@ -151,12 +266,15 @@ struct PacingCoachEngine: Sendable {
         let clampedOffset = max(0, characterOffset)
         let currentWordCount = spokenWordsCompleted(at: clampedOffset)
 
-        if startedAt == nil {
+        if !hasSpokenFirstWord {
             if currentWordCount > 0 {
-                startedAt = timestamp
-                lastEventAt = timestamp
+                if startedAt == nil {
+                    startedAt = timestamp
+                }
+                hasSpokenFirstWord = true
+                lastEventAt = max(startedAt ?? timestamp, timestamp)
                 lastCharacterOffset = clampedOffset
-                maxSpokenWordsReached = currentWordCount
+                maxReachedByPage[currentPageIndex] = max(maxReachedByPage[currentPageIndex] ?? 0, currentWordCount)
                 totalForwardWordsSpoken = currentWordCount
                 // Seed initial interval assuming target pace for the first batch so rolling WPM starts smoothly.
                 let seedInterval = max(0.5, Double(currentWordCount) / (Double(targetWPM) / 60.0))
@@ -172,7 +290,7 @@ struct PacingCoachEngine: Sendable {
         if isRetake || clampedOffset < lastCharacterOffset {
             retakeCount += 1
             lastCharacterOffset = clampedOffset
-            lastEventAt = timestamp
+            lastEventAt = max(lastEventAt ?? timestamp, timestamp)
             pruneWindow(at: timestamp)
             return snapshot(at: timestamp)
         }
@@ -188,10 +306,10 @@ struct PacingCoachEngine: Sendable {
                 : max(0.05, rawDeltaTime)
             totalForwardWordsSpoken += wordsDelta
             totalActiveSpeakingSeconds += activeDt
-            maxSpokenWordsReached = max(maxSpokenWordsReached, currentWordCount)
+            maxReachedByPage[currentPageIndex] = max(maxReachedByPage[currentPageIndex] ?? 0, currentWordCount)
             recentSteps.append(WordStep(timestamp: timestamp, wordsAdded: wordsDelta, activeInterval: activeDt))
             lastCharacterOffset = clampedOffset
-            lastEventAt = timestamp
+            lastEventAt = max(lastEventAt ?? timestamp, timestamp)
         } else if clampedOffset > lastCharacterOffset {
             lastCharacterOffset = clampedOffset
         }
@@ -202,13 +320,17 @@ struct PacingCoachEngine: Sendable {
 
     mutating func recordRetake(at timestamp: TimeInterval) {
         retakeCount += 1
-        lastEventAt = timestamp
+        lastEventAt = max(lastEventAt ?? timestamp, timestamp)
         pruneWindow(at: timestamp)
     }
 
     func snapshot(at timestamp: TimeInterval) -> PaceSnapshot {
         let elapsed = startedAt.map { max(0, timestamp - $0) } ?? 0
-        let completed = spokenWordsCompleted(at: lastCharacterOffset)
+        let currentPageCompleted = spokenWordsCompleted(at: lastCharacterOffset)
+        let otherPagesCompleted = maxReachedByPage.reduce(0) { sum, pair in
+            pair.key == currentPageIndex ? sum : sum + pair.value
+        }
+        let completed = otherPagesCompleted + currentPageCompleted
 
         let windowCutoff = timestamp - windowSeconds
         var windowWords = 0
@@ -237,7 +359,8 @@ struct PacingCoachEngine: Sendable {
         let deltaSeconds = completed > 0 ? Int((elapsed - expectedElapsedForCompleted).rounded()) : 0
 
         let effectivePace = rollingWPM > 0 ? Double(rollingWPM) : Double(targetWPM)
-        let remainingWords = max(0, totalSpokenWords - completed)
+        let total = totalSpokenWords
+        let remainingWords = max(0, total - completed)
         let projectedRemaining = Double(remainingWords) / (effectivePace / 60.0)
         let projectedTotal = Int((elapsed + projectedRemaining).rounded())
 
@@ -260,7 +383,7 @@ struct PacingCoachEngine: Sendable {
             averageWPM: averageWPM,
             targetWPM: targetWPM,
             spokenWordsCompleted: completed,
-            totalSpokenWords: totalSpokenWords,
+            totalSpokenWords: total,
             elapsedSeconds: elapsed,
             deltaSeconds: deltaSeconds,
             projectedTotalSeconds: projectedTotal,
@@ -270,15 +393,17 @@ struct PacingCoachEngine: Sendable {
 
     func makeSummary(at timestamp: TimeInterval) -> TakeSummary {
         let snap = snapshot(at: timestamp)
-        let ratio = totalSpokenWords > 0
-            ? min(1.0, Double(maxSpokenWordsReached) / Double(totalSpokenWords))
+        let total = totalSpokenWords
+        let completed = min(total, maxReachedByPage.values.reduce(0, +))
+        let ratio = total > 0
+            ? min(1.0, Double(completed) / Double(total))
             : 0
         return TakeSummary(
             durationSeconds: snap.elapsedSeconds,
             averageWPM: snap.averageWPM,
             targetWPM: targetWPM,
-            spokenWordsCompleted: maxSpokenWordsReached,
-            totalSpokenWords: totalSpokenWords,
+            spokenWordsCompleted: completed,
+            totalSpokenWords: total,
             completionRatio: ratio,
             retakeCount: retakeCount,
             longestPauseSeconds: longestPauseSeconds

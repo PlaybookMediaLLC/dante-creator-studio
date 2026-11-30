@@ -10,15 +10,19 @@ import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor
 class TextreamService: NSObject, ObservableObject {
     static let shared = TextreamService()
     private static let lastDocumentBookmarkDefaultsKey = "lastDocumentDirectoryBookmark"
-    let overlayController = NotchOverlayController()
+    let takeHistoryStore: TakeHistoryStore
+    let overlayController: NotchOverlayController
     let externalDisplayController = ExternalDisplayController()
     let browserServer = BrowserServer()
     let directorServer = DirectorServer()
-    let obsClient = OBSWebSocketClient()
+    let obsClient: OBSWebSocketClient
+    private(set) var obsSyncCoordinator: OBSSyncCoordinator!
     var onOverlayDismissed: (() -> Void)?
+    var canAutoStartPrompterFromOBS: (() -> Bool)?
     var onBeforeRemoteScriptLaunch: (() -> Void)?
     var launchedExternally = false
     @Published var directorIsReading = false
@@ -32,11 +36,128 @@ class TextreamService: NSObject, ObservableObject {
     @Published var currentPageIndex: Int = 0
     @Published var readPages: Set<Int> = []
     @Published var lastTakeRecord: TakeTranscriptRecord? = nil
-    var activeScriptID: UUID? = nil
+    @Published var activeScriptID: UUID? = nil
     var activeTargetWPM: Int = ScriptMetrics.defaultWPM
     var activeScriptTitle: String = "Untitled Script"
     private var activeAdHocText: String? = nil
     private var savedDirectorListeningMode: ListeningMode? = nil
+
+    internal init(
+        takeHistoryStore: TakeHistoryStore? = nil,
+        obsClient: OBSWebSocketClient? = nil
+    ) {
+        let resolvedStore = takeHistoryStore ?? .shared
+        self.takeHistoryStore = resolvedStore
+        self.overlayController = NotchOverlayController(takeHistoryStore: resolvedStore)
+        self.obsClient = obsClient ?? OBSWebSocketClient()
+        super.init()
+        configureTakeHistoryCallbacks()
+        configureOBSSyncCoordinator()
+    }
+
+    private func configureTakeHistoryCallbacks() {
+        takeHistoryStore.onDeletedTakeIDs = { [weak self] deletedIDs in
+            guard let self, let lastID = self.lastTakeRecord?.id, deletedIDs.contains(lastID) else {
+                return
+            }
+            self.lastTakeRecord = nil
+        }
+    }
+
+    private func configureOBSSyncCoordinator() {
+        let coordinator = OBSSyncCoordinator(
+            obsClient: obsClient,
+            settings: {
+                let s = NotchSettings.shared
+                return OBSSyncCoordinator.SettingsSnapshot(
+                    obsWebSocketEnabled: s.obsWebSocketEnabled,
+                    obsTriggerRecordingOnStart: s.obsTriggerRecordingOnStart,
+                    obsStopRecordingOnStop: s.obsStopRecordingOnStop,
+                    obsAutoStartTeleprompter: s.obsAutoStartTeleprompter,
+                    obsAutoStopTeleprompter: s.obsAutoStopTeleprompter
+                )
+            },
+            canAutoStartPrompter: { [weak self] in
+                guard let self else { return false }
+                if let hook = self.canAutoStartPrompterFromOBS {
+                    return hook()
+                }
+                return !NotchSettings.shared.directorModeEnabled
+                    && !self.directorIsReading
+                    && !self.currentPageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            },
+            isPrompterActive: { [weak self] in
+                self?.overlayController.isActiveSession ?? false
+            },
+            launchPrompter: { [weak self] anchorTimestamp, obsAnchored, awaitingOBSStart in
+                guard let self else { return false }
+                return self.launchCurrentPage(
+                    anchorTimestamp: anchorTimestamp,
+                    obsAnchored: obsAnchored,
+                    awaitingOBSStart: awaitingOBSStart
+                )
+            },
+            anchorAndResumeActivePrompter: { [weak self] timestamp in
+                guard let self else { return }
+                self.overlayController.anchorActiveSessionToOBSStart(at: timestamp)
+                self.overlayController.triggerResume()
+                self.postAccessibilityAnnouncement("OBS recording started, captions anchored to zero")
+            },
+            releasePrompter: { [weak self] anchorTimestamp, obsAnchored, warningMessage in
+                guard let self else { return }
+                self.overlayController.releaseOBSArmingAndStartTracking(
+                    anchorTimestamp: anchorTimestamp,
+                    obsAnchored: obsAnchored,
+                    warningMessage: warningMessage
+                )
+                if obsAnchored {
+                    self.postAccessibilityAnnouncement("OBS recording started, captions anchored to zero")
+                } else if let warningMessage, !warningMessage.isEmpty {
+                    self.postAccessibilityAnnouncement(warningMessage)
+                }
+            },
+            dismissPrompter: { [weak self] obsOutputFilename in
+                self?.overlayController.dismiss(obsOutputFilename: obsOutputFilename)
+            },
+            attachOBSOutputFilename: { [weak self] filename, takeID in
+                guard let self else { return }
+                self.takeHistoryStore.attachOBSOutputFilename(filename, to: takeID)
+                if let last = self.lastTakeRecord, last.id == takeID {
+                    self.lastTakeRecord = last.withOBSOutputFilename(filename)
+                }
+            },
+            recordPendingOBSOutputFilename: { [weak self] filename in
+                self?.overlayController.takeSession.recordPendingOBSOutputFilename(filename)
+            }
+        )
+        self.obsSyncCoordinator = coordinator
+
+        obsClient.onRecordingStarting = { [weak coordinator] in
+            coordinator?.handleOBSRecordingStarting()
+        }
+        obsClient.onRecordingStarted = { [weak coordinator] timestamp in
+            coordinator?.handleOBSRecordingStarted(at: timestamp)
+        }
+        obsClient.onRecordingStopped = { [weak coordinator] outputFilename in
+            coordinator?.handleOBSRecordingStopped(outputFilename: outputFilename)
+        }
+        obsClient.onConnectionStateChanged = { [weak coordinator] state in
+            coordinator?.handleOBSConnectionStateChanged(state)
+        }
+    }
+
+    private func postAccessibilityAnnouncement(_ message: String) {
+        guard let app = NSApp else { return }
+        let userInfo: [NSAccessibility.NotificationUserInfoKey: Any] = [
+            .announcement: message,
+            .priority: NSAccessibilityPriorityLevel.high.rawValue
+        ]
+        NSAccessibility.post(
+            element: app,
+            notification: .announcementRequested,
+            userInfo: userInfo
+        )
+    }
 
     var hasNextPage: Bool {
         for i in (currentPageIndex + 1)..<pages.count {
@@ -61,52 +182,123 @@ class TextreamService: NSObject, ObservableObject {
         return sourcePages.firstIndex { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
-    func readText(_ text: String, isExternalTrigger: Bool = true, bypassPreRoll: Bool = false) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Explicit local user Start entry point (Play button / ⌘↩).
+    /// Routes through `OBSSyncCoordinator` so two-way OBS recording only triggers on deliberate user Start.
+    func startCurrentPageWithOBSSyncIfNeeded() {
+        let trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-
-        if isExternalTrigger {
-            launchedExternally = true
-            hideMainWindow()
+        activeAdHocText = nil
+        obsSyncCoordinator.beginPrompterLaunch()
+        if case .awaitingOBSStart = obsSyncCoordinator.state {
+            postAccessibilityAnnouncement("Starting OBS recording")
         }
+    }
+
+    @discardableResult
+    private func launchCurrentPage(
+        anchorTimestamp: TimeInterval?,
+        obsAnchored: Bool,
+        awaitingOBSStart: Bool,
+        bypassPreRoll: Bool = false
+    ) -> Bool {
+        let trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        activeAdHocText = nil
+        readPages.insert(currentPageIndex)
+        return readText(
+            trimmed,
+            pageIndex: currentPageIndex,
+            scriptIDOverride: nil,
+            scriptTitleOverride: nil,
+            isExternalLaunch: false,
+            anchorTimestamp: anchorTimestamp,
+            obsAnchored: obsAnchored,
+            awaitingOBSStart: awaitingOBSStart,
+            bypassPreRoll: bypassPreRoll || obsAnchored || awaitingOBSStart
+        )
+    }
+
+    @discardableResult
+    func readText(
+        _ text: String,
+        pageIndex: Int? = nil,
+        scriptIDOverride: UUID?? = nil,
+        scriptTitleOverride: String? = nil,
+        isExternalLaunch: Bool = true,
+        anchorTimestamp: TimeInterval? = nil,
+        obsAnchored: Bool = false,
+        awaitingOBSStart: Bool = false,
+        bypassPreRoll: Bool = false
+    ) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        let effectiveScriptID: UUID? = scriptIDOverride ?? activeScriptID
+        let effectiveScriptTitle: String = scriptTitleOverride ?? activeScriptTitle
+        let effectivePageIndex = isExternalLaunch ? 0 : (pageIndex ?? currentPageIndex)
+        let effectiveHasNextPage = isExternalLaunch ? false : hasNextPage
+
+        launchedExternally = isExternalLaunch
+        hideMainWindow()
+
         presentPrompterOverlay(
             trimmedText: trimmed,
-            hasNextPage: hasNextPage,
+            pageIndex: effectivePageIndex,
+            hasNextPage: effectiveHasNextPage,
             targetWPM: activeTargetWPM,
-            scriptTitle: activeScriptTitle,
-            invokeLocalDismissHandler: isExternalTrigger,
+            scriptID: effectiveScriptID,
+            scriptTitle: effectiveScriptTitle,
+            anchorTimestamp: anchorTimestamp,
+            obsAnchored: obsAnchored,
+            awaitingOBSStart: awaitingOBSStart,
+            invokeLocalDismissHandler: true,
             bypassPreRoll: bypassPreRoll
         )
+        return true
     }
 
     private func presentPrompterOverlay(
         trimmedText: String,
+        pageIndex: Int = 0,
         hasNextPage: Bool,
         targetWPM: Int,
+        scriptID: UUID? = nil,
         scriptTitle: String,
+        anchorTimestamp: TimeInterval? = nil,
+        obsAnchored: Bool = false,
+        awaitingOBSStart: Bool = false,
         invokeLocalDismissHandler: Bool,
         bypassPreRoll: Bool = false
     ) {
         isPrompterActive = true
         overlayController.show(
             text: trimmedText,
+            pageIndex: pageIndex,
             hasNextPage: hasNextPage,
             targetWPM: targetWPM,
+            scriptID: scriptID,
             scriptTitle: scriptTitle,
-            bypassPreRoll: bypassPreRoll
-        ) { [weak self] in
-            guard let self else { return }
-            self.isPrompterActive = false
-            self.readPages.removeAll()
-            self.externalDisplayController.dismiss()
-            self.browserServer.hideContent()
-            if self.directorServer.isRunning {
-                self.directorServer.hideContent()
+            anchorTimestamp: anchorTimestamp,
+            obsAnchored: obsAnchored,
+            awaitingOBSStart: awaitingOBSStart,
+            bypassPreRoll: bypassPreRoll,
+            onSessionEnding: { [weak self] persistedTakeID in
+                self?.obsSyncCoordinator.handlePrompterDismissed(persistedTakeID: persistedTakeID)
+            },
+            onComplete: { [weak self] in
+                guard let self else { return }
+                self.isPrompterActive = false
+                self.readPages.removeAll()
+                self.externalDisplayController.dismiss()
+                self.browserServer.hideContent()
+                if self.directorServer.isRunning {
+                    self.directorServer.hideContent()
+                }
+                if invokeLocalDismissHandler {
+                    self.onOverlayDismissed?()
+                }
             }
-            if invokeLocalDismissHandler {
-                self.onOverlayDismissed?()
-            }
-        }
+        )
         updatePageInfo()
 
         // Also show on external display if configured (same parsing as overlay)
@@ -119,6 +311,7 @@ class TextreamService: NSObject, ObservableObject {
             totalCharCount: totalCharCount,
             paragraphBreakBeforeWordIndices: paragraphBreaks,
             hasNextPage: hasNextPage,
+            takeSession: overlayController.takeSession,
             preRollSource: overlayController.overlayContent
         )
 
@@ -128,7 +321,10 @@ class TextreamService: NSObject, ObservableObject {
                 words: words,
                 totalCharCount: totalCharCount,
                 hasNextPage: hasNextPage,
-                overlayContent: overlayController.overlayContent
+                overlayContent: overlayController.overlayContent,
+                isHolding: { [weak self] in
+                    self?.overlayController.takeSession.isAwaitingOBSStart ?? false
+                }
             )
         }
         if directorServer.isRunning {
@@ -142,14 +338,19 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func readCurrentPage(bypassPreRoll: Bool = false) {
-        let trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        activeAdHocText = nil
-        readPages.insert(currentPageIndex)
-        readText(trimmed, bypassPreRoll: bypassPreRoll)
+        _ = launchCurrentPage(
+            anchorTimestamp: nil,
+            obsAnchored: false,
+            awaitingOBSStart: false,
+            bypassPreRoll: bypassPreRoll
+        )
     }
 
     func advanceToNextPage() {
+        guard !launchedExternally,
+              !directorIsReading,
+              !overlayController.takeSession.isAwaitingOBSStart,
+              !overlayController.overlayContent.isPreRollActive else { return }
         // Skip empty pages
         var nextIndex = currentPageIndex + 1
         while nextIndex < pages.count {
@@ -162,6 +363,10 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func goToPreviousPage() {
+        guard !launchedExternally,
+              !directorIsReading,
+              !overlayController.takeSession.isAwaitingOBSStart,
+              !overlayController.overlayContent.isPreRollActive else { return }
         var prevIndex = currentPageIndex - 1
         while prevIndex >= 0 {
             let text = pages[prevIndex].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -173,7 +378,10 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func jumpToPage(index: Int) {
-        guard overlayController.isShowing,
+        guard !launchedExternally,
+              !directorIsReading,
+              !overlayController.takeSession.isAwaitingOBSStart,
+              overlayController.isShowing,
               !overlayController.isDismissingSession,
               !overlayController.overlayContent.isPreRollActive else { return }
         guard index >= 0 && index < pages.count else { return }
@@ -193,7 +401,7 @@ class TextreamService: NSObject, ObservableObject {
         guard !trimmed.isEmpty else { return }
 
         // Update content in-place without recreating the panel
-        overlayController.updateContent(text: trimmed, hasNextPage: hasNextPage)
+        overlayController.updateContent(text: trimmed, pageIndex: index, hasNextPage: hasNextPage)
         updatePageInfo()
 
         // Also update external display content in-place
@@ -220,16 +428,26 @@ class TextreamService: NSObject, ObservableObject {
         // Unmute after new page content is loaded
         if wasListening {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let recognizer = self?.overlayController.speechRecognizer,
-                      !recognizer.isListening,
-                      !recognizer.isStarting else { return }
+                guard let self,
+                      self.overlayController.isActiveSession,
+                      !self.overlayController.takeSession.isAwaitingOBSStart else { return }
+                let recognizer = self.overlayController.speechRecognizer
+                guard !recognizer.isListening, !recognizer.isStarting else { return }
                 recognizer.resume()
             }
         }
     }
 
     func updatePageInfo() {
-        let pagePreviews = pages.enumerated().map { (i, text) in
+        if launchedExternally {
+            for content in [overlayController.overlayContent, externalDisplayController.overlayContent] {
+                content.pageCount = 1
+                content.currentPageIndex = 0
+                content.pagePreviews = []
+            }
+            return
+        }
+        let pagePreviews = pages.enumerated().map { (_, text) in
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { return "" }
             let preview = String(trimmed.prefix(40))
@@ -334,6 +552,9 @@ class TextreamService: NSObject, ObservableObject {
             let data = try JSONEncoder().encode(pages)
             try data.write(to: url, options: .atomic)
             currentFileURL = url
+            activeScriptID = nil
+            let fileTitle = url.deletingPathExtension().lastPathComponent
+            activeScriptTitle = fileTitle.isEmpty ? "Untitled Script" : fileTitle
             savedPages = pages
             rememberDocumentURL(url)
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
@@ -381,23 +602,24 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func importPresentation(from url: URL) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 let notes = try PresentationNotesExtractor.extractNotes(from: url)
-                let title = url.deletingPathExtension().lastPathComponent
-                DispatchQueue.main.async {
-                    self?.pages = notes
-                    self?.savedPages = notes
-                    self?.currentPageIndex = 0
-                    self?.readPages.removeAll()
-                    self?.currentFileURL = nil
-                    self?.activeScriptID = nil
-                    self?.activeAdHocText = nil
-                    self?.activeScriptTitle = title
-                    self?.rememberDocumentURL(url)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.pages = notes
+                    self.savedPages = notes
+                    self.currentPageIndex = 0
+                    self.readPages.removeAll()
+                    self.currentFileURL = nil
+                    self.activeScriptID = nil
+                    self.activeAdHocText = nil
+                    let fileTitle = url.deletingPathExtension().lastPathComponent
+                    self.activeScriptTitle = fileTitle.isEmpty ? "Imported Presentation" : fileTitle
+                    self.rememberDocumentURL(url)
                 }
             } catch {
-                DispatchQueue.main.async {
+                await MainActor.run {
                     let alert = NSAlert()
                     alert.messageText = "Import Error"
                     alert.informativeText = error.localizedDescription
@@ -483,7 +705,8 @@ class TextreamService: NSObject, ObservableObject {
             currentFileURL = url
             activeScriptID = nil
             activeAdHocText = nil
-            activeScriptTitle = url.deletingPathExtension().lastPathComponent
+            let fileTitle = url.deletingPathExtension().lastPathComponent
+            activeScriptTitle = fileTitle.isEmpty ? "Untitled Script" : fileTitle
             rememberDocumentURL(url)
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
         } catch {
@@ -550,6 +773,14 @@ class TextreamService: NSObject, ObservableObject {
 
     @MainActor
     func startLibraryScript(id: UUID, pageIndex: Int? = nil) -> StudioRemoteCommandResult {
+        if overlayController.takeSession.isAwaitingOBSStart {
+            return StudioRemoteCommandResult(
+                action: .startScript,
+                ok: false,
+                error: "OBS recording is starting. Please wait a moment.",
+                activeScriptID: activeScriptID
+            )
+        }
         if currentFileURL != nil && hasUnsavedChanges {
             let fileName = currentFileURL?.lastPathComponent ?? "current file"
             return StudioRemoteCommandResult(
@@ -581,6 +812,7 @@ class TextreamService: NSObject, ObservableObject {
         onBeforeRemoteScriptLaunch?()
         restoreDirectorListeningModeIfNeeded()
         directorIsReading = false
+        launchedExternally = false
         currentFileURL = nil
         activeAdHocText = nil
 
@@ -594,8 +826,10 @@ class TextreamService: NSObject, ObservableObject {
         let trimmed = pages[targetPage].trimmingCharacters(in: .whitespacesAndNewlines)
         presentPrompterOverlay(
             trimmedText: trimmed,
+            pageIndex: targetPage,
             hasNextPage: hasNextPage,
             targetWPM: script.targetWPM,
+            scriptID: script.id,
             scriptTitle: script.displayTitle,
             invokeLocalDismissHandler: false
         )
@@ -610,11 +844,20 @@ class TextreamService: NSObject, ObservableObject {
 
     @MainActor
     func restartActiveTake() -> StudioRemoteCommandResult {
+        if overlayController.takeSession.isAwaitingOBSStart {
+            return StudioRemoteCommandResult(
+                action: .restartTake,
+                ok: false,
+                error: "OBS recording is starting. Please wait a moment.",
+                activeScriptID: activeScriptID
+            )
+        }
         if overlayController.isShowing {
             let trimmed: String
             let hasNext: Bool
             if directorIsReading {
-                trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let directorText = activeAdHocText ?? currentPageText
+                trimmed = directorText.trimmingCharacters(in: .whitespacesAndNewlines)
                 hasNext = false
             } else if let adHoc = activeAdHocText?.trimmingCharacters(in: .whitespacesAndNewlines), !adHoc.isEmpty {
                 trimmed = adHoc
@@ -633,8 +876,47 @@ class TextreamService: NSObject, ObservableObject {
                 )
             }
 
+            // Preserve OBS two-way recording ownership and frame alignment across remote take restarts.
+            var restartAnchorTimestamp: TimeInterval? = nil
+            var restartOBSAnchored = false
+            if case .syncedRecording(let initiatedByDante, let obsStartedAt) = obsSyncCoordinator.state {
+                let settings = NotchSettings.shared
+                let canCycleOBSRecording = !directorIsReading
+                    && activeAdHocText == nil
+                    && initiatedByDante
+                    && settings.obsWebSocketEnabled
+                    && settings.obsTriggerRecordingOnStart
+                    && settings.obsStopRecordingOnStop
+                    && obsClient.state.isConnected
+                    && obsClient.isOBSRecording
+                if canCycleOBSRecording {
+                    // Finalize Take 1 via OBSSyncCoordinator (.syncedRecording -> .awaitingOBSStop),
+                    // then immediately arm Take 2 (.awaitingOBSStopThenStart) so Take 1 receives
+                    // its OBS output filename and Take 2 anchors cleanly to a fresh 00:00 recording.
+                    overlayController.finalizeForOBSRestartHandoff()
+                    obsSyncCoordinator.beginPrompterLaunch()
+                    if case .awaitingOBSStopThenStart = obsSyncCoordinator.state {
+                        postAccessibilityAnnouncement("Starting OBS recording")
+                    }
+                    return StudioRemoteCommandResult(
+                        action: .restartTake,
+                        ok: true,
+                        error: nil,
+                        activeScriptID: activeScriptID
+                    )
+                }
+                // External OBS recording or stop-sync disabled: keep OBS REC badge & original anchor.
+                restartAnchorTimestamp = obsStartedAt
+                restartOBSAnchored = true
+            }
+
             externalDisplayController.cancelPendingDismiss()
-            overlayController.restartCurrentPage(text: trimmed, hasNextPage: hasNext)
+            overlayController.restartCurrentPage(
+                text: trimmed,
+                hasNextPage: hasNext,
+                anchorTimestamp: restartAnchorTimestamp,
+                obsAnchored: restartOBSAnchored
+            )
             updatePageInfo()
 
             let words = splitTextIntoWords(trimmed)
@@ -653,7 +935,10 @@ class TextreamService: NSObject, ObservableObject {
                     words: words,
                     totalCharCount: totalCharCount,
                     hasNextPage: hasNext,
-                    overlayContent: overlayController.overlayContent
+                    overlayContent: overlayController.overlayContent,
+                    isHolding: { [weak self] in
+                        self?.overlayController.takeSession.isAwaitingOBSStart ?? false
+                    }
                 )
             }
             if directorServer.isRunning {
@@ -696,11 +981,13 @@ class TextreamService: NSObject, ObservableObject {
                 )
             }
             onBeforeRemoteScriptLaunch?()
+            launchedExternally = false
             currentPageIndex = targetPage
             readPages = [targetPage]
             let trimmed = pages[targetPage].trimmingCharacters(in: .whitespacesAndNewlines)
             presentPrompterOverlay(
                 trimmedText: trimmed,
+                pageIndex: targetPage,
                 hasNextPage: hasNextPage,
                 targetWPM: activeTargetWPM,
                 scriptTitle: activeScriptTitle,
@@ -726,13 +1013,16 @@ class TextreamService: NSObject, ObservableObject {
 
         if let targetPage = firstNonEmptyPageIndex(in: pages, preferred: currentPageIndex) {
             onBeforeRemoteScriptLaunch?()
+            launchedExternally = false
             currentPageIndex = targetPage
             readPages = [targetPage]
             let trimmed = pages[targetPage].trimmingCharacters(in: .whitespacesAndNewlines)
             presentPrompterOverlay(
                 trimmedText: trimmed,
+                pageIndex: targetPage,
                 hasNextPage: hasNextPage,
                 targetWPM: activeTargetWPM,
+                scriptID: activeScriptID,
                 scriptTitle: activeScriptTitle,
                 invokeLocalDismissHandler: false
             )
@@ -844,49 +1134,26 @@ class TextreamService: NSObject, ObservableObject {
 
     func updateOBSConnection() {
         let settings = NotchSettings.shared
-        MainActor.assumeIsolated {
-            obsClient.onRecordingStarted = { [weak self] in
-                guard let self, NotchSettings.shared.obsAutoStartTeleprompter else { return }
-                if !self.overlayController.isShowing {
-                    // OBS is already recording; bypass pre-roll so the script is live immediately.
-                    self.readCurrentPage(bypassPreRoll: true)
-                } else {
-                    self.overlayController.triggerResume()
-                }
-            }
-            obsClient.onRecordingStopped = { [weak self] in
-                guard let self, NotchSettings.shared.obsAutoStopTeleprompter else { return }
-                if self.overlayController.isShowing {
-                    self.overlayController.dismiss()
-                }
-            }
-
-            if settings.obsWebSocketEnabled {
-                obsClient.connect(
-                    host: settings.obsHost,
-                    port: settings.obsPort,
-                    password: settings.obsPassword
-                )
-            } else {
-                obsClient.disconnect()
-            }
+        if settings.obsWebSocketEnabled {
+            obsClient.connect(
+                host: settings.obsHost,
+                port: settings.obsPort,
+                password: settings.obsPassword
+            )
+        } else {
+            obsClient.disconnect()
         }
     }
 
     func setTextFromDirector(_ text: String) {
+        // Never allow an incoming Director command to abort an active local / OBS-synced studio take.
+        guard !overlayController.isActiveSession || directorIsReading else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        // Director mode is single page
-        pages = [trimmed]
-        currentPageIndex = 0
-        readPages.removeAll()
-        activeScriptID = nil
+        // Force word tracking mode for director without clobbering the user's open script, activeScriptID,
+        // or original listeningMode across consecutive Director setText commands.
         activeAdHocText = trimmed
-        activeScriptTitle = "Director Script"
-
-        // Force word tracking mode for director without losing the original user preference
-        // if multiple director scripts arrive back-to-back.
         if savedDirectorListeningMode == nil {
             savedDirectorListeningMode = NotchSettings.shared.listeningMode
         }
@@ -897,18 +1164,29 @@ class TextreamService: NSObject, ObservableObject {
 
         overlayController.show(
             text: trimmed,
+            pageIndex: 0,
             hasNextPage: false,
             targetWPM: activeTargetWPM,
-            scriptTitle: "Director Script",
-            bypassPreRoll: true
-        ) { [weak self] in
-            guard let self else { return }
-            self.isPrompterActive = false
-            self.directorIsReading = false
-            self.directorServer.hideContent()
-            self.externalDisplayController.dismiss()
-            self.browserServer.hideContent()
-            self.restoreDirectorListeningModeIfNeeded()
+            scriptID: nil,
+            scriptTitle: "Director Session",
+            bypassPreRoll: true,
+            onSessionEnding: { [weak self] persistedTakeID in
+                self?.obsSyncCoordinator.handlePrompterDismissed(persistedTakeID: persistedTakeID)
+            },
+            onComplete: { [weak self] in
+                guard let self else { return }
+                self.directorIsReading = false
+                self.isPrompterActive = false
+                self.directorServer.hideContent()
+                self.externalDisplayController.dismiss()
+                self.browserServer.hideContent()
+                self.restoreDirectorListeningModeIfNeeded()
+            }
+        )
+        for content in [overlayController.overlayContent, externalDisplayController.overlayContent] {
+            content.pageCount = 1
+            content.currentPageIndex = 0
+            content.pagePreviews = []
         }
 
         // Feed director server with speech recognizer
@@ -929,6 +1207,7 @@ class TextreamService: NSObject, ObservableObject {
             totalCharCount: totalCharCount,
             paragraphBreakBeforeWordIndices: paragraphBreaks,
             hasNextPage: false,
+            takeSession: overlayController.takeSession,
             preRollSource: overlayController.overlayContent
         )
         if browserServer.isRunning {
@@ -937,7 +1216,10 @@ class TextreamService: NSObject, ObservableObject {
                 words: words,
                 totalCharCount: totalCharCount,
                 hasNextPage: false,
-                overlayContent: overlayController.overlayContent
+                overlayContent: overlayController.overlayContent,
+                isHolding: { [weak self] in
+                    self?.overlayController.takeSession.isAwaitingOBSStart ?? false
+                }
             )
         }
     }
@@ -947,11 +1229,10 @@ class TextreamService: NSObject, ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        pages = [trimmed]
         activeAdHocText = trimmed
-
         let words = splitTextIntoWords(trimmed)
         let totalCharCount = words.joined(separator: " ").count
+        let promptScript = PromptScript(trimmed)
 
         // Preserve only the prefix that was both recognized by the Mac and
         // locked in the director's edit snapshot. Recognition can advance
@@ -965,10 +1246,11 @@ class TextreamService: NSObject, ObservableObject {
 
         // Update overlay content without resetting speech progress
         overlayController.overlayContent.words = words
-        overlayController.overlayContent.promptScript = PromptScript(trimmed)
+        overlayController.overlayContent.promptScript = promptScript
         overlayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: trimmed)
         overlayController.overlayContent.totalCharCount = totalCharCount
         overlayController.overlayContent.hasNextPage = false
+        overlayController.takeSession.updateLiveScript(promptScript)
         overlayController.updatePendingTakeText(trimmed)
 
         // Update the speech recognizer with new full text once active take has begun
@@ -1004,54 +1286,134 @@ class TextreamService: NSObject, ObservableObject {
         overlayController.updateKeepAwakeActivity(enabled: enabled)
     }
 
-    // macOS Services handler
+    // macOS Services handler (external launch: never triggers OBS StartRecord, mutates activeScriptID, or interrupts an active take)
     @objc func readInDante(_ pboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        guard !overlayController.isActiveSession, !directorIsReading else { return }
         guard let text = pboard.string(forType: .string) else {
             error.pointee = "No text found on pasteboard" as NSString
             return
         }
-        activeScriptID = nil
         activeAdHocText = text
-        activeScriptTitle = "Quick Read"
-        readText(text)
+        _ = readText(
+            text,
+            pageIndex: 0,
+            scriptIDOverride: .some(nil),
+            scriptTitleOverride: "Quick Read",
+            isExternalLaunch: true
+        )
     }
 
     func recordLastTake(_ record: TakeTranscriptRecord) {
-        DispatchQueue.main.async { [weak self] in
-            self?.lastTakeRecord = record
+        lastTakeRecord = record
+    }
+
+    func exportTake(
+        _ record: TakeTranscriptRecord,
+        format: TakeExportFormat,
+        frameRate: Int? = nil,
+        suggestedBaseTitle: String? = nil,
+        takeNumber: Int? = nil
+    ) {
+        let normalizedFPS = TakeExportFormat.normalizedFrameRate(
+            frameRate ?? NotchSettings.shared.takeExportFrameRate
+        )
+        let resolvedTitle: String
+        if let suggestedBaseTitle, !suggestedBaseTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolvedTitle = suggestedBaseTitle
+        } else {
+            resolvedTitle = record.scriptTitle
+        }
+        let exportRecord = record.withScriptTitle(resolvedTitle)
+        let content = format.render(record: exportRecord, frameRate: normalizedFPS)
+        let suggestedName = format.suggestedFilename(
+            baseTitle: resolvedTitle,
+            takeNumber: takeNumber
+        )
+
+        let presentSavePanel: () -> Void = { [weak self] in
+            guard let self else { return }
+            let panel = NSSavePanel()
+            panel.title = "Export \(format.label)"
+            panel.nameFieldStringValue = suggestedName
+            if let utType = UTType(filenameExtension: format.fileExtension) {
+                panel.allowedContentTypes = [utType]
+            } else {
+                panel.allowedContentTypes = [.plainText]
+            }
+            panel.canCreateDirectories = true
+            panel.directoryURL = self.lastDocumentDirectoryURL
+
+            let handleSaveResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+                guard response == .OK, let url = panel.url else { return }
+                let didAccess = url.startAccessingSecurityScopedResource()
+                defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    try content.write(to: url, atomically: true, encoding: .utf8)
+                    self?.rememberDocumentURL(url)
+                } catch {
+                    let alert = NSAlert()
+                    alert.messageText = "Failed to export \(format.label)"
+                    alert.informativeText = error.localizedDescription
+                    alert.alertStyle = .warning
+                    alert.runModal()
+                }
+            }
+
+            NSApp.activate(ignoringOtherApps: true)
+            if let hostWindow = NSApp.windows.first(where: { !($0 is NSPanel) && $0.isVisible }) {
+                panel.beginSheetModal(for: hostWindow, completionHandler: handleSaveResponse)
+            } else {
+                panel.begin(completionHandler: handleSaveResponse)
+            }
+        }
+
+        // Dismiss any `.screenSaver`-level overlay before presenting NSSavePanel so it is never buried.
+        let needsDismiss = overlayController.isShowing
+            || overlayController.isDismissingSession
+            || externalDisplayController.isShowing
+        if needsDismiss {
+            if overlayController.isShowing {
+                overlayController.dismiss()
+            }
+            if externalDisplayController.isShowing {
+                externalDisplayController.dismiss()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: presentSavePanel)
+        } else {
+            presentSavePanel()
         }
     }
 
     func exportLastTake(format: TakeExportFormat, record overrideRecord: TakeTranscriptRecord? = nil) {
-        guard let record = overrideRecord ?? lastTakeRecord else { return }
-        let content = format.render(record: record)
-        let panel = NSSavePanel()
-        panel.title = "Export \(format.label)"
-        panel.nameFieldStringValue = format.suggestedFilename(baseTitle: record.scriptTitle)
-        if let utType = UTType(filenameExtension: format.fileExtension) {
-            panel.allowedContentTypes = [utType]
-        } else {
-            panel.allowedContentTypes = [.plainText]
+        guard let record = overrideRecord ?? lastTakeRecord ?? takeHistoryStore.latestExportableRecord() else {
+            return
         }
-        panel.canCreateDirectories = true
-        panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
-            try? content.write(to: url, atomically: true, encoding: .utf8)
-        }
+        let takeNumber = takeHistoryStore.takeNumber(for: record.id)
+        exportTake(record, format: format, takeNumber: takeNumber)
     }
 
-    // URL scheme handler: dante://read?text=Hello%20World
-    func handleURL(_ url: URL) {
-        guard url.scheme?.lowercased() == DanteAppLinks.urlScheme else { return }
+    // URL scheme handler: dante://read?text=Hello%20World (never triggers OBS StartRecord, mutates activeScriptID, or interrupts an active take)
+    @discardableResult
+    func handleURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == DanteAppLinks.urlScheme else { return false }
+        guard !overlayController.isActiveSession, !directorIsReading else { return false }
 
         if url.host == "read" || url.path == "/read" {
             if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                let textParam = components.queryItems?.first(where: { $0.name == "text" })?.value {
-                activeScriptID = nil
-                activeAdHocText = textParam
-                activeScriptTitle = "Quick Read"
-                readText(textParam)
+                let launched = readText(
+                    textParam,
+                    pageIndex: 0,
+                    scriptIDOverride: .some(nil),
+                    scriptTitleOverride: "Quick Read",
+                    isExternalLaunch: true
+                )
+                if launched {
+                    activeAdHocText = textParam
+                }
+                return launched
             }
         }
+        return false
     }
 }

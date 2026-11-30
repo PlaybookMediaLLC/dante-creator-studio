@@ -135,5 +135,503 @@ final class TakeExportTests: XCTestCase {
 
         store.delete(for: assetKey)
         XCTAssertNil(store.load(for: assetKey))
+        XCTAssertFalse(store.exists(for: assetKey))
+    }
+
+    func testTakeSummaryCodableRoundTripAndNonFiniteSanitization() throws {
+        let raw = TakeSummary(
+            durationSeconds: .nan,
+            averageWPM: -10,
+            targetWPM: 150,
+            spokenWordsCompleted: 12,
+            totalSpokenWords: 10,
+            completionRatio: .infinity,
+            retakeCount: -2,
+            longestPauseSeconds: -.infinity
+        )
+        XCTAssertEqual(raw.durationSeconds, 0)
+        XCTAssertEqual(raw.averageWPM, 0)
+        XCTAssertEqual(raw.completionRatio, 0)
+        XCTAssertEqual(raw.retakeCount, 0)
+        XCTAssertEqual(raw.longestPauseSeconds, 0)
+
+        let valid = TakeSummary(
+            durationSeconds: 42.5,
+            averageWPM: 148,
+            targetWPM: 150,
+            spokenWordsCompleted: 105,
+            totalSpokenWords: 120,
+            completionRatio: 0.875,
+            retakeCount: 2,
+            longestPauseSeconds: 2.3
+        )
+        let data = try JSONEncoder().encode(valid)
+        let decoded = try JSONDecoder().decode(TakeSummary.self, from: data)
+        XCTAssertEqual(decoded, valid)
+    }
+
+    func testTakeTranscriptRecordLegacyDecodeAndUnknownMarkerKindFallback() throws {
+        let legacyJSON = """
+        {
+          "id": "11111111-2222-3333-4444-555555555555",
+          "scriptTitle": "Legacy Take",
+          "createdAt": 1700000000,
+          "durationSeconds": 18.5,
+          "targetWPM": 150,
+          "wordTimings": [
+            {
+              "wordIndex": 0,
+              "text": "Hello",
+              "startSeconds": 0.5,
+              "endSeconds": 1.0,
+              "passIndex": 0
+            }
+          ],
+          "markers": [
+            {
+              "id": "66666666-7777-8888-9999-aaaaaaaaaaaa",
+              "kind": "futureMarkerTypeFromV2",
+              "timestampSeconds": 3.0,
+              "label": "Future Marker",
+              "wordIndex": 0
+            }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(TakeTranscriptRecord.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.scriptTitle, "Legacy Take")
+        XCTAssertNil(decoded.scriptID)
+        XCTAssertNil(decoded.obsAnchored)
+        XCTAssertNil(decoded.obsOutputFilename)
+        XCTAssertEqual(decoded.markers.first?.kind, .manual)
+    }
+
+    func testTimelineRecorderBidirectionalAnchorStart() {
+        let script = PromptScript("One two three four five six")
+        let spoken = script.words.filter { !$0.isAnnotation }
+
+        // Direction 1: anchor earlier than initial start shifts events forward
+        var shiftForward = TakeTimelineRecorder(script: script)
+        shiftForward.markStart(at: 100.0)
+        shiftForward.recordProgress(characterOffset: spoken[1].characterRange.upperBound, at: 101.0)
+        shiftForward.addManualMarker(label: "Beat", at: 101.5)
+        shiftForward.anchorStart(at: 98.0, label: "OBS Record Start", isOBSAnchored: true)
+
+        let forwardRecord = shiftForward.makeRecord(at: 103.0, scriptTitle: "Shift Forward", targetWPM: 150)
+        XCTAssertEqual(forwardRecord.obsAnchored, true)
+        XCTAssertEqual(forwardRecord.markers.filter { $0.kind == .goodTakeStart }.count, 1)
+        XCTAssertEqual(forwardRecord.markers.first(where: { $0.kind == .goodTakeStart })?.timestampSeconds, 0)
+        let beatForward = forwardRecord.markers.first(where: { $0.label == "Beat" })
+        XCTAssertEqual(beatForward?.timestampSeconds ?? -1, 3.5, accuracy: 0.01)
+
+        // Direction 2: anchor later than initial start drops pre-OBS words/markers cleanly
+        var dropPreOBS = TakeTimelineRecorder(script: script)
+        dropPreOBS.markStart(at: 100.0)
+        dropPreOBS.recordProgress(characterOffset: spoken[1].characterRange.upperBound, at: 101.0)
+        dropPreOBS.addManualMarker(label: "Too Early", at: 101.2)
+        dropPreOBS.anchorStart(at: 105.0, label: "OBS Record Start", isOBSAnchored: true)
+        dropPreOBS.recordProgress(characterOffset: spoken[3].characterRange.upperBound, at: 106.5)
+        dropPreOBS.addManualMarker(label: "In Sync", at: 107.0)
+
+        let droppedRecord = dropPreOBS.makeRecord(at: 108.0, scriptTitle: "Drop Pre-OBS", targetWPM: 150)
+        XCTAssertFalse(droppedRecord.markers.contains(where: { $0.label == "Too Early" }))
+        XCTAssertEqual(droppedRecord.markers.first(where: { $0.label == "In Sync" })?.timestampSeconds ?? -1, 2.0, accuracy: 0.01)
+        XCTAssertEqual(droppedRecord.markers.filter { $0.kind == .goodTakeStart }.count, 1)
+        XCTAssertTrue(droppedRecord.wordTimings.allSatisfy { $0.startSeconds >= 0 && $0.endSeconds >= $0.startSeconds })
+    }
+
+    func testMultiPageLinearNonZeroStartAndBackwardRevisitKeepMonotonicCaptions() {
+        let p1 = PromptScript("Alpha beta gamma")
+        let p2 = PromptScript("Delta epsilon zeta")
+        let p3 = PromptScript("Eta theta iota")
+
+        // Start on Page 2 (index 1), jump back to Page 1 (index 0), then Page 3 (index 2), then revisit Page 1
+        var recorder = TakeTimelineRecorder(script: p2, initialPageIndex: 1)
+        recorder.anchorStart(at: 50.0, label: "OBS Record Start", isOBSAnchored: true)
+        recorder.recordProgress(characterOffset: p2.words[2].characterRange.upperBound, at: 52.0, isRetake: false)
+
+        recorder.switchToPage(index: 0, script: p1, at: 53.0)
+        recorder.recordProgress(characterOffset: p1.words[2].characterRange.upperBound, at: 55.0, isRetake: false)
+
+        recorder.switchToPage(index: 2, script: p3, at: 56.0)
+        recorder.recordProgress(characterOffset: p3.words[2].characterRange.upperBound, at: 58.0, isRetake: false)
+
+        // Revisit Page 1 at a later timestamp
+        recorder.switchToPage(index: 0, script: p1, at: 59.0)
+        recorder.recordProgress(characterOffset: p1.words[2].characterRange.upperBound, at: 61.0, isRetake: false)
+
+        let record = recorder.makeRecord(at: 62.0, scriptTitle: "Multi Page", targetWPM: 150)
+        XCTAssertEqual(record.markers.filter { $0.kind == .retake }.count, 0, "Page transitions must not create phantom retakes")
+        XCTAssertEqual(record.markers.filter { $0.kind == .pageBreak }.count, 3)
+        XCTAssertEqual(record.markers.first(where: { $0.kind == .goodTakeStart })?.timestampSeconds, 0)
+
+        let clean = record.resolvedWordTimings(cleanPassOnly: true)
+        for i in 1..<clean.count {
+            XCTAssertGreaterThanOrEqual(clean[i].startSeconds, clean[i - 1].startSeconds)
+        }
+
+        let cues = CaptionExporter.buildCues(from: record)
+        XCTAssertFalse(cues.isEmpty)
+        for i in 0..<cues.count {
+            XCTAssertGreaterThan(cues[i].endSeconds, cues[i].startSeconds)
+            if i > 0 {
+                XCTAssertGreaterThanOrEqual(cues[i].startSeconds, cues[i - 1].endSeconds)
+            }
+        }
+    }
+
+    func testNLEExportersHandleFrameRatesGapCoverageSMPTEAndEscaping() {
+        let record = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Title\u{0007}\r\nLine2",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 10.0,
+            targetWPM: 150,
+            wordTimings: [],
+            markers: [
+                TakeMarker(kind: .manual, timestampSeconds: 14.5, label: "Late\r\nMarker\u{000B}", wordIndex: 0)
+            ]
+        )
+
+        XCTAssertEqual(TakeExportFormat.normalizedFrameRate(24), 24)
+        XCTAssertEqual(TakeExportFormat.normalizedFrameRate(25), 25)
+        XCTAssertEqual(TakeExportFormat.normalizedFrameRate(30), 30)
+        XCTAssertEqual(TakeExportFormat.normalizedFrameRate(60), 60)
+        XCTAssertEqual(TakeExportFormat.normalizedFrameRate(29), 30)
+        XCTAssertEqual(TakeExportFormat.normalizedFrameRate(0), 30)
+
+        for fps in TakeExportFormat.supportedFrameRates {
+            let fcpxml = NLEMarkerExporter.exportFCPXML(from: record, frameRate: fps)
+            XCTAssertFalse(fcpxml.contains("\u{0007}"))
+            XCTAssertFalse(fcpxml.contains("\u{000B}"))
+            XCTAssertTrue(fcpxml.contains("frameDuration=\"1/\(fps)s\""))
+            // Gap duration must cover marker at 14.5s + 1 frame even though durationSeconds was 10.0s
+            let minFrames = Int((14.5 * Double(fps)).rounded()) + 1
+            XCTAssertTrue(fcpxml.contains("duration=\"\(minFrames)/\(fps)s\""))
+
+            let edl = NLEMarkerExporter.exportDaVinciEDL(from: record, frameRate: fps)
+            XCTAssertTrue(edl.contains("Late Marker"))
+            // Ensure EDL in/out timecodes differ by 1 frame (never identical tcIn == tcOut)
+            let eventLine = edl.split(separator: "\n").first { $0.hasPrefix("001 ") }
+            XCTAssertNotNil(eventLine)
+            let tokens = eventLine!.split(separator: " ")
+            XCTAssertGreaterThanOrEqual(tokens.count, 8)
+            XCTAssertNotEqual(tokens[4], tokens[5], "EDL timecode in and out must differ by 1 frame at \(fps)fps")
+
+            let csv = NLEMarkerExporter.exportPremiereCSV(from: record, frameRate: fps)
+            XCTAssertFalse(csv.contains("\r"))
+        }
+
+        // CSV formula injection neutralization (CWE-1236) + extreme/non-finite timestamps never trap
+        let hostileRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "=HYPERLINK(\"http://evil\")",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: .infinity,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Safe ---> arrow\u{0007}", startSeconds: 1e20, endSeconds: .nan, passIndex: 0)
+            ],
+            markers: [
+                TakeMarker(kind: .manual, timestampSeconds: 1e20, label: "=SUM(A1:A2)\r\nNext", wordIndex: 0),
+                TakeMarker(kind: .manual, timestampSeconds: 2.0, label: "+cmd|' /C calc'!A0", wordIndex: 0)
+            ]
+        )
+        let hostileCSV = NLEMarkerExporter.exportPremiereCSV(from: hostileRecord, frameRate: 30)
+        XCTAssertTrue(hostileCSV.contains("'=SUM(A1:A2) Next"))
+        XCTAssertTrue(hostileCSV.contains("'+cmd|' /C calc'!A0"))
+        XCTAssertFalse(hostileCSV.contains("\r"))
+        let hostileVTT = CaptionExporter.exportVTT(from: hostileRecord)
+        XCTAssertTrue(hostileVTT.contains("Safe -> arrow"))
+        XCTAssertFalse(hostileVTT.contains("Safe --> arrow"))
+        XCTAssertFalse(hostileVTT.contains("Safe ---> arrow"))
+        XCTAssertFalse(hostileVTT.contains("\u{0007}"))
+
+        XCTAssertEqual(
+            TakeExportFormat.srt.suggestedFilename(baseTitle: "  My --- Video!!  ", takeNumber: 3),
+            "My-Video-Take-3.srt"
+        )
+        XCTAssertEqual(
+            TakeExportFormat.srt.suggestedFilename(baseTitle: "My Video", takeNumber: 0),
+            "My-Video.srt"
+        )
+    }
+
+    @MainActor
+    func testTakeSessionControllerGuardsZeroWordAbortsDoubleFinalizeAndLiveScriptUpdates() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteTakeSessionTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = TakeHistoryStore(persistence: TakeHistoryPersistence(baseDirectoryURL: tempDir))
+        let controller = TakeSessionController()
+        let scriptID = UUID()
+        let script = PromptScript("Hello studio creators ready to roll")
+
+        // 1. Aborted 0-word, 0-marker take does NOT persist
+        controller.beginSession(
+            script: script,
+            pageIndex: 0,
+            scriptID: scriptID,
+            scriptTitle: "Session Test",
+            targetWPM: 150,
+            awaitingOBSStart: true
+        )
+        XCTAssertTrue(controller.isAwaitingOBSStart)
+        XCTAssertNil(controller.timerAnchorDate)
+        XCTAssertNil(controller.finalizeAndPersist(at: 10.0, store: store))
+        XCTAssertTrue(store.entries.isEmpty)
+
+        // 2. failOBSArming clears awaiting state and sets timerAnchorDate
+        controller.failOBSArming(message: "OBS timed out")
+        XCTAssertFalse(controller.isAwaitingOBSStart)
+        XCTAssertNotNil(controller.timerAnchorDate)
+        XCTAssertEqual(controller.obsSyncStatusMessage, "OBS timed out")
+
+        // 3. Single manual marker take persists
+        controller.addManualMarker(label: "Good intro", at: 12.0)
+        let firstSave = controller.finalizeAndPersist(at: 14.0, store: store, isCompletionFreeze: true)
+        XCTAssertNotNil(firstSave)
+        XCTAssertTrue(controller.didPersistLastTake)
+        XCTAssertEqual(store.entries.count, 1)
+
+        // 4. Subsequent finalizeAndPersist without mutations returns frozen snapshot (no duration bloat)
+        let secondSave = controller.finalizeAndPersist(at: 20.0, store: store, isCompletionFreeze: false)
+        XCTAssertEqual(secondSave?.record.id, firstSave?.record.id)
+        XCTAssertEqual(secondSave?.summary.durationSeconds, firstSave?.summary.durationSeconds)
+        XCTAssertEqual(store.entries.count, 1)
+
+        // 5. Post-completion progress & implicit backward rewind clears completedAt so duration reflects resumed read
+        controller.recordProgress(characterOffset: 20, at: 20.5, isRetake: false, overlayContent: nil)
+        controller.recordProgress(characterOffset: 5, at: 21.0, isRetake: false, overlayContent: nil)
+        let resumedSave = controller.finalizeAndPersist(at: 25.0, store: store)
+        XCTAssertNotNil(resumedSave)
+        XCTAssertGreaterThan(resumedSave?.summary.durationSeconds ?? 0, firstSave?.summary.durationSeconds ?? 0)
+
+        // 6. Live script update (Director Mode) preserves session and clamps cursor cleanly
+        controller.updateLiveScript(PromptScript("Short script"))
+        controller.recordProgress(characterOffset: 5, at: 26.0, isRetake: false, overlayContent: nil)
+        let updatedSave = controller.finalizeAndPersist(at: 27.0, store: store)
+        XCTAssertNotNil(updatedSave)
+        XCTAssertEqual(store.entries.count, 1)
+
+        // 7. Invalid/empty dante:// URL returns false without mutating launchedExternally
+        let isolatedService = TextreamService(takeHistoryStore: store)
+        XCTAssertFalse(isolatedService.handleURL(URL(string: "dante://noop")!))
+        XCTAssertFalse(isolatedService.handleURL(URL(string: "dante://read?text=%20%20")!))
+        XCTAssertFalse(isolatedService.launchedExternally)
+    }
+
+    @MainActor
+    func testTakeHistoryPersistenceAndStoreLifecycle() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteTakeHistoryTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let persistence = TakeHistoryPersistence(baseDirectoryURL: tempDir)
+        let store = TakeHistoryStore(persistence: persistence)
+        let scriptA = UUID()
+        let scriptB = UUID()
+
+        let sameDate = Date(timeIntervalSince1970: 1_700_000_123.456)
+        let id1 = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        let id2 = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+
+        let record1 = TakeTranscriptRecord(
+            id: id1,
+            scriptTitle: "Script A",
+            createdAt: sameDate,
+            durationSeconds: 20,
+            targetWPM: 150,
+            wordTimings: [WordTimingSample(wordIndex: 0, text: "Hi", startSeconds: 0.1, endSeconds: 0.5, passIndex: 0)],
+            markers: [TakeMarker(kind: .goodTakeStart, timestampSeconds: 0, label: "OBS Start", wordIndex: 0)],
+            scriptID: scriptA,
+            obsAnchored: true
+        )
+        let record2 = TakeTranscriptRecord(
+            id: id2,
+            scriptTitle: "Script A",
+            createdAt: sameDate,
+            durationSeconds: 25,
+            targetWPM: 150,
+            wordTimings: [],
+            markers: [TakeMarker(kind: .manual, timestampSeconds: 1.0, label: "Cue", wordIndex: 0)],
+            scriptID: scriptA,
+            obsAnchored: false
+        )
+        let summary = TakeSummary(
+            durationSeconds: 20,
+            averageWPM: 150,
+            targetWPM: 150,
+            spokenWordsCompleted: 50,
+            totalSpokenWords: 50,
+            completionRatio: 1.0,
+            retakeCount: 0,
+            longestPauseSeconds: 0.5
+        )
+
+        XCTAssertNotNil(store.saveTake(record: record1, summary: summary, scriptID: scriptA, obsAnchored: true))
+        XCTAssertNotNil(store.saveTake(record: record2, summary: summary, scriptID: scriptA, obsAnchored: false))
+
+        // Deterministic Take #1 / Take #2 ordering even with identical createdAt
+        XCTAssertEqual(store.takeCount(forScriptID: scriptA), 2)
+        XCTAssertEqual(store.takeNumber(for: id1), 1)
+        XCTAssertEqual(store.takeNumber(for: id2), 2)
+        XCTAssertEqual(store.latestExportableEntry?.id, id2)
+        XCTAssertEqual(store.latestExportableEntry?.hasCaptions, false)
+
+        // Attach OBS filename synchronously to index + sidecar, then verify upsert preserves it
+        store.attachOBSOutputFilename("clip_001.mkv", to: id1)
+        store.flushBackgroundIO()
+        XCTAssertEqual(store.entries.first(where: { $0.id == id1 })?.obsOutputFilename, "clip_001.mkv")
+        XCTAssertEqual(store.loadRecord(for: id1)?.obsOutputFilename, "clip_001.mkv")
+
+        // Upsert with nil filename must preserve existing obsOutputFilename and createdAt
+        let updatedRecord1 = TakeTranscriptRecord(
+            id: id1,
+            scriptTitle: "Script A Renamed",
+            createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            durationSeconds: 22,
+            targetWPM: 150,
+            wordTimings: record1.wordTimings,
+            markers: record1.markers,
+            scriptID: scriptA,
+            obsAnchored: true
+        )
+        _ = store.saveTake(record: updatedRecord1, summary: summary, scriptID: scriptA, obsAnchored: true)
+        let upserted = store.entries.first(where: { $0.id == id1 })
+        XCTAssertEqual(upserted?.obsOutputFilename, "clip_001.mkv")
+        XCTAssertEqual(upserted?.createdAt.timeIntervalSince1970 ?? 0, sameDate.timeIntervalSince1970, accuracy: 0.002)
+
+        // Restart reload preserves takes and fractional ISO-8601 timestamps
+        let reloadedStore = TakeHistoryStore(persistence: TakeHistoryPersistence(baseDirectoryURL: tempDir))
+        XCTAssertEqual(reloadedStore.entries.count, 2)
+        XCTAssertEqual(reloadedStore.takeCount(forScriptID: scriptA), 2)
+        XCTAssertEqual(reloadedStore.takeCount(forScriptID: scriptB), 0)
+
+        // Missing sidecar detection
+        persistence.deleteSidecar(for: id2)
+        reloadedStore.refreshSidecarAvailability()
+        XCTAssertTrue(reloadedStore.missingSidecarIDs.contains(id2))
+        XCTAssertEqual(reloadedStore.latestExportableEntry?.id, id1)
+
+        // Delete takes scoped strictly to scriptA
+        let orphanRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "External File",
+            createdAt: Date(),
+            durationSeconds: 10,
+            targetWPM: 150,
+            wordTimings: record1.wordTimings,
+            markers: [],
+            scriptID: nil
+        )
+        _ = reloadedStore.saveTake(record: orphanRecord, summary: summary, scriptID: nil, obsAnchored: false)
+        reloadedStore.deleteTakes(forScriptID: scriptA)
+        XCTAssertEqual(reloadedStore.takeCount(forScriptID: scriptA), 0)
+        XCTAssertEqual(reloadedStore.entries.count, 1)
+        XCTAssertEqual(reloadedStore.entries.first?.id, orphanRecord.id)
+
+        // Retention cap prunes oldest entry and deletes its sidecar
+        let prunedDir = tempDir.appendingPathComponent("pruned", isDirectory: true)
+        let prunedPersistence = TakeHistoryPersistence(baseDirectoryURL: prunedDir)
+        let prunedStore = TakeHistoryStore(persistence: prunedPersistence, pruneOrphansOnLaunch: false)
+        let oldestID = UUID()
+        let newestID = UUID()
+        let oldestRec = TakeTranscriptRecord(
+            id: oldestID, scriptTitle: "Old", createdAt: Date(timeIntervalSince1970: 1_700_000_001),
+            durationSeconds: 10, targetWPM: 150, wordTimings: record1.wordTimings, markers: []
+        )
+        let newestRec = TakeTranscriptRecord(
+            id: newestID, scriptTitle: "New", createdAt: Date(timeIntervalSince1970: 1_700_000_050),
+            durationSeconds: 10, targetWPM: 150, wordTimings: record1.wordTimings, markers: []
+        )
+        _ = prunedStore.saveTake(record: oldestRec, summary: summary, scriptID: nil, obsAnchored: false, maxRetainedTakes: 1)
+        XCTAssertTrue(prunedPersistence.hasSidecar(for: oldestID))
+        _ = prunedStore.saveTake(record: newestRec, summary: summary, scriptID: nil, obsAnchored: false, maxRetainedTakes: 1)
+        XCTAssertEqual(prunedStore.entries.map(\.id), [newestID])
+        XCTAssertFalse(prunedPersistence.hasSidecar(for: oldestID))
+        XCTAssertTrue(prunedPersistence.hasSidecar(for: newestID))
+
+        // Orphan pruning removes stale mac-take UUID sidecars while preserving iOS PHAsset hashed sidecars
+        let orphanUUID = UUID()
+        let orphanFile = prunedPersistence.sidecarPersistence.directoryURL
+            .appendingPathComponent("\(PersistedTakeEntry.canonicalSidecarKey(for: orphanUUID)).json")
+        let iosAssetFile = prunedPersistence.sidecarPersistence.directoryURL.appendingPathComponent("a1b2c3d4e5f6a1b2c3d4e5f6.json")
+        try Data("{}".utf8).write(to: orphanFile)
+        try Data("{}".utf8).write(to: iosAssetFile)
+        let oldDate = Date(timeIntervalSinceNow: -3600)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: orphanFile.path)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: iosAssetFile.path)
+        TakeHistoryPersistence.pruneOrphanSidecars(
+            in: prunedPersistence.sidecarPersistence.directoryURL,
+            knownIDs: [newestID],
+            olderThan: 60
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: iosAssetFile.path))
+
+        // Lossy per-entry decode skips corrupt entry WITHOUT discarding subsequent valid entry
+        let lossyDir = tempDir.appendingPathComponent("lossy", isDirectory: true)
+        let lossyHistoryDir = lossyDir.appendingPathComponent("TakeHistory", isDirectory: true)
+        try FileManager.default.createDirectory(at: lossyHistoryDir, withIntermediateDirectories: true)
+        let validID = UUID()
+        let lossyJSON = """
+        {
+          "version": 1,
+          "entries": [
+            { "id": "not-a-uuid", "scriptTitle": "Broken" },
+            {
+              "id": "\(validID.uuidString)",
+              "scriptTitle": "Surviving Take",
+              "createdAt": "2026-11-30T12:00:00.000Z",
+              "summary": {
+                "durationSeconds": 12.0,
+                "averageWPM": 150,
+                "targetWPM": 150,
+                "spokenWordsCompleted": 30,
+                "totalSpokenWords": 30,
+                "completionRatio": 1.0,
+                "retakeCount": 0,
+                "longestPauseSeconds": 0.4
+              },
+              "wordTimingCount": 30,
+              "markerCount": 1,
+              "obsAnchored": true
+            }
+          ]
+        }
+        """
+        try Data(lossyJSON.utf8).write(to: lossyHistoryDir.appendingPathComponent("index.json"))
+        let lossyStore = TakeHistoryStore(persistence: TakeHistoryPersistence(baseDirectoryURL: lossyDir), pruneOrphansOnLaunch: false)
+        XCTAssertEqual(lossyStore.entries.count, 1)
+        XCTAssertEqual(lossyStore.entries.first?.id, validID)
+
+        // Future schema version guard detects version BEFORE decoding entries (even if schema changed)
+        let futureDir = tempDir.appendingPathComponent("future", isDirectory: true)
+        let futureHistoryDir = futureDir.appendingPathComponent("TakeHistory", isDirectory: true)
+        try FileManager.default.createDirectory(at: futureHistoryDir, withIntermediateDirectories: true)
+        let futureIndex = """
+        { "version": 99, "entries": { "v99Schema": true } }
+        """
+        try Data(futureIndex.utf8).write(to: futureHistoryDir.appendingPathComponent("index.json"))
+        let futureStore = TakeHistoryStore(persistence: TakeHistoryPersistence(baseDirectoryURL: futureDir), pruneOrphansOnLaunch: false)
+        if case .unsupportedVersion(let v) = futureStore.loadResult {
+            XCTAssertEqual(v, 99)
+        } else {
+            XCTFail("Expected unsupportedVersion load result, got \(futureStore.loadResult)")
+        }
+        XCTAssertTrue(futureStore.isReadOnlyFutureVersion)
+        XCTAssertNil(futureStore.saveTake(record: orphanRecord, summary: summary, scriptID: nil, obsAnchored: false))
+
+        // Corrupt index is backed up cleanly
+        let corruptDir = tempDir.appendingPathComponent("corrupt", isDirectory: true)
+        let corruptHistoryDir = corruptDir.appendingPathComponent("TakeHistory", isDirectory: true)
+        try FileManager.default.createDirectory(at: corruptHistoryDir, withIntermediateDirectories: true)
+        try Data("{not valid json".utf8).write(to: corruptHistoryDir.appendingPathComponent("index.json"))
+        let corruptStore = TakeHistoryStore(persistence: TakeHistoryPersistence(baseDirectoryURL: corruptDir), pruneOrphansOnLaunch: false)
+        XCTAssertEqual(corruptStore.loadResult, .corrupted)
+        let filesInCorrupt = try FileManager.default.contentsOfDirectory(atPath: corruptHistoryDir.path)
+        XCTAssertTrue(filesInCorrupt.contains(where: { $0.hasPrefix("index.corrupt-") }))
     }
 }

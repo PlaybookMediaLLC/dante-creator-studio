@@ -300,6 +300,308 @@ final class DanteScreenshotCaptureTests: XCTestCase {
             )
             try summaryPNG.write(to: outputDir.appendingPathComponent("macos-take-summary-\(item.suffix).png"))
         }
+
+        try captureIssue22Screenshots(outputDir: outputDir)
+    }
+
+    private func captureIssue22Screenshots(outputDir: URL) throws {
+        let suiteName = "DanteScreenshotCaptureTests.Issue22.\(UUID().uuidString)"
+        let tempDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let tempHistoryDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteScreenshotTakes-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            tempDefaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempHistoryDir)
+        }
+
+        let isolatedSettings = NotchSettings(defaults: tempDefaults, notifyServices: false)
+        isolatedSettings.obsWebSocketEnabled = true
+        isolatedSettings.obsHost = "127.0.0.1"
+        isolatedSettings.obsPort = 4455
+        isolatedSettings.obsTriggerRecordingOnStart = true
+        isolatedSettings.obsStopRecordingOnStop = true
+        isolatedSettings.obsAutoStartTeleprompter = true
+        isolatedSettings.obsAutoStopTeleprompter = true
+        isolatedSettings.takeExportFrameRate = 30
+
+        let isolatedStore = TakeHistoryStore(
+            persistence: TakeHistoryPersistence(baseDirectoryURL: tempHistoryDir)
+        )
+        let demoScriptID = ScriptLibraryStore.shared.activeScript?.id ?? UUID()
+        let demoScriptTitle = ScriptLibraryStore.shared.activeScript?.displayTitle
+            ?? "How I Shoot 4K Studio Videos in One Take"
+
+        let take1 = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: demoScriptTitle,
+            createdAt: Date().addingTimeInterval(-3600),
+            durationSeconds: 78,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Welcome", startSeconds: 0.2, endSeconds: 0.7, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "back", startSeconds: 0.7, endSeconds: 1.1, passIndex: 0)
+            ],
+            markers: [
+                TakeMarker(kind: .goodTakeStart, timestampSeconds: 0.0, label: "OBS Record Start", wordIndex: 0),
+                TakeMarker(kind: .manual, timestampSeconds: 34.0, label: "B-roll cut", wordIndex: 42)
+            ],
+            scriptID: demoScriptID,
+            obsAnchored: true,
+            obsOutputFilename: "2026-11-30_14-20-10.mkv"
+        )
+        let take1Summary = TakeSummary(
+            durationSeconds: 78,
+            averageWPM: 152,
+            targetWPM: 150,
+            spokenWordsCompleted: 198,
+            totalSpokenWords: 198,
+            completionRatio: 1.0,
+            retakeCount: 1,
+            longestPauseSeconds: 1.8
+        )
+        let take2 = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: demoScriptTitle,
+            createdAt: Date().addingTimeInterval(-600),
+            durationSeconds: 64,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Here", startSeconds: 0.4, endSeconds: 0.9, passIndex: 0)
+            ],
+            markers: [
+                TakeMarker(kind: .goodTakeStart, timestampSeconds: 0.0, label: "Take Start", wordIndex: 0)
+            ],
+            scriptID: demoScriptID,
+            obsAnchored: false
+        )
+        let take2Summary = TakeSummary(
+            durationSeconds: 64,
+            averageWPM: 146,
+            targetWPM: 150,
+            spokenWordsCompleted: 156,
+            totalSpokenWords: 198,
+            completionRatio: 0.79,
+            retakeCount: 0,
+            longestPauseSeconds: 1.2
+        )
+        _ = isolatedStore.saveTake(
+            record: take1,
+            summary: take1Summary,
+            scriptID: demoScriptID,
+            obsAnchored: true,
+            obsOutputFilename: "2026-11-30_14-20-10.mkv"
+        )
+        _ = isolatedStore.saveTake(
+            record: take2,
+            summary: take2Summary,
+            scriptID: demoScriptID,
+            obsAnchored: false
+        )
+
+        // 1. Takes History Popover (Dark & Light) + Two-Way OBS Settings (isolated settings)
+        let schemes: [(suffix: String, appearance: AppAppearance, scheme: ColorScheme)] = [
+            ("dark", .dark, .dark),
+            ("light", .light, .light)
+        ]
+        for item in schemes {
+            isolatedSettings.appAppearance = item.appearance
+            item.appearance.applyToApplication()
+            let palette = DantePalette(colorScheme: item.scheme)
+
+            let historyStage = ZStack {
+                palette.sidebarBackground.ignoresSafeArea()
+                TakesHistoryView(
+                    store: isolatedStore,
+                    settings: isolatedSettings,
+                    scriptID: demoScriptID,
+                    scriptTitle: demoScriptTitle,
+                    onRequestExport: { _, _, _, _, _ in }
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.borderStrong, lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(item.scheme == .dark ? 0.55 : 0.16), radius: 20, y: 10)
+            }
+            .preferredColorScheme(item.scheme)
+            .frame(width: 460, height: 480)
+
+            let historyPNG = try renderPNG(
+                view: historyStage,
+                size: NSSize(width: 460, height: 480),
+                appearanceName: item.scheme == .dark ? .darkAqua : .aqua
+            )
+            try historyPNG.write(to: outputDir.appendingPathComponent("macos-takes-history-\(item.suffix).png"))
+            XCTAssertGreaterThan(historyPNG.count, 5_000)
+
+            let obsSettingsView = SettingsView(
+                settings: isolatedSettings,
+                initialTab: .obs,
+                isEmbeddedInWindow: true,
+                enableLivePreview: false
+            )
+            .preferredColorScheme(item.scheme)
+            .frame(width: 1180, height: 740)
+
+            let obsSettingsPNG = try renderPNG(
+                view: obsSettingsView,
+                size: NSSize(width: 1180, height: 740),
+                appearanceName: item.scheme == .dark ? .darkAqua : .aqua
+            )
+            try obsSettingsPNG.write(to: outputDir.appendingPathComponent("macos-settings-obs-\(item.suffix).png"))
+        }
+
+        // 2. Minimum-width 310px Notch Overlay with 200px hardware notch (Arming + OBS REC states)
+        NotchSettings.shared.appAppearance = .dark
+        AppAppearance.dark.applyToApplication()
+        NotchSettings.shared.notchWidth = NotchSettings.minWidth
+        NotchSettings.shared.textAreaHeight = 160
+
+        let notchText = "Here is the exact desk setup I use every week to film crisp 4K studio videos."
+        let notchScript = PromptScript(notchText)
+        let notchContent = OverlayContent()
+        notchContent.words = splitTextIntoWords(notchText)
+        notchContent.promptScript = notchScript
+        notchContent.totalCharCount = notchContent.words.joined(separator: " ").count
+        notchContent.pageCount = 2
+        notchContent.hasNextPage = true
+
+        let notchRecognizer = SpeechRecognizer()
+        notchRecognizer.isListening = true
+        let notchTracker = NotchFrameTracker()
+        notchTracker.menuBarHeight = 37
+        notchTracker.visibleWidth = NotchSettings.minWidth
+        notchTracker.visibleHeight = 37 + 160
+
+        let armingSession = TakeSessionController()
+        armingSession.beginSession(
+            script: notchScript,
+            pageIndex: 0,
+            scriptID: demoScriptID,
+            scriptTitle: demoScriptTitle,
+            targetWPM: 150,
+            awaitingOBSStart: true
+        )
+        let recSession = TakeSessionController()
+        recSession.beginSession(
+            script: notchScript,
+            pageIndex: 0,
+            scriptID: demoScriptID,
+            scriptTitle: demoScriptTitle,
+            targetWPM: 150,
+            anchorTimestamp: ProcessInfo.processInfo.systemUptime,
+            obsAnchored: true,
+            awaitingOBSStart: false
+        )
+
+        for (filename, session) in [
+            ("macos-notch-obs-arming-310px-dark.png", armingSession),
+            ("macos-notch-obs-rec-310px-dark.png", recSession)
+        ] {
+            let notchStage = ZStack(alignment: .top) {
+                DantePalette(colorScheme: .dark).sidebarBackground.ignoresSafeArea()
+                ZStack(alignment: .top) {
+                    NotchOverlayView(
+                        content: notchContent,
+                        speechRecognizer: notchRecognizer,
+                        menuBarHeight: 37,
+                        frameTracker: notchTracker,
+                        startExpanded: true,
+                        takeSession: session,
+                        takeHistoryStore: isolatedStore
+                    )
+                    .frame(width: NotchSettings.minWidth, height: 37 + 160)
+
+                    // 200px hardware MacBook notch centered at top edge
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: 0,
+                        bottomLeadingRadius: 10,
+                        bottomTrailingRadius: 10,
+                        topTrailingRadius: 0,
+                        style: .continuous
+                    )
+                    .fill(Color.black)
+                    .frame(width: 200, height: 32)
+                }
+            }
+            .preferredColorScheme(.dark)
+            .frame(width: 420, height: 240)
+
+            let png = try renderPNG(
+                view: notchStage,
+                size: NSSize(width: 420, height: 240),
+                appearanceName: .darkAqua
+            )
+            try png.write(to: outputDir.appendingPathComponent(filename))
+            XCTAssertGreaterThan(png.count, 5_000)
+        }
+
+        // 3. Compact 840x540 Editor with Shorts preset + 4 pages + populated Takes pill
+        let previousDirectorMode = NotchSettings.shared.directorModeEnabled
+        let previousPages = TextreamService.shared.pages
+        let previousPageIndex = TextreamService.shared.currentPageIndex
+        let previousActiveScriptID = TextreamService.shared.activeScriptID
+        let previousActiveScriptTitle = TextreamService.shared.activeScriptTitle
+        let previousSelectedScriptID = ScriptLibraryStore.shared.selectedScriptID
+        let shortsScript = ScriptLibraryStore.shared.createScript(
+            title: "60s Shorts Studio Tour",
+            pages: [
+                "Here is the exact desk setup I use every week to film crisp 4K studio videos in a single take.",
+                "[PAUSE] Notice how the camera sits directly behind the notch so eye contact never drifts away.",
+                "With two-way OBS sync enabled, pressing Start kicks off OBS recording and anchors captions to zero.",
+                "Drop markers hands-free and export SRT, VTT, FCPXML, EDL, or Premiere CSV anytime from Takes History."
+            ],
+            presetID: .shortsReels
+        )
+        defer {
+            ScriptLibraryStore.shared.deleteScript(id: shortsScript.id)
+            ScriptLibraryStore.shared.selectedScriptID = previousSelectedScriptID
+            TextreamService.shared.pages = previousPages
+            TextreamService.shared.currentPageIndex = previousPageIndex
+            TextreamService.shared.activeScriptID = previousActiveScriptID
+            TextreamService.shared.activeScriptTitle = previousActiveScriptTitle
+            NotchSettings.shared.directorModeEnabled = previousDirectorMode
+        }
+
+        NotchSettings.shared.directorModeEnabled = false
+        ScriptLibraryStore.shared.selectedScriptID = shortsScript.id
+        TextreamService.shared.pages = shortsScript.pages
+        TextreamService.shared.currentPageIndex = 0
+        TextreamService.shared.activeScriptID = shortsScript.id
+        TextreamService.shared.activeScriptTitle = shortsScript.displayTitle
+        _ = isolatedStore.saveTake(
+            record: TakeTranscriptRecord(
+                id: UUID(),
+                scriptTitle: shortsScript.displayTitle,
+                createdAt: Date(),
+                durationSeconds: 48,
+                targetWPM: 165,
+                wordTimings: take1.wordTimings,
+                markers: take1.markers,
+                scriptID: shortsScript.id,
+                obsAnchored: true
+            ),
+            summary: take1Summary,
+            scriptID: shortsScript.id,
+            obsAnchored: true
+        )
+
+        let compactEditor = ContentView(
+            initialWorkspaceView: .editor,
+            initialShowQuickComposer: false,
+            takeHistoryStore: isolatedStore
+        )
+        .preferredColorScheme(.dark)
+        .frame(width: 840, height: 540)
+
+        let compactPNG = try renderPNG(
+            view: compactEditor,
+            size: NSSize(width: 840, height: 540),
+            appearanceName: .darkAqua
+        )
+        try compactPNG.write(to: outputDir.appendingPathComponent("macos-editor-compact-takes-dark.png"))
+        XCTAssertGreaterThan(compactPNG.count, 10_000)
     }
 
     @ViewBuilder

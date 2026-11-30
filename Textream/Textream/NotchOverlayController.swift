@@ -100,21 +100,27 @@ class OverlayContent {
     }
 }
 
+@MainActor
 class NotchOverlayController: NSObject {
     private let cursorOffset: CGFloat = 8
     private let screenEdgeMargin: CGFloat = 5
     private var panel: NSPanel?
     let speechRecognizer = SpeechRecognizer()
     let overlayContent = OverlayContent()
+    let takeSession = TakeSessionController()
+    private let takeHistoryStore: TakeHistoryStore
     private let hardwareBridge = HardwareControlBridge()
     private var keyMonitor: StudioKeyMonitor?
     private var preRollCoordinator: PreRollCountdownCoordinator?
     private var preRollCuePlayer: PreRollAudioCuePlayer?
     var onComplete: (() -> Void)?
+    var onSessionEnding: ((UUID?) -> Void)?
     var onNextPage: (() -> Void)?
     private var cancellables = Set<AnyCancellable>()
     private(set) var isDismissing = false
-    private var presentationGeneration: Int = 0
+    private var hasNotifiedSessionEnding = false
+    private var sessionGeneration: UInt64 = 0
+    private var activePromptText: String = ""
     private var frameTracker: NotchFrameTracker?
     nonisolated(unsafe) private var mouseTrackingTimer: AnyCancellable?
     nonisolated(unsafe) private var cursorTrackingTimer: AnyCancellable?
@@ -185,6 +191,7 @@ class NotchOverlayController: NSObject {
     }
 
     func updatePendingTakeText(_ text: String) {
+        activePromptText = text
         if overlayContent.isPreRollActive {
             pendingTakeText = text
         }
@@ -227,12 +234,27 @@ class NotchOverlayController: NSObject {
         overlayContent.isAccessibilityBannerDismissed = true
     }
 
+    init(takeHistoryStore: TakeHistoryStore? = nil) {
+        self.takeHistoryStore = takeHistoryStore ?? .shared
+        super.init()
+    }
+
+    var isActiveSession: Bool {
+        panel != nil && !isDismissing
+    }
+
     func show(
         text: String,
+        pageIndex: Int = 0,
         hasNextPage: Bool = false,
         targetWPM: Int = ScriptMetrics.defaultWPM,
+        scriptID: UUID? = nil,
         scriptTitle: String? = nil,
+        anchorTimestamp: TimeInterval? = nil,
+        obsAnchored: Bool = false,
+        awaitingOBSStart: Bool = false,
         bypassPreRoll: Bool = false,
+        onSessionEnding: ((UUID?) -> Void)? = nil,
         onComplete: (() -> Void)? = nil
     ) {
         dismissGeneration &+= 1
@@ -240,13 +262,19 @@ class NotchOverlayController: NSObject {
         pendingDismissWorkItem = nil
         let settings = NotchSettings.shared
         let keepWarmLocalModel = settings.listeningMode == .wordTracking && settings.speechEngine == .local
+
+        // Finalize and close any prior active session while its callbacks & takeSession are intact.
+        forceClose(releaseLocalModel: !keepWarmLocalModel)
+
+        sessionGeneration &+= 1
+        self.isDismissing = false
+        self.hasNotifiedSessionEnding = false
         self.onComplete = onComplete
+        self.onSessionEnding = onSessionEnding
         self.onNextPage = {
             TextreamService.shared.advanceToNextPage()
         }
-        self.isDismissing = false
-        forceClose(releaseLocalModel: !keepWarmLocalModel)
-        presentationGeneration &+= 1
+        self.activePromptText = text
         observeDismiss()
 
         // Populate overlay content
@@ -254,14 +282,46 @@ class NotchOverlayController: NSObject {
             bannerDismissedForLaunch: hasDismissedAccessibilityBannerForLaunch
         )
         let normalized = splitTextIntoWords(text)
+        let promptScript = PromptScript(text)
+        let clampedWPM = ScriptMetrics.clampedWPM(targetWPM)
+        let resolvedTitle = scriptTitle ?? TextreamService.shared.activeScriptTitle
         overlayContent.words = normalized
-        overlayContent.promptScript = PromptScript(text)
+        overlayContent.promptScript = promptScript
         overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: text)
         overlayContent.totalCharCount = normalized.joined(separator: " ").count
         overlayContent.hasNextPage = hasNextPage
-        overlayContent.targetWPM = ScriptMetrics.clampedWPM(targetWPM)
-        overlayContent.scriptTitle = scriptTitle ?? TextreamService.shared.activeScriptTitle
+        overlayContent.targetWPM = clampedWPM
+        overlayContent.currentPageIndex = pageIndex
+        overlayContent.scriptTitle = resolvedTitle
+        overlayContent.showPagePicker = false
+        overlayContent.jumpToPageIndex = nil
+        overlayContent.livePaceWPM = 0
+        overlayContent.livePaceDeltaSeconds = 0
+        overlayContent.liveElapsedSeconds = 0
         overlayContent.liveEffectiveCharCount = 0
+
+        let preRollDuration: PreRollCountdownDuration
+        #if BENCHMARK
+        preRollDuration = .off
+        #else
+        if awaitingOBSStart || bypassPreRoll || !settings.preRollCountdown.isEnabled || SpeechRecognizer.shouldBypassPreRoll(for: settings) {
+            preRollDuration = .off
+        } else {
+            preRollDuration = settings.preRollCountdown
+        }
+        #endif
+
+        takeSession.beginSession(
+            script: promptScript,
+            pageIndex: pageIndex,
+            scriptID: scriptID,
+            scriptTitle: resolvedTitle,
+            targetWPM: clampedWPM,
+            anchorTimestamp: anchorTimestamp,
+            obsAnchored: obsAnchored,
+            awaitingOBSStart: awaitingOBSStart,
+            awaitingPreRoll: preRollDuration.isEnabled
+        )
 
         let screen: NSScreen
         switch settings.notchDisplayMode {
@@ -308,19 +368,12 @@ class NotchOverlayController: NSObject {
             speechRecognizer?.recognizedCharCount ?? 0
         }
 
-        let preRollDuration: PreRollCountdownDuration
-        #if BENCHMARK
-        preRollDuration = .off
-        #else
-        if bypassPreRoll || !settings.preRollCountdown.isEnabled || SpeechRecognizer.shouldBypassPreRoll(for: settings) {
-            preRollDuration = .off
-        } else {
-            preRollDuration = settings.preRollCountdown
-        }
-        #endif
-
-        overlayContent.isEffectivelyListening = settings.listeningMode == .classic && !preRollDuration.isEnabled
+        overlayContent.isEffectivelyListening = !awaitingOBSStart && settings.listeningMode == .classic && !preRollDuration.isEnabled
         pendingTakeText = text
+        if awaitingOBSStart {
+            // Hold recognition while waiting for OBS_WEBSOCKET_OUTPUT_STARTED.
+            return
+        }
         if preRollDuration.isEnabled {
             speechRecognizer.preloadLocalModelIfNeeded()
             let revealDelay: Duration
@@ -357,12 +410,14 @@ class NotchOverlayController: NSObject {
     }
 
     private func beginActiveTake() {
-        guard !isDismissing, !speechRecognizer.shouldDismiss, panel != nil else {
+        guard !isDismissing, !speechRecognizer.shouldDismiss, panel != nil, !takeSession.isAwaitingOBSStart else {
             pendingTakeText = nil
             return
         }
         guard let takeText = pendingTakeText else { return }
         pendingTakeText = nil
+
+        takeSession.markLiveStart()
 
         // Word tracking & silence-paused need the microphone; classic does not
         if NotchSettings.shared.listeningMode != .classic {
@@ -370,10 +425,48 @@ class NotchOverlayController: NSObject {
         }
     }
 
-    func updateContent(text: String, hasNextPage: Bool) {
-        cancelPreRoll()
+    func releaseOBSArmingAndStartTracking(
+        anchorTimestamp: TimeInterval?,
+        obsAnchored: Bool,
+        warningMessage: String?
+    ) {
+        guard isActiveSession else { return }
 
+        if obsAnchored, let anchorTimestamp {
+            takeSession.anchorToOBSStart(at: anchorTimestamp)
+        } else {
+            takeSession.failOBSArming(
+                message: warningMessage ?? "OBS didn't start recording — running locally"
+            )
+        }
+
+        pendingTakeText = nil
+        if NotchSettings.shared.listeningMode != .classic,
+           !activePromptText.isEmpty,
+           !speechRecognizer.isListening,
+           !speechRecognizer.isStarting {
+            speechRecognizer.start(with: activePromptText)
+        }
+    }
+
+    func anchorActiveSessionToOBSStart(at timestamp: TimeInterval) {
+        guard isActiveSession else { return }
+        if takeSession.isAwaitingOBSStart {
+            releaseOBSArmingAndStartTracking(
+                anchorTimestamp: timestamp,
+                obsAnchored: true,
+                warningMessage: nil
+            )
+        } else {
+            takeSession.anchorToOBSStart(at: timestamp)
+        }
+    }
+
+    func updateContent(text: String, pageIndex: Int, hasNextPage: Bool) {
+        cancelPreRoll()
+        activePromptText = text
         let normalized = splitTextIntoWords(text)
+        let promptScript = PromptScript(text)
 
         // Fully reset speech state for new page
         speechRecognizer.recognizedCharCount = 0
@@ -382,27 +475,51 @@ class NotchOverlayController: NSObject {
         speechRecognizer.lastSpokenText = ""
 
         overlayContent.words = normalized
-        overlayContent.promptScript = PromptScript(text)
+        overlayContent.promptScript = promptScript
         overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: text)
         overlayContent.totalCharCount = normalized.joined(separator: " ").count
         overlayContent.hasNextPage = hasNextPage
+        overlayContent.currentPageIndex = pageIndex
         overlayContent.showPagePicker = false
         overlayContent.jumpToPageIndex = nil
 
+        takeSession.switchToPage(
+            index: pageIndex,
+            script: promptScript,
+            at: ProcessInfo.processInfo.systemUptime
+        )
+
         let settings = NotchSettings.shared
-        if settings.listeningMode != .classic {
+        if !takeSession.isAwaitingOBSStart && settings.listeningMode != .classic {
             speechRecognizer.start(with: text)
         }
     }
 
+    /// Finalizes the active take and notifies `onSessionEnding` without tearing down the panel
+    /// or unloading the local speech model, enabling `OBSSyncCoordinator` to cycle OBS recording
+    /// cleanly (`.syncedRecording` -> `.awaitingOBSStop` -> `.awaitingOBSStopThenStart`) on restart.
+    func finalizeForOBSRestartHandoff() {
+        _ = finalizeActiveSessionIfNeeded(notifyEnding: true)
+    }
+
     /// Cleanly restarts the current take from character 0 while keeping any loaded
     /// local GGUF speech model warm in memory.
-    func restartCurrentPage(text: String, hasNextPage: Bool) {
+    func restartCurrentPage(
+        text: String,
+        hasNextPage: Bool,
+        anchorTimestamp: TimeInterval? = nil,
+        obsAnchored: Bool = false
+    ) {
         dismissGeneration &+= 1
         pendingDismissWorkItem?.cancel()
         pendingDismissWorkItem = nil
         cancelPreRoll()
         isDismissing = false
+        activePromptText = text
+
+        if takeSession.hasMeaningfulContent {
+            _ = finalizeActiveSessionIfNeeded(notifyEnding: false)
+        }
 
         let settings = NotchSettings.shared
         if settings.listeningMode == .classic {
@@ -415,12 +532,15 @@ class NotchOverlayController: NSObject {
         speechRecognizer.retakeCount = 0
         speechRecognizer.lastSpokenText = ""
         speechRecognizer.audioLevels = Array(repeating: 0, count: 30)
+        speechRecognizer.error = nil
+        speechRecognizer.permissionSettingsURL = nil
         speechRecognizer.shouldDismiss = false
         speechRecognizer.shouldAdvancePage = false
 
         let normalized = splitTextIntoWords(text)
+        let promptScript = PromptScript(text)
         overlayContent.words = normalized
-        overlayContent.promptScript = PromptScript(text)
+        overlayContent.promptScript = promptScript
         overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: text)
         overlayContent.totalCharCount = normalized.joined(separator: " ").count
         overlayContent.hasNextPage = hasNextPage
@@ -433,6 +553,16 @@ class NotchOverlayController: NSObject {
         overlayContent.isClassicPaused = false
         overlayContent.isEffectivelyListening = settings.listeningMode == .classic
         overlayContent.takeRestartRevision &+= 1
+
+        takeSession.beginSession(
+            script: promptScript,
+            pageIndex: overlayContent.currentPageIndex,
+            scriptID: takeSession.scriptID,
+            scriptTitle: takeSession.scriptTitle,
+            targetWPM: takeSession.targetWPM,
+            anchorTimestamp: anchorTimestamp,
+            obsAnchored: obsAnchored
+        )
 
         if settings.listeningMode != .classic {
             speechRecognizer.start(with: text)
@@ -539,12 +669,16 @@ class NotchOverlayController: NSObject {
             speechRecognizer: speechRecognizer,
             menuBarHeight: menuBarHeight,
             frameTracker: tracker,
+            takeSession: takeSession,
+            takeHistoryStore: takeHistoryStore,
             onSkipPreRoll: { [weak self] in self?.skipPreRoll() },
             onDismiss: { [weak self] in self?.dismiss() },
             onRequestAccessibilityAccess: { [weak self] in self?.requestAccessibilityFromOverlay() },
             onDismissAccessibilityBanner: { [weak self] in self?.dismissAccessibilityBanner() }
         )
+        .preferredColorScheme(.dark)
         let contentView = NSHostingView(rootView: overlayView)
+        contentView.appearance = NSAppearance(named: .darkAqua)
 
         // Start panel at full target size (SwiftUI animates the notch shape inside)
         let targetHeight = menuBarHeight + textAreaHeight
@@ -558,6 +692,7 @@ class NotchOverlayController: NSObject {
         )
         tracker.panel = panel
 
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -593,6 +728,8 @@ class NotchOverlayController: NSObject {
             speechRecognizer: speechRecognizer,
             baseHeight: panelHeight,
             followingCursor: true,
+            takeSession: takeSession,
+            takeHistoryStore: takeHistoryStore,
             onSkipPreRoll: { [weak self] in self?.skipPreRoll() },
             onDismiss: { [weak self] in self?.dismiss() },
             onRequestAccessibilityAccess: { [weak self] in self?.requestAccessibilityFromOverlay() },
@@ -632,10 +769,14 @@ class NotchOverlayController: NSObject {
             speechRecognizer: speechRecognizer,
             mirrorAxis: nil,
             handlesAutoNextPage: true,
+            takeSession: takeSession,
+            takeHistoryStore: takeHistoryStore,
             onSkipPreRoll: { [weak self] in self?.skipPreRoll() },
             onDismiss: { [weak self] in self?.dismiss() }
         )
+        .preferredColorScheme(.dark)
         let contentView = NSHostingView(rootView: fullscreenView)
+        contentView.appearance = NSAppearance(named: .darkAqua)
 
         let panel = PrompterPanel(
             contentRect: screenFrame,
@@ -643,6 +784,7 @@ class NotchOverlayController: NSObject {
             backing: .buffered,
             defer: false
         )
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.isOpaque = true
         panel.backgroundColor = .black
         panel.hasShadow = false
@@ -667,6 +809,8 @@ class NotchOverlayController: NSObject {
             content: overlayContent,
             speechRecognizer: speechRecognizer,
             baseHeight: panelHeight,
+            takeSession: takeSession,
+            takeHistoryStore: takeHistoryStore,
             onSkipPreRoll: { [weak self] in self?.skipPreRoll() },
             onDismiss: { [weak self] in self?.dismiss() },
             onRequestAccessibilityAccess: { [weak self] in self?.requestAccessibilityFromOverlay() },
@@ -699,7 +843,36 @@ class NotchOverlayController: NSObject {
         self.panel = panel
     }
 
-    func dismiss() {
+    @discardableResult
+    private func finalizeActiveSessionIfNeeded(
+        notifyEnding: Bool,
+        obsOutputFilename: String? = nil
+    ) -> UUID? {
+        if let obsOutputFilename {
+            takeSession.recordPendingOBSOutputFilename(obsOutputFilename)
+        }
+        let result = takeSession.finalizeAndPersist(
+            at: ProcessInfo.processInfo.systemUptime,
+            store: takeHistoryStore,
+            isCompletionFreeze: false
+        )
+        if let result {
+            TextreamService.shared.recordLastTake(result.record)
+        }
+        let persistedID = result?.record.id ?? takeSession.finalizedSnapshot?.record.id
+        if notifyEnding && !hasNotifiedSessionEnding {
+            hasNotifiedSessionEnding = true
+            onSessionEnding?(persistedID)
+        }
+        return persistedID
+    }
+
+    func finalizeBeforeTermination() {
+        guard panel != nil else { return }
+        _ = finalizeActiveSessionIfNeeded(notifyEnding: false)
+    }
+
+    func dismiss(obsOutputFilename: String? = nil) {
         guard !isDismissing else { return }
         isDismissing = true
         overlayContent.isClassicPaused = true
@@ -711,6 +884,11 @@ class NotchOverlayController: NSObject {
             AccessibilityPermissionMonitor.shared.stopPolling()
         }
 
+        _ = finalizeActiveSessionIfNeeded(
+            notifyEnding: true,
+            obsOutputFilename: obsOutputFilename
+        )
+
         // Trigger the shrink animation
         speechRecognizer.shouldDismiss = true
         speechRecognizer.forceStop()
@@ -721,12 +899,12 @@ class NotchOverlayController: NSObject {
     private func scheduleDelayedPanelTeardown() {
         dismissGeneration &+= 1
         let expectedDismissGeneration = dismissGeneration
-        let expectedPresentationGeneration = presentationGeneration
+        let expectedSessionGeneration = sessionGeneration
         pendingDismissWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             guard let self,
                   self.dismissGeneration == expectedDismissGeneration,
-                  self.presentationGeneration == expectedPresentationGeneration else { return }
+                  self.sessionGeneration == expectedSessionGeneration else { return }
             self.pendingDismissWorkItem = nil
             self.stopMouseTracking()
             self.stopCursorTracking()
@@ -747,7 +925,7 @@ class NotchOverlayController: NSObject {
     }
 
     func triggerRewindSentence() {
-        guard !isDismissing, !overlayContent.isPreRollActive else { return }
+        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isPreRollActive else { return }
         if NotchSettings.shared.listeningMode == .wordTracking {
             speechRecognizer.rewindSentence()
         } else {
@@ -756,7 +934,7 @@ class NotchOverlayController: NSObject {
     }
 
     func triggerTogglePause() {
-        guard !isDismissing else { return }
+        guard !isDismissing, !takeSession.isAwaitingOBSStart else { return }
         if overlayContent.isPreRollActive {
             skipPreRoll()
             return
@@ -771,7 +949,7 @@ class NotchOverlayController: NSObject {
     }
 
     func triggerPause() {
-        guard !isDismissing, !overlayContent.isPreRollActive else { return }
+        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isPreRollActive else { return }
         if NotchSettings.shared.listeningMode == .classic {
             overlayContent.isClassicPaused = true
         } else if speechRecognizer.isListening || speechRecognizer.isStarting {
@@ -780,7 +958,7 @@ class NotchOverlayController: NSObject {
     }
 
     func triggerResume() {
-        guard !isDismissing else { return }
+        guard !isDismissing, !takeSession.isAwaitingOBSStart else { return }
         if overlayContent.isPreRollActive {
             skipPreRoll()
             return
@@ -793,19 +971,22 @@ class NotchOverlayController: NSObject {
     }
 
     func triggerAdjustSpeed(delta: Double) {
-        guard !isDismissing, !overlayContent.isPreRollActive else { return }
+        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isPreRollActive else { return }
         let next = min(8.0, max(0.5, (NotchSettings.shared.scrollSpeed + delta) * 2.0) / 2.0)
         NotchSettings.shared.scrollSpeed = (next * 2).rounded() / 2
     }
 
     func triggerDropMarker(label: String = "Studio Marker") {
-        guard !isDismissing, !overlayContent.isPreRollActive else { return }
+        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isPreRollActive else { return }
         overlayContent.lastMarkerLabel = label
         overlayContent.manualMarkerRevision &+= 1
     }
 
     private func handleStudioAction(_ action: StudioKeyAction) {
         guard !isDismissing else { return }
+        if takeSession.isAwaitingOBSStart && action != .stop {
+            return
+        }
         if overlayContent.isPreRollActive {
             switch action {
             case .togglePause:
@@ -874,6 +1055,9 @@ class NotchOverlayController: NSObject {
         MainActor.assumeIsolated {
             AccessibilityPermissionMonitor.shared.stopPolling()
         }
+        if panel != nil {
+            _ = finalizeActiveSessionIfNeeded(notifyEnding: true)
+        }
         stopMouseTracking()
         stopCursorTracking()
         removeStopButton()
@@ -885,6 +1069,11 @@ class NotchOverlayController: NSObject {
             speechRecognizer.stop()
         }
         speechRecognizer.recognizedCharCount = 0
+        speechRecognizer.retakeCount = 0
+        speechRecognizer.lastSpokenText = ""
+        speechRecognizer.audioLevels = Array(repeating: 0, count: 30)
+        speechRecognizer.error = nil
+        speechRecognizer.permissionSettingsURL = nil
         panel?.orderOut(nil)
         panel = nil
         frameTracker = nil
@@ -892,6 +1081,9 @@ class NotchOverlayController: NSObject {
         speechRecognizer.shouldDismiss = false
         speechRecognizer.shouldAdvancePage = false
         isDismissing = false
+        hasNotifiedSessionEnding = false
+        onComplete = nil
+        onSessionEnding = nil
     }
 
     private func observeDismiss() {
@@ -904,13 +1096,17 @@ class NotchOverlayController: NSObject {
                 // Check for page advance
                 if self.speechRecognizer.shouldAdvancePage {
                     self.speechRecognizer.shouldAdvancePage = false
-                    self.onNextPage?()
+                    if !self.takeSession.isAwaitingOBSStart {
+                        self.onNextPage?()
+                    }
                 }
 
                 // Check for page jump from page picker
                 if let targetIndex = self.overlayContent.jumpToPageIndex {
                     self.overlayContent.jumpToPageIndex = nil
-                    TextreamService.shared.jumpToPage(index: targetIndex)
+                    if !self.takeSession.isAwaitingOBSStart {
+                        TextreamService.shared.jumpToPage(index: targetIndex)
+                    }
                 }
 
                 // Check for dismiss
@@ -1022,6 +1218,8 @@ struct StopButtonView: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Stop prompter")
+        .help("Stop prompter (Esc)")
     }
 }
 
@@ -1072,6 +1270,14 @@ private struct StudioPaceBadge: View {
         }
     }
 
+    private var statusAccessibilityName: String {
+        switch snapshot.status {
+        case .onPace: return "On pace"
+        case .slow:   return "Slower than target"
+        case .fast:   return "Faster than target"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 4) {
             Circle()
@@ -1092,6 +1298,8 @@ private struct StudioPaceBadge: View {
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Pace: \(statusAccessibilityName), \(compact ? snapshot.wpmLabel : snapshot.compactReadout)")
     }
 }
 
@@ -1099,6 +1307,8 @@ struct StudioTakeSummaryView: View {
     let summary: TakeSummary
     var takeRecord: TakeTranscriptRecord? = nil
     let palette: DantePalette
+    var isSavedToHistory: Bool = false
+    var onRequestExport: ((TakeExportFormat, TakeTranscriptRecord) -> Void)? = nil
     @State private var didCopy = false
 
     var body: some View {
@@ -1126,40 +1336,69 @@ struct StudioTakeSummaryView: View {
                     summaryChip(didCopy ? "Copied" : "Copy", accent: didCopy)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Copy take summary")
+                .accessibilityValue(didCopy ? "Copied" : "")
 
-                if let record = takeRecord, !record.wordTimings.isEmpty {
-                    Button {
-                        TextreamService.shared.exportLastTake(format: .srt, record: record)
-                    } label: {
-                        summaryChip(".SRT", accent: false)
+                if let record = takeRecord {
+                    if !record.wordTimings.isEmpty {
+                        Button {
+                            if let onRequestExport {
+                                onRequestExport(.srt, record)
+                            } else {
+                                TextreamService.shared.exportLastTake(format: .srt, record: record)
+                            }
+                        } label: {
+                            summaryChip(".SRT", accent: false)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Export SubRip Captions (.srt)")
                     }
-                    .buttonStyle(.plain)
 
-                    Button {
-                        TextreamService.shared.exportLastTake(format: .fcpxml, record: record)
-                    } label: {
-                        summaryChip("FCPXML", accent: false)
+                    if !record.wordTimings.isEmpty || !record.markers.isEmpty {
+                        Button {
+                            if let onRequestExport {
+                                onRequestExport(.fcpxml, record)
+                            } else {
+                                TextreamService.shared.exportLastTake(format: .fcpxml, record: record)
+                            }
+                        } label: {
+                            summaryChip("FCPXML", accent: false)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Export Final Cut Pro Markers (.fcpxml)")
                     }
-                    .buttonStyle(.plain)
                 }
+            }
+
+            if isSavedToHistory {
+                Text("Saved to Takes History")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(palette.textTertiary)
             }
         }
     }
 
     private func summaryChip(_ title: String, accent: Bool) -> some View {
-        Text(title)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(accent ? palette.statusSuccess : palette.textSecondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(palette.surface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-            )
+        HStack(spacing: 4) {
+            if accent {
+                Circle()
+                    .fill(palette.statusSuccess)
+                    .frame(width: 6, height: 6)
+            }
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(accent ? palette.textPrimary : palette.textSecondary)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(palette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+        )
     }
 }
 
@@ -1493,6 +1732,8 @@ private struct StudioAccessibilityFallbackBanner: View {
                 Button(ctaTitle, action: onGrantAccess)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
@@ -1532,6 +1773,8 @@ private struct StudioAccessibilityFallbackBanner: View {
                 Button(ctaTitle, action: onGrantAccess)
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(palette.accent, in: Capsule())
@@ -1656,6 +1899,8 @@ struct NotchOverlayView: View {
     let menuBarHeight: CGFloat
     var frameTracker: NotchFrameTracker
     let startExpanded: Bool
+    let takeSession: TakeSessionController
+    let takeHistoryStore: TakeHistoryStore
     var onSkipPreRoll: (() -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
     var onRequestAccessibilityAccess: (() -> Void)? = nil
@@ -1676,16 +1921,14 @@ struct NotchOverlayView: View {
     @State private var timerWordProgress: Double = 0
     @State private var isUserScrolling: Bool = false
 
-    // Auto next page countdown
+    // Auto next page countdown & hover-pausable completion auto-dismiss
     @State private var countdownRemaining: Int = 0
     @State private var countdownTimer: Timer? = nil
-    @State private var autoDismissWorkItem: DispatchWorkItem? = nil
+    @State private var autoDismissTask: Task<Void, Never>? = nil
+    @State private var isHoveringDoneSummary: Bool = false
     @State private var lastHandledRestartRevision: Int = 0
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
     @State private var showRetakeBadge: Bool = false
-    @State private var pacingEngine: PacingCoachEngine
-    @State private var paceSnapshot: PaceSnapshot? = nil
-    @State private var timelineRecorder: TakeTimelineRecorder
 
     private let topInset: CGFloat = 16
     private let collapsedInset: CGFloat = 8
@@ -1702,6 +1945,8 @@ struct NotchOverlayView: View {
         menuBarHeight: CGFloat,
         frameTracker: NotchFrameTracker,
         startExpanded: Bool = false,
+        takeSession: TakeSessionController? = nil,
+        takeHistoryStore: TakeHistoryStore? = nil,
         onSkipPreRoll: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil,
         onRequestAccessibilityAccess: (() -> Void)? = nil,
@@ -1712,17 +1957,14 @@ struct NotchOverlayView: View {
         self.menuBarHeight = menuBarHeight
         self.frameTracker = frameTracker
         self.startExpanded = startExpanded
+        self.takeSession = takeSession ?? TakeSessionController()
+        self.takeHistoryStore = takeHistoryStore ?? .shared
         self.onSkipPreRoll = onSkipPreRoll
         self.onDismiss = onDismiss
         self.onRequestAccessibilityAccess = onRequestAccessibilityAccess
         self.onDismissAccessibilityBanner = onDismissAccessibilityBanner
         _expansion = State(initialValue: startExpanded ? 1 : 0)
         _contentVisible = State(initialValue: startExpanded)
-        _pacingEngine = State(initialValue: PacingCoachEngine(
-            script: content.promptScript,
-            targetWPM: content.targetWPM
-        ))
-        _timelineRecorder = State(initialValue: TakeTimelineRecorder(script: content.promptScript))
     }
 
     private var listeningMode: ListeningMode {
@@ -1834,6 +2076,7 @@ struct NotchOverlayView: View {
         }
         .onChange(of: speechRecognizer.shouldDismiss) { _, shouldDismiss in
             if shouldDismiss {
+                cancelAutoDismiss()
                 // Reverse: hide content first, then shrink container
                 withAnimation(.easeIn(duration: 0.15)) {
                     contentVisible = false
@@ -1853,43 +2096,40 @@ struct NotchOverlayView: View {
                     speechRecognizer.stop()
                 }
                 if !hasNextPage {
+                    if let result = takeSession.finalizeAndPersist(
+                        at: ProcessInfo.processInfo.systemUptime,
+                        store: takeHistoryStore,
+                        isCompletionFreeze: true
+                    ) {
+                        TextreamService.shared.recordLastTake(result.record)
+                    }
                     // Only auto-dismiss in word tracking mode.
                     // In classic/silence-paused modes the speaker may still be
                     // talking after the auto-scroll finishes, so keep the text
                     // visible and let them dismiss manually (X button or Esc).
                     if listeningMode == .wordTracking {
-                        autoDismissWorkItem?.cancel()
-                        let restartRev = content.takeRestartRevision
-                        let workItem = DispatchWorkItem {
-                            guard content.takeRestartRevision == restartRev,
-                                  isDone,
-                                  listeningMode == .wordTracking else { return }
-                            speechRecognizer.shouldDismiss = true
-                        }
-                        autoDismissWorkItem = workItem
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: workItem)
+                        scheduleAutoDismiss()
                     }
                 } else if NotchSettings.shared.autoNextPage {
                     startCountdown()
                 }
             } else {
-                autoDismissWorkItem?.cancel()
-                autoDismissWorkItem = nil
                 cancelCountdown()
+                cancelAutoDismiss()
             }
         }
         // Classic and voice-activated scrolling tick every 50 ms, only while they
         // can move: word tracking, pre-roll, and pause do not spin a 20 Hz timer
         // (benchmarks/PLAN.md #5). Advances by the real elapsed time.
-        .task(id: listeningMode != .wordTracking && !content.isClassicPaused && !content.isPreRollActive) {
-            guard listeningMode != .wordTracking && !content.isClassicPaused && !content.isPreRollActive else { return }
+        .task(id: listeningMode != .wordTracking && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive) {
+            guard listeningMode != .wordTracking && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive else { return }
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
                 let now = ContinuousClock.now
                 let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
                 last = now
-                guard !isDone, !isUserScrolling, !content.isPreRollActive, !content.isClassicPaused else { continue }
+                guard !isDone, !isUserScrolling, !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isClassicPaused else { continue }
                 let speed = NotchSettings.shared.scrollSpeed // words per second
                 switch listeningMode {
                 case .classic:
@@ -1903,23 +2143,14 @@ struct NotchOverlayView: View {
                 }
             }
         }
-        .onChange(of: content.totalCharCount) { _, _ in
-            timerWordProgress = 0
-            pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
-            timelineRecorder.reset(script: content.promptScript)
-            paceSnapshot = nil
-        }
-        .onChange(of: content.currentPageIndex) { _, newPage in
+        .onChange(of: content.currentPageIndex) { _, _ in
             timerWordProgress = 0
             isUserScrolling = false
-            pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
-            timelineRecorder.recordPageBreak(pageNumber: newPage + 1, at: ProcessInfo.processInfo.systemUptime)
-            timelineRecorder.reset(script: content.promptScript)
-            paceSnapshot = nil
+            cancelCountdown()
+            cancelAutoDismiss()
         }
         .onChange(of: content.takeRestartRevision) { _, newRevision in
-            autoDismissWorkItem?.cancel()
-            autoDismissWorkItem = nil
+            cancelAutoDismiss()
             cancelCountdown()
             lastHandledRestartRevision = newRevision
             suppressNextZeroOffsetTelemetry = true
@@ -1927,9 +2158,6 @@ struct NotchOverlayView: View {
             content.isClassicPaused = false
             isUserScrolling = false
             showRetakeBadge = false
-            pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
-            timelineRecorder.reset(script: content.promptScript)
-            paceSnapshot = nil
             content.livePaceWPM = 0
             content.livePaceDeltaSeconds = 0
             content.liveElapsedSeconds = 0
@@ -1939,7 +2167,7 @@ struct NotchOverlayView: View {
         .onChange(of: isEffectivelyListening) { _, listening in
             content.isEffectivelyListening = listening
         }
-        .onChange(of: effectiveCharCount) { oldOffset, newOffset in
+        .onChange(of: effectiveCharCount) { _, newOffset in
             content.liveEffectiveCharCount = newOffset
             if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
                 suppressNextZeroOffsetTelemetry = false
@@ -1948,39 +2176,24 @@ struct NotchOverlayView: View {
             if newOffset > 0 {
                 suppressNextZeroOffsetTelemetry = false
             }
-            let now = ProcessInfo.processInfo.systemUptime
-            let isRetake = newOffset < oldOffset
-            let snapshot = pacingEngine.recordProgress(
+            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
+            takeSession.recordProgress(
                 characterOffset: newOffset,
-                at: now,
-                isRetake: isRetake
+                at: ProcessInfo.processInfo.systemUptime,
+                isRetake: false,
+                overlayContent: content
             )
-            paceSnapshot = snapshot
-            content.livePaceWPM = snapshot.rollingWPM
-            content.livePaceDeltaSeconds = snapshot.deltaSeconds
-            content.liveElapsedSeconds = Int(snapshot.elapsedSeconds)
-            timelineRecorder.recordProgress(
-                characterOffset: newOffset,
-                at: now,
-                isRetake: isRetake
-            )
-            if isDone {
-                publishLastTakeRecord(at: now)
-            }
         }
         .onChange(of: content.manualMarkerRevision) { _, _ in
-            timelineRecorder.addManualMarker(
+            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
+            takeSession.addManualMarker(
                 label: content.lastMarkerLabel,
                 at: ProcessInfo.processInfo.systemUptime
             )
         }
         .onDisappear {
-            autoDismissWorkItem?.cancel()
-            autoDismissWorkItem = nil
             cancelCountdown()
-            if timelineRecorder.hasRecordedContent {
-                publishLastTakeRecord(at: ProcessInfo.processInfo.systemUptime)
-            }
+            cancelAutoDismiss()
         }
         .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
             performSentenceRewind()
@@ -2000,7 +2213,39 @@ struct NotchOverlayView: View {
         }
     }
 
+    private func requestDismiss() {
+        cancelAutoDismiss()
+        if let onDismiss {
+            onDismiss()
+        } else {
+            speechRecognizer.forceStop()
+            speechRecognizer.shouldDismiss = true
+        }
+    }
+
+    private func scheduleAutoDismiss() {
+        cancelAutoDismiss()
+        let restartRev = content.takeRestartRevision
+        autoDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            while !Task.isCancelled && isHoveringDoneSummary {
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            guard !Task.isCancelled,
+                  content.takeRestartRevision == restartRev,
+                  isDone,
+                  !hasNextPage else { return }
+            requestDismiss()
+        }
+    }
+
+    private func cancelAutoDismiss() {
+        autoDismissTask?.cancel()
+        autoDismissTask = nil
+    }
+
     private func performSentenceRewind() {
+        guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
         if listeningMode == .wordTracking {
             speechRecognizer.rewindSentence()
         } else {
@@ -2009,18 +2254,6 @@ struct NotchOverlayView: View {
             speechRecognizer.retakeCount += 1
             speechRecognizer.retakeBannerRevision &+= 1
         }
-    }
-
-    private func publishLastTakeRecord(at timestamp: TimeInterval) {
-        let resolvedTitle = content.scriptTitle.isEmpty
-            ? TextreamService.shared.activeScriptTitle
-            : content.scriptTitle
-        let record = timelineRecorder.makeRecord(
-            at: timestamp,
-            scriptTitle: resolvedTitle,
-            targetWPM: content.targetWPM
-        )
-        TextreamService.shared.recordLastTake(record)
     }
 
     @ViewBuilder
@@ -2050,59 +2283,65 @@ struct NotchOverlayView: View {
         .frame(width: width, height: height)
     }
 
-    private var notchEarStatusText: String {
+    private var notchLeftEarStatus: (dot: Color, label: String, textColor: Color) {
+        let isCompactEar = NotchSettings.shared.notchWidth < 350
+        if takeSession.isAwaitingOBSStart {
+            return (palette.statusWarning, "OBS", palette.textSecondary)
+        }
         if content.isPreRollActive {
-            return "\(content.preRollRemaining)s"
-        } else if speechRecognizer.isStarting {
-            return "START"
-        } else if isEffectivelyListening {
-            return "LIVE"
-        } else {
-            return "PAUSED"
+            return (palette.accent, "\(content.preRollRemaining)s", palette.textSecondary)
         }
-    }
-
-    private var notchEarStatusColor: Color {
-        if content.isPreRollActive || isEffectivelyListening {
-            return palette.accent
-        } else if speechRecognizer.isStarting {
-            return palette.accent.opacity(0.75)
-        } else {
-            return palette.textTertiary
+        if takeSession.isOBSAnchored {
+            let text = NotchSettings.shared.notchWidth >= 420 ? "OBS REC" : "REC"
+            return (palette.statusDanger, text, palette.textSecondary)
         }
+        if speechRecognizer.isStarting {
+            return (palette.accent.opacity(0.75), "START", palette.textTertiary)
+        }
+        return (
+            isEffectivelyListening ? palette.accent : palette.textTertiary,
+            isEffectivelyListening ? "LIVE" : (isCompactEar ? "HOLD" : "PAUSED"),
+            isEffectivelyListening ? palette.textSecondary : palette.textTertiary
+        )
     }
 
     private var notchTopEarBar: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 5) {
+        let status = notchLeftEarStatus
+        let isCompactEar = NotchSettings.shared.notchWidth < 350
+        let outerPadding: CGFloat = isCompactEar ? 4 : 10
+        return HStack(spacing: isCompactEar ? 4 : 6) {
+            HStack(spacing: isCompactEar ? 3.5 : 5) {
                 Circle()
-                    .fill(notchEarStatusColor)
-                    .frame(width: 6, height: 6)
-                Text(notchEarStatusText)
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle((content.isPreRollActive || isEffectivelyListening) ? palette.textSecondary : palette.textTertiary)
-                    .tracking(0.6)
+                    .fill(status.dot)
+                    .frame(width: isCompactEar ? 5 : 6, height: isCompactEar ? 5 : 6)
+                Text(status.label)
+                    .font(.system(size: isCompactEar ? 8.5 : 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(status.textColor)
+                    .tracking(isCompactEar ? 0 : 0.6)
                     .monospacedDigit()
+                    .lineLimit(1)
             }
-            .padding(.leading, 10)
+            .padding(.leading, outerPadding)
 
             Spacer()
 
             if NotchSettings.shared.showElapsedTime {
                 ElapsedTimeView(
-                    fontSize: 11,
+                    fontSize: isCompactEar ? 9.5 : 11,
                     color: palette.textSecondary,
+                    anchorDate: takeSession.timerAnchorDate,
+                    isHolding: takeSession.isAwaitingOBSStart,
                     isRunning: !content.isPreRollActive
                 )
                 .id(content.takeRestartRevision)
-                .padding(.trailing, 10)
+                .padding(.trailing, outerPadding)
             }
         }
         .frame(height: menuBarHeight)
     }
 
     private var isEffectivelyListening: Bool {
-        guard !content.isPreRollActive else { return false }
+        guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return false }
         switch listeningMode {
         case .wordTracking, .silencePaused:
             return speechRecognizer.isListening
@@ -2112,7 +2351,8 @@ struct NotchOverlayView: View {
     }
 
     private var showsAccessibilityBanner: Bool {
-        !content.isPreRollActive
+        !takeSession.isAwaitingOBSStart
+            && !content.isPreRollActive
             && content.hotkeyMonitorStatus.needsUserAction
             && !content.isAccessibilityBannerDismissed
     }
@@ -2132,7 +2372,7 @@ struct NotchOverlayView: View {
                         cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
                         cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
                         onWordTap: { charOffset in
-                            guard !content.isPreRollActive else { return }
+                            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
                             if listeningMode == .wordTracking {
                                 speechRecognizer.jumpTo(charOffset: charOffset)
                             } else {
@@ -2140,7 +2380,7 @@ struct NotchOverlayView: View {
                             }
                         },
                         onManualScroll: { scrolling, newProgress in
-                            guard !content.isPreRollActive else { return }
+                            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
                             isUserScrolling = scrolling
                             if !scrolling {
                                 timerWordProgress = max(0, min(Double(words.count), newProgress))
@@ -2200,33 +2440,41 @@ struct NotchOverlayView: View {
     }
 
     private var notchBottomControlDock: some View {
-        VStack(spacing: 0) {
+        let notchWidth = NotchSettings.shared.notchWidth
+        let isNarrow = notchWidth < 360
+        return VStack(spacing: 0) {
             Rectangle()
                 .fill(palette.borderSubtle)
                 .frame(height: 1)
                 .padding(.horizontal, 12)
 
-            HStack(alignment: .center, spacing: 8) {
-                AudioWaveformProgressView(
-                    levels: speechRecognizer.audioLevels,
-                    progress: totalCharCount > 0
-                        ? Double(effectiveCharCount) / Double(totalCharCount)
-                        : 0,
-                    activeColor: palette.accent,
-                    inactiveColor: Color.white.opacity(0.16),
-                    maxBars: 18
-                )
-                .frame(width: 88, height: 24, alignment: .leading)
+            HStack(alignment: .center, spacing: isNarrow ? 5 : 8) {
+                if !takeSession.isAwaitingOBSStart {
+                    AudioWaveformProgressView(
+                        levels: speechRecognizer.audioLevels,
+                        progress: totalCharCount > 0
+                            ? Double(effectiveCharCount) / Double(totalCharCount)
+                            : 0,
+                        activeColor: palette.accent,
+                        inactiveColor: Color.white.opacity(0.16),
+                        maxBars: isNarrow ? 12 : 18
+                    )
+                    .frame(width: isNarrow ? 56 : 88, height: 24, alignment: .leading)
+                }
 
                 if NotchSettings.shared.showPacingCoach,
-                   let snapshot = paceSnapshot,
+                   notchWidth >= 380,
+                   !takeSession.isAwaitingOBSStart,
+                   let snapshot = takeSession.paceSnapshot,
                    snapshot.rollingWPM > 0 {
                     StudioPaceBadge(snapshot: snapshot, compact: true, palette: palette)
                 }
 
                 notchStatusReadout
 
-                notchControlButtons
+                HStack(spacing: 4) {
+                    notchControlButtons
+                }
             }
             .frame(height: 24)
             .padding(.horizontal, 12)
@@ -2293,6 +2541,30 @@ struct NotchOverlayView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        } else if takeSession.isAwaitingOBSStart {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(palette.statusWarning)
+                    .frame(width: 5, height: 5)
+                Text("Starting OBS…")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let obsWarning = takeSession.obsSyncStatusMessage, !obsWarning.isEmpty {
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(palette.statusWarning)
+                Text(obsWarning)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .help(obsWarning)
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else if showRetakeBadge {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.counterclockwise")
@@ -2329,6 +2601,9 @@ struct NotchOverlayView: View {
 
     @ViewBuilder
     private var notchControlButtons: some View {
+        let armingLocked = takeSession.isAwaitingOBSStart
+        let controlsLocked = armingLocked || content.isPreRollActive
+
         Button {
             performSentenceRewind()
         } label: {
@@ -2339,8 +2614,9 @@ struct NotchOverlayView: View {
             )
         }
         .buttonStyle(.plain)
-        .disabled(content.isPreRollActive)
-        .opacity(content.isPreRollActive ? 0.4 : 1.0)
+        .disabled(controlsLocked)
+        .opacity(controlsLocked ? 0.35 : 1)
+        .accessibilityLabel("Rewind sentence")
         .help("Rewind sentence (←)")
 
         if content.pageCount > 1 {
@@ -2355,12 +2631,13 @@ struct NotchOverlayView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(content.isPreRollActive)
-                .opacity(content.isPreRollActive ? 0.4 : 1.0)
+                .disabled(controlsLocked)
+                .opacity(controlsLocked ? 0.35 : 1)
+                .accessibilityLabel("Next page")
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.5)
                         .onEnded { _ in
-                            guard !content.isPreRollActive else { return }
+                            guard !controlsLocked else { return }
                             content.showPagePicker = true
                         }
                 )
@@ -2375,12 +2652,13 @@ struct NotchOverlayView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(content.isPreRollActive)
-                .opacity(content.isPreRollActive ? 0.4 : 1.0)
+                .disabled(controlsLocked)
+                .opacity(controlsLocked ? 0.35 : 1)
+                .accessibilityLabel("Return to first page")
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.5)
                         .onEnded { _ in
-                            guard !content.isPreRollActive else { return }
+                            guard !controlsLocked else { return }
                             content.showPagePicker = true
                         }
                 )
@@ -2406,11 +2684,14 @@ struct NotchOverlayView: View {
             } label: {
                 StudioOverlayIconButton(
                     systemImage: content.isClassicPaused ? "play.fill" : "pause.fill",
-                    isActive: !content.isClassicPaused,
+                    isActive: !content.isClassicPaused && !armingLocked,
                     palette: palette
                 )
             }
             .buttonStyle(.plain)
+            .disabled(armingLocked)
+            .opacity(armingLocked ? 0.35 : 1)
+            .accessibilityLabel(content.isClassicPaused ? "Resume scrolling" : "Pause scrolling")
         } else {
             Button {
                 if speechRecognizer.isListening || speechRecognizer.isStarting {
@@ -2427,15 +2708,13 @@ struct NotchOverlayView: View {
                 )
             }
             .buttonStyle(.plain)
+            .disabled(armingLocked)
+            .opacity(armingLocked ? 0.35 : 1)
+            .accessibilityLabel((speechRecognizer.isListening || speechRecognizer.isStarting) ? "Mute microphone" : "Unmute microphone")
         }
 
         Button {
-            if let onDismiss {
-                onDismiss()
-            } else {
-                speechRecognizer.forceStop()
-                speechRecognizer.shouldDismiss = true
-            }
+            requestDismiss()
         } label: {
             StudioOverlayIconButton(
                 systemImage: "xmark",
@@ -2444,7 +2723,8 @@ struct NotchOverlayView: View {
             )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Close teleprompter")
+        .accessibilityLabel("Stop prompter")
+        .help("Stop prompter (Esc)")
     }
 
     private var pagePickerView: some View {
@@ -2574,19 +2854,22 @@ struct NotchOverlayView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
                     }
-                    let now = ProcessInfo.processInfo.systemUptime
-                    let summary = pacingEngine.makeSummary(at: now)
-                    if summary.spokenWordsCompleted > 0 {
-                        let resolvedTitle = content.scriptTitle.isEmpty
-                            ? TextreamService.shared.activeScriptTitle
-                            : content.scriptTitle
-                        let record = timelineRecorder.makeRecord(
-                            at: now,
-                            scriptTitle: resolvedTitle,
-                            targetWPM: content.targetWPM
+                    if let snapshot = takeSession.finalizedSnapshot,
+                       snapshot.summary.spokenWordsCompleted > 0 || !snapshot.record.markers.isEmpty {
+                        StudioTakeSummaryView(
+                            summary: snapshot.summary,
+                            takeRecord: snapshot.record,
+                            palette: palette,
+                            isSavedToHistory: takeSession.didPersistLastTake,
+                            onRequestExport: { format, record in
+                                requestDismiss()
+                                TextreamService.shared.exportLastTake(format: format, record: record)
+                            }
                         )
-                        StudioTakeSummaryView(summary: summary, takeRecord: record, palette: palette)
                     }
+                }
+                .onHover { hovering in
+                    isHoveringDoneSummary = hovering
                 }
             }
             Spacer()
@@ -2622,6 +2905,8 @@ struct FloatingOverlayView: View {
     let baseHeight: CGFloat
     var followingCursor: Bool = false
     let startExpanded: Bool
+    let takeSession: TakeSessionController
+    let takeHistoryStore: TakeHistoryStore
     var onSkipPreRoll: (() -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
     var onRequestAccessibilityAccess: (() -> Void)? = nil
@@ -2639,7 +2924,8 @@ struct FloatingOverlayView: View {
     // Auto-advance countdown for follow-cursor mode (where buttons can't be clicked)
     @State private var countdownRemaining: Int = 0
     @State private var countdownTimer: Timer? = nil
-    @State private var autoDismissWorkItem: DispatchWorkItem? = nil
+    @State private var autoDismissTask: Task<Void, Never>? = nil
+    @State private var isHoveringDoneSummary: Bool = false
     @State private var lastHandledRestartRevision: Int = 0
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
 
@@ -2647,9 +2933,6 @@ struct FloatingOverlayView: View {
     @State private var timerWordProgress: Double = 0
     @State private var isUserScrolling: Bool = false
     @State private var showRetakeBadge: Bool = false
-    @State private var pacingEngine: PacingCoachEngine
-    @State private var paceSnapshot: PaceSnapshot? = nil
-    @State private var timelineRecorder: TakeTimelineRecorder
 
     init(
         content: OverlayContent,
@@ -2657,6 +2940,8 @@ struct FloatingOverlayView: View {
         baseHeight: CGFloat,
         followingCursor: Bool = false,
         startExpanded: Bool = false,
+        takeSession: TakeSessionController? = nil,
+        takeHistoryStore: TakeHistoryStore? = nil,
         onSkipPreRoll: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil,
         onRequestAccessibilityAccess: (() -> Void)? = nil,
@@ -2667,16 +2952,13 @@ struct FloatingOverlayView: View {
         self.baseHeight = baseHeight
         self.followingCursor = followingCursor
         self.startExpanded = startExpanded
+        self.takeSession = takeSession ?? TakeSessionController()
+        self.takeHistoryStore = takeHistoryStore ?? .shared
         self.onSkipPreRoll = onSkipPreRoll
         self.onDismiss = onDismiss
         self.onRequestAccessibilityAccess = onRequestAccessibilityAccess
         self.onDismissAccessibilityBanner = onDismissAccessibilityBanner
         _appeared = State(initialValue: startExpanded)
-        _pacingEngine = State(initialValue: PacingCoachEngine(
-            script: content.promptScript,
-            targetWPM: content.targetWPM
-        ))
-        _timelineRecorder = State(initialValue: TakeTimelineRecorder(script: content.promptScript))
     }
 
     private var listeningMode: ListeningMode {
@@ -2741,7 +3023,7 @@ struct FloatingOverlayView: View {
     }
 
     private var isEffectivelyListening: Bool {
-        guard !content.isPreRollActive else { return false }
+        guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return false }
         switch listeningMode {
         case .wordTracking, .silencePaused:
             return speechRecognizer.isListening
@@ -2752,6 +3034,7 @@ struct FloatingOverlayView: View {
 
     private var showsAccessibilityBanner: Bool {
         !followingCursor
+            && !takeSession.isAwaitingOBSStart
             && !content.isPreRollActive
             && content.hotkeyMonitorStatus.needsUserAction
             && !content.isAccessibilityBannerDismissed
@@ -2788,6 +3071,7 @@ struct FloatingOverlayView: View {
         }
         .onChange(of: speechRecognizer.shouldDismiss) { _, shouldDismiss in
             if shouldDismiss {
+                cancelAutoDismiss()
                 withAnimation(.easeIn(duration: 0.25)) {
                     appeared = false
                 }
@@ -2800,39 +3084,36 @@ struct FloatingOverlayView: View {
                     speechRecognizer.stop()
                 }
                 if !hasNextPage {
+                    if let result = takeSession.finalizeAndPersist(
+                        at: ProcessInfo.processInfo.systemUptime,
+                        store: takeHistoryStore,
+                        isCompletionFreeze: true
+                    ) {
+                        TextreamService.shared.recordLastTake(result.record)
+                    }
                     if listeningMode == .wordTracking {
-                        autoDismissWorkItem?.cancel()
-                        let restartRev = content.takeRestartRevision
-                        let workItem = DispatchWorkItem {
-                            guard content.takeRestartRevision == restartRev,
-                                  isDone,
-                                  listeningMode == .wordTracking else { return }
-                            speechRecognizer.shouldDismiss = true
-                        }
-                        autoDismissWorkItem = workItem
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: workItem)
+                        scheduleAutoDismiss()
                     }
                 } else if followingCursor || NotchSettings.shared.autoNextPage {
                     startCountdown()
                 }
             } else {
-                autoDismissWorkItem?.cancel()
-                autoDismissWorkItem = nil
                 cancelCountdown()
+                cancelAutoDismiss()
             }
         }
         // Classic and voice-activated scrolling tick every 50 ms, only while they
         // can move: word tracking, pre-roll, and pause do not spin a 20 Hz timer
         // (benchmarks/PLAN.md #5). Advances by the real elapsed time.
-        .task(id: listeningMode != .wordTracking && !content.isClassicPaused && !content.isPreRollActive) {
-            guard listeningMode != .wordTracking && !content.isClassicPaused && !content.isPreRollActive else { return }
+        .task(id: listeningMode != .wordTracking && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive) {
+            guard listeningMode != .wordTracking && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive else { return }
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
                 let now = ContinuousClock.now
                 let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
                 last = now
-                guard !isDone, !isUserScrolling, !content.isPreRollActive, !content.isClassicPaused else { continue }
+                guard !isDone, !isUserScrolling, !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isClassicPaused else { continue }
                 let speed = NotchSettings.shared.scrollSpeed // words per second
                 switch listeningMode {
                 case .classic:
@@ -2846,23 +3127,14 @@ struct FloatingOverlayView: View {
                 }
             }
         }
-        .onChange(of: content.totalCharCount) { _, _ in
-            timerWordProgress = 0
-            pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
-            timelineRecorder.reset(script: content.promptScript)
-            paceSnapshot = nil
-        }
-        .onChange(of: content.currentPageIndex) { _, newPage in
+        .onChange(of: content.currentPageIndex) { _, _ in
             timerWordProgress = 0
             isUserScrolling = false
-            pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
-            timelineRecorder.recordPageBreak(pageNumber: newPage + 1, at: ProcessInfo.processInfo.systemUptime)
-            timelineRecorder.reset(script: content.promptScript)
-            paceSnapshot = nil
+            cancelCountdown()
+            cancelAutoDismiss()
         }
         .onChange(of: content.takeRestartRevision) { _, newRevision in
-            autoDismissWorkItem?.cancel()
-            autoDismissWorkItem = nil
+            cancelAutoDismiss()
             cancelCountdown()
             lastHandledRestartRevision = newRevision
             suppressNextZeroOffsetTelemetry = true
@@ -2870,9 +3142,6 @@ struct FloatingOverlayView: View {
             content.isClassicPaused = false
             isUserScrolling = false
             showRetakeBadge = false
-            pacingEngine.reset(script: content.promptScript, targetWPM: content.targetWPM)
-            timelineRecorder.reset(script: content.promptScript)
-            paceSnapshot = nil
             content.livePaceWPM = 0
             content.livePaceDeltaSeconds = 0
             content.liveElapsedSeconds = 0
@@ -2882,7 +3151,7 @@ struct FloatingOverlayView: View {
         .onChange(of: isEffectivelyListening) { _, listening in
             content.isEffectivelyListening = listening
         }
-        .onChange(of: effectiveCharCount) { oldOffset, newOffset in
+        .onChange(of: effectiveCharCount) { _, newOffset in
             content.liveEffectiveCharCount = newOffset
             if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
                 suppressNextZeroOffsetTelemetry = false
@@ -2891,39 +3160,24 @@ struct FloatingOverlayView: View {
             if newOffset > 0 {
                 suppressNextZeroOffsetTelemetry = false
             }
-            let now = ProcessInfo.processInfo.systemUptime
-            let isRetake = newOffset < oldOffset
-            let snapshot = pacingEngine.recordProgress(
+            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
+            takeSession.recordProgress(
                 characterOffset: newOffset,
-                at: now,
-                isRetake: isRetake
+                at: ProcessInfo.processInfo.systemUptime,
+                isRetake: false,
+                overlayContent: content
             )
-            paceSnapshot = snapshot
-            content.livePaceWPM = snapshot.rollingWPM
-            content.livePaceDeltaSeconds = snapshot.deltaSeconds
-            content.liveElapsedSeconds = Int(snapshot.elapsedSeconds)
-            timelineRecorder.recordProgress(
-                characterOffset: newOffset,
-                at: now,
-                isRetake: isRetake
-            )
-            if isDone {
-                publishLastTakeRecord(at: now)
-            }
         }
         .onChange(of: content.manualMarkerRevision) { _, _ in
-            timelineRecorder.addManualMarker(
+            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
+            takeSession.addManualMarker(
                 label: content.lastMarkerLabel,
                 at: ProcessInfo.processInfo.systemUptime
             )
         }
         .onDisappear {
-            autoDismissWorkItem?.cancel()
-            autoDismissWorkItem = nil
             cancelCountdown()
-            if timelineRecorder.hasRecordedContent {
-                publishLastTakeRecord(at: ProcessInfo.processInfo.systemUptime)
-            }
+            cancelAutoDismiss()
         }
         .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
             performSentenceRewind()
@@ -2943,7 +3197,39 @@ struct FloatingOverlayView: View {
         }
     }
 
+    private func requestDismiss() {
+        cancelAutoDismiss()
+        if let onDismiss {
+            onDismiss()
+        } else {
+            speechRecognizer.forceStop()
+            speechRecognizer.shouldDismiss = true
+        }
+    }
+
+    private func scheduleAutoDismiss() {
+        cancelAutoDismiss()
+        let restartRev = content.takeRestartRevision
+        autoDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            while !Task.isCancelled && isHoveringDoneSummary {
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            guard !Task.isCancelled,
+                  content.takeRestartRevision == restartRev,
+                  isDone,
+                  !hasNextPage else { return }
+            requestDismiss()
+        }
+    }
+
+    private func cancelAutoDismiss() {
+        autoDismissTask?.cancel()
+        autoDismissTask = nil
+    }
+
     private func performSentenceRewind() {
+        guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
         if listeningMode == .wordTracking {
             speechRecognizer.rewindSentence()
         } else {
@@ -2952,18 +3238,6 @@ struct FloatingOverlayView: View {
             speechRecognizer.retakeCount += 1
             speechRecognizer.retakeBannerRevision &+= 1
         }
-    }
-
-    private func publishLastTakeRecord(at timestamp: TimeInterval) {
-        let resolvedTitle = content.scriptTitle.isEmpty
-            ? TextreamService.shared.activeScriptTitle
-            : content.scriptTitle
-        let record = timelineRecorder.makeRecord(
-            at: timestamp,
-            scriptTitle: resolvedTitle,
-            targetWPM: content.targetWPM
-        )
-        TextreamService.shared.recordLastTake(record)
     }
 
     @ViewBuilder
@@ -2984,39 +3258,39 @@ struct FloatingOverlayView: View {
         }
     }
 
-    private var floatingHeaderStatusText: String {
+    private var floatingHeaderStatus: (dot: Color, label: String, textColor: Color) {
+        if takeSession.isAwaitingOBSStart {
+            return (palette.statusWarning, "OBS…", palette.textSecondary)
+        }
         if content.isPreRollActive {
-            return "GET READY"
-        } else if speechRecognizer.isStarting {
-            return "STARTING"
-        } else if isEffectivelyListening {
-            return "LIVE"
-        } else {
-            return "PAUSED"
+            return (palette.accent, "GET READY", palette.textSecondary)
         }
-    }
-
-    private var floatingHeaderStatusColor: Color {
-        if content.isPreRollActive || isEffectivelyListening {
-            return palette.accent
-        } else if speechRecognizer.isStarting {
-            return palette.accent.opacity(0.75)
-        } else {
-            return palette.textTertiary
+        if takeSession.isOBSAnchored {
+            return (palette.statusDanger, "OBS REC", palette.textSecondary)
         }
+        if speechRecognizer.isStarting {
+            return (palette.accent.opacity(0.75), "STARTING", palette.textTertiary)
+        }
+        return (
+            isEffectivelyListening ? palette.accent : palette.textTertiary,
+            isEffectivelyListening ? "LIVE" : "PAUSED",
+            isEffectivelyListening ? palette.textSecondary : palette.textTertiary
+        )
     }
 
     private var floatingHeaderBar: some View {
-        VStack(spacing: 0) {
+        let status = floatingHeaderStatus
+        return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(floatingHeaderStatusColor)
+                        .fill(status.dot)
                         .frame(width: 6, height: 6)
-                    Text(floatingHeaderStatusText)
+                    Text(status.label)
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle((content.isPreRollActive || isEffectivelyListening) ? palette.textSecondary : palette.textTertiary)
+                        .foregroundStyle(status.textColor)
                         .tracking(0.6)
+                        .lineLimit(1)
                 }
 
                 if content.pageCount > 1 {
@@ -3036,9 +3310,13 @@ struct FloatingOverlayView: View {
                 }
 
                 if NotchSettings.shared.showPacingCoach,
-                   let snapshot = paceSnapshot,
+                   let snapshot = takeSession.paceSnapshot,
                    snapshot.rollingWPM > 0 {
-                    StudioPaceBadge(snapshot: snapshot, compact: false, palette: palette)
+                    StudioPaceBadge(
+                        snapshot: snapshot,
+                        compact: NotchSettings.shared.notchWidth < 400,
+                        palette: palette
+                    )
                 }
 
                 Spacer()
@@ -3047,6 +3325,8 @@ struct FloatingOverlayView: View {
                     ElapsedTimeView(
                         fontSize: 11,
                         color: palette.textSecondary,
+                        anchorDate: takeSession.timerAnchorDate,
+                        isHolding: takeSession.isAwaitingOBSStart,
                         isRunning: !content.isPreRollActive
                     )
                     .id(content.takeRestartRevision)
@@ -3077,7 +3357,7 @@ struct FloatingOverlayView: View {
                         cueUnreadOpacity: NotchSettings.shared.cueBrightness.unreadOpacity,
                         cueReadOpacity: NotchSettings.shared.cueBrightness.readOpacity,
                         onWordTap: { charOffset in
-                            guard !content.isPreRollActive else { return }
+                            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
                             if listeningMode == .wordTracking {
                                 speechRecognizer.jumpTo(charOffset: charOffset)
                             } else {
@@ -3085,7 +3365,7 @@ struct FloatingOverlayView: View {
                             }
                         },
                         onManualScroll: { scrolling, newProgress in
-                            guard !content.isPreRollActive else { return }
+                            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
                             isUserScrolling = scrolling
                             if !scrolling {
                                 timerWordProgress = max(0, min(Double(words.count), newProgress))
@@ -3132,26 +3412,31 @@ struct FloatingOverlayView: View {
     }
 
     private var floatingBottomControlDock: some View {
-        VStack(spacing: 0) {
+        let isNarrow = NotchSettings.shared.notchWidth < 380
+        return VStack(spacing: 0) {
             Rectangle()
                 .fill(palette.borderSubtle)
                 .frame(height: 1)
 
-            HStack(alignment: .center, spacing: 8) {
-                AudioWaveformProgressView(
-                    levels: speechRecognizer.audioLevels,
-                    progress: totalCharCount > 0
-                        ? Double(effectiveCharCount) / Double(totalCharCount)
-                        : 0,
-                    activeColor: palette.accent,
-                    inactiveColor: palette.borderStrong,
-                    maxBars: 26
-                )
-                .frame(width: 128, height: 24, alignment: .leading)
+            HStack(alignment: .center, spacing: isNarrow ? 6 : 8) {
+                if !takeSession.isAwaitingOBSStart {
+                    AudioWaveformProgressView(
+                        levels: speechRecognizer.audioLevels,
+                        progress: totalCharCount > 0
+                            ? Double(effectiveCharCount) / Double(totalCharCount)
+                            : 0,
+                        activeColor: palette.accent,
+                        inactiveColor: palette.borderStrong,
+                        maxBars: isNarrow ? 16 : 26
+                    )
+                    .frame(width: isNarrow ? 80 : 128, height: 24, alignment: .leading)
+                }
 
                 floatingStatusReadout
 
-                floatingControlButtons
+                HStack(spacing: 4) {
+                    floatingControlButtons
+                }
             }
             .frame(height: 28)
             .padding(.horizontal, 14)
@@ -3182,6 +3467,30 @@ struct FloatingOverlayView: View {
                     .buttonStyle(.plain)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if takeSession.isAwaitingOBSStart {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(palette.statusWarning)
+                    .frame(width: 5, height: 5)
+                Text("Starting OBS…")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let obsWarning = takeSession.obsSyncStatusMessage, !obsWarning.isEmpty {
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(palette.statusWarning)
+                Text(obsWarning)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .help(obsWarning)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if showRetakeBadge {
             HStack(spacing: 5) {
@@ -3219,6 +3528,9 @@ struct FloatingOverlayView: View {
 
     @ViewBuilder
     private var floatingControlButtons: some View {
+        let armingLocked = takeSession.isAwaitingOBSStart
+        let controlsLocked = armingLocked || content.isPreRollActive
+
         if !followingCursor {
             Button {
                 performSentenceRewind()
@@ -3231,8 +3543,9 @@ struct FloatingOverlayView: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(content.isPreRollActive)
-            .opacity(content.isPreRollActive ? 0.4 : 1.0)
+            .disabled(controlsLocked)
+            .opacity(controlsLocked ? 0.35 : 1)
+            .accessibilityLabel("Rewind sentence")
             .help("Rewind sentence (←)")
         }
 
@@ -3249,12 +3562,13 @@ struct FloatingOverlayView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(content.isPreRollActive)
-                .opacity(content.isPreRollActive ? 0.4 : 1.0)
+                .disabled(controlsLocked)
+                .opacity(controlsLocked ? 0.35 : 1)
+                .accessibilityLabel("Next page")
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.5)
                         .onEnded { _ in
-                            guard !content.isPreRollActive else { return }
+                            guard !controlsLocked else { return }
                             content.showPagePicker = true
                         }
                 )
@@ -3270,12 +3584,13 @@ struct FloatingOverlayView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(content.isPreRollActive)
-                .opacity(content.isPreRollActive ? 0.4 : 1.0)
+                .disabled(controlsLocked)
+                .opacity(controlsLocked ? 0.35 : 1)
+                .accessibilityLabel("Return to first page")
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.5)
                         .onEnded { _ in
-                            guard !content.isPreRollActive else { return }
+                            guard !controlsLocked else { return }
                             content.showPagePicker = true
                         }
                 )
@@ -3303,12 +3618,15 @@ struct FloatingOverlayView: View {
                 } label: {
                     StudioOverlayIconButton(
                         systemImage: content.isClassicPaused ? "play.fill" : "pause.fill",
-                        isActive: !content.isClassicPaused,
+                        isActive: !content.isClassicPaused && !armingLocked,
                         palette: palette,
                         surfaceOverride: palette.elevatedSurface
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(armingLocked)
+                .opacity(armingLocked ? 0.35 : 1)
+                .accessibilityLabel(content.isClassicPaused ? "Resume scrolling" : "Pause scrolling")
             } else {
                 Button {
                     if speechRecognizer.isListening || speechRecognizer.isStarting {
@@ -3326,15 +3644,13 @@ struct FloatingOverlayView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(armingLocked)
+                .opacity(armingLocked ? 0.35 : 1)
+                .accessibilityLabel((speechRecognizer.isListening || speechRecognizer.isStarting) ? "Mute microphone" : "Unmute microphone")
             }
 
             Button {
-                if let onDismiss {
-                    onDismiss()
-                } else {
-                    speechRecognizer.forceStop()
-                    speechRecognizer.shouldDismiss = true
-                }
+                requestDismiss()
             } label: {
                 StudioOverlayIconButton(
                     systemImage: "xmark",
@@ -3344,7 +3660,8 @@ struct FloatingOverlayView: View {
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Close teleprompter")
+            .accessibilityLabel("Stop prompter")
+            .help("Stop prompter (Esc)")
         }
     }
 
@@ -3481,19 +3798,22 @@ struct FloatingOverlayView: View {
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
                     }
-                    let now = ProcessInfo.processInfo.systemUptime
-                    let summary = pacingEngine.makeSummary(at: now)
-                    if summary.spokenWordsCompleted > 0 {
-                        let resolvedTitle = content.scriptTitle.isEmpty
-                            ? TextreamService.shared.activeScriptTitle
-                            : content.scriptTitle
-                        let record = timelineRecorder.makeRecord(
-                            at: now,
-                            scriptTitle: resolvedTitle,
-                            targetWPM: content.targetWPM
+                    if let snapshot = takeSession.finalizedSnapshot,
+                       snapshot.summary.spokenWordsCompleted > 0 || !snapshot.record.markers.isEmpty {
+                        StudioTakeSummaryView(
+                            summary: snapshot.summary,
+                            takeRecord: snapshot.record,
+                            palette: palette,
+                            isSavedToHistory: takeSession.didPersistLastTake,
+                            onRequestExport: { format, record in
+                                requestDismiss()
+                                TextreamService.shared.exportLastTake(format: format, record: record)
+                            }
                         )
-                        StudioTakeSummaryView(summary: summary, takeRecord: record, palette: palette)
                     }
+                }
+                .onHover { hovering in
+                    isHoveringDoneSummary = hovering
                 }
             }
             Spacer()

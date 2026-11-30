@@ -946,6 +946,8 @@ struct WordFlowLayout: View {
 struct ElapsedTimeView: View {
     let fontSize: CGFloat
     var color: Color = .white.opacity(0.55)
+    var anchorDate: Date? = nil
+    var isHolding: Bool = false
     var isRunning: Bool = true
 
     @State private var startDate = Date()
@@ -957,24 +959,40 @@ struct ElapsedTimeView: View {
         return String(format: "%02d:%02d", minutes, seconds)
     }
 
+    private static func accessibilityElapsedValue(seconds totalSeconds: Int) -> String {
+        let elapsed = max(0, totalSeconds)
+        let minutes = elapsed / 60
+        let seconds = elapsed % 60
+        let minuteUnit = minutes == 1 ? "minute" : "minutes"
+        let secondUnit = seconds == 1 ? "second" : "seconds"
+        return "\(minutes) \(minuteUnit) \(seconds) \(secondUnit)"
+    }
+
     var body: some View {
+        let holding = isHolding || !isRunning
+        let effectiveStart = anchorDate ?? startDate
         Group {
-            if !isRunning {
+            if holding {
                 Text("00:00")
                     .font(.system(size: fontSize, weight: .medium, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(color)
+                    .accessibilityLabel("Elapsed time")
+                    .accessibilityValue(Self.accessibilityElapsedValue(seconds: 0))
             } else {
-                TimelineView(.periodic(from: startDate, by: 1)) { context in
-                    Text(Self.formattedElapsed(since: startDate, at: context.date))
+                TimelineView(.periodic(from: effectiveStart, by: 1)) { context in
+                    let elapsed = max(0, Int(context.date.timeIntervalSince(effectiveStart)))
+                    Text(Self.formattedElapsed(since: effectiveStart, at: context.date))
                         .font(.system(size: fontSize, weight: .medium, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(color)
+                        .accessibilityLabel("Elapsed time")
+                        .accessibilityValue(Self.accessibilityElapsedValue(seconds: elapsed))
                 }
             }
         }
-        .onChange(of: isRunning) { oldValue, newValue in
-            if !oldValue && newValue {
+        .onChange(of: holding) { oldValue, newValue in
+            if oldValue && !newValue {
                 startDate = Date()
             }
         }

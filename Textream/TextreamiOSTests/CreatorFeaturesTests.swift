@@ -133,6 +133,64 @@ struct CreatorFeaturesTests {
 
     @MainActor
     @Test
+    func sharedTakeHistoryAndOBSAnchoringCompileAndRoundTripUnderSwift6() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteiOSTakeHistory-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let script = PromptScript("Welcome back creators ready to film")
+        var recorder = TakeTimelineRecorder(script: script)
+        recorder.anchorStart(at: 10.0, label: "OBS Record Start", isOBSAnchored: true)
+        recorder.recordProgress(characterOffset: script.words[2].characterRange.upperBound, at: 12.0)
+
+        let scriptID = UUID()
+        let record = recorder.makeRecord(
+            at: 13.0,
+            scriptTitle: "iOS Shared Test",
+            targetWPM: 150,
+            scriptID: scriptID,
+            obsOutputFilename: "ios_take.mov"
+        )
+        let summary = TakeSummary(
+            durationSeconds: 3.0,
+            averageWPM: 150,
+            targetWPM: 150,
+            spokenWordsCompleted: 3,
+            totalSpokenWords: 6,
+            completionRatio: 0.5,
+            retakeCount: 0,
+            longestPauseSeconds: 0.4
+        )
+
+        let summaryData = try JSONEncoder().encode(summary)
+        let decodedSummary = try JSONDecoder().decode(TakeSummary.self, from: summaryData)
+        #expect(decodedSummary == summary)
+
+        let persistence = TakeHistoryPersistence(baseDirectoryURL: tempDir)
+        let merged = TakeHistoryPersistence.mergeUpsert(
+            record: record,
+            summary: summary,
+            scriptID: scriptID,
+            obsAnchored: true,
+            obsOutputFilename: "ios_take.mov",
+            into: []
+        )
+        #expect(persistence.saveSidecar(merged.effectiveRecord, for: merged.entry.id))
+        #expect(persistence.hasSidecar(for: merged.entry.id))
+        #expect(persistence.saveIndex(merged.entries))
+
+        let loaded = persistence.loadIndexResult()
+        if case .loaded(let entries) = loaded {
+            #expect(entries.count == 1)
+            #expect(entries[0].obsAnchored == true)
+            #expect(entries[0].obsOutputFilename == "ios_take.mov")
+        } else {
+            Issue.record("Expected .loaded index result")
+        }
+    }
+
+    @MainActor
+    @Test
     func studioRemoteClientDecodesV2ScriptListAndCommandResults() throws {
         let client = StudioRemoteClient()
         let scriptID = UUID()
