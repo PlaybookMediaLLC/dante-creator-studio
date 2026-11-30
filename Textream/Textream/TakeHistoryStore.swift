@@ -42,16 +42,17 @@ final class TakeHistoryStore {
     private(set) var missingSidecarIDs: Set<UUID> = []
 
     init(
-        persistence: TakeHistoryPersistence = TakeHistoryPersistence(),
+        persistence: TakeHistoryPersistence? = nil,
         pruneOrphansOnLaunch: Bool = true
     ) {
-        self.persistence = persistence
+        let resolvedPersistence = persistence ?? TakeHistoryPersistence()
+        self.persistence = resolvedPersistence
         reloadFromDisk()
 
         if pruneOrphansOnLaunch {
             switch loadResult {
             case .loaded, .missing:
-                let dir = persistence.sidecarPersistence.directoryURL
+                let dir = resolvedPersistence.sidecarPersistence.directoryURL
                 let known = Set(entries.map(\.id))
                 backgroundIOQueue.async {
                     TakeHistoryPersistence.pruneOrphanSidecars(in: dir, knownIDs: known)
@@ -123,7 +124,7 @@ final class TakeHistoryStore {
         scriptID: UUID?,
         obsAnchored: Bool,
         obsOutputFilename: String? = nil,
-        maxRetainedTakes: Int = TakeHistoryPersistence.maxRetainedTakes
+        maxRetainedTakes: Int? = nil
     ) -> PersistedTakeEntry? {
         guard !isReadOnlyFutureVersion else { return nil }
 
@@ -135,7 +136,7 @@ final class TakeHistoryStore {
             obsAnchored: obsAnchored,
             obsOutputFilename: obsOutputFilename,
             into: entries,
-            maxRetainedTakes: maxRetainedTakes
+            maxRetainedTakes: maxRetainedTakes ?? TakeHistoryPersistence.maxRetainedTakes
         )
 
         // Crash-safe ordering: write full sidecar atomically BEFORE updating index.json.

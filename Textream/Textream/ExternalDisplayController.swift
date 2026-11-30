@@ -130,7 +130,7 @@ struct ExternalDisplayView: View {
     let mirrorAxis: MirrorAxis?
     let handlesAutoNextPage: Bool
     var takeSession: TakeSessionController? = nil
-    var takeHistoryStore: TakeHistoryStore = .shared
+    var takeHistoryStore: TakeHistoryStore? = nil
 
     private var words: [String] { content.words }
     private var totalCharCount: Int { content.totalCharCount }
@@ -245,7 +245,7 @@ struct ExternalDisplayView: View {
                         }
                     } else if let result = takeSession?.finalizeAndPersist(
                         at: ProcessInfo.processInfo.systemUptime,
-                        store: takeHistoryStore,
+                        store: takeHistoryStore ?? .shared,
                         isCompletionFreeze: true
                     ) {
                         TextreamService.shared.recordLastTake(result.record)

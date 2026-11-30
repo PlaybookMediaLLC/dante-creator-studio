@@ -88,8 +88,8 @@ class NotchOverlayController: NSObject {
     private var escMonitor: Any?
     private var keepAwakeActivity: NSObjectProtocol?
 
-    init(takeHistoryStore: TakeHistoryStore = .shared) {
-        self.takeHistoryStore = takeHistoryStore
+    init(takeHistoryStore: TakeHistoryStore? = nil) {
+        self.takeHistoryStore = takeHistoryStore ?? .shared
         super.init()
     }
 
@@ -1177,8 +1177,8 @@ struct NotchOverlayView: View {
         menuBarHeight: CGFloat,
         frameTracker: NotchFrameTracker,
         startExpanded: Bool = false,
-        takeSession: TakeSessionController = TakeSessionController(),
-        takeHistoryStore: TakeHistoryStore = .shared,
+        takeSession: TakeSessionController? = nil,
+        takeHistoryStore: TakeHistoryStore? = nil,
         onRequestDismiss: (() -> Void)? = nil
     ) {
         self.content = content
@@ -1186,8 +1186,8 @@ struct NotchOverlayView: View {
         self.menuBarHeight = menuBarHeight
         self.frameTracker = frameTracker
         self.startExpanded = startExpanded
-        self.takeSession = takeSession
-        self.takeHistoryStore = takeHistoryStore
+        self.takeSession = takeSession ?? TakeSessionController()
+        self.takeHistoryStore = takeHistoryStore ?? .shared
         self.onRequestDismiss = onRequestDismiss
         _expansion = State(initialValue: startExpanded ? 1 : 0)
         _contentVisible = State(initialValue: startExpanded)
@@ -2079,8 +2079,8 @@ struct FloatingOverlayView: View {
         baseHeight: CGFloat,
         followingCursor: Bool = false,
         startExpanded: Bool = false,
-        takeSession: TakeSessionController = TakeSessionController(),
-        takeHistoryStore: TakeHistoryStore = .shared,
+        takeSession: TakeSessionController? = nil,
+        takeHistoryStore: TakeHistoryStore? = nil,
         onRequestDismiss: (() -> Void)? = nil
     ) {
         self.content = content
@@ -2088,8 +2088,8 @@ struct FloatingOverlayView: View {
         self.baseHeight = baseHeight
         self.followingCursor = followingCursor
         self.startExpanded = startExpanded
-        self.takeSession = takeSession
-        self.takeHistoryStore = takeHistoryStore
+        self.takeSession = takeSession ?? TakeSessionController()
+        self.takeHistoryStore = takeHistoryStore ?? .shared
         self.onRequestDismiss = onRequestDismiss
         _appeared = State(initialValue: startExpanded)
     }

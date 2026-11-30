@@ -71,9 +71,9 @@ struct ContentView: View {
         initialShowQuickComposer: Bool = false,
         initialShowSettings: Bool = false,
         initialSettingsTab: SettingsTab = .general,
-        takeHistoryStore: TakeHistoryStore = .shared
+        takeHistoryStore: TakeHistoryStore? = nil
     ) {
-        self.takeHistoryStore = takeHistoryStore
+        self.takeHistoryStore = takeHistoryStore ?? .shared
         _workspaceView = State(initialValue: initialWorkspaceView)
         _showQuickComposer = State(initialValue: initialShowQuickComposer)
         _showSettings = State(initialValue: initialShowSettings)

@@ -523,7 +523,10 @@ class NotchSettings {
         didSet {
             defaults.set(keepScreenAwake, forKey: "keepScreenAwake")
             if notifyServices {
-                TextreamService.shared.updateKeepAwakeActivity(enabled: keepScreenAwake)
+                let enabled = keepScreenAwake
+                Task { @MainActor in
+                    TextreamService.shared.updateKeepAwakeActivity(enabled: enabled)
+                }
             }
         }
     }
@@ -560,7 +563,9 @@ class NotchSettings {
         didSet {
             defaults.set(browserServerEnabled, forKey: "browserServerEnabled")
             if notifyServices {
-                TextreamService.shared.updateBrowserServer()
+                Task { @MainActor in
+                    TextreamService.shared.updateBrowserServer()
+                }
             }
         }
     }
@@ -573,7 +578,9 @@ class NotchSettings {
         didSet {
             defaults.set(directorModeEnabled, forKey: "directorModeEnabled")
             if notifyServices {
-                TextreamService.shared.updateDirectorServer()
+                Task { @MainActor in
+                    TextreamService.shared.updateDirectorServer()
+                }
             }
         }
     }
@@ -618,7 +625,9 @@ class NotchSettings {
         didSet {
             defaults.set(obsWebSocketEnabled, forKey: "dante.mac.obsWebSocketEnabled")
             if notifyServices {
-                TextreamService.shared.updateOBSConnection()
+                Task { @MainActor in
+                    TextreamService.shared.updateOBSConnection()
+                }
             }
         }
     }

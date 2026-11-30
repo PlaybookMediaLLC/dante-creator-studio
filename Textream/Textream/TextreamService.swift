@@ -36,12 +36,13 @@ class TextreamService: NSObject, ObservableObject {
     var activeScriptTitle: String = "Untitled Script"
 
     internal init(
-        takeHistoryStore: TakeHistoryStore = .shared,
-        obsClient: OBSWebSocketClient = OBSWebSocketClient()
+        takeHistoryStore: TakeHistoryStore? = nil,
+        obsClient: OBSWebSocketClient? = nil
     ) {
-        self.takeHistoryStore = takeHistoryStore
-        self.overlayController = NotchOverlayController(takeHistoryStore: takeHistoryStore)
-        self.obsClient = obsClient
+        let resolvedStore = takeHistoryStore ?? .shared
+        self.takeHistoryStore = resolvedStore
+        self.overlayController = NotchOverlayController(takeHistoryStore: resolvedStore)
+        self.obsClient = obsClient ?? OBSWebSocketClient()
         super.init()
         configureTakeHistoryCallbacks()
         configureOBSSyncCoordinator()

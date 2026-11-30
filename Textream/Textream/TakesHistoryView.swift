@@ -50,13 +50,13 @@ struct TakesHistoryView: View {
     }
 
     init(
-        store: TakeHistoryStore = .shared,
+        store: TakeHistoryStore? = nil,
         settings: NotchSettings = .shared,
         scriptID: UUID?,
         scriptTitle: String,
         onRequestExport: @escaping (TakeTranscriptRecord, TakeExportFormat, Int, String, Int) -> Void
     ) {
-        self.store = store
+        self.store = store ?? .shared
         self.settings = settings
         self.scriptID = scriptID
         self.scriptTitle = scriptTitle
