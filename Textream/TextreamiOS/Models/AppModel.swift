@@ -731,7 +731,7 @@ final class AppModel {
     func setActiveLocaleIdentifier(_ localeIdentifier: String?) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
         allScripts[idx].localeIdentifier = localeIdentifier
-        allScripts[idx].updatedAt = Date()
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         refreshVisibleScripts()
         persistLibrary()
     }

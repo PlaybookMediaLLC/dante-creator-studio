@@ -11,7 +11,7 @@ import Foundation
 import CryptoKit
 #endif
 
-enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable {
     case srt
     case vtt
     case fcpxml

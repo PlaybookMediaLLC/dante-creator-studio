@@ -625,11 +625,13 @@ final class PhaseCProductionTests: XCTestCase {
         // XML 1.0 illegal control char stripping + &apos; escaping
         XCTAssertEqual(NLEMarkerExporter.xmlEscape("It's\u{0000}\u{0007} <clean>"), "It&apos;s &lt;clean&gt;")
 
-        // CSV spreadsheet formula-injection guard & CR/leading-whitespace quoting
+        // CSV spreadsheet formula-injection guard, line-break flattening & comma/quote escaping
         XCTAssertEqual(NLEMarkerExporter.csvEscape("=SUM(A1:A2)"), "'=SUM(A1:A2)")
         XCTAssertEqual(NLEMarkerExporter.csvEscape("+cmd|'/C calc'!A0"), "'+cmd|'/C calc'!A0")
         XCTAssertEqual(NLEMarkerExporter.csvEscape("  =HYPERLINK(\"x\")"), "\"'  =HYPERLINK(\"\"x\"\")\"")
-        XCTAssertEqual(NLEMarkerExporter.csvEscape("Line1\rLine2"), "\"Line1\rLine2\"")
+        XCTAssertEqual(NLEMarkerExporter.csvEscape("Line1\rLine2"), "Line1 Line2")
+        XCTAssertEqual(NLEMarkerExporter.csvEscape("\t=CMD()"), "' =CMD()")
+        XCTAssertEqual(NLEMarkerExporter.csvEscape("Cut, \"B-Roll\""), "\"Cut, \"\"B-Roll\"\"\"")
 
         // EDL newline stripping and CMX 3600 999-event cap
         let record = TakeTranscriptRecord(
