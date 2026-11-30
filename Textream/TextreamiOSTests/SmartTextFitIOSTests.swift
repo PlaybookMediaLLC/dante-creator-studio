@@ -140,7 +140,7 @@ struct SmartTextFitIOSTests {
             return (parsed.chapterHeadings.map(\.title), tokenized.words, words)
         }.value
         #expect(offMainActorResult.0 == ["Chapter"])
-        #expect(offMainActorResult.1 == ["Hello", "world", "today"])
-        #expect(offMainActorResult.2 == ["Hello", "world", "today"])
+        #expect(offMainActorResult.1 == ["Chapter", "Hello", "world", "today"])
+        #expect(offMainActorResult.2 == ["Chapter", "Hello", "world", "today"])
     }
 }
