@@ -521,9 +521,47 @@ describe('Interactive UI & accessibility behaviors', () => {
     expect(document.documentElement.dataset.theme).toBe('light')
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('light')
 
-    fireEvent.click(systemRadio)
+    fireEvent.keyDown(lightRadio, { key: 'End' })
+    expect(darkRadio.getAttribute('tabindex')).toBe('0')
+    expect(lightRadio.getAttribute('tabindex')).toBe('-1')
+
+    fireEvent.keyDown(darkRadio, { key: 'Home' })
     expect(document.documentElement.dataset.theme).toBeUndefined()
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('system')
+  })
+
+  it('syncs multiple ThemeToggle instances and keeps working when localStorage throws', () => {
+    window.localStorage.setItem(THEME_STORAGE_KEY, 'dark')
+    const { unmount } = render(
+      <>
+        <ThemeToggle className="desktop-only" />
+        <ThemeToggle className="mobile-only" />
+      </>,
+    )
+    const darkRadios = screen.getAllByRole('radio', { name: 'Dark' })
+    expect(darkRadios).toHaveLength(2)
+    expect(darkRadios[0]!.getAttribute('aria-checked')).toBe('true')
+    expect(darkRadios[1]!.getAttribute('aria-checked')).toBe('true')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+
+    // Simulate restricted storage (private browsing): clicking Light must still work in memory
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('SecurityError')
+    })
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    try {
+      const lightRadios = screen.getAllByRole('radio', { name: 'Light' })
+      fireEvent.click(lightRadios[0]!)
+      expect(lightRadios[0]!.getAttribute('aria-checked')).toBe('true')
+      expect(lightRadios[1]!.getAttribute('aria-checked')).toBe('true')
+      expect(document.documentElement.dataset.theme).toBe('light')
+    } finally {
+      getSpy.mockRestore()
+      setSpy.mockRestore()
+      unmount()
+    }
   })
 
   it('keeps DanteAppLinks.swift pointed at live creators.usedante.app routes', async () => {

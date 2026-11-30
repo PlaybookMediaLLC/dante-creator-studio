@@ -75,8 +75,8 @@ export const ECOSYSTEM_BADGES: EcosystemBadge[] = [
   { name: 'Final Cut Pro', accent: '#2f6bff', kind: 'fcp' },
   { name: 'DaVinci Resolve', accent: '#b04b20', kind: 'resolve' },
   { name: 'Premiere Pro', accent: '#6a3fd8', kind: 'premiere' },
-  { name: 'OBS Studio', accent: '#161616', kind: 'obs' },
-  { name: 'Apple Silicon', accent: '#1d1d1f', kind: 'apple' },
+  { name: 'OBS Studio', accent: 'var(--ink)', kind: 'obs' },
+  { name: 'Apple Silicon', accent: 'var(--ink)', kind: 'apple' },
 ]
 
 export interface PlatformAvailability {

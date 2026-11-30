@@ -39,17 +39,29 @@ export function ThemeToggle({ className = '' }: { className?: string }) {
   })
 
   useEffect(() => {
-    const sync = () => {
+    const initial = readStoredTheme()
+    setPref(initial)
+    applyThemePreference(initial)
+
+    const onThemeChange = (e: Event) => {
+      const next = (e as CustomEvent<ThemePreference>).detail
+      if (next === 'system' || next === 'light' || next === 'dark') {
+        setPref(next)
+        applyThemePreference(next)
+      }
+    }
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== null && e.key !== THEME_STORAGE_KEY) return
       const stored = readStoredTheme()
       setPref(stored)
       applyThemePreference(stored)
     }
-    sync()
-    window.addEventListener('dante-theme-change', sync)
-    window.addEventListener('storage', sync)
+
+    window.addEventListener('dante-theme-change', onThemeChange)
+    window.addEventListener('storage', onStorage)
     return () => {
-      window.removeEventListener('dante-theme-change', sync)
-      window.removeEventListener('storage', sync)
+      window.removeEventListener('dante-theme-change', onThemeChange)
+      window.removeEventListener('storage', onStorage)
     }
   }, [])
 
@@ -61,7 +73,7 @@ export function ThemeToggle({ className = '' }: { className?: string }) {
     } catch {
       // Ignore storage errors.
     }
-    window.dispatchEvent(new Event('dante-theme-change'))
+    window.dispatchEvent(new CustomEvent<ThemePreference>('dante-theme-change', { detail: next }))
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
