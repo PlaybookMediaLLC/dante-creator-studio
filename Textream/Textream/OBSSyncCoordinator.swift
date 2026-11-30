@@ -252,6 +252,9 @@ final class OBSSyncCoordinator {
             scheduleStartTimeout(token: startToken, duration: startTimeout)
             dispatchStartRecord(token: startToken)
 
+        case .awaitingOBSStart:
+            break
+
         case .cancellingOBSStart:
             cancelTimer()
             state = .idle

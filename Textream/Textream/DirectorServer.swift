@@ -307,6 +307,7 @@ class DirectorServer {
         let effective = min(charCount, totalCharCount)
         let isDone = totalCharCount > 0 && effective >= totalCharCount
 
+        let scriptTitle = MainActor.assumeIsolated { TextreamService.shared.activeScriptTitle }
         let state = DirectorState(
             highlightedCharCount: effective,
             totalCharCount: totalCharCount,
@@ -323,21 +324,28 @@ class DirectorServer {
             paceDeltaSeconds: overlayContent?.livePaceDeltaSeconds,
             elapsedSeconds: overlayContent?.liveElapsedSeconds,
             retakeCount: speechRecognizer?.retakeCount,
-            scriptTitle: TextreamService.shared.activeScriptTitle,
+            scriptTitle: scriptTitle,
             scrollSpeed: NotchSettings.shared.scrollSpeed
         )
         broadcast(state)
     }
 
     private func broadcastInactive() {
+        let (pageIndex, pageCount, scriptTitle) = MainActor.assumeIsolated {
+            (
+                TextreamService.shared.currentPageIndex,
+                TextreamService.shared.pages.count,
+                TextreamService.shared.activeScriptTitle
+            )
+        }
         let state = DirectorState(
             highlightedCharCount: 0, totalCharCount: 0,
             isActive: false, isDone: false, isListening: false,
             fontColor: "#ffffff", cueColor: "#ffffff", lastSpokenText: "",
             audioLevels: [],
-            pageIndex: TextreamService.shared.currentPageIndex,
-            pageCount: TextreamService.shared.pages.count,
-            scriptTitle: TextreamService.shared.activeScriptTitle,
+            pageIndex: pageIndex,
+            pageCount: pageCount,
+            scriptTitle: scriptTitle,
             scrollSpeed: NotchSettings.shared.scrollSpeed
         )
         broadcast(state)
