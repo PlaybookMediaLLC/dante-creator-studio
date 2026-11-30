@@ -348,7 +348,7 @@ struct PromptDisplaySettings: Equatable {
     var readingMarginPercent: Double = ReadingErgonomicsBounds.defaultMargin
     var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
     var eyeLineIndicatorStyle: EyeLineIndicatorStyle = .off
-    var smartTextFit: SmartTextFitConfiguration = .default
+    var smartTextFit: SmartTextFitConfiguration = .defaultForIOS()
 
     init(configuration: PromptSessionConfiguration) {
         mirrorEnabled = configuration.mirrorEnabled

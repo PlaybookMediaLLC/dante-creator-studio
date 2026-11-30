@@ -1146,10 +1146,20 @@ class BrowserServer {
             lastFitResult=neutralRes;
             prompter.style.padding='';
             tc.style.fontSize='';
-            tc.style.lineHeight='';
             tc.style.maxWidth='';
             tc.style.removeProperty('--para-gap');
             tc.classList.remove('sf-centered');
+            if(window._danteErg){
+              const mPct=Math.max(0,Math.min(35,Math.round((Number.isFinite(window._danteErg.marginPercent)?window._danteErg.marginPercent:0)*100)));
+              const lh=Math.max(1.0,Math.min(2.2,Number.isFinite(window._danteErg.lineSpacingMultiplier)?window._danteErg.lineSpacingMultiplier:1.2))+0.25;
+              tc.style.paddingLeft=mPct+'%';
+              tc.style.paddingRight=mPct+'%';
+              tc.style.lineHeight=lh.toFixed(2);
+            } else {
+              tc.style.paddingLeft='';
+              tc.style.paddingRight='';
+              tc.style.lineHeight='';
+            }
             guide.classList.remove('visible');
             syncSmartFitControlsUI(neutralRes);
             updateLivePreviewModal();
@@ -1168,6 +1178,8 @@ class BrowserServer {
           const topPad=Math.max(SAFE_VERTICAL_INSET,res.safeRect.y+SAFE_VERTICAL_INSET);
           const bottomPad=Math.max(SAFE_VERTICAL_INSET,vp.h-(res.safeRect.y+res.safeRect.height)+SAFE_VERTICAL_INSET);
           prompter.style.padding=topPad.toFixed(1)+'px '+sidePad.toFixed(1)+'px '+bottomPad.toFixed(1)+'px';
+          tc.style.paddingLeft='';
+          tc.style.paddingRight='';
           tc.style.fontSize=res.fontSize.toFixed(1)+'px';
           tc.style.lineHeight=res.lineHeight.toFixed(3);
           tc.style.maxWidth=safeMaxW.toFixed(1)+'px';

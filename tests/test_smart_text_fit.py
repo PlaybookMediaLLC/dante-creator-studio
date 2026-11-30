@@ -412,6 +412,58 @@ class SmartTextFitLivePlaywrightTests(unittest.TestCase):
         self.assertFalse(local_harness.ws_server._accept_thread.is_alive())
         self.assertFalse(local_harness.ws_server._tick_thread.is_alive())
 
+    def test_ergonomics_line_height_and_margins_reconcile_with_smart_text_fit(self) -> None:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1280, "height": 720})
+            page = context.new_page()
+            try:
+                page.goto(self.harness.url, wait_until="domcontentloaded")
+                page.wait_for_function("() => window.__danteSmartFit && window.__danteSmartFit.getWords().length > 0")
+                # Apply ergonomics via synthetic render state with Smart Text Fit OFF -> lineHeight & padding must survive
+                result = page.evaluate(
+                    """() => {
+                        const tc = document.getElementById('text-container');
+                        window._danteErg = { marginPercent: 0.2, lineSpacingMultiplier: 1.6, eyeLineStyle: 'bar', emphasisColor: '#FFD60A' };
+                        document.getElementById('smart-reset-btn').click();
+                        const offState = {
+                            lineHeight: tc.style.lineHeight,
+                            paddingLeft: tc.style.paddingLeft,
+                            paddingRight: tc.style.paddingRight,
+                        };
+                        // Enable Smart Text Fit -> ergonomics paddingLeft/paddingRight must clear to prevent double margins
+                        document.getElementById('smart-fit-btn').click();
+                        const onState = {
+                            lineHeight: tc.style.lineHeight,
+                            paddingLeft: tc.style.paddingLeft,
+                            paddingRight: tc.style.paddingRight,
+                            maxWidth: tc.style.maxWidth,
+                        };
+                        // Disable Smart Text Fit again -> ergonomics styles must be restored
+                        document.getElementById('smart-reset-btn').click();
+                        const restoredState = {
+                            lineHeight: tc.style.lineHeight,
+                            paddingLeft: tc.style.paddingLeft,
+                            paddingRight: tc.style.paddingRight,
+                        };
+                        return { offState, onState, restoredState };
+                    }"""
+                )
+                self.assertEqual(result["offState"]["lineHeight"], "1.85")
+                self.assertEqual(result["offState"]["paddingLeft"], "20%")
+                self.assertEqual(result["offState"]["paddingRight"], "20%")
+                self.assertEqual(result["onState"]["paddingLeft"], "")
+                self.assertEqual(result["onState"]["paddingRight"], "")
+                self.assertTrue(result["onState"]["maxWidth"].endswith("px"))
+                self.assertEqual(result["restoredState"]["lineHeight"], "1.85")
+                self.assertEqual(result["restoredState"]["paddingLeft"], "20%")
+                self.assertEqual(result["restoredState"]["paddingRight"], "20%")
+            finally:
+                context.close()
+                browser.close()
+
 
 if __name__ == "__main__":
     unittest.main()

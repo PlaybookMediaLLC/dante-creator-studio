@@ -126,6 +126,7 @@ class OverlayContent {
         preRollRemaining = 0
         preRollTotal = 0
         showPagePicker = false
+        showSmartFitPopover = false
         jumpToPageIndex = nil
         livePaceWPM = 0
         livePaceDeltaSeconds = 0
@@ -507,6 +508,7 @@ class NotchOverlayController: NSObject {
         overlayContent.applyScriptText(text, hasNextPage: hasNextPage)
         overlayContent.currentPageIndex = pageIndex
         overlayContent.showPagePicker = false
+        overlayContent.showSmartFitPopover = false
         overlayContent.jumpToPageIndex = nil
 
         takeSession.switchToPage(
@@ -568,6 +570,7 @@ class NotchOverlayController: NSObject {
         overlayContent.applyScriptText(text, hasNextPage: hasNextPage)
         let promptScript = overlayContent.promptScript
         overlayContent.showPagePicker = false
+        overlayContent.showSmartFitPopover = false
         overlayContent.jumpToPageIndex = nil
         overlayContent.livePaceWPM = 0
         overlayContent.livePaceDeltaSeconds = 0

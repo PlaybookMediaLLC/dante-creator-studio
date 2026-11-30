@@ -506,12 +506,12 @@ struct PromptTextView: UIViewRepresentable {
             paragraph.baseWritingDirection = parent.prompt.direction == .rightToLeft
                 ? .rightToLeft
                 : .leftToRight
-            paragraph.lineSpacing = parent.lineSpacingOverride.map { max(0, $0) }
+            paragraph.lineSpacing = parent.lineSpacingOverride.flatMap { $0.isFinite ? max(0, $0) : nil }
                 ?? ReadingErgonomicsLayout.iOSLineSpacing(
                     fontPointSize: parent.font.pointSize,
                     multiplier: parent.lineSpacingMultiplier
                 )
-            paragraph.paragraphSpacing = parent.paragraphSpacingOverride.map { max(0, $0) }
+            paragraph.paragraphSpacing = parent.paragraphSpacingOverride.flatMap { $0.isFinite ? max(0, $0) : nil }
                 ?? (parent.font.pointSize * 0.22)
             paragraph.hyphenationFactor = 0
 

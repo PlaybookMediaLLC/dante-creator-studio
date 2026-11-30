@@ -95,13 +95,6 @@ struct PromptSessionView: View {
                 sessionMode: controller.configuration.sessionMode,
                 viewportSize: geometry.size
             )
-            let stageFontPointSize = responsiveFontSize(
-                isLandscape: stageSize.width > stageSize.height
-            )
-            let promptFont = controller.configuration.fontFamily.uiFont(
-                size: stageFontPointSize,
-                weight: .semibold
-            )
             let canInteractWithCameraFocus = controller.showsCamera
                 && controller.captureController.isCameraAvailable
                 && !isShowingAnySettingsPanel
@@ -114,32 +107,28 @@ struct PromptSessionView: View {
             // closeControlMaxY is measured inside the safe-area-bounded stage coordinate space.
             let fullBleedTopClearance = geometry.safeAreaInsets.top + max(0, closeControlMaxY)
             let safeAreaTopClearance = max(0, closeControlMaxY)
+            let isBookFold = foldLayout?.posture == .book
+            let isTabletopFold = foldLayout?.posture == .tabletop
             let isTabletStage = min(stageSize.width, stageSize.height) >= 600
             let fitBounds = SmartTextFitReadabilityBounds.ios(isTablet: isTabletStage)
             let baseFontPt = responsiveFontSize(isLandscape: stageSize.width > stageSize.height)
             let smartFitResult: SmartTextFitResult? = displaySettings.smartTextFit.isEnabled
                 ? SmartTextFitCache.resolve(
-                    script: controller.configuration.script,
+                    script: controller.prompt.text,
                     baseFontSize: baseFontPt,
                     viewport: stageSize,
                     configuration: displaySettings.smartTextFit,
                     bounds: fitBounds
                 )
                 : nil
-            let displaySafeZoneResult: SmartTextFitResult? = {
-                guard let smartFitResult else { return nil }
-                if isMirrorActive && displaySettings.mirrorAxis.scaleY < 0 {
-                    return smartFitResult.withVerticallyMirroredSafeZone(in: stageSize.height)
-                }
-                return smartFitResult
-            }()
+            // Keep mask and lens guide in the unflipped camera-lens safe zone; `textTopClearance` /
+            // `textBottomClearance` already compensate for `.scaleEffect(y: -1)` when vertically mirrored.
+            let displaySafeZoneResult: SmartTextFitResult? = smartFitResult
             let effectiveFontPt = smartFitResult?.fontSize ?? baseFontPt
             let safeLeading = foldLayout == nil ? geometry.safeAreaInsets.leading : 0
             let safeTrailing = foldLayout == nil ? geometry.safeAreaInsets.trailing : 0
-            let safeTop = foldLayout == nil ? geometry.safeAreaInsets.top : 0
+            let safeTop = (foldLayout == nil || isTabletopFold) ? geometry.safeAreaInsets.top : 0
             let safeBottom = foldLayout == nil ? geometry.safeAreaInsets.bottom : 0
-            let isBookFold = foldLayout?.posture == .book
-            let isTabletopFold = foldLayout?.posture == .tabletop
             let fullViewportWidth = foldLayout == nil
                 ? (geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing)
                 : stageSize.width
@@ -154,7 +143,7 @@ struct PromptSessionView: View {
                 containerWidth: fullViewportWidth,
                 baseLeading: baseLeadingSafe,
                 baseTrailing: baseTrailingSafe,
-                marginPercent: displaySettings.readingMarginPercent,
+                marginPercent: smartFitResult != nil ? 0 : displaySettings.readingMarginPercent,
                 minTextWidth: 180
             )
             let combinedLeadingInset = max(ergonomicsInsets.leading, (smartFitResult?.horizontalInset ?? 0) + safeLeading)
@@ -302,7 +291,7 @@ struct PromptSessionView: View {
                                 Color.clear
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .frame(width: zone.width, height: zone.height)
-                                    .offset(x: zone.minX, y: zone.minY)
+                                    .offset(x: safeLeading + zone.minX, y: safeTop + zone.minY)
                             }
                         } else {
                             verticalFade
@@ -598,7 +587,7 @@ struct PromptSessionView: View {
                 if isShowingSmartFitPanel {
                     SmartTextFitSessionPanel(
                         smartTextFit: $displaySettings.smartTextFit,
-                        script: controller.configuration.script,
+                        script: controller.prompt.text,
                         baseFontSize: baseFontPt,
                         stageSize: stageSize,
                         bounds: fitBounds,
@@ -788,6 +777,7 @@ struct PromptSessionView: View {
                 isCameraFocusTouchMode = false
                 isShowingMirrorSettings = false
                 isShowingCameraRigSettings = false
+                isShowingSmartFitPanel = false
             }
         }
         .onChange(of: controller.retakeBannerRevision) { _, revision in
@@ -1409,6 +1399,7 @@ struct PromptSessionView: View {
             withAnimation(accessibilityReduceMotion ? nil : .snappy) {
                 isCameraFocusTouchMode = false
                 isShowingCameraRigSettings = false
+                isShowingSmartFitPanel = false
                 isShowingMirrorSettings.toggle()
             }
         } label: {

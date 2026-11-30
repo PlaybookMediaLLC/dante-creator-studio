@@ -193,13 +193,13 @@ enum PromptMarkupParser {
         return result
     }
 
-    private struct RawLineSpan {
+    private nonisolated struct RawLineSpan {
         let contentStart: Int
         let contentEnd: Int
         let newlineIndex: Int? // index of `\n` or `\r\n` Character if present
     }
 
-    private struct ATXHeadingMatch {
+    private nonisolated struct ATXHeadingMatch {
         let prefixRange: Range<Int>  // leading spaces + `#+` + separating whitespace
         let titleRange: Range<Int>   // clean title range inside rawChars
         let trailingRange: Range<Int> // optional closing `#+` + trailing spaces
@@ -385,7 +385,7 @@ enum PromptMarkupParser {
 
     // MARK: - Internal Scanning Helpers
 
-    private struct BoldMatch {
+    private nonisolated struct BoldMatch {
         let openStart: Int
         let closeStart: Int
     }

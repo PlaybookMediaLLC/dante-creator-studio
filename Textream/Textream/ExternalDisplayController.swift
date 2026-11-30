@@ -123,6 +123,7 @@ class ExternalDisplayController {
         overlayContent.preRollRemaining = 0
         overlayContent.preRollTotal = 0
         overlayContent.isClassicPaused = false
+        overlayContent.showSmartFitPopover = false
     }
 }
 

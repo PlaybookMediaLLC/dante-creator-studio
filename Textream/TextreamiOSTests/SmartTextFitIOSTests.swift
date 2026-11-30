@@ -111,4 +111,24 @@ struct SmartTextFitIOSTests {
         #expect(result.fontSize == 44)
         #expect(result.activeStages.isEmpty)
     }
+
+    @Test
+    func displaySettingsAndNonisolatedTokenizationWorkWithErgonomicsAndSmartTextFit() {
+        var config = PromptSessionConfiguration(script: "**Hook** line one\n# Chapter\nLine two")
+        config.readingMarginPercent = 0.2
+        config.lineSpacingMultiplier = 1.4
+        config.eyeLineIndicatorStyle = .arrowsAndBar
+        config.smartTextFit = .defaultForIOS(isTablet: false)
+        config.smartTextFit.isEnabled = true
+
+        let display = PromptDisplaySettings(configuration: config)
+        #expect(display.smartTextFit.isEnabled)
+        #expect(abs(display.readingMarginPercent - 0.2) < 0.001)
+        #expect(abs(display.lineSpacingMultiplier - 1.4) < 0.001)
+        #expect(display.eyeLineIndicatorStyle == .arrowsAndBar)
+
+        let tokenized = SmartTextFitEngine.tokenizeForLayout("Hello **world** today")
+        #expect(tokenized.words == ["Hello", "**world**", "today"])
+        #expect(splitPromptTextIntoWords("Hello world") == ["Hello", "world"])
+    }
 }

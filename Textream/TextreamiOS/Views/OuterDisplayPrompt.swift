@@ -82,7 +82,7 @@ struct OuterDisplayPromptView: View {
                     containerWidth: geo.size.width,
                     baseLeading: 16,
                     baseTrailing: 16,
-                    marginPercent: settings.readingMarginPercent,
+                    marginPercent: fitResult != nil ? 0 : settings.readingMarginPercent,
                     minTextWidth: 160
                 )
                 let leadingInset = max(ergonomicsInsets.leading, fitResult?.horizontalInset ?? 16)
