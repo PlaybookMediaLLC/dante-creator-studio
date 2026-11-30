@@ -17,6 +17,7 @@ extension Notification.Name {
     static let openAbout = Notification.Name("openAbout")
     static let openOnboarding = Notification.Name("openOnboarding")
     static let openQuickComposer = Notification.Name("openQuickComposer")
+    static let openTakesHistory = Notification.Name("openTakesHistory")
     static let newScript = Notification.Name("newScript")
     static let startPrompter = Notification.Name("startPrompter")
 }
@@ -198,6 +199,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        TextreamService.shared.overlayController.finalizeBeforeTermination()
+        TakeHistoryStore.shared.flushBackgroundIO()
+        TextreamService.shared.obsClient.disconnect()
         TextreamService.shared.overlayController.teardownMonitorsForTermination()
         // Release the local model while the process is still fully alive: the
         // native Metal backend asserts if its device tears down during static
@@ -237,12 +241,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 importURLs.append(url)
             } else {
                 let wasExternal = TextreamService.shared.launchedExternally
-                TextreamService.shared.launchedExternally = true
-                if !wasExternal {
+                if TextreamService.shared.handleURL(url), !wasExternal {
                     NSApp.setActivationPolicy(.accessory)
                 }
-                TextreamService.shared.hideMainWindow()
-                TextreamService.shared.handleURL(url)
             }
         }
         if !importURLs.isEmpty {
@@ -260,6 +261,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 struct TextreamApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var settings = NotchSettings.shared
+    @State private var takeHistory = TakeHistoryStore.shared
+    @ObservedObject private var service = TextreamService.shared
     #if !APP_STORE
     @State private var updateController = AppUpdateController.shared
     #endif
@@ -274,7 +277,7 @@ struct TextreamApp: App {
                     } else if url.isFileURL && ScriptImportFormat.isSupported(url: url) {
                         TextreamService.shared.requestImport(urls: [url])
                     } else {
-                        TextreamService.shared.handleURL(url)
+                        _ = TextreamService.shared.handleURL(url)
                     }
                 }
         }
@@ -335,14 +338,33 @@ struct TextreamApp: App {
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
 
+                Button("Takes History…") {
+                    NotificationCenter.default.post(name: .openTakesHistory, object: nil)
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+
                 Menu("Export Last Take") {
+                    let activeRecord = service.lastTakeRecord
+                    let latestEntry = takeHistory.latestExportableEntry
+                    let hasCaptions: Bool = {
+                        if let activeRecord { return !activeRecord.wordTimings.isEmpty }
+                        return latestEntry?.hasCaptions ?? false
+                    }()
+                    let hasMarkers: Bool = {
+                        if let activeRecord { return !activeRecord.markers.isEmpty }
+                        return latestEntry?.hasMarkers ?? false
+                    }()
+
                     ForEach(TakeExportFormat.allCases) { format in
+                        let isCaptionFormat = (format == .srt || format == .vtt)
+                        let formatDisabled = isCaptionFormat ? !hasCaptions : !hasMarkers
                         Button(format.label) {
-                            TextreamService.shared.exportLastTake(format: format)
+                            service.exportLastTake(format: format)
                         }
+                        .disabled(formatDisabled)
                     }
                 }
-                .disabled(TextreamService.shared.lastTakeRecord == nil)
+                .disabled(service.lastTakeRecord == nil && takeHistory.latestExportableEntry == nil)
 
                 Menu("Export Script Chapters") {
                     ForEach([TakeExportFormat.fcpxml, .edl, .premiereCSV]) { format in

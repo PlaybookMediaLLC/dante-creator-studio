@@ -98,6 +98,7 @@ class BrowserServer {
     private weak var overlayContent: OverlayContent?
     private var timerWordProgress: Double = 0
     private var contentActive: Bool = false
+    private var isHolding: (() -> Bool)?
 
     var httpPort: UInt16 { NotchSettings.shared.browserServerPort }
     var wsPort: UInt16 { httpPort + 1 }
@@ -126,6 +127,7 @@ class BrowserServer {
         overlayContent = nil
         contentActive = false
         lastSentErgonomics = nil
+        isHolding = nil
     }
 
     // MARK: - Content Management
@@ -136,7 +138,8 @@ class BrowserServer {
         totalCharCount: Int,
         hasNextPage: Bool,
         emphasizedWordIndices: [Int] = [],
-        overlayContent: OverlayContent? = nil
+        overlayContent: OverlayContent? = nil,
+        isHolding: (() -> Bool)? = nil
     ) {
         self.speechRecognizer = speechRecognizer
         self.overlayContent = overlayContent
@@ -145,6 +148,7 @@ class BrowserServer {
         self.totalCharCount = totalCharCount
         self.hasNextPage = hasNextPage
         self.timerWordProgress = 0
+        self.isHolding = isHolding
         self.contentActive = true
         resendWordsToAll()
         startBroadcasting()
@@ -172,6 +176,7 @@ class BrowserServer {
 
     func hideContent() {
         contentActive = false
+        isHolding = nil
         overlayContent = nil
         broadcastTimer?.invalidate()
         broadcastTimer = nil
@@ -300,10 +305,12 @@ class BrowserServer {
     private func broadcastCurrentState() {
         guard contentActive, !wsConnections.isEmpty else { return }
 
+        let holding = isHolding?() ?? false
         let isPreRollActive = overlayContent?.isPreRollActive ?? false
         let isClassicPaused = overlayContent?.isClassicPaused ?? false
         let preRollRemaining = isPreRollActive ? overlayContent?.preRollRemaining : nil
         let preRollTotal = isPreRollActive ? overlayContent?.preRollTotal : nil
+        let effectivelyHolding = holding || isPreRollActive
 
         let charCount: Int
         let mode = NotchSettings.shared.listeningMode
@@ -311,14 +318,14 @@ class BrowserServer {
         let scrollDone = totalCharCount > 0 && charOffsetForWordProgress(timerWordProgress) >= totalCharCount
         switch mode {
         case .wordTracking:
-            charCount = isPreRollActive ? 0 : (speechRecognizer?.recognizedCharCount ?? 0)
+            charCount = effectivelyHolding ? 0 : (speechRecognizer?.recognizedCharCount ?? 0)
         case .classic, .silencePaused:
             timerWordProgress = Self.nextTimerWordProgress(
                 current: timerWordProgress,
                 mode: mode,
                 scrollSpeed: NotchSettings.shared.scrollSpeed,
                 scrollDone: scrollDone,
-                isPreRollActive: isPreRollActive,
+                isPreRollActive: effectivelyHolding,
                 isClassicPaused: isClassicPaused,
                 isListening: speechRecognizer?.isListening ?? false,
                 isSpeaking: speechRecognizer?.isSpeaking ?? false
@@ -330,7 +337,7 @@ class BrowserServer {
         let rawDone = totalCharCount > 0 && effective >= totalCharCount
         // In classic/silence-paused modes on the last page, suppress Done so the
         // browser keeps showing the prompter text (speaker may still be talking).
-        let isDone = !isPreRollActive && rawDone && (mode == .wordTracking || hasNextPage)
+        let isDone = !effectivelyHolding && rawDone && (mode == .wordTracking || hasNextPage)
 
         let highlightWords = mode == .wordTracking
 
@@ -350,15 +357,15 @@ class BrowserServer {
             words: nil,
             highlightedCharCount: effective,
             totalCharCount: totalCharCount,
-            audioLevels: isPreRollActive ? [] : (speechRecognizer?.audioLevels ?? []).map { Double($0) },
-            isListening: !isPreRollActive && (speechRecognizer?.isListening ?? false),
+            audioLevels: effectivelyHolding ? [] : (speechRecognizer?.audioLevels ?? []).map { Double($0) },
+            isListening: !effectivelyHolding && (speechRecognizer?.isListening ?? false),
             isDone: isDone,
             fontColor: settings.fontColorPreset.cssColor,
             cueColor: settings.cueColorPreset.cssColor,
             hasNextPage: hasNextPage,
             isActive: true,
             highlightWords: highlightWords,
-            lastSpokenText: isPreRollActive ? "" : (speechRecognizer?.lastSpokenText ?? ""),
+            lastSpokenText: effectivelyHolding ? "" : (speechRecognizer?.lastSpokenText ?? ""),
             emphasizedWordIndices: nil,
             ergonomics: ergonomicsChanged ? currentErgonomics : nil,
             preRollRemaining: preRollRemaining,

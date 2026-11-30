@@ -38,6 +38,7 @@ struct ContentView: View {
     @ObservedObject private var service = TextreamService.shared
     @State private var settings = NotchSettings.shared
     @State private var library = ScriptLibraryStore.shared
+    private let takeHistoryStore: TakeHistoryStore
     #if !APP_STORE
     @State private var updateController = AppUpdateController.shared
     #endif
@@ -52,7 +53,6 @@ struct ContentView: View {
     @State private var isTemplatesSectionExpanded = true
     @State private var hoveredScriptID: UUID? = nil
 
-    private var isRunning: Bool { service.isPrompterActive }
     @State private var pendingRemoteReload = false
     @State private var dictation = DictationManager()
     @State private var dictationHighlightRange: NSRange? = nil
@@ -69,13 +69,16 @@ struct ContentView: View {
     @State private var showAbout = false
     @State private var showOnboarding = false
     @State private var showQuickComposer: Bool
+    @State private var showTakesHistory = false
 
     init(
         initialWorkspaceView: StudioWorkspaceView = .editor,
         initialShowQuickComposer: Bool = false,
         initialShowSettings: Bool = false,
-        initialSettingsTab: SettingsTab = .general
+        initialSettingsTab: SettingsTab = .general,
+        takeHistoryStore: TakeHistoryStore? = nil
     ) {
+        self.takeHistoryStore = takeHistoryStore ?? .shared
         _workspaceView = State(initialValue: initialWorkspaceView)
         _showQuickComposer = State(initialValue: initialShowQuickComposer)
         _showSettings = State(initialValue: initialShowSettings)
@@ -102,6 +105,29 @@ struct ContentView: View {
     @State private var dictationInsertion: DictationInsertion?
     @State private var followsDictationCaret = false
     @State private var isImporting = false
+
+    private var isRunning: Bool {
+        service.isPrompterActive
+    }
+
+    private var isOBSTwoWayArmed: Bool {
+        settings.obsWebSocketEnabled
+            && settings.obsTriggerRecordingOnStart
+            && service.obsClient.state.isConnected
+    }
+
+    private var activeEditorTitle: String {
+        service.currentFileURL?.deletingPathExtension().lastPathComponent
+            ?? activeScript?.displayTitle
+            ?? service.activeScriptTitle
+    }
+
+    private var activeTakeCount: Int {
+        if let scriptID = service.activeScriptID {
+            return takeHistoryStore.takeCount(forScriptID: scriptID)
+        }
+        return takeHistoryStore.entries.count
+    }
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -240,6 +266,8 @@ struct ContentView: View {
             return
         }
         if showQuickComposer { showQuickComposer = false }
+        if showTakesHistory { showTakesHistory = false }
+        if showWPMPopover { showWPMPopover = false }
         isTextFocused = false
         settingsInitialTab = tab
         withAnimation(.easeInOut(duration: 0.16)) {
@@ -422,16 +450,39 @@ struct ContentView: View {
                     stopRecording()
                 }
             }
+            .onChange(of: service.isPrompterActive) { _, active in
+                if active {
+                    showTakesHistory = false
+                    showWPMPopover = false
+                } else if !isRecording && pendingRemoteReload {
+                    applyRemoteReloadIfNeeded()
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .startPrompter)) { _ in
-                guard !showSettings, !showOnboarding, !showQuickComposer, !isRunning, !isRecording, hasAnyContent else { return }
+                guard !showSettings, !showOnboarding, !showQuickComposer, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
                 isTextFocused = false
                 run()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openQuickComposer)) { _ in
-                guard !showSettings, !showOnboarding else { return }
+                guard !showSettings, !showOnboarding, !settings.directorModeEnabled else { return }
                 if isRecording { stopRecording() }
+                showTakesHistory = false
+                showWPMPopover = false
                 withAnimation(.easeOut(duration: 0.16)) {
                     showQuickComposer.toggle()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .openTakesHistory)) { _ in
+                guard !showSettings, !showOnboarding, !showAbout, !isRunning, !settings.directorModeEnabled else { return }
+                showQuickComposer = false
+                showWPMPopover = false
+                if workspaceView != .editor {
+                    workspaceView = .editor
+                    DispatchQueue.main.async {
+                        showTakesHistory = true
+                    }
+                } else {
+                    showTakesHistory.toggle()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { _ in
@@ -458,11 +509,6 @@ struct ContentView: View {
                 if service.isPrompterActive || isRecording {
                     pendingRemoteReload = true
                 } else {
-                    applyRemoteReloadIfNeeded()
-                }
-            }
-            .onChange(of: service.isPrompterActive) { _, active in
-                if !active && !isRecording && pendingRemoteReload {
                     applyRemoteReloadIfNeeded()
                 }
             }
@@ -496,6 +542,7 @@ struct ContentView: View {
             .onDisappear {
                 service.onBeforeRemoteScriptLaunch = nil
                 languageDetectionTask?.cancel()
+                service.canAutoStartPrompterFromOBS = nil
                 if isRecording {
                     stopRecording()
                 }
@@ -507,6 +554,9 @@ struct ContentView: View {
         pendingRemoteReload = false
         guard service.currentFileURL == nil,
               let active = library.activeScript else { return }
+        service.activeScriptID = active.id
+        service.activeScriptTitle = active.displayTitle
+        service.activeTargetWPM = active.targetWPM
         service.pages = active.pages
         service.pageTitles = active.pageTitles
         service.savedPages = active.pages
@@ -534,12 +584,35 @@ struct ContentView: View {
             }
         }
         if service.currentFileURL == nil,
-           service.pages.count == 1 && service.pages[0].isEmpty,
            let active = library.activeScript {
-            service.pages = active.pages
-            service.pageTitles = active.pageTitles
-            service.savedPages = active.pages
-            service.currentPageIndex = 0
+            if service.pages.count == 1 && service.pages[0].isEmpty {
+                service.pages = active.pages
+                service.pageTitles = active.pageTitles
+                service.savedPages = active.pages
+                service.currentPageIndex = 0
+                service.activeScriptID = active.id
+                service.activeScriptTitle = active.displayTitle
+                service.activeTargetWPM = active.targetWPM
+            } else if service.activeScriptID == nil && service.pages == active.pages {
+                service.pageTitles = active.pageTitles
+                service.activeScriptID = active.id
+                service.activeScriptTitle = active.displayTitle
+                service.activeTargetWPM = active.targetWPM
+            }
+        }
+        service.canAutoStartPrompterFromOBS = { [self] in
+            !showSettings
+                && !showOnboarding
+                && !showQuickComposer
+                && !isRecording
+                && !settings.directorModeEnabled
+                && hasAnyContent
+        }
+        service.onOverlayDismissed = {
+            TextreamService.shared.readPages.removeAll()
+            guard !TextreamService.shared.launchedExternally else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first(where: { !($0 is NSPanel) })?.makeKeyAndOrderFront(nil)
         }
         if TextreamService.shared.launchedExternally {
             DispatchQueue.main.async {
@@ -1358,7 +1431,7 @@ struct ContentView: View {
                 }
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: isRunning ? "stop.fill" : "play.fill")
+                    Image(systemName: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"))
                         .font(.system(size: 10, weight: .semibold))
                     Text(isRunning ? "Stop" : "Start")
                         .font(.system(size: 12, weight: .semibold))
@@ -1374,7 +1447,12 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .disabled((!isRunning && !hasAnyContent) || isRecording)
             .opacity((!hasAnyContent && !isRunning) || isRecording ? 0.45 : 1)
-            .help(isRunning ? "Stop Prompter" : "Start Prompter (⌘↩)")
+            .accessibilityLabel(
+                isRunning
+                    ? "Stop Prompter"
+                    : (isOBSTwoWayArmed ? "Start Prompter and OBS Recording" : "Start Prompter")
+            )
+            .help(isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start Prompter + OBS Record (⌘↩)" : "Start Prompter (⌘↩)"))
         }
         .padding(.horizontal, 12)
         .frame(height: 40)
@@ -1751,6 +1829,7 @@ struct ContentView: View {
         let isActive = script.id == library.selectedScriptID
         let preset = script.presetID.map { CreatorPreset.preset(for: $0) }
         let folder = library.folder(for: script)
+        let takeCount = takeHistoryStore.takeCount(forScriptID: script.id)
 
         return Button {
             selectScript(script)
@@ -1777,6 +1856,7 @@ struct ContentView: View {
                         .font(.system(size: 13, weight: isActive ? .medium : .regular))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
 
                     if folder != nil || !script.tags.isEmpty {
                         HStack(spacing: 6) {
@@ -1805,8 +1885,28 @@ struct ContentView: View {
                         }
                     }
                 }
+                .layoutPriority(-1)
 
-                Spacer(minLength: 16)
+                Spacer(minLength: 12)
+
+                if takeCount > 0 {
+                    HStack(spacing: 3) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 9.5, weight: .medium))
+                        Text("\(takeCount)")
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    }
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(palette.surface, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+                    .fixedSize()
+                    .accessibilityLabel("\(takeCount) saved \(takeCount == 1 ? "take" : "takes")")
+                }
 
                 if let preset {
                     Text(preset.shortName)
@@ -1816,6 +1916,7 @@ struct ContentView: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(palette.surface, in: Capsule())
+                        .fixedSize()
                 }
 
                 Text(script.metrics.summaryLabel)
@@ -2009,7 +2110,7 @@ struct ContentView: View {
     }
 
     private var editorHeaderBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             // Script title + quick rename
             Button {
                 if let script = activeScript {
@@ -2017,19 +2118,20 @@ struct ContentView: View {
                     renamingScriptID = script.id
                 }
             } label: {
-                HStack(spacing: 6) {
-                    Text(service.currentFileURL?.deletingPathExtension().lastPathComponent
-                         ?? activeScript?.displayTitle
-                         ?? "Untitled Script")
+                HStack(spacing: 5) {
+                    Text(activeEditorTitle)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     Image(systemName: "pencil")
                         .font(.system(size: 10))
                         .foregroundStyle(palette.textTertiary)
                 }
+                .frame(minWidth: 64, alignment: .leading)
             }
             .buttonStyle(.plain)
+            .layoutPriority(-1)
             .help("Click to rename script")
 
             // Compact page switcher (inline pills for <=3 pages; dropdown menu for 4+ chapters/slides)
@@ -2125,9 +2227,10 @@ struct ContentView: View {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(palette.borderSubtle, lineWidth: 1)
                 )
+                .fixedSize()
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
             // Active script folder picker pill
             if let script = activeScript, service.currentFileURL == nil {
@@ -2236,19 +2339,91 @@ struct ContentView: View {
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
                 .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .fixedSize()
             }
 
-            // WPM / Read-time metrics popover
+            // Takes History pill + popover
             Button {
+                showWPMPopover = false
+                showTakesHistory.toggle()
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(activeTakeCount > 0 ? palette.accent : palette.textSecondary)
+                        Text(activeTakeCount > 0 ? "Takes · \(activeTakeCount)" : "Takes")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textPrimary)
+                            .fixedSize()
+                    }
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(activeTakeCount > 0 ? palette.accent : palette.textSecondary)
+                        Text(activeTakeCount > 0 ? "\(activeTakeCount)" : "Takes")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textPrimary)
+                            .fixedSize()
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(showTakesHistory ? palette.accent : palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Takes History")
+            .accessibilityValue(activeTakeCount == 1 ? "1 saved take" : "\(activeTakeCount) saved takes")
+            .help("Takes History (⌘⇧T)")
+            .popover(isPresented: $showTakesHistory, arrowEdge: .bottom) {
+                TakesHistoryView(
+                    store: takeHistoryStore,
+                    settings: settings,
+                    scriptID: service.activeScriptID,
+                    scriptTitle: activeEditorTitle
+                ) { record, format, fps, baseTitle, takeNumber in
+                    showTakesHistory = false
+                    DispatchQueue.main.async {
+                        TextreamService.shared.exportTake(
+                            record,
+                            format: format,
+                            frameRate: fps,
+                            suggestedBaseTitle: baseTitle,
+                            takeNumber: takeNumber
+                        )
+                    }
+                }
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
+
+            // WPM / Read-time metrics popover (adapts cleanly down to 840px window width)
+            Button {
+                showTakesHistory = false
                 showWPMPopover.toggle()
             } label: {
-                HStack(spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) {
+                        Text(activeMetrics.summaryLabel)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize()
+                        Text("· \(activeMetrics.targetWPM) WPM")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(palette.textTertiary)
+                            .fixedSize()
+                    }
                     Text(activeMetrics.summaryLabel)
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(palette.textSecondary)
-                    Text("· \(activeMetrics.targetWPM) WPM")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(palette.textTertiary)
+                        .fixedSize()
+                    Text(activeMetrics.formattedDuration)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize()
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
@@ -2259,6 +2434,8 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Speaking pace and read time")
+            .accessibilityValue("\(activeMetrics.summaryLabel), \(activeMetrics.targetWPM) words per minute")
             .popover(isPresented: $showWPMPopover, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -2283,6 +2460,7 @@ struct ContentView: View {
                 }
                 .padding(14)
                 .frame(width: 240)
+                .preferredColorScheme(settings.appAppearance.colorScheme)
             }
             .help("Adjust target speaking pace (WPM)")
         }
@@ -2360,9 +2538,9 @@ struct ContentView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: isRunning ? "stop.fill" : "play.fill")
+                    Image(systemName: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"))
                         .font(.system(size: 10, weight: .semibold))
-                    Text(isRunning ? "Stop Prompter" : "Start Prompter")
+                    Text(isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start + OBS" : "Start Prompter"))
                         .font(.system(size: 11, weight: .semibold))
                     if !isRunning {
                         Text("⌘↩")
@@ -2383,6 +2561,11 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .disabled((!isRunning && !hasAnyContent) || isRecording)
             .opacity((!hasAnyContent && !isRunning) || isRecording ? 0.45 : 1)
+            .accessibilityLabel(
+                isRunning
+                    ? "Stop Prompter"
+                    : (isOBSTwoWayArmed ? "Start Prompter and OBS Recording" : "Start Prompter")
+            )
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
@@ -2786,7 +2969,9 @@ struct ContentView: View {
     }
 
     private func selectScript(_ script: DanteScript) {
-        guard script.id != library.selectedScriptID else { return }
+        guard script.id != library.selectedScriptID
+                || service.activeScriptID != script.id
+                || service.currentFileURL != nil else { return }
         if isRecording { stopRecording() }
         library.selectScript(script)
         loadScriptIntoEditor(script)
@@ -2804,6 +2989,9 @@ struct ContentView: View {
         }
         service.readPages.removeAll()
         service.currentFileURL = nil
+        service.activeScriptID = script.id
+        service.activeScriptTitle = script.displayTitle
+        service.activeTargetWPM = script.targetWPM
     }
 
     private func deleteScript(_ script: DanteScript) {
@@ -2837,12 +3025,15 @@ struct ContentView: View {
             return
         }
         guard hasAnyContent else { return }
+        showTakesHistory = false
+        showWPMPopover = false
         isTextFocused = false
         settings.hasCompletedFirstSession = true
-        service.onOverlayDismissed = { [self] in
-            service.readPages.removeAll()
+        service.onOverlayDismissed = {
+            TextreamService.shared.readPages.removeAll()
+            guard !TextreamService.shared.launchedExternally else { return }
             NSApp.activate(ignoringOtherApps: true)
-            NSApp.windows.first?.makeKeyAndOrderFront(nil)
+            NSApp.windows.first(where: { !($0 is NSPanel) })?.makeKeyAndOrderFront(nil)
         }
         service.readPages.removeAll()
         let currentText = service.currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2851,7 +3042,7 @@ struct ContentView: View {
                 service.currentPageIndex = firstNonEmpty
             }
         }
-        service.readCurrentPage()
+        service.startCurrentPageWithOBSSyncIfNeeded()
     }
 
     // MARK: - Folders & Drag-and-Drop Helpers

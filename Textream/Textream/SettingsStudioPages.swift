@@ -856,19 +856,32 @@ extension SettingsView {
             )
 
             SettingsSection(title: "WebSocket connection", palette: palette) {
+                let isOBSRecording = obsState.isConnected && service.obsClient.isOBSRecording
+                let statusPillLabel = isOBSRecording ? "Recording" : obsState.label
+                let statusPillColor = isOBSRecording ? palette.statusDanger : obsStateColor(obsState)
+                let connectionSubtitle: String = {
+                    if let reqErr = service.obsClient.lastRequestError, !reqErr.isEmpty {
+                        return reqErr
+                    }
+                    return "Enable Tools → WebSocket Server Settings inside OBS Studio (v28+)."
+                }()
+
                 SettingsRow(
                     title: "Connect to OBS WebSocket",
-                    subtitle: "Enable Tools → WebSocket Server Settings inside OBS Studio (v28+).",
+                    subtitle: connectionSubtitle,
                     icon: "record.circle",
-                    iconColor: obsState.isConnected ? palette.statusSuccess : palette.textSecondary,
+                    iconColor: isOBSRecording
+                        ? palette.statusDanger
+                        : (obsState.isConnected ? palette.statusSuccess : palette.textSecondary),
                     palette: palette
                 ) {
                     HStack(spacing: 12) {
                         SettingsStatusPill(
-                            label: obsState.label,
-                            color: obsStateColor(obsState),
+                            label: statusPillLabel,
+                            color: statusPillColor,
                             palette: palette
                         )
+                        .help(isOBSRecording ? "\(obsState.label) — Recording active" : obsState.label)
                         Toggle("", isOn: $settings.obsWebSocketEnabled)
                             .labelsHidden()
                             .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
@@ -937,9 +950,37 @@ extension SettingsView {
             if settings.obsWebSocketEnabled {
                 SettingsSection(
                     title: "Recording automation",
-                    subtitle: "Control how Dante responds when OBS recording state changes.",
+                    subtitle: "Keep OBS recording and Dante captions/markers anchored to 00:00:00:00.",
                     palette: palette
                 ) {
+                    SettingsToggleRow(
+                        title: "Trigger OBS recording when starting prompter",
+                        subtitle: "Send StartRecord to OBS and anchor take captions/markers to the confirmed Record Start event.",
+                        icon: "record.circle.fill",
+                        iconColor: palette.statusDanger,
+                        isOn: $settings.obsTriggerRecordingOnStart,
+                        palette: palette
+                    )
+
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsToggleRow(
+                        title: "Stop OBS recording when prompter stops",
+                        subtitle: "Send StopRecord when you dismiss a take that Dante started in OBS.",
+                        icon: "stop.circle",
+                        isOn: $settings.obsStopRecordingOnStop,
+                        palette: palette
+                    )
+                    .disabled(!settings.obsTriggerRecordingOnStart)
+                    .opacity(settings.obsTriggerRecordingOnStart ? 1 : 0.45)
+                    .accessibilityHint(
+                        settings.obsTriggerRecordingOnStart
+                            ? ""
+                            : "Enable Trigger OBS recording when starting prompter first"
+                    )
+
+                    SettingsRowDivider(palette: palette)
+
                     SettingsToggleRow(
                         title: "Auto-start teleprompter on OBS Record Start",
                         subtitle: "Launch the active script immediately when OBS begins recording.",
@@ -1152,6 +1193,13 @@ extension SettingsView {
                     subtitle: "Begin reading the current script page immediately.",
                     icon: "play.fill",
                     keys: ["⌘↩"]
+                )
+                SettingsRowDivider(palette: palette)
+                shortcutBindingRow(
+                    title: "Takes History",
+                    subtitle: "Browse saved takes and export captions or NLE markers.",
+                    icon: "clock.arrow.circlepath",
+                    keys: ["⌘⇧T"]
                 )
                 SettingsRowDivider(palette: palette)
                 shortcutBindingRow(

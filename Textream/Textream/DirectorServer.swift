@@ -762,7 +762,7 @@ class DirectorServer {
                 return
             }
             let payload = onListScripts?() ?? StudioRemoteScriptListPayload(
-                activeScriptID: TextreamService.shared.activeScriptID,
+                activeScriptID: MainActor.assumeIsolated { TextreamService.shared.activeScriptID },
                 isSessionActive: contentActive,
                 scripts: [],
                 lanSyncEnabled: lanSyncEnabled,
@@ -1098,6 +1098,14 @@ class DirectorServer {
     }
 
     private func currentDirectorState() -> DirectorState {
+        let (servicePageIndex, servicePageCount, serviceScriptTitle, serviceScriptID) = MainActor.assumeIsolated {
+            (
+                TextreamService.shared.currentPageIndex,
+                TextreamService.shared.pages.count,
+                TextreamService.shared.activeScriptTitle,
+                TextreamService.shared.activeScriptID
+            )
+        }
         if !contentActive {
             return DirectorState(
                 highlightedCharCount: 0,
@@ -1109,11 +1117,11 @@ class DirectorServer {
                 cueColor: "#ffffff",
                 lastSpokenText: "",
                 audioLevels: [],
-                pageIndex: TextreamService.shared.currentPageIndex,
-                pageCount: TextreamService.shared.pages.count,
-                scriptTitle: TextreamService.shared.activeScriptTitle,
+                pageIndex: servicePageIndex,
+                pageCount: servicePageCount,
+                scriptTitle: serviceScriptTitle,
                 scrollSpeed: NotchSettings.shared.scrollSpeed,
-                activeScriptID: TextreamService.shared.activeScriptID
+                activeScriptID: serviceScriptID
             )
         }
 
@@ -1151,11 +1159,11 @@ class DirectorServer {
             retakeCount: speechRecognizer?.retakeCount,
             scriptTitle: overlayContent?.scriptTitle.isEmpty == false
                 ? overlayContent?.scriptTitle
-                : TextreamService.shared.activeScriptTitle,
+                : serviceScriptTitle,
             scrollSpeed: NotchSettings.shared.scrollSpeed,
             directorRawCharCount: rawUTF16Boundary,
             preRollRemaining: preRoll,
-            activeScriptID: TextreamService.shared.activeScriptID
+            activeScriptID: serviceScriptID
         )
     }
 

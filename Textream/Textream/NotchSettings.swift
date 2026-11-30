@@ -535,7 +535,10 @@ class NotchSettings {
         didSet {
             defaults.set(keepScreenAwake, forKey: "keepScreenAwake")
             if notifyServices {
-                TextreamService.shared.updateKeepAwakeActivity(enabled: keepScreenAwake)
+                let enabled = keepScreenAwake
+                Task { @MainActor in
+                    TextreamService.shared.updateKeepAwakeActivity(enabled: enabled)
+                }
             }
         }
     }
@@ -572,7 +575,9 @@ class NotchSettings {
         didSet {
             defaults.set(browserServerEnabled, forKey: "browserServerEnabled")
             if notifyServices {
-                TextreamService.shared.updateBrowserServer()
+                Task { @MainActor in
+                    TextreamService.shared.updateBrowserServer()
+                }
             }
         }
     }
@@ -585,7 +590,9 @@ class NotchSettings {
         didSet {
             defaults.set(directorModeEnabled, forKey: "directorModeEnabled")
             if notifyServices {
-                TextreamService.shared.updateDirectorServer()
+                Task { @MainActor in
+                    TextreamService.shared.updateDirectorServer()
+                }
             }
         }
     }
@@ -630,7 +637,9 @@ class NotchSettings {
         didSet {
             defaults.set(lanScriptSyncEnabled, forKey: "dante.mac.lanScriptSyncEnabled")
             if notifyServices {
-                TextreamService.shared.updateDirectorServer()
+                Task { @MainActor in
+                    TextreamService.shared.updateDirectorServer()
+                }
             }
         }
     }
@@ -639,7 +648,9 @@ class NotchSettings {
         didSet {
             defaults.set(obsWebSocketEnabled, forKey: "dante.mac.obsWebSocketEnabled")
             if notifyServices {
-                TextreamService.shared.updateOBSConnection()
+                Task { @MainActor in
+                    TextreamService.shared.updateOBSConnection()
+                }
             }
         }
     }
@@ -662,6 +673,24 @@ class NotchSettings {
 
     var obsAutoStopTeleprompter: Bool {
         didSet { defaults.set(obsAutoStopTeleprompter, forKey: "dante.mac.obsAutoStopTeleprompter") }
+    }
+
+    var obsTriggerRecordingOnStart: Bool {
+        didSet { defaults.set(obsTriggerRecordingOnStart, forKey: "dante.mac.obsTriggerRecordingOnStart") }
+    }
+
+    var obsStopRecordingOnStop: Bool {
+        didSet { defaults.set(obsStopRecordingOnStop, forKey: "dante.mac.obsStopRecordingOnStop") }
+    }
+
+    var takeExportFrameRate: Int {
+        didSet {
+            let normalized = TakeExportFormat.normalizedFrameRate(takeExportFrameRate)
+            if normalized != takeExportFrameRate {
+                takeExportFrameRate = normalized
+            }
+            defaults.set(normalized, forKey: "dante.mac.takeExportFrameRate")
+        }
     }
 
     // MARK: - Reading Ergonomics & Import Settings
@@ -707,7 +736,6 @@ class NotchSettings {
     }
 
     // MARK: - Global Hotkeys & Pre-Roll Countdown
-
     static var defaultGlobalHotkeysEnabled: Bool {
         #if APP_STORE
         return false
@@ -720,7 +748,9 @@ class NotchSettings {
         didSet {
             defaults.set(globalHotkeysEnabled, forKey: "dante.mac.globalHotkeysEnabled")
             if notifyServices {
-                TextreamService.shared.overlayController.refreshKeyMonitor()
+                Task { @MainActor in
+                    TextreamService.shared.overlayController.refreshKeyMonitor()
+                }
             }
         }
     }
@@ -732,7 +762,6 @@ class NotchSettings {
     var preRollAudioCueEnabled: Bool {
         didSet { defaults.set(preRollAudioCueEnabled, forKey: "dante.mac.preRollAudioCueEnabled") }
     }
-
     var font: NSFont {
         fontFamilyPreset.font(size: teleprompterFontSize)
     }
@@ -887,6 +916,13 @@ class NotchSettings {
         self.obsPassword = defaults.string(forKey: "dante.mac.obsPassword") ?? ""
         self.obsAutoStartTeleprompter = defaults.object(forKey: "dante.mac.obsAutoStartTeleprompter") as? Bool ?? true
         self.obsAutoStopTeleprompter = defaults.object(forKey: "dante.mac.obsAutoStopTeleprompter") as? Bool ?? true
+        self.obsTriggerRecordingOnStart = defaults.object(forKey: "dante.mac.obsTriggerRecordingOnStart") as? Bool ?? false
+        self.obsStopRecordingOnStop = defaults.object(forKey: "dante.mac.obsStopRecordingOnStop") as? Bool ?? true
+        if defaults.object(forKey: "dante.mac.takeExportFrameRate") != nil {
+            self.takeExportFrameRate = TakeExportFormat.normalizedFrameRate(defaults.integer(forKey: "dante.mac.takeExportFrameRate"))
+        } else {
+            self.takeExportFrameRate = 30
+        }
         if defaults.object(forKey: "dante.mac.readingMarginPercent") != nil {
             self.readingMarginPercent = ReadingErgonomicsBounds.clampMargin(
                 defaults.double(forKey: "dante.mac.readingMarginPercent")
@@ -974,6 +1010,9 @@ class NotchSettings {
         obsPassword = ""
         obsAutoStartTeleprompter = true
         obsAutoStopTeleprompter = true
+        obsTriggerRecordingOnStart = false
+        obsStopRecordingOnStop = true
+        takeExportFrameRate = 30
         readingMarginPercent = ReadingErgonomicsBounds.defaultMargin
         lineSpacingMultiplier = ReadingErgonomicsBounds.defaultLineSpacing
         eyeLineIndicatorStyle = .off
