@@ -51,15 +51,15 @@ struct PhaseBiOSTests {
         relaunched.script = ""
         #expect(relaunched.canStart)
 
-        // Configuration combines all pages for full teleprompter read
-        let combinedScript = relaunched.configuration().script
-        #expect(combinedScript.contains("Page One Original"))
-        #expect(combinedScript.contains("Page Three Original"))
+        // Configuration exposes all pages via resolvedPages while tracking initialPageIndex
+        let config = relaunched.configuration()
+        #expect(config.resolvedPages == ["Page One Original", "", "Page Three Original"])
+        #expect(config.initialPageIndex == 1)
     }
 
     @Test
     func phaseBSharedCoreParityOnIOS() {
-        let raw = "Intro [pause 2s] [B-ROLL: screen 5s] Outro."
+        let raw = "Intro **bold** [pause 2s] [B-ROLL: screen 5s] Outro."
         #expect(abs(StageCueParser.totalExplicitSilenceSeconds(in: raw) - 2.0) < 0.001)
 
         let prompt = PromptScript(raw)
