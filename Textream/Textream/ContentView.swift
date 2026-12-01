@@ -347,7 +347,8 @@ struct ContentView: View {
     }
 
     private func openRambleSheet(presetID: CreatorPresetID? = nil) {
-        guard !showSettings, !showOnboarding, !showAbout, !settings.directorModeEnabled, !isRunning else { return }
+        guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+        tableRead.stop()
         if isRecording {
             dictation.stop()
             clearDictationCallbacks()
@@ -615,7 +616,7 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openRambleComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !settings.directorModeEnabled, !isRunning else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
                 if showRambleSheet { return }
                 openRambleSheet()
             }
@@ -2749,9 +2750,9 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
-            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .keyboardShortcut("r", modifiers: [.command, .option])
             .disabled(isRunning)
-            .help("Open Rehearsal Studio (⇧⌘R)")
+            .help("Open Rehearsal Studio (⌥⌘R)")
 
             // Voiceover Studio (⌥⌘V)
             Button {
