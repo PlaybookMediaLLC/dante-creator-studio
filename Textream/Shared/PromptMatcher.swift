@@ -38,17 +38,24 @@ struct PromptMatcher {
     /// Readable script tokens in reading order. A contraction in the script
     /// ("don't") becomes two tokens that point at the same word.
     private let tokens: [Token]
+    private let tokenVocabIDs: [Int]
+    private let tokenWeights: [Double]
     private let vocabulary: [String]
     private let vocabularyWeights: [Double]
-    /// `pairs[c]` joins the two script tokens ending at column `c` ("to"+"pick"), so one
-    /// spoken word can match two script words: recognizers merge and split words all
-    /// the time ("topic" / "to pick", "backlog" / "back log").
-    private let pairs: [(text: String, count: Int, first: Character?, weight: Double)]
+    /// Deduplicated adjacent-token pair vocabulary (`tokens[c-1] + tokens[c]`), so one
+    /// spoken word can match two script words ("topic" / "to pick", "backlog" / "back log")
+    /// with O(1) cached similarity lookups instead of recomputing edit distance per column.
+    private let pairVocabulary: [(text: String, count: Int, first: Character?)]
+    /// `pairVocabIDs[c]` indexes `pairVocabulary` for column `c` (`-1` at `c == 0`).
+    private let pairVocabIDs: [Int]
+    /// Combined weight `weight(tokens[c-1]) + weight(tokens[c])` for column `c` (`0` at `c == 0`).
+    private let pairWeights: [Double]
     /// Tokens read so far; the highlight sits at the start of `tokens[position]`.
     private var position: Int
     /// A far jump target waiting for a second agreeing partial.
     private var pendingJump: Int?
     private var similarityCache: [String: [Double]] = [:]
+    private var pairSimilarityCache: [String: [Double]] = [:]
     /// Newest spoken words from before the current transcript began. Recognizers restart
     /// sessions, and on-device recognition also drops its transcript mid-session after a
     /// pause; prepending these keeps alignment context instead of re-acquiring from nothing.
@@ -100,15 +107,39 @@ struct PromptMatcher {
             }
         }
         self.tokens = tokens
+        let tokenVocabIDs = tokens.map(\.vocabularyID)
+        self.tokenVocabIDs = tokenVocabIDs
         self.vocabulary = vocabulary
-        vocabularyWeights = vocabulary.map(Self.weight)
-        let weights = vocabularyWeights
-        pairs = tokens.indices.map { index in
-            guard index > 0 else { return ("", 0, nil, 0) }
-            let text = vocabulary[tokens[index - 1].vocabularyID] + vocabulary[tokens[index].vocabularyID]
-            return (text, text.count, text.first,
-                    weights[tokens[index - 1].vocabularyID] + weights[tokens[index].vocabularyID])
+        let weights = vocabulary.map(Self.weight)
+        vocabularyWeights = weights
+        self.tokenWeights = tokenVocabIDs.map { weights[$0] }
+
+        var pairIDsByText: [String: Int] = [:]
+        var pairVocabulary: [(text: String, count: Int, first: Character?)] = []
+        var pairVocabIDs = [Int](repeating: -1, count: tokens.count)
+        var pairWeights = [Double](repeating: 0, count: tokens.count)
+        if tokens.count > 1 {
+            pairIDsByText.reserveCapacity(min(tokens.count, 4096))
+            pairVocabulary.reserveCapacity(min(tokens.count, 4096))
+            for index in 1..<tokens.count {
+                let prevID = tokenVocabIDs[index - 1]
+                let currID = tokenVocabIDs[index]
+                let text = vocabulary[prevID] + vocabulary[currID]
+                let pairID: Int
+                if let existing = pairIDsByText[text] {
+                    pairID = existing
+                } else {
+                    pairID = pairVocabulary.count
+                    pairVocabulary.append((text, text.count, text.first))
+                    pairIDsByText[text] = pairID
+                }
+                pairVocabIDs[index] = pairID
+                pairWeights[index] = weights[prevID] + weights[currID]
+            }
         }
+        self.pairVocabulary = pairVocabulary
+        self.pairVocabIDs = pairVocabIDs
+        self.pairWeights = pairWeights
 
         let start = SpeechTextAlignment.advancePastAnnotations(
             in: source.text,
@@ -286,108 +317,169 @@ struct PromptMatcher {
     // MARK: - Alignment
 
     private mutating func bestCandidate(for tail: [String]) -> Candidate? {
+        let n = tokens.count
+        guard n > 0, !tail.isEmpty else { return nil }
         let rows = tail.enumerated().map { index, word in
             similarities(for: word, allowPrefix: index == tail.count - 1)
         }
-        let n = tokens.count
-        var previousScores = [Double](repeating: 0, count: n + 1)
-        var previousMatches = [Int](repeating: 0, count: n + 1)
-        var previousGains = previousScores
+        let pairRows = tail.map { pairSimilarities(for: $0) }
+        let stride = n + 1
+        var doubleBuf = [Double](repeating: 0, count: 4 * stride)
         // Bits for the path's last 3 script steps, 1 = matched (newest in bit 0). Skipping
         // script words clears it; an extra spoken word leaves it unchanged.
-        var previousRuns = previousMatches
-        var scores = previousScores
-        var matches = previousMatches
-        var gains = previousScores
-        var runs = previousMatches
+        var intBuf = [Int](repeating: 0, count: 4 * stride)
         var best: Candidate?
         var bestAdjusted = -Double.infinity
         var ends: [(position: Int, score: Double)] = []
         // Only alignments ending on one of the newest words describe where the
         // reader is now; older ends describe where they were.
         let firstEndRow = max(1, tail.count - 2)
+        let currentPosition = position
+        let mismatchPenalty = Self.mismatchPenalty
+        let spokenGapPenalty = Self.spokenGapPenalty
+        let scriptGapPenalty = Self.scriptGapPenalty
 
-        for row in 1...tail.count {
-            let similarity = rows[row - 1]
-            let word = tail[row - 1]
-            let wordCount = word.count
-            let wordFirst = word.first
-            scores[0] = 0
-            matches[0] = 0
-            gains[0] = 0
-            runs[0] = 0
-            for column in 1...n {
-                let s = similarity[tokens[column - 1].vocabularyID]
-                let isAhead = column > position
-                let step = s > 0 ? s : -Self.mismatchPenalty
-                let diagonal = previousScores[column - 1] + step
-                var score = 0.0
-                var matched = 0
-                var gain = 0.0
-                var run = 0
-                if diagonal > score {
-                    score = diagonal
-                    matched = previousMatches[column - 1] + (s > 0 ? 1 : 0)
-                    gain = previousGains[column - 1] + (isAhead && s > 0 ? s : 0)
-                    run = ((previousRuns[column - 1] << 1) | (s > 0 ? 1 : 0)) & 0b111
-                }
-                // One spoken word for two script words ("topic" for "to pick").
-                var merged = 0.0
-                if column >= 2, wordCount >= 4 {
-                    let pair = pairs[column - 1]
-                    if pair.first == wordFirst, abs(pair.count - wordCount) <= max(1, pair.count / 4) {
-                        merged = Self.similarity(word, pair.text) * pair.weight
-                    }
-                }
-                let viaMerge = merged > 0 ? previousScores[column - 2] + merged : -Double.infinity
-                if viaMerge > score {
-                    score = viaMerge
-                    matched = previousMatches[column - 2] + 2
-                    gain = previousGains[column - 2] + (isAhead ? merged : 0)
-                    run = ((previousRuns[column - 2] << 2) | 0b11) & 0b111
-                }
-                let skipSpoken = previousScores[column] - Self.spokenGapPenalty
-                if skipSpoken > score {
-                    score = skipSpoken
-                    matched = previousMatches[column]
-                    gain = previousGains[column]
-                    run = previousRuns[column]
-                }
-                let skipScript = scores[column - 1] - Self.scriptGapPenalty
-                if skipScript > score {
-                    score = skipScript
-                    matched = matches[column - 1]
-                    gain = gains[column - 1]
-                    run = 0
-                }
-                scores[column] = score
-                matches[column] = matched
-                gains[column] = gain
-                runs[column] = run
+        doubleBuf.withUnsafeMutableBufferPointer { dBuf in
+            intBuf.withUnsafeMutableBufferPointer { iBuf in
+                tokenVocabIDs.withUnsafeBufferPointer { tokVocab in
+                    tokenWeights.withUnsafeBufferPointer { tokWeights in
+                        pairVocabIDs.withUnsafeBufferPointer { pairIDs in
+                            pairWeights.withUnsafeBufferPointer { pairWts in
+                                guard let dBase = dBuf.baseAddress,
+                                      let iBase = iBuf.baseAddress,
+                                      let tokVocabPtr = tokVocab.baseAddress,
+                                      let tokWeightsPtr = tokWeights.baseAddress,
+                                      let pairIDsPtr = pairIDs.baseAddress,
+                                      let pairWtsPtr = pairWts.baseAddress else { return }
 
-                // A function word only says where the reader is when it continues real
-                // matches: 2 of the last 3 script steps. Otherwise an ad-lib's stray "the"
-                // could pull the highlight ahead ("…surprised [how quickly] the").
-                let endWeight = vocabularyWeights[tokens[column - 1].vocabularyID]
-                if row >= firstEndRow, (s > 0 && score == diagonal) || score == viaMerge,
-                   endWeight >= 1 || run.nonzeroBitCount >= 2 || column - 1 == position {
-                    ends.append((column, score))
-                    let adjusted = score - Self.locationPenalty(forStep: column - position)
-                    if adjusted > bestAdjusted {
-                        bestAdjusted = adjusted
-                        best = Candidate(position: column, score: score, gain: gain, matches: matched)
+                                var prevScores = dBase
+                                var curScores = dBase + stride
+                                var prevGains = dBase + 2 * stride
+                                var curGains = dBase + 3 * stride
+
+                                var prevMatches = iBase
+                                var curMatches = iBase + stride
+                                var prevRuns = iBase + 2 * stride
+                                var curRuns = iBase + 3 * stride
+
+                                for row in 1...tail.count {
+                                    let isEndRow = row >= firstEndRow
+                                    rows[row - 1].withUnsafeBufferPointer { simBuf in
+                                        pairRows[row - 1].withUnsafeBufferPointer { pairSimBuf in
+                                            guard let simPtr = simBuf.baseAddress else { return }
+                                            let pairSimPtr = pairSimBuf.baseAddress
+                                            let hasPairSim = pairSimPtr != nil && !pairSimBuf.isEmpty
+
+                                            curScores[0] = 0
+                                            curMatches[0] = 0
+                                            curGains[0] = 0
+                                            curRuns[0] = 0
+
+                                            for column in 1...n {
+                                                let colIdx = column - 1
+                                                let s = simPtr[tokVocabPtr[colIdx]]
+                                                let isAhead = column > currentPosition
+                                                let step = s > 0 ? s : -mismatchPenalty
+                                                let diagonal = prevScores[colIdx] + step
+                                                var score = 0.0
+                                                var matched = 0
+                                                var gain = 0.0
+                                                var run = 0
+                                                if diagonal > score {
+                                                    score = diagonal
+                                                    matched = prevMatches[colIdx] + (s > 0 ? 1 : 0)
+                                                    gain = prevGains[colIdx] + (isAhead && s > 0 ? s : 0)
+                                                    run = ((prevRuns[colIdx] << 1) | (s > 0 ? 1 : 0)) & 0b111
+                                                }
+                                                // One spoken word for two script words ("topic" for "to pick").
+                                                var viaMerge = -Double.infinity
+                                                if column >= 2, hasPairSim, let pairSimPtr {
+                                                    let rawMerged = pairSimPtr[pairIDsPtr[colIdx]]
+                                                    if rawMerged > 0 {
+                                                        let merged = rawMerged * pairWtsPtr[colIdx]
+                                                        viaMerge = prevScores[column - 2] + merged
+                                                        if viaMerge > score {
+                                                            score = viaMerge
+                                                            matched = prevMatches[column - 2] + 2
+                                                            gain = prevGains[column - 2] + (isAhead ? merged : 0)
+                                                            run = ((prevRuns[column - 2] << 2) | 0b11) & 0b111
+                                                        }
+                                                    }
+                                                }
+                                                let skipSpoken = prevScores[column] - spokenGapPenalty
+                                                if skipSpoken > score {
+                                                    score = skipSpoken
+                                                    matched = prevMatches[column]
+                                                    gain = prevGains[column]
+                                                    run = prevRuns[column]
+                                                }
+                                                let skipScript = curScores[colIdx] - scriptGapPenalty
+                                                if skipScript > score {
+                                                    score = skipScript
+                                                    matched = curMatches[colIdx]
+                                                    gain = curGains[colIdx]
+                                                    run = 0
+                                                }
+                                                curScores[column] = score
+                                                curMatches[column] = matched
+                                                curGains[column] = gain
+                                                curRuns[column] = run
+
+                                                // A function word only says where the reader is when it continues real
+                                                // matches: 2 of the last 3 script steps. Otherwise an ad-lib's stray "the"
+                                                // could pull the highlight ahead ("…surprised [how quickly] the").
+                                                if isEndRow, (s > 0 && score == diagonal) || score == viaMerge {
+                                                    let endWeight = tokWeightsPtr[colIdx]
+                                                    if endWeight >= 1 || run.nonzeroBitCount >= 2 || colIdx == currentPosition {
+                                                        ends.append((column, score))
+                                                        let adjusted = score - Self.locationPenalty(forStep: column - currentPosition)
+                                                        if adjusted > bestAdjusted {
+                                                            bestAdjusted = adjusted
+                                                            best = Candidate(position: column, score: score, gain: gain, matches: matched)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    swap(&prevScores, &curScores)
+                                    swap(&prevMatches, &curMatches)
+                                    swap(&prevGains, &curGains)
+                                    swap(&prevRuns, &curRuns)
+                                }
+                            }
+                        }
                     }
                 }
             }
-            swap(&scores, &previousScores)
-            swap(&matches, &previousMatches)
-            swap(&gains, &previousGains)
-            swap(&runs, &previousRuns)
         }
         if let position = best?.position {
             best?.runnerUp = ends.lazy.filter { abs($0.position - position) > 8 }.map(\.score).max() ?? 0
         }
         return best
+    }
+
+    /// Raw similarity (`0`, `0.7`, or `1`) of one spoken word to every unique adjacent-token pair.
+    private mutating func pairSimilarities(for word: String) -> [Double] {
+        if let cached = pairSimilarityCache[word] {
+            return cached
+        }
+        let wordCount = word.count
+        let wordFirst = word.first
+        let row: [Double]
+        if wordCount < 4 || pairVocabulary.isEmpty {
+            row = []
+        } else {
+            row = pairVocabulary.map { pair in
+                if pair.first == wordFirst, abs(pair.count - wordCount) <= max(1, pair.count / 4) {
+                    return Self.similarity(word, pair.text)
+                }
+                return 0
+            }
+        }
+        if pairSimilarityCache.count > 4096 { pairSimilarityCache.removeAll(keepingCapacity: true) }
+        pairSimilarityCache[word] = row
+        return row
     }
 
     /// Similarity of one spoken word to every script vocabulary entry (0 = no match).
