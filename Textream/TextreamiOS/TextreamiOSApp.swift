@@ -187,6 +187,13 @@ struct TextreamiOSApp: App {
                     usesCameraRigPreviewFixture: true
                 )
                 .preferredColorScheme(.dark)
+            } else if args.contains("-DanteRamblePreview") {
+                IOSRambleSheet(
+                    model: model,
+                    initialPresetID: .shortsReels,
+                    previewInitialTranscript: Self.previewRambleTranscript,
+                    previewInitialPane: .diff
+                )
             } else {
                 RootView(model: model)
             }
@@ -440,5 +447,8 @@ struct TextreamiOSApp: App {
             )
         )
     }
+    private static let previewRambleTranscript = """
+    Um, hey everyone, so today I want to build — wait no, today I want to show you how I shoot 60 second videos in one single take. You know, most creators spend, like, two hours writing a rigid script, and honestly it sounds robotic on camera. Instead, just hit Ramble, talk naturally about your idea, and Dante strips the filler words, cleans up your restarts, and breaks every sentence into comfortable teleprompter lines that fit your exact target runtime.
+    """
     #endif
 }

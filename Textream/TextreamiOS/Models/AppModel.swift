@@ -205,6 +205,7 @@ final class AppModel {
     var isShowingOnboarding = false
     var isShowingQuickComposer = false
     var isShowingStudioRemote = false
+    var isShowingRambleSheet = false
 
     init(
         defaults: UserDefaults = .standard,
@@ -559,7 +560,7 @@ final class AppModel {
         hasCompletedOnboarding = true
     }
 
-    func apply(preset: CreatorPreset) {
+    func apply(preset: CreatorPreset, preserveScriptTargetWPM: Bool = false) {
         sessionMode = preset.prefersRecordModeOnIOS ? .record : .read
         if sessionMode == .record {
             cameraEnabled = true
@@ -573,7 +574,9 @@ final class AppModel {
 
         if let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) {
             allScripts[idx].presetID = preset.id
-            allScripts[idx].targetWPM = preset.targetWPM
+            if !preserveScriptTargetWPM {
+                allScripts[idx].targetWPM = preset.targetWPM
+            }
             allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
             refreshVisibleScripts()
             persistLibrary()
@@ -863,6 +866,7 @@ final class AppModel {
         text: String = "",
         pages: [String]? = nil,
         presetID: CreatorPresetID? = nil,
+        targetWPM: Int? = nil,
         folderID: UUID? = nil,
         tags: [String] = [],
         pageTitles: [String] = []
@@ -879,11 +883,12 @@ final class AppModel {
         }
         let resolvedPresetID = presetID ?? activePreset?.id
         let resolvedPreset = resolvedPresetID.map { CreatorPreset.preset(for: $0) }
+        let resolvedWPM = targetWPM ?? resolvedPreset?.targetWPM ?? activeTargetWPM
         let newEntry = DanteScript(
             title: title,
             pages: resolvedPages,
             presetID: resolvedPresetID,
-            targetWPM: resolvedPreset?.targetWPM ?? activeTargetWPM,
+            targetWPM: max(80, min(260, resolvedWPM)),
             folderID: resolvedFolderID,
             tags: tags,
             pageTitles: pageTitles

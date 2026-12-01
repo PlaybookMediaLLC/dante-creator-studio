@@ -365,6 +365,142 @@ extension SettingsView {
                     }
                 }
             }
+
+            rambleLocalLLMSection
+        }
+    }
+
+    private var rambleLocalLLMSection: some View {
+        let policy: LocalLLMEndpointPolicy = settings.rambleLocalLLMAllowLAN
+            ? .loopbackAndPrivateLAN
+            : .loopbackOnly
+        let endpointValidation = LocalLLMEndpointValidator.validate(rambleLLMEndpointDraft, policy: policy)
+        let modelValidation = LocalLLMEndpointValidator.validateModelName(rambleLLMModelDraft)
+
+        return SettingsSection(title: "Ramble script refinement", palette: palette) {
+            SettingsRow(
+                title: "Optional Local LLM Server (Loopback)",
+                subtitle: "Optionally tighten voice rambles with a local Ollama or OpenAI-compatible server on this Mac. Disabled by default; deterministic cleanup works 100% offline without it.",
+                icon: "sparkles",
+                iconColor: settings.rambleLocalLLMEnabled ? palette.accentText : palette.textSecondary,
+                palette: palette
+            ) {
+                Toggle("", isOn: $settings.rambleLocalLLMEnabled)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .accessibilityLabel("Enable optional local LLM server for Ramble tightening")
+            }
+
+            if settings.rambleLocalLLMEnabled {
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Server URL",
+                    subtitle: {
+                        if case .failure(let error) = endpointValidation {
+                            return error.localizedDescription
+                        }
+                        return "Loopback only by default (e.g. http://127.0.0.1:11434 or http://localhost:1234/v1). HTTP redirects and proxies are blocked."
+                    }(),
+                    palette: palette
+                ) {
+                    TextField("http://127.0.0.1:11434", text: $rambleLLMEndpointDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(width: 224)
+                        .accessibilityLabel("Local LLM server URL")
+                        .onChange(of: rambleLLMEndpointDraft) { _, updated in
+                            settings.rambleLocalLLMEndpoint = updated.trimmingCharacters(in: .whitespacesAndNewlines)
+                            rambleLLMProbeMessage = nil
+                        }
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Model name",
+                    subtitle: {
+                        if !rambleLLMModelDraft.isEmpty, case .failure(let error) = modelValidation {
+                            return error.localizedDescription
+                        }
+                        return "Exact model ID served locally (e.g. llama3.2, qwen2.5:7b)."
+                    }(),
+                    palette: palette
+                ) {
+                    TextField("llama3.2", text: $rambleLLMModelDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(width: 224)
+                        .accessibilityLabel("Local LLM model name")
+                        .onChange(of: rambleLLMModelDraft) { _, updated in
+                            settings.rambleLocalLLMModel = updated.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Allow private LAN hosts",
+                    subtitle: "Opt in to connect to another machine on your private studio network (10.x, 172.16-31.x, 192.168.x, or .local). Public cloud URLs are always blocked.",
+                    palette: palette
+                ) {
+                    Toggle("", isOn: $settings.rambleLocalLLMAllowLAN)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .accessibilityLabel("Allow private LAN hosts for local LLM")
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Connection check",
+                    subtitle: rambleLLMProbeMessage ?? "Verify your local server responds before using it in Ramble.",
+                    icon: rambleLLMProbeMessage == nil
+                        ? "network"
+                        : (rambleLLMProbeSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"),
+                    iconColor: rambleLLMProbeMessage == nil
+                        ? palette.textSecondary
+                        : (rambleLLMProbeSucceeded ? palette.statusSuccess : palette.statusDanger),
+                    palette: palette
+                ) {
+                    SettingsActionButton(
+                        isProbingRambleLLM ? "Testing…" : "Test Local Endpoint",
+                        icon: "bolt.horizontal",
+                        palette: palette
+                    ) {
+                        guard !isProbingRambleLLM else { return }
+                        isProbingRambleLLM = true
+                        rambleLLMProbeMessage = nil
+                        let urlString = settings.rambleLocalLLMEndpoint
+                        let allowLAN = settings.rambleLocalLLMAllowLAN
+                        Task {
+                            let service = RambleRefinementService()
+                            do {
+                                let result = try await service.testLocalLLMEndpoint(
+                                    endpointURL: urlString,
+                                    allowLAN: allowLAN
+                                )
+                                await MainActor.run {
+                                    rambleLLMProbeSucceeded = result.reachable
+                                    rambleLLMProbeMessage = result.summary
+                                    if settings.rambleLocalLLMModel.isEmpty, let first = result.availableModels.first {
+                                        settings.rambleLocalLLMModel = first
+                                        rambleLLMModelDraft = first
+                                    }
+                                    isProbingRambleLLM = false
+                                }
+                            } catch {
+                                await MainActor.run {
+                                    rambleLLMProbeSucceeded = false
+                                    rambleLLMProbeMessage = error.localizedDescription
+                                    isProbingRambleLLM = false
+                                }
+                            }
+                        }
+                    }
+                    .disabled(isProbingRambleLLM)
+                }
+            }
         }
     }
 
