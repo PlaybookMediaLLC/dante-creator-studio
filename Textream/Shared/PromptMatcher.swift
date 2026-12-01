@@ -66,7 +66,7 @@ struct PromptMatcher {
     private struct MergedPair { let text: String; let count: Int; let first: Character?; let weight: Double }
     private struct PairKey: Hashable { let prevID: Int; let currID: Int }
     private enum CachedMergedRow {
-        case none
+        case noMatch
         case scores([Double])
     }
     private struct DPCell {
@@ -390,101 +390,46 @@ struct PromptMatcher {
                         similarity.withUnsafeBufferPointer { simBuf in
                             prevCells.withUnsafeBufferPointer { prevBuf in
                                 curCells.withUnsafeMutableBufferPointer { curBuf in
-                                    let runRow: (UnsafeBufferPointer<Double>?) -> Void = { mergedBuf in
-                                        curBuf[0] = zeroCell
-                                        var leftCell = zeroCell
-                                        var prevDiagCell = zeroCell
-
-                                        for column in 1...n {
-                                            let colIdx = column - 1
-                                            let vocabID = vocabIDsBuf[colIdx]
-                                            let s = simBuf[vocabID]
-                                            let prevUpCell = prevBuf[column]
-
-                                            // One spoken word for two script words ("topic" for "to pick").
-                                            var merged = 0.0
-                                            if let mergedBuf, column >= 2 {
-                                                merged = mergedBuf[pairVocabIDsBuf[colIdx]]
-                                            }
-
-                                            // Exact zero-cell fast path: when no transition can produce a
-                                            // positive score, the cell evaluates to zeroCell and cannot
-                                            // record an alignment end.
-                                            if s == 0 && merged == 0
-                                                && prevDiagCell.score <= mismatchPenalty
-                                                && prevUpCell.score <= spokenGapPenalty
-                                                && leftCell.score <= scriptGapPenalty {
-                                                if curBuf[column].score != 0 {
-                                                    curBuf[column] = zeroCell
-                                                }
-                                                leftCell = zeroCell
-                                                prevDiagCell = prevUpCell
-                                                continue
-                                            }
-
-                                            let isAhead = column > currentPosition
-                                            let step = s > 0 ? s : -mismatchPenalty
-                                            let diagonal = prevDiagCell.score + step
-                                            var score = 0.0
-                                            var matched = 0
-                                            var gain = 0.0
-                                            var run = 0
-                                            if diagonal > score {
-                                                score = diagonal
-                                                matched = prevDiagCell.matches + (s > 0 ? 1 : 0)
-                                                gain = prevDiagCell.gain + (isAhead && s > 0 ? s : 0)
-                                                run = ((prevDiagCell.run << 1) | (s > 0 ? 1 : 0)) & 0b111
-                                            }
-                                            let viaMerge = merged > 0 ? prevBuf[column - 2].score + merged : -Double.infinity
-                                            if viaMerge > score {
-                                                let prevTwo = prevBuf[column - 2]
-                                                score = viaMerge
-                                                matched = prevTwo.matches + 2
-                                                gain = prevTwo.gain + (isAhead ? merged : 0)
-                                                run = ((prevTwo.run << 2) | 0b11) & 0b111
-                                            }
-                                            let skipSpoken = prevUpCell.score - spokenGapPenalty
-                                            if skipSpoken > score {
-                                                score = skipSpoken
-                                                matched = prevUpCell.matches
-                                                gain = prevUpCell.gain
-                                                run = prevUpCell.run
-                                            }
-                                            let skipScript = leftCell.score - scriptGapPenalty
-                                            if skipScript > score {
-                                                score = skipScript
-                                                matched = leftCell.matches
-                                                gain = leftCell.gain
-                                                run = 0
-                                            }
-                                            let updated = DPCell(score: score, matches: matched, gain: gain, run: run)
-                                            curBuf[column] = updated
-                                            leftCell = updated
-                                            prevDiagCell = prevUpCell
-
-                                            // A function word only says where the reader is when it continues real
-                                            // matches: 2 of the last 3 script steps. Otherwise an ad-lib's stray "the"
-                                            // could pull the highlight ahead ("…surprised [how quickly] the").
-                                            if trackEndRow, (s > 0 && score == diagonal) || score == viaMerge {
-                                                let endWeight = weightsBuf[vocabID]
-                                                if endWeight >= 1 || run.nonzeroBitCount >= 2 || colIdx == currentPosition {
-                                                    ends.append((column, score))
-                                                    let adjusted = score - Self.locationPenalty(forStep: column - currentPosition)
-                                                    if adjusted > bestAdjusted {
-                                                        bestAdjusted = adjusted
-                                                        best = Candidate(position: column, score: score, gain: gain, matches: matched)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
                                     if let mergedRow {
                                         mergedRow.withUnsafeBufferPointer { mergedBuf in
-                                            runRow(mergedBuf)
+                                            Self.stepRow(
+                                                n: n,
+                                                currentPosition: currentPosition,
+                                                mismatchPenalty: mismatchPenalty,
+                                                spokenGapPenalty: spokenGapPenalty,
+                                                scriptGapPenalty: scriptGapPenalty,
+                                                trackEndRow: trackEndRow,
+                                                vocabIDsBuf: vocabIDsBuf,
+                                                pairVocabIDsBuf: pairVocabIDsBuf,
+                                                weightsBuf: weightsBuf,
+                                                simBuf: simBuf,
+                                                mergedBuf: mergedBuf,
+                                                prevBuf: prevBuf,
+                                                curBuf: &curBuf,
+                                                ends: &ends,
+                                                bestAdjusted: &bestAdjusted,
+                                                best: &best
+                                            )
                                         }
                                     } else {
-                                        runRow(nil)
+                                        Self.stepRow(
+                                            n: n,
+                                            currentPosition: currentPosition,
+                                            mismatchPenalty: mismatchPenalty,
+                                            spokenGapPenalty: spokenGapPenalty,
+                                            scriptGapPenalty: scriptGapPenalty,
+                                            trackEndRow: trackEndRow,
+                                            vocabIDsBuf: vocabIDsBuf,
+                                            pairVocabIDsBuf: pairVocabIDsBuf,
+                                            weightsBuf: weightsBuf,
+                                            simBuf: simBuf,
+                                            mergedBuf: nil,
+                                            prevBuf: prevBuf,
+                                            curBuf: &curBuf,
+                                            ends: &ends,
+                                            bestAdjusted: &bestAdjusted,
+                                            best: &best
+                                        )
                                     }
                                 }
                             }
@@ -500,6 +445,113 @@ struct PromptMatcher {
         return best
     }
 
+    private static func stepRow(
+        n: Int,
+        currentPosition: Int,
+        mismatchPenalty: Double,
+        spokenGapPenalty: Double,
+        scriptGapPenalty: Double,
+        trackEndRow: Bool,
+        vocabIDsBuf: UnsafeBufferPointer<Int>,
+        pairVocabIDsBuf: UnsafeBufferPointer<Int>,
+        weightsBuf: UnsafeBufferPointer<Double>,
+        simBuf: UnsafeBufferPointer<Double>,
+        mergedBuf: UnsafeBufferPointer<Double>?,
+        prevBuf: UnsafeBufferPointer<DPCell>,
+        curBuf: inout UnsafeMutableBufferPointer<DPCell>,
+        ends: inout [(position: Int, score: Double)],
+        bestAdjusted: inout Double,
+        best: inout Candidate?
+    ) {
+        let zeroCell = DPCell()
+        curBuf[0] = zeroCell
+        var leftCell = zeroCell
+        var prevDiagCell = zeroCell
+
+        for column in 1...n {
+            let colIdx = column - 1
+            let vocabID = vocabIDsBuf[colIdx]
+            let s = simBuf[vocabID]
+            let prevUpCell = prevBuf[column]
+
+            // One spoken word for two script words ("topic" for "to pick").
+            var merged = 0.0
+            if let mergedBuf, column >= 2 {
+                merged = mergedBuf[pairVocabIDsBuf[colIdx]]
+            }
+
+            // Exact zero-cell fast path: when no transition can produce a
+            // positive score, the cell evaluates to zeroCell and cannot
+            // record an alignment end.
+            if s == 0 && merged == 0
+                && prevDiagCell.score <= mismatchPenalty
+                && prevUpCell.score <= spokenGapPenalty
+                && leftCell.score <= scriptGapPenalty {
+                if curBuf[column].score != 0 {
+                    curBuf[column] = zeroCell
+                }
+                leftCell = zeroCell
+                prevDiagCell = prevUpCell
+                continue
+            }
+
+            let isAhead = column > currentPosition
+            let step = s > 0 ? s : -mismatchPenalty
+            let diagonal = prevDiagCell.score + step
+            var score = 0.0
+            var matched = 0
+            var gain = 0.0
+            var run = 0
+            if diagonal > score {
+                score = diagonal
+                matched = prevDiagCell.matches + (s > 0 ? 1 : 0)
+                gain = prevDiagCell.gain + (isAhead && s > 0 ? s : 0)
+                run = ((prevDiagCell.run << 1) | (s > 0 ? 1 : 0)) & 0b111
+            }
+            let viaMerge = merged > 0 ? prevBuf[column - 2].score + merged : -Double.infinity
+            if viaMerge > score {
+                let prevTwo = prevBuf[column - 2]
+                score = viaMerge
+                matched = prevTwo.matches + 2
+                gain = prevTwo.gain + (isAhead ? merged : 0)
+                run = ((prevTwo.run << 2) | 0b11) & 0b111
+            }
+            let skipSpoken = prevUpCell.score - spokenGapPenalty
+            if skipSpoken > score {
+                score = skipSpoken
+                matched = prevUpCell.matches
+                gain = prevUpCell.gain
+                run = prevUpCell.run
+            }
+            let skipScript = leftCell.score - scriptGapPenalty
+            if skipScript > score {
+                score = skipScript
+                matched = leftCell.matches
+                gain = leftCell.gain
+                run = 0
+            }
+            let updated = DPCell(score: score, matches: matched, gain: gain, run: run)
+            curBuf[column] = updated
+            leftCell = updated
+            prevDiagCell = prevUpCell
+
+            // A function word only says where the reader is when it continues real
+            // matches: 2 of the last 3 script steps. Otherwise an ad-lib's stray "the"
+            // could pull the highlight ahead ("…surprised [how quickly] the").
+            if trackEndRow, (s > 0 && score == diagonal) || score == viaMerge {
+                let endWeight = weightsBuf[vocabID]
+                if endWeight >= 1 || run.nonzeroBitCount >= 2 || colIdx == currentPosition {
+                    ends.append((column, score))
+                    let adjusted = score - Self.locationPenalty(forStep: column - currentPosition)
+                    if adjusted > bestAdjusted {
+                        bestAdjusted = adjusted
+                        best = Candidate(position: column, score: score, gain: gain, matches: matched)
+                    }
+                }
+            }
+        }
+    }
+
     /// Cached similarity of one spoken word against every deduplicated adjacent token pair.
     /// Returns `nil` when `word.count < 4` or no pair matches, allowing the DP loop to skip
     /// merged-pair lookups completely.
@@ -508,7 +560,7 @@ struct PromptMatcher {
         guard wordCount >= 4, pairVocabulary.count > 1 else { return nil }
         if let cached = pairSimilarityCache[word] {
             switch cached {
-            case .none:
+            case .noMatch:
                 return nil
             case .scores(let row):
                 return row
@@ -528,9 +580,9 @@ struct PromptMatcher {
                 }
             }
         }
-        if pairSimilarityCache.count > 4096 { pairSimilarityCache.removeAll(keepingCapacity: true) }
+        if pairSimilarityCache.count > 1024 { pairSimilarityCache.removeAll(keepingCapacity: true) }
         if row.isEmpty {
-            pairSimilarityCache[word] = .none
+            pairSimilarityCache[word] = .noMatch
             return nil
         } else {
             pairSimilarityCache[word] = .scores(row)
