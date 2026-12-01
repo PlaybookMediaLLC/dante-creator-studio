@@ -609,10 +609,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
                     layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: fullRange)
                     lastDiagnosticsSignature = nil
                 }
-                if let bumpRange = lastAppliedBumpRange, Self.isValidRange(bumpRange, length: storageLen) {
-                    let bumpColor = Self.bumpBackgroundColor(colorScheme: lastColorScheme ?? .dark)
-                    layoutManager.addTemporaryAttribute(.backgroundColor, value: bumpColor, forCharacterRange: bumpRange)
-                }
+                bumpTimer?.invalidate()
+                bumpTimer = nil
+                lastAppliedBumpRange = nil
                 return
             }
             guard let clamped = Self.clampedRange(prev, length: storageLen) else { return }
