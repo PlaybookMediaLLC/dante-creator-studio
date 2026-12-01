@@ -423,11 +423,13 @@ final class ScriptLibraryStore {
         title: String = "Untitled Script",
         pages: [String] = [""],
         presetID: CreatorPresetID? = nil,
+        targetWPM: Int? = nil,
         folderID: UUID? = nil,
         tags: [String] = [],
         pageTitles: [String] = []
     ) -> DanteScript {
         let preset = presetID.map { CreatorPreset.preset(for: $0) }
+        let resolvedWPM = ScriptMetrics.clampedWPM(targetWPM ?? preset?.targetWPM ?? ScriptMetrics.defaultWPM)
         let resolvedFolderID: UUID?
         if let folderID {
             resolvedFolderID = validFolderIDs.contains(folderID) ? folderID : nil
@@ -441,7 +443,7 @@ final class ScriptLibraryStore {
             title: title,
             pages: pages,
             presetID: presetID,
-            targetWPM: preset?.targetWPM ?? ScriptMetrics.defaultWPM,
+            targetWPM: resolvedWPM,
             folderID: resolvedFolderID,
             tags: tags,
             pageTitles: pageTitles

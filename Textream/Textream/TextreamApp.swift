@@ -18,6 +18,7 @@ extension Notification.Name {
     static let openAbout = Notification.Name("openAbout")
     static let openOnboarding = Notification.Name("openOnboarding")
     static let openQuickComposer = Notification.Name("openQuickComposer")
+    static let openRambleComposer = Notification.Name("openRambleComposer")
     static let openTakesHistory = Notification.Name("openTakesHistory")
     static let newScript = Notification.Name("newScript")
     static let startPrompter = Notification.Name("startPrompter")
@@ -188,6 +189,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if TextreamService.shared.hasUnsavedChanges {
             guard TextreamService.shared.confirmDiscardIfNeeded() else { return false }
         }
+        DictationManager.stopAllActive()
         NSApp.terminate(nil)
         return false
     }
@@ -215,6 +217,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        DictationManager.stopAllActive()
         TextreamService.shared.overlayController.finalizeBeforeTermination()
         TakeHistoryStore.shared.flushBackgroundIO()
         TextreamService.shared.obsClient.disconnect()
@@ -331,6 +334,11 @@ struct TextreamApp: App {
                     NotificationCenter.default.post(name: .openQuickComposer, object: nil)
                 }
                 .keyboardShortcut("k", modifiers: .command)
+
+                Button("Ramble to Script…") {
+                    NotificationCenter.default.post(name: .openRambleComposer, object: nil)
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
 
                 Button("New Script") {
                     NotificationCenter.default.post(name: .newScript, object: nil)

@@ -15,6 +15,7 @@ struct QuickComposerSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Bindable var model: AppModel
+    var onOpenRamble: ((CreatorPresetID, String) -> Void)? = nil
 
     @State private var draft = ""
     @State private var selectedPresetID: CreatorPresetID = .shortsReels
@@ -60,8 +61,49 @@ struct QuickComposerSheet: View {
                 Text("New script")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
 
-                Spacer()
+                Spacer(minLength: 6)
+
+                if let onOpenRamble {
+                    Button {
+                        let preset = selectedPresetID
+                        let initialText = draft
+                        isFocused = false
+                        onOpenRamble(preset, initialText)
+                        dismiss()
+                    } label: {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "waveform.and.mic")
+                                    .font(.caption.weight(.semibold))
+                                Text("Ramble")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(palette.accentText)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(palette.accentSubtle, in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(palette.accent.opacity(0.4), lineWidth: 1)
+                            )
+
+                            Image(systemName: "waveform.and.mic")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.accentText)
+                                .frame(width: 32, height: 32)
+                                .background(palette.accentSubtle, in: Circle())
+                                .overlay(
+                                    Circle().strokeBorder(palette.accent.opacity(0.4), lineWidth: 1)
+                                )
+                        }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Voice Ramble to Script")
+                    .accessibilityIdentifier("quickComposerRambleButton")
+                }
 
                 Button {
                     isShowingImporter = true
@@ -83,12 +125,14 @@ struct QuickComposerSheet: View {
                         .foregroundStyle(palette.textSecondary)
                         .frame(width: 28, height: 28)
                         .background(palette.surface, in: Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close quick composer")
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 14)
+            .padding(.vertical, 8)
             .overlay(alignment: .bottom) {
                 Rectangle().fill(palette.borderSubtle).frame(height: 1)
             }

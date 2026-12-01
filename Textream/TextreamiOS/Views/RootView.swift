@@ -12,6 +12,10 @@ struct RootView: View {
     @State private var isDroppingDocument = false
     @State private var dropImportError: String? = nil
     @State private var openStudioRemoteAfterSheetDismiss = false
+    @State private var openRambleAfterQuickComposerDismiss = false
+    @State private var pendingRamblePresetID: CreatorPresetID?
+    @State private var pendingRambleInitialText = ""
+    @State private var startSessionAfterRambleDismiss = false
     @State private var languageSuggestions = SpeechLanguageSuggestionCoordinator()
     @State private var foldLayout: PromptFoldLayout?
     @State private var tableRead = TableReadController()
@@ -109,10 +113,39 @@ struct RootView: View {
                 openStudioRemoteAfterSheetDismiss = true
             })
         }
-        .sheet(isPresented: $model.isShowingQuickComposer) {
-            QuickComposerSheet(model: model)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+        .sheet(isPresented: $model.isShowingQuickComposer, onDismiss: {
+            if openRambleAfterQuickComposerDismiss {
+                openRambleAfterQuickComposerDismiss = false
+                openRambleSheet(
+                    presetID: pendingRamblePresetID,
+                    initialText: pendingRambleInitialText
+                )
+            }
+        }) {
+            QuickComposerSheet(model: model, onOpenRamble: { presetID, initialText in
+                pendingRamblePresetID = presetID
+                pendingRambleInitialText = initialText
+                openRambleAfterQuickComposerDismiss = true
+            })
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $model.isShowingRambleSheet, onDismiss: {
+            pendingRamblePresetID = nil
+            pendingRambleInitialText = ""
+            if startSessionAfterRambleDismiss {
+                startSessionAfterRambleDismiss = false
+                model.startSession()
+            }
+        }) {
+            IOSRambleSheet(
+                model: model,
+                initialPresetID: pendingRamblePresetID ?? model.activePreset?.id,
+                initialSeedText: pendingRambleInitialText,
+                onRequestStartSession: {
+                    startSessionAfterRambleDismiss = true
+                }
+            )
         }
         .sheet(isPresented: $model.isShowingOnboarding) {
             CreatorOnboardingSheet(model: model)
@@ -591,10 +624,37 @@ struct RootView: View {
                 Spacer()
             }
 
-            Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
-                .font(.caption2)
-                .foregroundStyle(palette.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                    .font(.caption2)
+                    .foregroundStyle(palette.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    openRambleSheet(presetID: model.activePreset?.id, initialText: "")
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "waveform.and.mic")
+                            .font(.caption.weight(.semibold))
+                        Text("Ramble")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(palette.accentText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(palette.accentSubtle, in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(palette.accent.opacity(0.45), lineWidth: 1)
+                    )
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Record voice ramble into teleprompter script")
+                .accessibilityIdentifier("rootRambleButton")
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -671,6 +731,15 @@ struct RootView: View {
                 dictionary: pronunciationDictionary
             )
         }
+    }
+
+    private func openRambleSheet(presetID: CreatorPresetID?, initialText: String) {
+        guard !model.isShowingSession else { return }
+        tableRead.stop()
+        isInlineScriptEditorFocused = false
+        pendingRamblePresetID = presetID
+        pendingRambleInitialText = initialText
+        model.isShowingRambleSheet = true
     }
 
     private func useSuggestedLanguage() {

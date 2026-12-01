@@ -1,4 +1,5 @@
 import AVFoundation
+import Foundation
 import Speech
 
 protocol DictationRecognitionTask: AnyObject {
@@ -19,6 +20,7 @@ final class AppleDictationSession {
 
     private let makeTask: TaskFactory
     private let finalizationTimeout: TimeInterval
+    private let requiresOnDeviceRecognition: Bool
     private let requestLock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: DictationRecognitionTask?
@@ -29,11 +31,23 @@ final class AppleDictationSession {
     private var timeout: DispatchWorkItem?
     private var completion: (() -> Void)?
 
-    convenience init(recognizer: SFSpeechRecognizer) {
-        self.init { request, receive in
+    convenience init(
+        recognizer: SFSpeechRecognizer,
+        requiresOnDeviceRecognition: Bool = false
+    ) {
+        self.init(requiresOnDeviceRecognition: requiresOnDeviceRecognition) { request, receive in
             guard recognizer.isAvailable else {
                 throw NSError(domain: "Dante.Dictation", code: 1,
                               userInfo: [NSLocalizedDescriptionKey: "Speech recognizer is not available."])
+            }
+            if requiresOnDeviceRecognition && !recognizer.supportsOnDeviceRecognition {
+                throw NSError(
+                    domain: "Dante.Dictation",
+                    code: 2,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "On-device Apple Speech isn't downloaded for this language. Download a Local Speech Model in Settings → Speech Models or switch to an on-device locale."
+                    ]
+                )
             }
             return recognizer.recognitionTask(with: request) { result, error in
                 let segments = result?.bestTranscription.segments ?? []
@@ -49,8 +63,13 @@ final class AppleDictationSession {
         }
     }
 
-    init(finalizationTimeout: TimeInterval = 5, makeTask: @escaping TaskFactory) {
+    init(
+        finalizationTimeout: TimeInterval = 5,
+        requiresOnDeviceRecognition: Bool = false,
+        makeTask: @escaping TaskFactory
+    ) {
         self.finalizationTimeout = finalizationTimeout
+        self.requiresOnDeviceRecognition = requiresOnDeviceRecognition
         self.makeTask = makeTask
     }
 
@@ -58,6 +77,13 @@ final class AppleDictationSession {
         cancel()
         failuresWithoutText = 0
         isActive = true
+        beginRequest()
+    }
+
+    /// Proactively rolls over to a fresh recognition request (e.g. on silence gap after 45s)
+    /// while leaving audio capture running uninterrupted.
+    func rollover() {
+        guard isActive, !isFinishing else { return }
         beginRequest()
     }
 
@@ -110,6 +136,9 @@ final class AppleDictationSession {
         next.shouldReportPartialResults = true
         next.taskHint = .dictation
         next.addsPunctuation = true
+        if requiresOnDeviceRecognition {
+            next.requiresOnDeviceRecognition = true
+        }
 
         // The tap sees either request, never a nil request during rollover.
         requestLock.lock()
