@@ -474,6 +474,11 @@ struct SettingsView: View {
     @State var directorPortDraft: String = ""
     @State var obsHostDraft: String = ""
     @State var obsPortDraft: String = ""
+    @State var rambleLLMEndpointDraft: String = ""
+    @State var rambleLLMModelDraft: String = ""
+    @State var rambleLLMProbeMessage: String?
+    @State var rambleLLMProbeSucceeded: Bool = false
+    @State var isProbingRambleLLM: Bool = false
     @State var modelStore = LocalSpeechModelStore.shared
     @State var modelDownloads = ModelDownloadManager.shared
     @State var accessibilityMonitor = AccessibilityPermissionMonitor.shared
@@ -504,6 +509,8 @@ struct SettingsView: View {
         _directorPortDraft = State(initialValue: String(settings.directorServerPort))
         _obsHostDraft = State(initialValue: settings.obsHost)
         _obsPortDraft = State(initialValue: String(settings.obsPort))
+        _rambleLLMEndpointDraft = State(initialValue: settings.rambleLocalLLMEndpoint)
+        _rambleLLMModelDraft = State(initialValue: settings.rambleLocalLLMModel)
     }
 
     var palette: DantePalette {
@@ -2443,6 +2450,10 @@ struct SettingsView: View {
         directorPortDraft = String(settings.directorServerPort)
         obsHostDraft = settings.obsHost
         obsPortDraft = String(settings.obsPort)
+        rambleLLMEndpointDraft = settings.rambleLocalLLMEndpoint
+        rambleLLMModelDraft = settings.rambleLocalLLMModel
+        rambleLLMProbeMessage = nil
+        rambleLLMProbeSucceeded = false
     }
 
     private func ensureLocalModelSelection() {

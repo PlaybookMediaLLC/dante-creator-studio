@@ -569,6 +569,15 @@ enum SettingsSearchIndex {
             keywords: ["models", "gguf", "hugging face", "download", "whisper", "nemotron", "canary", "parakeet", "qwen", "apple silicon", "ram"],
             icon: "cpu"
         ),
+        SettingsSearchItem(
+            id: "models.rambleLocalLLM",
+            tab: .models,
+            section: "Ramble script refinement",
+            title: "Optional Local LLM Server",
+            subtitle: "Connect a loopback Ollama or OpenAI-compatible local LLM to tighten voice rambles.",
+            keywords: ["ramble", "llm", "ollama", "lm studio", "local ai", "tighten", "script", "filler", "loopback"],
+            icon: "sparkles"
+        ),
 
         // Speech Synthesis
         SettingsSearchItem(

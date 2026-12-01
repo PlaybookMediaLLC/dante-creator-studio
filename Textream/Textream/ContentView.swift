@@ -75,6 +75,10 @@ struct ContentView: View {
     @State private var tableRead = TableReadController()
     @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
     @State private var showTakesHistory = false
+    @State private var showRambleSheet = false
+    @State private var rambleInitialPresetID: CreatorPresetID = .shortsReels
+    @State private var pendingStartPrompterAfterRambleDismiss = false
+    @State private var pendingOpenModelsSettingsAfterRambleDismiss = false
 
     init(
         initialWorkspaceView: StudioWorkspaceView = .editor,
@@ -328,6 +332,10 @@ struct ContentView: View {
             stopRecording { openSettings(tab: tab) }
             return
         }
+        if showRambleSheet {
+            DictationManager.stopAllActive()
+            showRambleSheet = false
+        }
         if showQuickComposer { showQuickComposer = false }
         if showTakesHistory { showTakesHistory = false }
         if showWPMPopover { showWPMPopover = false }
@@ -336,6 +344,20 @@ struct ContentView: View {
         withAnimation(.easeInOut(duration: 0.16)) {
             showSettings = true
         }
+    }
+
+    private func openRambleSheet(presetID: CreatorPresetID? = nil) {
+        guard !showSettings, !showOnboarding, !showAbout, !settings.directorModeEnabled, !isRunning else { return }
+        if isRecording {
+            dictation.stop()
+            clearDictationCallbacks()
+        }
+        showQuickComposer = false
+        showTakesHistory = false
+        showWPMPopover = false
+        isTextFocused = false
+        rambleInitialPresetID = presetID ?? library.activeScript?.presetID ?? .shortsReels
+        showRambleSheet = true
     }
 
     private var quickComposerLayer: some View {
@@ -352,8 +374,39 @@ struct ContentView: View {
             onImportFile: {
                 service.openFile()
             },
+            onOpenRamble: { presetID in
+                openRambleSheet(presetID: presetID)
+            },
             onDismiss: dismissQuickComposer
         )
+    }
+
+    @discardableResult
+    private func handleRambleSave(
+        title: String,
+        text: String,
+        preset: CreatorPreset,
+        targetWPM: Int,
+        startImmediately: Bool
+    ) -> Bool {
+        if service.hasUnsavedChanges {
+            guard service.confirmDiscardIfNeeded() else { return false }
+        }
+        let created = library.createScript(
+            title: title,
+            pages: [text],
+            presetID: preset.id,
+            targetWPM: targetWPM
+        )
+        if startImmediately {
+            settings.apply(preset: preset)
+        }
+        loadScriptIntoEditor(created)
+        workspaceView = .editor
+        if startImmediately && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pendingStartPrompterAfterRambleDismiss = true
+        }
+        return true
     }
 
     private func handleQuickComposerCreate(
@@ -504,6 +557,30 @@ struct ContentView: View {
                 }
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
+            .sheet(
+                isPresented: $showRambleSheet,
+                onDismiss: {
+                    if pendingStartPrompterAfterRambleDismiss {
+                        pendingStartPrompterAfterRambleDismiss = false
+                        run()
+                    } else if pendingOpenModelsSettingsAfterRambleDismiss {
+                        pendingOpenModelsSettingsAfterRambleDismiss = false
+                        openSettings(tab: .models)
+                    }
+                }
+            ) {
+                RambleCaptureSheet(
+                    settings: settings,
+                    initialPresetID: rambleInitialPresetID,
+                    onSaveScript: handleRambleSave,
+                    onOpenSpeechModelsSettings: {
+                        pendingOpenModelsSettingsAfterRambleDismiss = true
+                    },
+                    onDismiss: {
+                        showRambleSheet = false
+                    }
+                )
+            }
     }
 
     private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
@@ -515,6 +592,8 @@ struct ContentView: View {
             }
             .onChange(of: service.isPrompterActive) { _, active in
                 if active {
+                    DictationManager.stopAllActive()
+                    showRambleSheet = false
                     showTakesHistory = false
                     showWPMPopover = false
                 } else if !isRecording && pendingRemoteReload {
@@ -522,12 +601,12 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .startPrompter)) { _ in
-                guard !showSettings, !showOnboarding, !showQuickComposer, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
+                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
                 isTextFocused = false
                 run()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openQuickComposer)) { _ in
-                guard !showSettings, !showOnboarding, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showRambleSheet, !settings.directorModeEnabled else { return }
                 if isRecording { stopRecording() }
                 showTakesHistory = false
                 showWPMPopover = false
@@ -535,8 +614,13 @@ struct ContentView: View {
                     showQuickComposer.toggle()
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .openRambleComposer)) { _ in
+                guard !showSettings, !showOnboarding, !showAbout, !settings.directorModeEnabled, !isRunning else { return }
+                if showRambleSheet { return }
+                openRambleSheet()
+            }
             .onReceive(NotificationCenter.default.publisher(for: .openTakesHistory)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !isRunning, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !isRunning, !settings.directorModeEnabled else { return }
                 showQuickComposer = false
                 showWPMPopover = false
                 if workspaceView != .editor {
@@ -549,6 +633,7 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { _ in
+                guard !showRambleSheet else { return }
                 if showSettings {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         showSettings = false
@@ -558,13 +643,15 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openAbout)) { _ in
+                guard !showRambleSheet else { return }
                 showAbout = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .openOnboarding)) { _ in
+                guard !showRambleSheet else { return }
                 showOnboarding = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .newScript)) { _ in
-                guard !showSettings, !showOnboarding else { return }
+                guard !showSettings, !showOnboarding, !showRambleSheet else { return }
                 createNewScript()
             }
             .onChange(of: library.remoteReloadRevision) { _, _ in
@@ -641,9 +728,13 @@ struct ContentView: View {
             }
         }
         service.onBeforeRemoteScriptLaunch = { [self] in
+            DictationManager.stopAllActive()
             if isRecording {
                 dictation.stop()
                 clearDictationCallbacks()
+            }
+            if showRambleSheet {
+                showRambleSheet = false
             }
         }
         if service.currentFileURL == nil,
@@ -667,6 +758,7 @@ struct ContentView: View {
             !showSettings
                 && !showOnboarding
                 && !showQuickComposer
+                && !showRambleSheet
                 && !isRecording
                 && !settings.directorModeEnabled
                 && hasAnyContent
@@ -2535,10 +2627,17 @@ struct ContentView: View {
 
     private var editorFooterBar: some View {
         HStack(spacing: 10) {
-            Text("Use [cues], **bold**, # chapters · Drop .md/.docx/.rtf/.txt/.pptx/.key")
-                .font(.system(size: 11))
-                .foregroundStyle(palette.textTertiary)
-                .lineLimit(1)
+            ViewThatFits(in: .horizontal) {
+                Text("Use [cues], **bold**, # chapters · Drop .md/.docx/.rtf/.txt/.pptx/.key")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.textTertiary)
+                    .lineLimit(1)
+
+                Text("[cues], **bold**, # chapters")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.textTertiary)
+                    .lineLimit(1)
+            }
 
             Button {
                 withAnimation(.easeOut(duration: 0.16)) {
@@ -2553,6 +2652,20 @@ struct ContentView: View {
                 }
             }
             .buttonStyle(.plain)
+
+            Button {
+                openRambleSheet()
+            } label: {
+                HStack(spacing: 4) {
+                    DanteKeycapBadge(label: "⇧⌘R", palette: palette)
+                    Text("Ramble")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.accentText)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(isRunning)
+            .help("Record a freeform voice ramble and turn it into a formatted teleprompter script (⇧⌘R)")
 
             Spacer()
 

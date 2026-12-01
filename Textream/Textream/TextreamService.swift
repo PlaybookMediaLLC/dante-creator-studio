@@ -279,6 +279,8 @@ class TextreamService: NSObject, ObservableObject {
         invokeLocalDismissHandler: Bool,
         bypassPreRoll: Bool = false
     ) {
+        DictationManager.stopAllActive()
+        onBeforeRemoteScriptLaunch?()
         isPrompterActive = true
         let isAdHocOrExternal = launchedExternally || activeAdHocText != nil
         // Populate or clear page metadata BEFORE show() so overlay chrome matches the launched session.
@@ -1236,6 +1238,9 @@ class TextreamService: NSObject, ObservableObject {
         guard !overlayController.isActiveSession || directorIsReading else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+
+        DictationManager.stopAllActive()
+        onBeforeRemoteScriptLaunch?()
 
         // Force word tracking mode for director without clobbering the user's open script, activeScriptID,
         // or original listeningMode across consecutive Director setText commands.
