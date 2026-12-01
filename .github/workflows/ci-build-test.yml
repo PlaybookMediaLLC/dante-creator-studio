@@ -42,8 +42,16 @@ jobs:
         with:
           go-version: "1.23"
 
+      - name: Cache SwiftPM CLI artifacts (speech-tracking)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-cli-cache
+          key: spm-cli-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('benchmarks/speech-tracking/Package.swift', 'Textream/Vendor/TranscribeCpp/Package.swift') }}
+
       - name: Run speech-tracking benchmark gate
         working-directory: benchmarks/speech-tracking
+        env:
+          SPM_CACHE_PATH: ${{ runner.temp }}/spm-cli-cache
         run: go run run.go -check
 
       - name: Detect Xcode version
@@ -58,7 +66,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/spm-source-packages
-          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', '**/Package.resolved') }}
+          key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', 'Textream/Vendor/**/Package@swift-6.2.swift', '**/Package.resolved') }}
 
       - name: Resolve SwiftPM dependencies
         working-directory: Textream

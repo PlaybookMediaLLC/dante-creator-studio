@@ -284,7 +284,8 @@ jobs:
           if [ -z "$SIGN_UPDATE" ]; then
             echo "Downloading Sparkle 2.10.1 CLI tools for sign_update…"
             mkdir -p "$RUNNER_TEMP/sparkle-tools"
-            curl -fsSL "https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz" \
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+              "https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz" \
               -o "$RUNNER_TEMP/sparkle-tools/Sparkle.tar.xz"
             echo "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27  $RUNNER_TEMP/sparkle-tools/Sparkle.tar.xz" | shasum -a 256 -c -
             tar -xf "$RUNNER_TEMP/sparkle-tools/Sparkle.tar.xz" -C "$RUNNER_TEMP/sparkle-tools"

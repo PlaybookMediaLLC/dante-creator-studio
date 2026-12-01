@@ -63,9 +63,23 @@ jobs:
             --scheme Textream \
             --source-packages-dir "${{ runner.temp }}/spm-source-packages"
 
+      - name: Cache SwiftPM CLI artifacts (DanteSynthesisKit)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-cli-dsk-cache
+          key: spm-cli-dsk-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Textream/Vendor/DanteSynthesisKit/Package.swift', 'Textream/Vendor/DanteSynthesisKit/Package@swift-6.2.swift', 'Textream/Vendor/DanteSynthesisKit/Package.resolved') }}
+
+      - name: Resolve DanteSynthesisKit SwiftPM dependencies
+        run: |
+          ./Textream/scripts/resolve-spm.sh \
+            --package-path Textream/Vendor/DanteSynthesisKit \
+            --cache-path "${{ runner.temp }}/spm-cli-dsk-cache"
+
       - name: Run DanteSynthesisKit SwiftPM unit tests
         run: |
-          swift test --package-path Textream/Vendor/DanteSynthesisKit
+          swift test \
+            --package-path Textream/Vendor/DanteSynthesisKit \
+            --cache-path "${{ runner.temp }}/spm-cli-dsk-cache"
 
       - name: Run macOS unit tests
         working-directory: Textream

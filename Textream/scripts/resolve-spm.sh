@@ -1,28 +1,38 @@
 #!/bin/bash
 set -euo pipefail
 
-# Resilient SwiftPM package resolution wrapper for Xcode CI builds.
-# Retries transient network / CDN timeouts (such as GitHub release asset
-# downloads for binary targets) with exponential backoff and self-heals
-# corrupted cached SourcePackages directories.
+# Resilient SwiftPM package resolution wrapper for Xcode and SwiftPM CLI CI builds.
+# Retries transient network / CDN errors (including GitHub release asset HTTP 618
+# expired-JWT redirects and timeouts) with exponential backoff and self-heals
+# corrupted cached SourcePackages / artifact directories.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$SCRIPT_DIR/../Textream.xcodeproj"
 SCHEME=""
 SOURCE_PACKAGES_DIR="${SPM_SOURCE_PACKAGES_DIR:-}"
+PACKAGE_PATH=""
+CACHE_PATH="${SPM_CACHE_PATH:-}"
 MAX_ATTEMPTS="${SPM_RESOLVE_MAX_ATTEMPTS:-5}"
 INITIAL_DELAY="${SPM_RESOLVE_INITIAL_DELAY:-5}"
 MAX_DELAY="${SPM_RESOLVE_MAX_DELAY:-60}"
 
 usage() {
   cat <<'EOF' >&2
-Usage: resolve-spm.sh --scheme <name> --source-packages-dir <dir> [options]
+Usage:
+  Xcode project mode:
+    resolve-spm.sh --scheme <name> --source-packages-dir <dir> [options]
+
+  Standalone SwiftPM package mode:
+    resolve-spm.sh --package-path <dir> [--cache-path <dir>] [options]
 
 Options:
   --project <path>              Path to .xcodeproj (default: Textream/Textream.xcodeproj)
-  --scheme <name>               Xcode scheme to resolve packages for (required)
+  --scheme <name>               Xcode scheme to resolve packages for
   --source-packages-dir <dir>   Directory passed to -clonedSourcePackagesDirPath
                                 (or set SPM_SOURCE_PACKAGES_DIR)
+  --package-path <dir>          Standalone SwiftPM package directory containing Package.swift
+  --cache-path <dir>            Optional SwiftPM shared cache directory (--cache-path)
+                                (or set SPM_CACHE_PATH)
   --max-attempts <N>            Maximum resolution attempts (default: 5)
   --initial-delay <seconds>     Initial backoff delay in seconds (default: 5)
   --max-delay <seconds>         Maximum backoff delay in seconds (default: 60)
@@ -54,6 +64,16 @@ while [ "$#" -gt 0 ]; do
     --source-packages-dir)
       require_value "$1" "${2:-}"
       SOURCE_PACKAGES_DIR="$2"
+      shift 2
+      ;;
+    --package-path)
+      require_value "$1" "${2:-}"
+      PACKAGE_PATH="$2"
+      shift 2
+      ;;
+    --cache-path)
+      require_value "$1" "${2:-}"
+      CACHE_PATH="$2"
       shift 2
       ;;
     --max-attempts)
@@ -137,19 +157,41 @@ is_safe_source_packages_dir() {
   esac
 }
 
-if [ -z "$SCHEME" ]; then
-  echo "resolve-spm.sh: --scheme is required" >&2
+if [ -n "$PACKAGE_PATH" ] && [ -n "$SCHEME" ]; then
+  echo "resolve-spm.sh: --package-path and --scheme are mutually exclusive" >&2
   exit 2
 fi
 
-if [ ! -d "$PROJECT" ]; then
-  echo "resolve-spm.sh: --project directory does not exist: '${PROJECT}'" >&2
-  exit 2
-fi
+MODE="xcode"
+TARGET_LABEL=""
 
-if [ -z "$SOURCE_PACKAGES_DIR" ] || ! is_safe_source_packages_dir "$SOURCE_PACKAGES_DIR"; then
-  echo "resolve-spm.sh: --source-packages-dir must be a safe, non-root directory path (got: '${SOURCE_PACKAGES_DIR}')" >&2
-  exit 2
+if [ -n "$PACKAGE_PATH" ]; then
+  MODE="swiftpm"
+  if [ ! -d "$PACKAGE_PATH" ] || [ ! -f "$PACKAGE_PATH/Package.swift" ]; then
+    echo "resolve-spm.sh: --package-path must be an existing directory containing Package.swift (got: '${PACKAGE_PATH}')" >&2
+    exit 2
+  fi
+  if [ -n "$CACHE_PATH" ] && ! is_safe_source_packages_dir "$CACHE_PATH"; then
+    echo "resolve-spm.sh: --cache-path must be a safe, non-root directory path (got: '${CACHE_PATH}')" >&2
+    exit 2
+  fi
+  TARGET_LABEL="package '${PACKAGE_PATH}'"
+else
+  if [ -z "$SCHEME" ]; then
+    echo "resolve-spm.sh: --scheme (or --package-path) is required" >&2
+    exit 2
+  fi
+
+  if [ ! -d "$PROJECT" ]; then
+    echo "resolve-spm.sh: --project directory does not exist: '${PROJECT}'" >&2
+    exit 2
+  fi
+
+  if [ -z "$SOURCE_PACKAGES_DIR" ] || ! is_safe_source_packages_dir "$SOURCE_PACKAGES_DIR"; then
+    echo "resolve-spm.sh: --source-packages-dir must be a safe, non-root directory path (got: '${SOURCE_PACKAGES_DIR}')" >&2
+    exit 2
+  fi
+  TARGET_LABEL="scheme '${SCHEME}'"
 fi
 
 if ! is_non_negative_int "$MAX_ATTEMPTS"; then
@@ -197,16 +239,34 @@ fi
 attempt=1
 
 while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
-  mkdir -p -- "$SOURCE_PACKAGES_DIR"
-  echo "[resolve-spm] Attempt ${attempt}/${MAX_ATTEMPTS}: resolving SwiftPM dependencies for scheme '${SCHEME}' (dir: ${SOURCE_PACKAGES_DIR})"
+  if [ "$MODE" = "swiftpm" ]; then
+    if [ -n "$CACHE_PATH" ]; then
+      mkdir -p -- "$CACHE_PATH"
+      echo "[resolve-spm] Attempt ${attempt}/${MAX_ATTEMPTS}: resolving SwiftPM dependencies for ${TARGET_LABEL} (cache: ${CACHE_PATH})"
+    else
+      echo "[resolve-spm] Attempt ${attempt}/${MAX_ATTEMPTS}: resolving SwiftPM dependencies for ${TARGET_LABEL}"
+    fi
 
-  set +e
-  xcodebuild -resolvePackageDependencies \
-    -project "$PROJECT" \
-    -scheme "$SCHEME" \
-    -clonedSourcePackagesDirPath "$SOURCE_PACKAGES_DIR"
-  status=$?
-  set -e
+    set +e
+    if [ -n "$CACHE_PATH" ]; then
+      swift package resolve --package-path "$PACKAGE_PATH" --cache-path "$CACHE_PATH"
+    else
+      swift package resolve --package-path "$PACKAGE_PATH"
+    fi
+    status=$?
+    set -e
+  else
+    mkdir -p -- "$SOURCE_PACKAGES_DIR"
+    echo "[resolve-spm] Attempt ${attempt}/${MAX_ATTEMPTS}: resolving SwiftPM dependencies for ${TARGET_LABEL} (dir: ${SOURCE_PACKAGES_DIR})"
+
+    set +e
+    xcodebuild -resolvePackageDependencies \
+      -project "$PROJECT" \
+      -scheme "$SCHEME" \
+      -clonedSourcePackagesDirPath "$SOURCE_PACKAGES_DIR"
+    status=$?
+    set -e
+  fi
 
   if [ "$status" -eq 0 ]; then
     echo "[resolve-spm] Resolved SwiftPM dependencies on attempt ${attempt}/${MAX_ATTEMPTS}."
@@ -214,17 +274,25 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
   fi
 
   if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
-    log_error "SwiftPM dependency resolution failed for scheme '${SCHEME}' after ${MAX_ATTEMPTS} attempts (last exit code: ${status})."
+    log_error "SwiftPM dependency resolution failed for ${TARGET_LABEL} after ${MAX_ATTEMPTS} attempts (last exit code: ${status})."
     exit "$status"
   fi
 
-  log_warn "SwiftPM dependency resolution failed for scheme '${SCHEME}' on attempt ${attempt}/${MAX_ATTEMPTS} (exit code: ${status})."
+  log_warn "SwiftPM dependency resolution failed for ${TARGET_LABEL} on attempt ${attempt}/${MAX_ATTEMPTS} (exit code: ${status})."
 
   # After a failed retry (or before the final attempt when max-attempts == 2),
-  # wipe the SourcePackages directory to recover from a stale or corrupted cache.
+  # wipe cached artifacts/SourcePackages to recover from a stale or corrupted cache.
   if [ "$attempt" -eq 2 ] || { [ "$attempt" -eq 1 ] && [ "$MAX_ATTEMPTS" -eq 2 ]; }; then
-    echo "[resolve-spm] Clearing cached SourcePackages directory before retry: ${SOURCE_PACKAGES_DIR}" >&2
-    rm -rf -- "$SOURCE_PACKAGES_DIR"
+    if [ "$MODE" = "swiftpm" ]; then
+      echo "[resolve-spm] Clearing cached SwiftPM artifacts before retry for ${TARGET_LABEL}" >&2
+      rm -rf -- "$PACKAGE_PATH/.build/artifacts" "$PACKAGE_PATH/.build/workspace-state.json"
+      if [ -n "$CACHE_PATH" ]; then
+        rm -rf -- "$CACHE_PATH/artifacts"
+      fi
+    else
+      echo "[resolve-spm] Clearing cached SourcePackages directory before retry: ${SOURCE_PACKAGES_DIR}" >&2
+      rm -rf -- "$SOURCE_PACKAGES_DIR"
+    fi
   fi
 
   if [ "$delay" -gt 0 ]; then

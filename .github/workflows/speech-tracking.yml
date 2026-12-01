@@ -36,8 +36,16 @@ jobs:
         with:
           go-version: '1.25'
 
+      - name: Cache SwiftPM CLI artifacts (speech-tracking)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-cli-cache
+          key: spm-cli-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('benchmarks/speech-tracking/Package.swift', 'Textream/Vendor/TranscribeCpp/Package.swift') }}
+
       - name: Run benchmark gate
         working-directory: benchmarks/speech-tracking
+        env:
+          SPM_CACHE_PATH: ${{ runner.temp }}/spm-cli-cache
         run: go run run.go -check
 
       - name: Upload results
