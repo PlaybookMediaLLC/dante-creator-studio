@@ -1,8 +1,13 @@
+import DanteSynthesisKit
 import Foundation
 import SwiftUI
 
 struct AcknowledgementsView: View {
-    private let entries = OpenSourceLicenseCatalog.entries(includeLocalSpeechModels: false)
+    private let entries = OpenSourceLicenseCatalog.entries(
+        includeLocalSpeechModels: false,
+        includeSpeechSynthesis: true,
+        synthesisLicenseText: SynthesisModelCatalog.bundledLicenseText
+    )
 
     var body: some View {
         List {

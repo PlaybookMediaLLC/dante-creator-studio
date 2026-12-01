@@ -15,14 +15,33 @@ import SystemConfiguration
 typealias DirectorState = StudioRemoteState
 typealias DirectorCommand = StudioRemoteCommand
 
+enum DirectorAuthTier: Equatable, Sendable {
+    /// Authenticated via HTML-embedded browser token (cannot trigger spoken producer cues).
+    case browserToken
+    /// Authenticated via 6-digit Studio Pairing PIN (authorized for `.speakProducerCue` when opted in).
+    case pairingPIN
+}
+
 enum DirectorAuthScope: Equatable, Sendable {
     case webDirector
     case studioRemotePIN
+
+    var authTier: DirectorAuthTier {
+        switch self {
+        case .webDirector: return .browserToken
+        case .studioRemotePIN: return .pairingPIN
+        }
+    }
 }
 
 // MARK: - Director Server
 
 class DirectorServer {
+    static let maxWebSocketFrameBytes = 64 * 1024
+    static let maxFailedAuthAttemptsBeforeLockout = 5
+    static let pinLockoutDurationSeconds: TimeInterval = 30.0
+    static let cueRateLimitIntervalSeconds: TimeInterval = 5.0
+
     private var httpListener: NWListener?
     private var wsListener: NWListener?
     private var wsConnections: [NWConnection] = []
@@ -30,6 +49,10 @@ class DirectorServer {
     private var authenticatedClients: [ObjectIdentifier: DirectorAuthScope] = [:]
     private var closingConnections: Set<ObjectIdentifier> = []
     private var partialFrameBuffers: [ObjectIdentifier: Data] = [:]
+    private var failedAuthAttempts: Int = 0
+    private var pinLockoutUntil: Date = .distantPast
+    private var lastGlobalCueAcceptedAt: Date = .distantPast
+    private var lastConnectionCueAcceptedAt: [ObjectIdentifier: Date] = [:]
     private var broadcastTimer: Timer?
     private var pingTimer: Timer?
 
@@ -88,6 +111,7 @@ class DirectorServer {
     var onPreviousPage: (() -> Void)?
     var onAdjustSpeed: ((Double) -> Void)?
     var onDropMarker: ((String?) -> Void)?
+    var onSpeakProducerCue: ((String) -> Void)?
     var onListScripts: (() -> StudioRemoteScriptListPayload)?
     var onStartScript: ((UUID, Int?) -> StudioRemoteCommandResult)?
     var onRestartTake: (() -> StudioRemoteCommandResult)?
@@ -146,6 +170,7 @@ class DirectorServer {
         self.lanSyncEnabled = lanSyncEnabled
         authToken = includeHTTP ? Self.generateToken() : ""
         pairingCode = Self.generatePairingCode()
+        failedAuthAttempts = 0
         lastBindError = nil
         isLocalNetworkDenied = false
 
@@ -179,6 +204,9 @@ class DirectorServer {
         closingConnections.removeAll()
         partialFrameBuffers.removeAll()
         failedAuthByIP.removeAll()
+        lastConnectionCueAcceptedAt.removeAll()
+        failedAuthAttempts = 0
+        pinLockoutUntil = .distantPast
         cumulativeFailedPINCount = 0
         overlayContent = nil
 
@@ -515,10 +543,62 @@ class DirectorServer {
         }
     }
 
+    /// Evaluates an authentication credential in constant time (`#101a`).
+    static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        StudioRemoteSecurity.constantTimeEquals(lhs, rhs)
+    }
+
+    /// Evaluates whether a `.speakProducerCue` payload is authorized and rate-limit compliant.
+    /// Extracted as a pure testable helper for `#101a` security verification.
+    func evaluateProducerCueRequest(
+        tier: DirectorAuthTier?,
+        rawText: String?,
+        optInEnabled: Bool,
+        connectionID: ObjectIdentifier,
+        now: Date = Date()
+    ) -> String? {
+        guard optInEnabled else { return nil }
+        guard tier == .pairingPIN else { return nil }
+        guard let sanitized = StudioProducerCueSanitizer.sanitize(rawText) else { return nil }
+        let globalDelta = now.timeIntervalSince(lastGlobalCueAcceptedAt)
+        if globalDelta >= 0 && globalDelta < Self.cueRateLimitIntervalSeconds {
+            return nil
+        }
+        if let lastConnAt = lastConnectionCueAcceptedAt[connectionID] {
+            let connDelta = now.timeIntervalSince(lastConnAt)
+            if connDelta >= 0 && connDelta < Self.cueRateLimitIntervalSeconds {
+                return nil
+            }
+        }
+        lastGlobalCueAcceptedAt = now
+        lastConnectionCueAcceptedAt[connectionID] = now
+        return sanitized
+    }
+
+    func isPINLockedOut(at now: Date = Date()) -> Bool {
+        now < pinLockoutUntil
+    }
+
+    /// Records a failed auth attempt; rotates the 6-digit pairing PIN and starts a lockout cooldown
+    /// after `maxFailedAuthAttemptsBeforeLockout` consecutive failures (`#101a`).
+    @discardableResult
+    func recordFailedAuthAttemptAndCheckRotation(now: Date = Date()) -> Bool {
+        failedAuthAttempts += 1
+        if failedAuthAttempts >= Self.maxFailedAuthAttemptsBeforeLockout {
+            failedAuthAttempts = 0
+            pairingCode = Self.generatePairingCode()
+            pinLockoutUntil = now.addingTimeInterval(Self.pinLockoutDurationSeconds)
+            onStateChange?()
+            return true
+        }
+        return false
+    }
+
     private func cleanupWSConnection(_ conn: NWConnection) {
         let connId = ObjectIdentifier(conn)
         wsConnections.removeAll { $0 === conn }
         authenticatedClients.removeValue(forKey: connId)
+        lastConnectionCueAcceptedAt.removeValue(forKey: connId)
         closingConnections.remove(connId)
         partialFrameBuffers.removeValue(forKey: connId)
     }
@@ -545,9 +625,15 @@ class DirectorServer {
                 return
             }
 
-            let frameLimit = self.authenticatedClients[connId] != nil
-                ? StudioBonjour.maxWebSocketMessageBytes
-                : StudioBonjour.maxPreAuthFrameBytes
+            let frameLimit: Int
+            switch self.authenticatedClients[connId] {
+            case .studioRemotePIN:
+                frameLimit = StudioBonjour.maxWebSocketMessageBytes
+            case .webDirector:
+                frameLimit = Self.maxWebSocketFrameBytes
+            case .none:
+                frameLimit = StudioBonjour.maxPreAuthFrameBytes
+            }
 
             if let data, !data.isEmpty {
                 if !isComplete {
@@ -639,8 +725,10 @@ class DirectorServer {
             return
         }
 
-        if StudioRemoteSecurity.constantTimeEquals(candidate, pairingCode) {
+        if !isPINLockedOut(at: now),
+           StudioRemoteSecurity.constantTimeEquals(candidate, pairingCode) {
             failedAuthByIP.removeValue(forKey: remoteIP)
+            failedAuthAttempts = 0
             authenticatedClients[connId] = .studioRemotePIN
             lastBroadcastState = nil
             sendCurrentState(to: conn)
@@ -650,10 +738,15 @@ class DirectorServer {
         if httpIncluded,
            !authToken.isEmpty,
            StudioRemoteSecurity.constantTimeEquals(candidate, authToken) {
-            // Do NOT clear failedAuthByIP here — web token is LAN-readable and must not reset PIN backoff.
+            // Do NOT clear failedAuthByIP or failedAuthAttempts here — web token is LAN-readable and must not reset PIN backoff.
             authenticatedClients[connId] = .webDirector
             lastBroadcastState = nil
             sendCurrentState(to: conn)
+            return
+        }
+
+        if isPINLockedOut(at: now) {
+            rejectAuthAndClose(conn, error: "Too many PIN attempts. Try again in a moment.")
             return
         }
 
@@ -688,11 +781,14 @@ class DirectorServer {
         }
         failedAuthByIP[ip] = state
 
+        let rotatedByLockout = recordFailedAuthAttemptAndCheckRotation(now: now)
         cumulativeFailedPINCount += 1
-        if cumulativeFailedPINCount >= maxCumulativePINFailuresBeforeRotate {
+        if !rotatedByLockout, cumulativeFailedPINCount >= maxCumulativePINFailuresBeforeRotate {
             cumulativeFailedPINCount = 0
             pairingCode = Self.generatePairingCode()
             onStateChange?()
+        } else if rotatedByLockout {
+            cumulativeFailedPINCount = 0
         }
     }
 
@@ -915,6 +1011,16 @@ class DirectorServer {
                         to: conn
                     )
                 }
+            }
+
+        case .speakProducerCue:
+            if let sanitized = self.evaluateProducerCueRequest(
+                tier: scope.authTier,
+                rawText: command.text,
+                optInEnabled: NotchSettings.shared.allowDirectorSpokenCues,
+                connectionID: connId
+            ) {
+                self.onSpeakProducerCue?(sanitized)
             }
 
         case .auth, .none:

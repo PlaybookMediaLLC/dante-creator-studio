@@ -675,6 +675,52 @@ class NotchSettings {
         didSet { defaults.set(obsAutoStopTeleprompter, forKey: "dante.mac.obsAutoStopTeleprompter") }
     }
 
+    var synthesisVoiceID: String {
+        didSet { defaults.set(synthesisVoiceID, forKey: "dante.mac.synthesisVoiceID") }
+    }
+
+    var synthesisSpeakingRate: Double {
+        didSet { defaults.set(synthesisSpeakingRate, forKey: "dante.mac.synthesisSpeakingRate") }
+    }
+
+    var allowDirectorSpokenCues: Bool {
+        didSet {
+            defaults.set(allowDirectorSpokenCues, forKey: "dante.mac.allowDirectorSpokenCues")
+            if notifyServices {
+                AudioRoutingCoordinator.shared.livePrivateCuesOptIn = allowDirectorSpokenCues
+            }
+        }
+    }
+
+    var screenCaptureCueDisclosureAccepted: Bool {
+        didSet {
+            defaults.set(screenCaptureCueDisclosureAccepted, forKey: "dante.mac.screenCaptureCueDisclosureAccepted")
+            if notifyServices {
+                AudioRoutingCoordinator.shared.screenCaptureDisclosureAccepted = screenCaptureCueDisclosureAccepted
+            }
+        }
+    }
+
+    var selectedSecondaryCueDeviceUID: String {
+        didSet {
+            defaults.set(selectedSecondaryCueDeviceUID, forKey: "dante.mac.selectedSecondaryCueDeviceUID")
+            if notifyServices {
+                AudioRoutingCoordinator.shared.selectedSecondaryCueDeviceUID = selectedSecondaryCueDeviceUID.isEmpty
+                    ? nil
+                    : selectedSecondaryCueDeviceUID
+            }
+        }
+    }
+
+    var usbLoopbackVerified: Bool {
+        didSet {
+            defaults.set(usbLoopbackVerified, forKey: "dante.mac.usbLoopbackVerified")
+            if notifyServices {
+                AudioRoutingCoordinator.shared.usbLoopbackVerified = usbLoopbackVerified
+            }
+        }
+    }
+
     var obsTriggerRecordingOnStart: Bool {
         didSet { defaults.set(obsTriggerRecordingOnStart, forKey: "dante.mac.obsTriggerRecordingOnStart") }
     }
@@ -1078,6 +1124,13 @@ class NotchSettings {
         self.obsPassword = defaults.string(forKey: "dante.mac.obsPassword") ?? ""
         self.obsAutoStartTeleprompter = defaults.object(forKey: "dante.mac.obsAutoStartTeleprompter") as? Bool ?? true
         self.obsAutoStopTeleprompter = defaults.object(forKey: "dante.mac.obsAutoStopTeleprompter") as? Bool ?? true
+        self.synthesisVoiceID = defaults.string(forKey: "dante.mac.synthesisVoiceID") ?? "af_heart"
+        let savedSynthRate = defaults.double(forKey: "dante.mac.synthesisSpeakingRate")
+        self.synthesisSpeakingRate = savedSynthRate > 0 ? min(1.5, max(0.75, savedSynthRate)) : 1.0
+        self.allowDirectorSpokenCues = defaults.bool(forKey: "dante.mac.allowDirectorSpokenCues")
+        self.screenCaptureCueDisclosureAccepted = defaults.bool(forKey: "dante.mac.screenCaptureCueDisclosureAccepted")
+        self.selectedSecondaryCueDeviceUID = defaults.string(forKey: "dante.mac.selectedSecondaryCueDeviceUID") ?? ""
+        self.usbLoopbackVerified = defaults.bool(forKey: "dante.mac.usbLoopbackVerified")
         self.obsTriggerRecordingOnStart = defaults.object(forKey: "dante.mac.obsTriggerRecordingOnStart") as? Bool ?? false
         self.obsStopRecordingOnStop = defaults.object(forKey: "dante.mac.obsStopRecordingOnStop") as? Bool ?? true
         if defaults.object(forKey: "dante.mac.takeExportFrameRate") != nil {
@@ -1206,6 +1259,12 @@ class NotchSettings {
         obsPassword = ""
         obsAutoStartTeleprompter = true
         obsAutoStopTeleprompter = true
+        synthesisVoiceID = "af_heart"
+        synthesisSpeakingRate = 1.0
+        allowDirectorSpokenCues = false
+        screenCaptureCueDisclosureAccepted = false
+        selectedSecondaryCueDeviceUID = ""
+        usbLoopbackVerified = false
         obsTriggerRecordingOnStart = false
         obsStopRecordingOnStop = true
         takeExportFrameRate = 30

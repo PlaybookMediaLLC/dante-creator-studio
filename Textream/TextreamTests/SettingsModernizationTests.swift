@@ -235,6 +235,12 @@ final class SettingsModernizationTests: XCTestCase {
         settings.obsPassword = "studio-test-secret"
         settings.obsAutoStartTeleprompter = false
         settings.obsAutoStopTeleprompter = false
+        settings.synthesisVoiceID = "af_bella"
+        settings.synthesisSpeakingRate = 1.25
+        settings.allowDirectorSpokenCues = true
+        settings.screenCaptureCueDisclosureAccepted = true
+        settings.selectedSecondaryCueDeviceUID = "usb-dac-test-uid"
+        settings.usbLoopbackVerified = true
         settings.globalHotkeysEnabled = !NotchSettings.defaultGlobalHotkeysEnabled
         settings.preRollCountdown = .fiveSeconds
         settings.preRollAudioCueEnabled = true
@@ -311,6 +317,12 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(settings.obsPassword, "")
         XCTAssertTrue(settings.obsAutoStartTeleprompter)
         XCTAssertTrue(settings.obsAutoStopTeleprompter)
+        XCTAssertEqual(settings.synthesisVoiceID, "af_heart")
+        XCTAssertEqual(settings.synthesisSpeakingRate, 1.0, accuracy: 0.001)
+        XCTAssertFalse(settings.allowDirectorSpokenCues)
+        XCTAssertFalse(settings.screenCaptureCueDisclosureAccepted)
+        XCTAssertEqual(settings.selectedSecondaryCueDeviceUID, "")
+        XCTAssertFalse(settings.usbLoopbackVerified)
         XCTAssertEqual(settings.globalHotkeysEnabled, NotchSettings.defaultGlobalHotkeysEnabled)
         XCTAssertEqual(settings.preRollCountdown, .off)
         XCTAssertFalse(settings.preRollAudioCueEnabled)
