@@ -223,6 +223,10 @@ struct RootView: View {
                 },
                 onCaptureSettingsChanged: { rigSettings in
                     model.applyCaptureRigSettings(rigSettings)
+                },
+                onPagesDidUpdate: { pages, scriptID in
+                    model.updatePages(pages, forScriptID: scriptID)
+                    tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
                 }
             )
             .preferredColorScheme(.dark)
@@ -819,6 +823,35 @@ struct RootView: View {
             .accessibilityIdentifier("sessionModePicker")
 
             VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("DISPLAY MODE")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(palette.textTertiary)
+                    Spacer()
+                    if model.displayMode == .talkingPoints {
+                        let deck = TalkingPointsParser.parse(
+                            pages: model.activeScript?.pages ?? [model.script],
+                            targetWPM: model.activeTargetWPM,
+                            defaultCardSeconds: model.talkingPointsDefaultCardSeconds
+                        )
+                        let cardWord = deck.cards.count == 1 ? "card" : "cards"
+                        Text("\(deck.cards.count) \(cardWord) · ~\(deck.formattedTotalDuration)")
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(palette.accentText)
+                            .accessibilityIdentifier("rootTalkingPointsCardCount")
+                    }
+                }
+
+                Picker("Display mode", selection: $model.displayMode) {
+                    ForEach(PrompterDisplayMode.allCases) { mode in
+                        Label(mode.label, systemImage: mode.systemImage).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("rootDisplayModePicker")
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
                 Text("FOLLOW MODE")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(palette.textTertiary)
@@ -835,7 +868,7 @@ struct RootView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if model.followMode != .wordTracking {
+            if model.followMode != .wordTracking && model.displayMode == .teleprompter {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("Speed")
@@ -849,6 +882,25 @@ struct RootView: View {
                     Slider(value: $model.scrollSpeed, in: 0.5...8, step: 0.5)
                         .tint(palette.accent)
                         .accessibilityIdentifier("scrollSpeedSlider")
+                }
+            }
+
+            if model.sessionMode == .record {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: $model.multiTakeEnabled) {
+                        Label("Multi-Take Scene Assembly", systemImage: "film.stack")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.textPrimary)
+                    }
+                    .tint(palette.accent)
+                    .accessibilityIdentifier("rootMultiTakeToggle")
+
+                    if model.multiTakeEnabled {
+                        Text("Record scene by scene, pick keeper takes, and export stitched videos with optional burned-in kinetic captions.")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
 

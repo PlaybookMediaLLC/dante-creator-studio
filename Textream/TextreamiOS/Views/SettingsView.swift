@@ -111,6 +111,33 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("Display mode", selection: $model.displayMode) {
+                        ForEach(PrompterDisplayMode.allCases) { mode in
+                            Label(mode.label, systemImage: mode.systemImage).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settingsDisplayModePicker")
+
+                    if model.displayMode == .talkingPoints {
+                        Picker("Default card timer", selection: $model.talkingPointsDefaultCardSeconds) {
+                            ForEach([15, 20, 30, 45, 60], id: \.self) { seconds in
+                                Text("\(seconds)s").tag(seconds)
+                            }
+                        }
+                        .accessibilityIdentifier("settingsTalkingPointsDurationPicker")
+                    }
+
+                    Toggle("Multi-Take Scene Assembly", isOn: $model.multiTakeEnabled)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsMultiTakeToggle")
+                } header: {
+                    Text("Display & Multi-Take")
+                } footer: {
+                    Text("Talking Points displays bullet cues with section timers. Multi-Take lets you record scene-by-scene in Record mode, select keeper takes, and export stitched videos with optional burned-in kinetic captions.")
+                }
+
+                Section {
                     Picker("Reading position", selection: $model.readingPosition) {
                         ForEach(PromptReadingPosition.allCases) { position in
                             Text(position.label).tag(position)

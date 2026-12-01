@@ -162,31 +162,64 @@ class SpeechRecognizer {
     private var lastJumpAt: Date = .distantPast
 
     /// Update the source text while preserving the current recognized char count.
-    /// Used by Director Mode to live-edit unread text without resetting read progress.
+    /// Used by Director Mode and mid-take inline editing without resetting read progress.
     func updateText(_ text: String, preservingCharCount: Int) {
         let prompt = PromptScript(text)
+        let clamped = max(0, min(preservingCharCount, prompt.characterCount))
+        let allowRetake = NotchSettings.shared.smartRetakeEnabled
+            && NotchSettings.shared.displayMode != .talkingPoints
         sourceText = prompt.text
         matcher = PromptMatcher(
             source: prompt,
-            startingAt: min(preservingCharCount, prompt.characterCount),
-            smartRetakeEnabled: NotchSettings.shared.smartRetakeEnabled
+            startingAt: clamped,
+            smartRetakeEnabled: allowRetake
         )
         recognizedCharCount = matcher.recognizedCharacterCount
+        shouldDismiss = false
+        shouldAdvancePage = false
+        lastMatchEvent = .unchanged
+        if isListening {
+            spokenAnchorPrefix = lastSpokenText
+            lastJumpAt = Date()
+        } else {
+            spokenAnchorPrefix = ""
+            lastSpokenText = ""
+            lastJumpAt = .distantPast
+        }
     }
 
-    /// Jump highlight to a specific char offset (e.g. when user taps a word).
-    /// Nearby jumps keep the recognition task alive and anchor matching past
-    /// the already-spoken transcript, so tracking resumes on the first
-    /// re-spoken word. Far jumps restart the task instead: contextualStrings
-    /// are built for the section being read, and after a page-scale jump
-    /// stale hints hurt recognition more than the task warm-up costs.
-    /// retryCount is deliberately not touched here — resetting it on every
-    /// tap would let a user keep a failing availability-retry loop alive
-    /// forever.
-    func jumpTo(charOffset: Int) {
+    /// Jump highlight to a specific char offset (e.g. when user taps a word or switches a cue card).
+    /// Nearby jumps keep the recognition task alive unless `forceTaskRestart` is true (used for
+    /// manual Talking Points jumps so trailing ASR buffers cannot snap back to the prior card).
+    func jumpTo(charOffset: Int, forceTaskRestart: Bool = false) {
         let targetOffset = matcher.jump(to: charOffset)
         let distance = abs(targetOffset - recognizedCharCount)
         recognizedCharCount = targetOffset
+        if isListening && forceTaskRestart {
+            #if !BENCHMARK
+            guard AudioRoutingCoordinator.shared.isMicCaptureAllowed else {
+                spokenAnchorPrefix = ""
+                lastSpokenText = ""
+                lastJumpAt = Date()
+                return
+            }
+            #endif
+            requestLock.lock()
+            let localEngineActive = currentLocalEngineIsActive
+            requestLock.unlock()
+            if localEngineActive {
+                spokenAnchorPrefix = ""
+                lastSpokenText = ""
+                lastJumpAt = Date()
+                stopLocalEngineSession()
+                startLocalEngineSession()
+                return
+            }
+            if audioEngine.isRunning && NotchSettings.shared.listeningMode == .wordTracking {
+                restartTask()
+                return
+            }
+        }
         if isListening && (distance > 500 || !audioEngine.isRunning) {
             // Far jump, or the engine died without a config-change callback —
             // fall back to a full restart (also refreshes contextualStrings).
@@ -278,6 +311,7 @@ class SpeechRecognizer {
         matcher = PromptMatcher(
             source: prompt,
             smartRetakeEnabled: NotchSettings.shared.smartRetakeEnabled
+                && NotchSettings.shared.displayMode != .talkingPoints
         )
         recognizedCharCount = matcher.recognizedCharacterCount
         lastMatchEvent = .unchanged
@@ -1307,6 +1341,7 @@ class SpeechRecognizer {
             recognizedCharCount = matcher.jump(to: recognizedCharCount)
         }
         matcher.smartRetakeEnabled = NotchSettings.shared.smartRetakeEnabled
+            && NotchSettings.shared.displayMode != .talkingPoints
         let event = matcher.matchWithEvent(transcript: spoken)
         recognizedCharCount = matcher.recognizedCharacterCount
         if event != .unchanged {

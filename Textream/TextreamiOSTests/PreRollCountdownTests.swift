@@ -23,9 +23,13 @@ private final class MockCaptureController: PromptCaptureControlling {
     var elapsedRecordingTime: TimeInterval = 0
     var errorMessage: String?
     var onInterrupted: (() -> Void)?
+    var stagedTakeHandler: (@MainActor (URL, TimeInterval) -> Void)?
+    var stagedTakeFailureHandler: (@MainActor (URL, String?) -> Void)?
+    private(set) var isPausedForReview = false
 
     var startRecordingShouldSucceed = true
     private(set) var startRecordingCallCount = 0
+    private(set) var startStagedTakeCallCount = 0
     private(set) var stopRecordingCallCount = 0
     private(set) var switchCameraCallCount = 0
 
@@ -61,6 +65,13 @@ private final class MockCaptureController: PromptCaptureControlling {
         return true
     }
 
+    func startStagedTakeRecording(to destinationURL: URL) async -> Bool {
+        startStagedTakeCallCount += 1
+        guard startRecordingShouldSucceed else { return false }
+        recordingState = .recording
+        return true
+    }
+
     func stopRecording() {
         stopRecordingCallCount += 1
         recordingState = .idle
@@ -73,8 +84,17 @@ private final class MockCaptureController: PromptCaptureControlling {
         switchCameraCallCount += 1
     }
 
+    func pauseSessionForReview() {
+        isPausedForReview = true
+    }
+
+    func resumeSessionAfterReview() {
+        isPausedForReview = false
+    }
+
     func stopSession() {
         recordingState = .idle
+        isPausedForReview = false
     }
 }
 

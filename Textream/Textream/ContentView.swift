@@ -2558,41 +2558,73 @@ struct ContentView: View {
             }
 
             // WPM / Read-time metrics popover (adapts cleanly down to 840px window width)
+            let talkingPointsDeck: TalkingPointsDeck? = settings.displayMode == .talkingPoints
+                ? TalkingPointsParser.parse(
+                    service.currentPageText,
+                    targetWPM: activeMetrics.targetWPM,
+                    defaultCardSeconds: settings.talkingPointsDefaultCardSeconds
+                )
+                : nil
             Button {
                 showTakesHistory = false
                 showWPMPopover.toggle()
             } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
+                if let deck = talkingPointsDeck {
+                    let cardWord = deck.cards.count == 1 ? "card" : "cards"
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(deck.cards.count) \(cardWord) · ~\(deck.formattedTotalDuration)")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize()
+                        Text("\(deck.cards.count) \(cardWord)")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            Text(activeMetrics.summaryLabel)
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(palette.textSecondary)
+                                .fixedSize()
+                            Text("· \(activeMetrics.targetWPM) WPM")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(palette.textTertiary)
+                                .fixedSize()
+                        }
                         Text(activeMetrics.summaryLabel)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .fixedSize()
-                        Text("· \(activeMetrics.targetWPM) WPM")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(palette.textTertiary)
+                        Text(activeMetrics.formattedDuration)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
                             .fixedSize()
                     }
-                    Text(activeMetrics.summaryLabel)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize()
-                    Text(activeMetrics.formattedDuration)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Speaking pace and read time")
-            .accessibilityValue("\(activeMetrics.summaryLabel), \(activeMetrics.targetWPM) words per minute")
+            .accessibilityLabel(talkingPointsDeck != nil ? "Talking Points card count and pace" : "Speaking pace and read time")
+            .accessibilityValue(
+                talkingPointsDeck.map {
+                    "\($0.cards.count) \($0.cards.count == 1 ? "card" : "cards"), estimated \($0.formattedTotalDuration), \(activeMetrics.targetWPM) words per minute"
+                } ?? "\(activeMetrics.summaryLabel), \(activeMetrics.targetWPM) words per minute"
+            )
             .popover(isPresented: $showWPMPopover, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -2628,157 +2660,199 @@ struct ContentView: View {
 
     private var editorFooterBar: some View {
         HStack(spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                Text("Use [cues], **bold**, # chapters · Drop .md/.docx/.rtf/.txt/.pptx/.key")
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.textTertiary)
-                    .lineLimit(1)
-
-                Text("[cues], **bold**, # chapters")
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.textTertiary)
-                    .lineLimit(1)
-            }
-
-            Button {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    showQuickComposer = true
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    DanteKeycapBadge(label: "⌘K", palette: palette)
-                    Text("Quick Composer")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.textTertiary)
-                }
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                openRambleSheet()
-            } label: {
-                HStack(spacing: 4) {
-                    DanteKeycapBadge(label: "⇧⌘R", palette: palette)
-                    Text("Ramble")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.accentText)
+            // Compact Teleprompter / Cue Cards mode pill (fits cleanly at 840pt window width)
+            HStack(spacing: 2) {
+                ForEach(PrompterDisplayMode.allCases) { mode in
+                    let selected = settings.displayMode == mode
+                    Button {
+                        settings.displayMode = mode
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: mode.systemImage)
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(mode == .teleprompter ? "Prompter" : "Cue Cards")
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        }
+                        .foregroundStyle(selected ? palette.textPrimary : palette.textTertiary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            selected ? palette.activeTabBackground : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(mode.label)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            .buttonStyle(.plain)
-            .disabled(isRunning)
-            .help("Record a freeform voice ramble and turn it into a formatted teleprompter script (⇧⌘R)")
+            .padding(2)
+            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+            .fixedSize()
+            .help("Switch between continuous Teleprompter and Talking Points cue cards")
 
-            Spacer()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            showQuickComposer = true
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            DanteKeycapBadge(label: "⌘K", palette: palette)
+                            Text("Quick Composer")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.textTertiary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
 
-            // Table Read button (⌥Space)
-            Button {
-                if tableRead.isPlaying || tableRead.isSynthesizing {
-                    tableRead.stop()
-                } else {
-                    tableRead.localeIdentifier = effectiveSpeechLocaleIdentifier
-                    tableRead.startTableRead(
-                        scriptID: library.selectedScriptID,
-                        pages: service.pages,
-                        dictionary: pronunciationDictionary
-                    )
+                    Button {
+                        openRambleSheet()
+                    } label: {
+                        HStack(spacing: 4) {
+                            DanteKeycapBadge(label: "⇧⌘R", palette: palette)
+                            Text("Ramble")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.accentText)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .disabled(isRunning)
+                    .help("Record a freeform voice ramble and turn it into a formatted teleprompter script (⇧⌘R)")
+
+                    Divider()
+                        .frame(height: 14)
+
+                    // Table Read button (⌥Space)
+                    Button {
+                        if tableRead.isPlaying || tableRead.isSynthesizing {
+                            tableRead.stop()
+                        } else {
+                            tableRead.localeIdentifier = effectiveSpeechLocaleIdentifier
+                            tableRead.startTableRead(
+                                scriptID: library.selectedScriptID,
+                                pages: service.pages,
+                                dictionary: pronunciationDictionary
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: tableRead.isPlaying ? "stop.circle.fill" : "speaker.wave.2")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(tableRead.isPlaying ? palette.accent : palette.textSecondary)
+                            Text(tableRead.isPlaying ? "Stop Read" : "Table Read")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(tableRead.isPlaying ? palette.accent : palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .keyboardShortcut(.space, modifiers: [.option])
+                    .disabled(isRunning || !hasAnyContent)
+                    .help("Table Read with synchronized word highlighting (⌥Space)")
+
+                    // Pronunciations & Speakability quick-fix (⇧⌘P)
+                    Button {
+                        showPronunciationEditor = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "character.phonetic")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                            Text("Pronunciations")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                    .help("Pronunciations & Speakability quick-fix (⇧⌘P)")
+
+                    // Rehearsal Studio (⌥⌘R)
+                    Button {
+                        tableRead.stop()
+                        showRehearsalStudio = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "waveform.and.mic")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                            Text("Rehearse")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .keyboardShortcut("r", modifiers: [.command, .option])
+                    .disabled(isRunning)
+                    .help("Open Rehearsal Studio (⌥⌘R)")
+
+                    // Voiceover Studio (⌥⌘V)
+                    Button {
+                        tableRead.stop()
+                        showVoiceoverStudio = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "waveform.badge.plus")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                            Text("Voiceover")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .keyboardShortcut("v", modifiers: [.command, .option])
+                    .disabled(isRunning || !hasAnyContent)
+                    .help("Open Voiceover Studio & Production Export (⌥⌘V)")
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: tableRead.isPlaying ? "stop.circle.fill" : "speaker.wave.2")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(tableRead.isPlaying ? palette.accent : palette.textSecondary)
-                    Text(tableRead.isPlaying ? "Stop Read" : "Table Read")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(tableRead.isPlaying ? palette.accent : palette.textSecondary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
+                .padding(.vertical, 1)
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.space, modifiers: [.option])
-            .disabled(isRunning || !hasAnyContent)
-            .help("Table Read with synchronized word highlighting (⌥Space)")
-
-            // Pronunciations & Speakability quick-fix (⇧⌘P)
-            Button {
-                showPronunciationEditor = true
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "character.phonetic")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary)
-                    Text("Pronunciations")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut("p", modifiers: [.command, .shift])
-            .help("Pronunciations & Speakability quick-fix (⇧⌘P)")
-
-            // Rehearsal Studio (⇧⌘R)
-            Button {
-                tableRead.stop()
-                showRehearsalStudio = true
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "waveform.and.mic")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary)
-                    Text("Rehearse")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut("r", modifiers: [.command, .option])
-            .disabled(isRunning)
-            .help("Open Rehearsal Studio (⌥⌘R)")
-
-            // Voiceover Studio (⌥⌘V)
-            Button {
-                tableRead.stop()
-                showVoiceoverStudio = true
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "waveform.badge.plus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary)
-                    Text("Voiceover")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut("v", modifiers: [.command, .option])
-            .disabled(isRunning || !hasAnyContent)
-            .help("Open Voiceover Studio & Production Export (⌥⌘V)")
+            .frame(maxWidth: .infinity)
 
             // Dictate button
             Button {
@@ -2800,6 +2874,7 @@ struct ContentView: View {
                     Text(dictation.isFinalizing ? "Finishing…" : (isRecording ? "Stop Dictation" : "Dictate"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
+                        .lineLimit(1)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -2813,6 +2888,7 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .disabled(isRunning || dictation.isFinalizing)
             .help("Dictate with " + settings.speechEngine.label + ". Moving the cursor finishes the current phrase.")
             .opacity(isRunning ? 0.45 : 1)
@@ -2830,6 +2906,7 @@ struct ContentView: View {
                         .font(.system(size: 10, weight: .semibold))
                     Text(isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start + OBS" : "Start Prompter"))
                         .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
                     if !isRunning {
                         Text("⌘↩")
                             .font(.system(size: 9, weight: .medium, design: .monospaced))
@@ -2847,6 +2924,7 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .disabled((!isRunning && !hasAnyContent) || isRecording)
             .opacity((!hasAnyContent && !isRunning) || isRecording ? 0.45 : 1)
             .accessibilityLabel(

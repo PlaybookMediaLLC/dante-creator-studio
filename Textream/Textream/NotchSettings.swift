@@ -809,6 +809,42 @@ class NotchSettings {
         didSet { defaults.set(preRollAudioCueEnabled, forKey: "dante.mac.preRollAudioCueEnabled") }
     }
 
+    var displayMode: PrompterDisplayMode {
+        didSet {
+            defaults.set(displayMode.rawValue, forKey: "dante.mac.displayMode")
+            if notifyServices, oldValue != displayMode {
+                let targetMode = displayMode
+                Task { @MainActor in
+                    TextreamService.shared.handleDisplayModeDidChange(targetMode)
+                }
+            }
+        }
+    }
+
+    var talkingPointsDefaultCardSeconds: Int {
+        didSet {
+            let clamped = max(5, min(300, talkingPointsDefaultCardSeconds))
+            if talkingPointsDefaultCardSeconds != clamped {
+                talkingPointsDefaultCardSeconds = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.talkingPointsDefaultCardSeconds")
+            if notifyServices, oldValue != clamped, displayMode == .talkingPoints {
+                Task { @MainActor in
+                    TextreamService.shared.handleDisplayModeDidChange(.talkingPoints)
+                }
+            }
+        }
+    }
+
+    var talkingPointsShowNextPreview: Bool {
+        didSet { defaults.set(talkingPointsShowNextPreview, forKey: "dante.mac.talkingPointsShowNextPreview") }
+    }
+
+    var talkingPointsAutoAdvanceOnVoice: Bool {
+        didSet { defaults.set(talkingPointsAutoAdvanceOnVoice, forKey: "dante.mac.talkingPointsAutoAdvanceOnVoice") }
+    }
+
     // MARK: - Smart Text Fit Settings
 
     var smartTextFitEnabled: Bool {
@@ -970,6 +1006,7 @@ class NotchSettings {
     var rambleLocalLLMModel: String {
         didSet { defaults.set(rambleLocalLLMModel, forKey: "dante.mac.rambleLocalLLMModel") }
     }
+
     var font: NSFont {
         fontFamilyPreset.font(size: teleprompterFontSize)
     }
@@ -1169,6 +1206,11 @@ class NotchSettings {
             self.preRollCountdown = .off
         }
         self.preRollAudioCueEnabled = defaults.object(forKey: "dante.mac.preRollAudioCueEnabled") as? Bool ?? false
+        self.displayMode = PrompterDisplayMode(rawValue: defaults.string(forKey: "dante.mac.displayMode") ?? "") ?? .teleprompter
+        let savedCardSeconds = defaults.integer(forKey: "dante.mac.talkingPointsDefaultCardSeconds")
+        self.talkingPointsDefaultCardSeconds = savedCardSeconds > 0 ? max(5, min(300, savedCardSeconds)) : 20
+        self.talkingPointsShowNextPreview = defaults.object(forKey: "dante.mac.talkingPointsShowNextPreview") as? Bool ?? true
+        self.talkingPointsAutoAdvanceOnVoice = defaults.object(forKey: "dante.mac.talkingPointsAutoAdvanceOnVoice") as? Bool ?? true
 
         let defaultFit = SmartTextFitConfiguration.defaultForMac()
         self.smartTextFitEnabled = defaults.object(forKey: "dante.mac.smartTextFitEnabled") as? Bool ?? defaultFit.isEnabled
@@ -1277,6 +1319,10 @@ class NotchSettings {
         globalHotkeysEnabled = Self.defaultGlobalHotkeysEnabled
         preRollCountdown = .off
         preRollAudioCueEnabled = false
+        displayMode = .teleprompter
+        talkingPointsDefaultCardSeconds = 20
+        talkingPointsShowNextPreview = true
+        talkingPointsAutoAdvanceOnVoice = true
         resetSmartTextFit()
         rambleLocalLLMEnabled = false
         rambleLocalLLMAllowLAN = false

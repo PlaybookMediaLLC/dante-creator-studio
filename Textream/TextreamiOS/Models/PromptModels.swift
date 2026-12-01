@@ -313,6 +313,10 @@ struct PromptSessionConfiguration: Equatable {
     var preRollDuration: PreRollCountdownDuration = .off
     var preRollAudioCueEnabled: Bool = true
     var captureRigSettings: CaptureRigSettings = CaptureRigSettings()
+    var scriptID: UUID? = nil
+    var displayMode: PrompterDisplayMode = .teleprompter
+    var talkingPointsDefaultCardSeconds: Int = 20
+    var multiTakeEnabled: Bool = false
     var smartTextFit: SmartTextFitConfiguration = .defaultForIOS()
 
     var resolvedPages: [String] {

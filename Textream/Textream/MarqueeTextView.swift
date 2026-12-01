@@ -141,6 +141,10 @@ struct SpeechScrollView: View {
     /// Optional preview-only transition. Live overlays keep their existing behavior.
     var readingPositionTransitionDuration: Double? = nil
     var paragraphBreakBeforeWordIndices: Set<Int> = []
+    /// Incremented on mid-take inline edits so `words` mutations preserve scroll offset and line metrics.
+    var scrollPreservationRevision: Int = 0
+    /// Disabled while an inline editor is open on top so editor scroll-wheel events never scroll the prompter.
+    var isScrollWheelEnabled: Bool = true
 
     // Reading ergonomics & unified PromptScript support (all defaulted for backward compatibility)
     var promptScript: PromptScript? = nil
@@ -174,6 +178,10 @@ struct SpeechScrollView: View {
     @State private var anchoredParagraphBreakBeforeWordIndices: Set<Int> = []
     @State private var isAnimatingReadingPositionChange = false
     @State private var readingPositionAnimationGeneration = 0
+    @State private var lastScrollPreservationRevision: Int = 0
+    @State private var lastWordsPreservationRevision: Int = 0
+    @State private var pendingInlineEditReanchor: Bool = false
+    @State private var inlineEditReanchorGeneration: Int = 0
 
     private var effectiveEmphasizedFont: NSFont {
         emphasizedFont ?? font
@@ -236,7 +244,6 @@ struct SpeechScrollView: View {
                         isDarkSurface: isDarkSurface
                     )
                 }
-
                 // Scrolling teleprompter text column with vertical edge fade
                 WordFlowLayout(
                     words: words,
@@ -282,6 +289,14 @@ struct SpeechScrollView: View {
                     }
                     captureStableLineMetrics(from: positions)
                     wordYPositions = positions
+                    if pendingInlineEditReanchor, !positions.isEmpty {
+                        pendingInlineEditReanchor = false
+                        anchoredLayoutWidth = effectiveTextWidth
+                        anchoredLineSpacing = effectiveLineSpacing
+                        anchoredParagraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
+                        recalculateTracking(containerHeight: containerHeight, force: true)
+                        return
+                    }
                     if (wasEmpty || widthChanged || spacingChanged || paragraphLayoutChanged),
                        !positions.isEmpty {
                         anchoredLayoutWidth = effectiveTextWidth
@@ -334,8 +349,8 @@ struct SpeechScrollView: View {
                 hasAppliedTrackingTarget = false
                 if highlightedCharCount == 0 && smoothWordProgress == 0 {
                     scrollOffset = initialScrollOffset(containerHeight: newHeight)
-                } else if isListening {
-                    recalculateTracking(containerHeight: newHeight)
+                } else {
+                    recalculateTracking(containerHeight: newHeight, force: !isListening)
                 }
             }
             .onChange(of: highlightedCharCount) { _, _ in
@@ -357,6 +372,15 @@ struct SpeechScrollView: View {
                 }
             }
             .onChange(of: words) { _, _ in
+                if scrollPreservationRevision != lastWordsPreservationRevision {
+                    // Mid-take inline edit: keep scrollOffset, wordYPositions, and stable line
+                    // metrics intact so SwiftUI equal-PreferenceKey deduplication never leaves
+                    // wordYPositions empty or corrupts .nearTop anchor metrics.
+                    lastWordsPreservationRevision = scrollPreservationRevision
+                    manualOffset = 0
+                    pendingInlineEditReanchor = true
+                    return
+                }
                 scrollOffset = initialScrollOffset(containerHeight: containerHeight)
                 manualOffset = 0
                 wordYPositions = [:]
@@ -367,6 +391,35 @@ struct SpeechScrollView: View {
                 anchoredLayoutWidth = 0
                 anchoredLineSpacing = 0
                 anchoredParagraphBreakBeforeWordIndices = []
+            }
+            .onChange(of: scrollPreservationRevision) { _, newRevision in
+                guard newRevision != lastScrollPreservationRevision else { return }
+                lastScrollPreservationRevision = newRevision
+                manualOffset = 0
+                pendingInlineEditReanchor = true
+                inlineEditReanchorGeneration &+= 1
+                let expectedGen = inlineEditReanchorGeneration
+
+                // One-shot estimated jump if active word was manually scrolled out of the culling window.
+                let targetWordIdx = smoothScroll
+                    ? max(0, min(Int(smoothWordProgress), max(0, words.count - 1)))
+                    : activeWordIndex()
+                if wordYPositions[targetWordIdx] == nil, !words.isEmpty {
+                    let approxLineH = stableLineAdvance ?? ceil(font.ascender - font.descender + font.leading + 8)
+                    if let nearest = wordYPositions.min(by: { abs($0.key - targetWordIdx) < abs($1.key - targetWordIdx) }) {
+                        let estimatedY = nearest.value + CGFloat(targetWordIdx - nearest.key) * (approxLineH * 0.18)
+                        let anchor = readingPosition == .nearTop ? topReadingAnchor : containerHeight * 0.5
+                        scrollOffset = min(initialScrollOffset(containerHeight: containerHeight), anchor - max(0, estimatedY))
+                    }
+                }
+
+                // 50ms fallback handles identical-length edits that don't emit a new WordYPreferenceKey,
+                // without prematurely cancelling the real post-layout preference re-anchor.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    guard inlineEditReanchorGeneration == expectedGen, pendingInlineEditReanchor else { return }
+                    pendingInlineEditReanchor = false
+                    recalculateTracking(containerHeight: containerHeight, force: true)
+                }
             }
             .onChange(of: font) { _, _ in
                 resetAnchorMetricsAndRecalculate()
@@ -429,11 +482,14 @@ struct SpeechScrollView: View {
             }
             .onAppear {
                 containerHeight = geo.size.height
+                lastScrollPreservationRevision = scrollPreservationRevision
+                lastWordsPreservationRevision = scrollPreservationRevision
                 scrollOffset = initialScrollOffset(containerHeight: containerHeight)
             }
             .overlay(
                 ScrollWheelView(
                     onScroll: { delta in
+                        guard isScrollWheelEnabled else { return }
                         let canScroll = smoothScroll ? isListening : !isListening
                         guard canScroll else { return }
 
@@ -532,9 +588,9 @@ struct SpeechScrollView: View {
         }
     }
 
-    private func recalculateTracking(containerHeight: CGFloat) {
+    private func recalculateTracking(containerHeight: CGFloat, force: Bool = false) {
         if readingPosition == .nearTop {
-            recalcTopWithPreviousLine()
+            recalcTopWithPreviousLine(force: force)
             return
         }
 
@@ -547,16 +603,16 @@ struct SpeechScrollView: View {
             guard let wordY = wordYPositions[clampedIdx] else { return }
             let nextY = wordYPositions[clampedIdx + 1] ?? wordY
             let interpolatedY = wordY + (nextY - wordY) * CGFloat(fraction)
-            applyTrackingTarget(anchor - interpolatedY)
+            applyTrackingTarget(anchor - interpolatedY, force: force)
         } else {
             let wordIdx = activeWordIndex()
             if let wordY = wordYPositions[wordIdx] {
-                applyTrackingTarget(anchor - wordY)
+                applyTrackingTarget(anchor - wordY, force: force)
             }
         }
     }
 
-    private func recalcTopWithPreviousLine() {
+    private func recalcTopWithPreviousLine(force: Bool = false) {
         if smoothScroll {
             let wordIdx = Int(smoothWordProgress)
             let fraction = smoothWordProgress - Double(wordIdx)
@@ -565,12 +621,12 @@ struct SpeechScrollView: View {
             let nextY = wordYPositions[clampedIdx + 1] ?? wordY
             let interpolatedY = wordY + (nextY - wordY) * CGFloat(fraction)
             let target = min(interpolatedY, topReadingAnchor) - interpolatedY
-            applyTrackingTarget(target)
+            applyTrackingTarget(target, force: force)
         } else {
             let wordIdx = activeWordIndex()
             guard let wordY = wordYPositions[wordIdx] else { return }
             let target = min(wordY, topReadingAnchor) - wordY
-            applyTrackingTarget(target)
+            applyTrackingTarget(target, force: force)
         }
     }
 

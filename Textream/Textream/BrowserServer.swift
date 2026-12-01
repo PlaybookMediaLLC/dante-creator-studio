@@ -10,6 +10,15 @@ import Network
 
 // MARK: - Browser State
 
+struct BrowserCueCard: Codable, Equatable, Sendable {
+    let index: Int
+    let sectionTitle: String?
+    let headline: String
+    let subBullets: [String]
+    let stageCues: [String]
+    let targetDurationSeconds: Int
+}
+
 /// Broadcast every 100 ms. `words` is only sent to connections that don't have the
 /// current script yet (new connections, or after the script changes); the page keeps
 /// the last words it received. Re-sending them every tick cost a full-script encode and
@@ -39,6 +48,11 @@ struct BrowserState: Codable {
     var ergonomics: BrowserErgonomics? = nil
     var preRollRemaining: Int? = nil
     var preRollTotal: Int? = nil
+    var wordsRevision: Int? = nil
+    var displayMode: String? = nil
+    var cueCards: [BrowserCueCard]? = nil
+    var activeCardIndex: Int? = nil
+    var cardElapsedSeconds: Int? = nil
 
     init(
         words: [String]?,
@@ -56,7 +70,12 @@ struct BrowserState: Codable {
         emphasizedWordIndices: [Int]? = nil,
         ergonomics: BrowserErgonomics? = nil,
         preRollRemaining: Int? = nil,
-        preRollTotal: Int? = nil
+        preRollTotal: Int? = nil,
+        wordsRevision: Int? = nil,
+        displayMode: String? = nil,
+        cueCards: [BrowserCueCard]? = nil,
+        activeCardIndex: Int? = nil,
+        cardElapsedSeconds: Int? = nil
     ) {
         self.words = words
         self.highlightedCharCount = highlightedCharCount
@@ -74,6 +93,11 @@ struct BrowserState: Codable {
         self.ergonomics = ergonomics
         self.preRollRemaining = preRollRemaining
         self.preRollTotal = preRollTotal
+        self.wordsRevision = wordsRevision
+        self.displayMode = displayMode
+        self.cueCards = cueCards
+        self.activeCardIndex = activeCardIndex
+        self.cardElapsedSeconds = cardElapsedSeconds
     }
 }
 
@@ -101,6 +125,9 @@ class BrowserServer {
     private var timerWordProgress: Double = 0
     private var contentActive: Bool = false
     private var isHolding: (() -> Bool)?
+    private var wordsRevision: Int = 0
+    private var lastSentDisplayMode: PrompterDisplayMode = .teleprompter
+    private var lastSentDeckRevision: Int = -1
 
     var httpPort: UInt16 { NotchSettings.shared.browserServerPort }
     var wsPort: UInt16 { httpPort + 1 }
@@ -126,6 +153,8 @@ class BrowserServer {
 
         for conn in wsConnections { conn.cancel() }
         wsConnections.removeAll()
+        needsWords.removeAll()
+        lastBroadcast = nil
         overlayContent = nil
         contentActive = false
         lastSentErgonomics = nil
@@ -154,6 +183,9 @@ class BrowserServer {
         self.timerWordProgress = 0
         self.isHolding = isHolding
         self.contentActive = true
+        self.wordsRevision &+= 1
+        self.lastSentDisplayMode = NotchSettings.shared.displayMode
+        self.lastSentDeckRevision = overlayContent?.talkingPointsDeckRevision ?? -1
         resendWordsToAll()
         startBroadcasting()
     }
@@ -171,7 +203,40 @@ class BrowserServer {
         self.totalCharCount = totalCharCount
         self.hasNextPage = hasNextPage
         self.timerWordProgress = 0
+        self.wordsRevision &+= 1
         resendWordsToAll()
+    }
+
+    /// Updates script words in place (for mid-take inline edits and live Director edits)
+    /// without resetting `timerWordProgress` to zero.
+    func updateContentPreservingProgress(
+        words: [String],
+        totalCharCount: Int,
+        paragraphBreakBeforeWordIndices: Set<Int> = [],
+        hasNextPage: Bool,
+        wordProgress: Double,
+        emphasizedWordIndices: [Int] = []
+    ) {
+        self.words = words
+        self.paragraphBreaks = paragraphBreakBeforeWordIndices.sorted()
+        self.totalCharCount = totalCharCount
+        self.hasNextPage = hasNextPage
+        self.emphasizedWordIndices = emphasizedWordIndices
+        self.timerWordProgress = max(0, min(wordProgress, Double(words.count)))
+        self.wordsRevision &+= 1
+        resendWordsToAll()
+        if contentActive {
+            broadcastCurrentState()
+        }
+    }
+
+    /// Forces all connected browser clients to receive fresh words / cueCards on the next tick.
+    func invalidateScriptPayload() {
+        wordsRevision &+= 1
+        resendWordsToAll()
+        if contentActive {
+            broadcastCurrentState()
+        }
     }
 
     private func resendWordsToAll() {
@@ -222,7 +287,7 @@ class BrowserServer {
     private func buildHTTPResponse() -> Data {
         let html = Self.generateHTML(wsPort: wsPort)
         let body = Data(html.utf8)
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-cache\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
         return Data(header.utf8) + body
     }
 
@@ -285,7 +350,7 @@ class BrowserServer {
         }
     }
 
-    /// Pure timer-progression helper so pre-roll and classic-pause gating can be unit-tested directly.
+    /// Pure timer-progression helper so pre-roll, classic-pause, inline-edit, and Talking Points gating can be unit-tested directly.
     static func nextTimerWordProgress(
         current: Double,
         mode: ListeningMode,
@@ -295,9 +360,11 @@ class BrowserServer {
         isPreRollActive: Bool,
         isClassicPaused: Bool,
         isListening: Bool,
-        isSpeaking: Bool
+        isSpeaking: Bool,
+        isInlineEditing: Bool = false,
+        isTalkingPoints: Bool = false
     ) -> Double {
-        guard !scrollDone, !isPreRollActive else { return current }
+        guard !scrollDone, !isPreRollActive, !isInlineEditing, !isTalkingPoints else { return current }
         switch mode {
         case .wordTracking:
             return current
@@ -311,9 +378,20 @@ class BrowserServer {
     private func broadcastCurrentState() {
         guard contentActive, !wsConnections.isEmpty else { return }
 
+        let displayMode = NotchSettings.shared.displayMode
+        let isTalkingPoints = displayMode == .talkingPoints
+        let currentDeckRevision = overlayContent?.talkingPointsDeckRevision ?? -1
+        if displayMode != lastSentDisplayMode || currentDeckRevision != lastSentDeckRevision {
+            lastSentDisplayMode = displayMode
+            lastSentDeckRevision = currentDeckRevision
+            wordsRevision &+= 1
+            resendWordsToAll()
+        }
+
         let holding = isHolding?() ?? false
         let isPreRollActive = overlayContent?.isPreRollActive ?? false
         let isClassicPaused = overlayContent?.isClassicPaused ?? false
+        let isInlineEditing = overlayContent?.isInlineEditing ?? false
         let preRollRemaining = isPreRollActive ? overlayContent?.preRollRemaining : nil
         let preRollTotal = isPreRollActive ? overlayContent?.preRollTotal : nil
         let effectivelyHolding = holding || isPreRollActive
@@ -334,16 +412,18 @@ class BrowserServer {
                 isPreRollActive: effectivelyHolding,
                 isClassicPaused: isClassicPaused,
                 isListening: speechRecognizer?.isListening ?? false,
-                isSpeaking: speechRecognizer?.isSpeaking ?? false
+                isSpeaking: speechRecognizer?.isSpeaking ?? false,
+                isInlineEditing: isInlineEditing,
+                isTalkingPoints: isTalkingPoints
             )
             charCount = charOffsetForWordProgress(timerWordProgress)
         }
 
         let effective = min(charCount, totalCharCount)
         let rawDone = totalCharCount > 0 && effective >= totalCharCount
-        // In classic/silence-paused modes on the last page, suppress Done so the
-        // browser keeps showing the prompter text (speaker may still be talking).
-        let isDone = !effectivelyHolding && rawDone && (mode == .wordTracking || hasNextPage)
+        // Suppress Done in Talking Points, inline edit, pre-roll, or classic/silence-paused last page.
+        let isDone = !effectivelyHolding && !isInlineEditing && !isTalkingPoints
+            && rawDone && (mode == .wordTracking || hasNextPage)
 
         let highlightWords = mode == .wordTracking
 
@@ -375,7 +455,10 @@ class BrowserServer {
             emphasizedWordIndices: nil,
             ergonomics: ergonomicsChanged ? currentErgonomics : nil,
             preRollRemaining: preRollRemaining,
-            preRollTotal: preRollTotal
+            preRollTotal: preRollTotal,
+            displayMode: isTalkingPoints ? displayMode.rawValue : nil,
+            activeCardIndex: isTalkingPoints ? (overlayContent?.activeCardIndex ?? 0) : nil,
+            cardElapsedSeconds: isTalkingPoints ? (overlayContent?.cardElapsedSeconds ?? 0) : nil
         )
         broadcast(state, currentErgonomics: currentErgonomics)
     }
@@ -400,9 +483,23 @@ class BrowserServer {
         if !fresh.isEmpty, state.isActive {
             var full = state
             full.words = words
+            full.wordsRevision = wordsRevision
             full.emphasizedWordIndices = emphasizedWordIndices
             full.ergonomics = currentErgonomics
             full.paragraphBreaks = paragraphBreaks
+            if state.displayMode == PrompterDisplayMode.talkingPoints.rawValue,
+               let deck = overlayContent?.talkingPointsDeck {
+                full.cueCards = deck.cards.map { card in
+                    BrowserCueCard(
+                        index: card.index,
+                        sectionTitle: card.sectionTitle,
+                        headline: card.headline,
+                        subBullets: card.subBullets.map(\.displayText),
+                        stageCues: card.stageCues,
+                        targetDurationSeconds: card.targetDurationSeconds
+                    )
+                }
+            }
             if let fullData = try? JSONEncoder().encode(full) {
                 for conn in fresh { conn.send(content: fullData, contentContext: ctx, completion: .idempotent) }
                 needsWords.subtract(fresh.map(ObjectIdentifier.init))
@@ -508,10 +605,30 @@ class BrowserServer {
 
         /* Main */
         #main{display:none;flex-direction:column;height:100%;position:relative}
-        #main.preroll-active #prompter-wrap{opacity:.28;transition:opacity .2s ease}
+        #main.preroll-active #prompter-wrap,#main.preroll-active #talking-points{opacity:.28;transition:opacity .2s ease}
         @media(prefers-reduced-motion:reduce){
-          #prompter-wrap,#main.preroll-active #prompter-wrap{transition:none}
+          #prompter-wrap,#talking-points,#main.preroll-active #prompter-wrap,#main.preroll-active #talking-points{transition:none}
         }
+        #talking-points{display:none;flex:1;flex-direction:column;padding:72px max(40px,8%) 16px;overflow-y:auto;gap:16px;transition:opacity .2s ease}
+        #talking-points::-webkit-scrollbar{display:none}
+        #tp-header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+        #tp-section{font-size:16px;font-weight:700;padding:4px 12px;border-radius:999px;background:rgba(255,255,255,.12);color:rgba(255,255,255,.85)}
+        #tp-counter{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;color:rgba(255,255,255,.65)}
+        #tp-timer{margin-left:auto;font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;padding:4px 12px;border-radius:999px;background:rgba(59,130,246,.22);color:#60a5fa}
+        #tp-timer.warn{background:rgba(245,158,11,.24);color:#fbbf24}
+        #tp-timer.over{background:rgba(239,68,68,.26);color:#f87171}
+        #tp-bar-track{height:6px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden;flex-shrink:0}
+        #tp-bar-fill{height:100%;width:0%;border-radius:999px;background:#60a5fa;transition:width 1s linear,background .2s ease}
+        #tp-bar-fill.warn{background:#fbbf24}
+        #tp-bar-fill.over{background:#f87171}
+        #tp-headline{font-size:clamp(36px,calc(100vw / 16),76px);font-weight:700;line-height:1.25;color:#fff}
+        #tp-cues{display:flex;flex-wrap:wrap;gap:8px}
+        .tp-cue{font-size:18px;font-weight:600;padding:4px 12px;border-radius:999px;background:rgba(250,204,21,.16);color:#facc15}
+        #tp-bullets{list-style:none;display:flex;flex-direction:column;gap:10px;padding:0;margin:0}
+        .tp-bullet{font-size:clamp(22px,calc(100vw / 28),40px);font-weight:500;line-height:1.35;color:rgba(255,255,255,.86);display:flex;gap:12px}
+        .tp-bullet-dot{color:#60a5fa;font-weight:700;flex-shrink:0}
+        #tp-next{margin-top:auto;padding-top:12px;font-size:18px;color:rgba(255,255,255,.45);display:none;gap:8px;align-items:baseline}
+        #tp-next-label{font-weight:700;text-transform:uppercase;letter-spacing:.08em;font-size:13px}
         #preroll{display:none;position:absolute;inset:0;z-index:5;pointer-events:none;
           flex-direction:column;align-items:center;justify-content:center;gap:14px;
           background:rgba(0,0,0,.42);backdrop-filter:blur(6px)}
@@ -851,6 +968,18 @@ class BrowserServer {
             </div>
             <div id="prompter"><div id="text-container"></div></div>
           </div>
+          <div id="talking-points" aria-live="polite">
+            <div id="tp-header">
+              <span id="tp-section" style="display:none"></span>
+              <span id="tp-counter"></span>
+              <span id="tp-timer"></span>
+            </div>
+            <div id="tp-bar-track"><div id="tp-bar-fill"></div></div>
+            <div id="tp-headline"></div>
+            <div id="tp-cues"></div>
+            <ul id="tp-bullets"></ul>
+            <div id="tp-next"><span id="tp-next-label">Up next</span><span id="tp-next-text"></span></div>
+          </div>
           <div id="preroll" role="status" aria-live="polite">
             <div class="eyebrow">GET READY</div>
             <div class="num" id="preroll-num">3</div>
@@ -871,7 +1000,7 @@ class BrowserServer {
         const WSP=\(wsPort),host=location.hostname;
         const MIRROR_KEY='dante.remote.mirror';
         const SMART_FIT_KEY='dante.remote.smartFit.v1';
-        let ws,rt,prevWordKey='',curWords=[],curParagraphBreaks=[],curBreaksKey='',curWordNodes=[],scrollTgt=null,mirrored=false,resizeRaf=0;
+        let ws,rt,prevWordKey='',prevWordsRev=-1,curWords=[],curParagraphBreaks=[],curBreaksKey='',curWordNodes=[],curCards=[],prevCardRenderKey='',scrollTgt=null,mirrored=false,resizeRaf=0;
 
         /* ---- Smart Text Fit Engine (exact parity with SmartTextFitEngine.swift) ---- */
 
@@ -1485,6 +1614,11 @@ class BrowserServer {
           return m?m.slice(0,3).map(Number):[255,255,255];
         }
         function rgba(rgb,a){return 'rgba('+rgb[0]+','+rgb[1]+','+rgb[2]+','+a+')';}
+        function fmtClock(sec){
+          const n=Math.max(0,Math.floor(sec));
+          const m=Math.floor(n/60),r=n%60;
+          return m+':'+(r<10?'0':'')+r;
+        }
 
         /* ---- mirror ---- */
 
@@ -1532,6 +1666,96 @@ class BrowserServer {
           return Math.max(1,n);
         }
 
+        function renderTalkingPoints(s,fc,cc){
+          if(Array.isArray(s.cueCards)){curCards=s.cueCards;prevCardRenderKey='';}
+          const idxRaw=typeof s.activeCardIndex==='number'?s.activeCardIndex:0;
+          const idx=(Number.isInteger(idxRaw)&&idxRaw>=0&&idxRaw<curCards.length)?idxRaw:0;
+          const card=curCards[idx]||null;
+          const secEl=document.getElementById('tp-section');
+          const cntEl=document.getElementById('tp-counter');
+          const timEl=document.getElementById('tp-timer');
+          const fillEl=document.getElementById('tp-bar-fill');
+          const hlEl=document.getElementById('tp-headline');
+          const cuesEl=document.getElementById('tp-cues');
+          const bulEl=document.getElementById('tp-bullets');
+          const nxtEl=document.getElementById('tp-next');
+          const nxtTxt=document.getElementById('tp-next-text');
+
+          if(!card){
+            secEl.style.display='none';
+            cntEl.textContent='';
+            timEl.textContent='';
+            fillEl.style.width='0%';
+            hlEl.textContent='No talking points';
+            cuesEl.replaceChildren();
+            bulEl.replaceChildren();
+            nxtEl.style.display='none';
+            return;
+          }
+
+          const target=Math.max(1,Number(card.targetDurationSeconds)||20);
+          const elapsed=Math.max(0,Number(s.cardElapsedSeconds)||0);
+          const rem=target-elapsed;
+          const isOver=rem<0;
+          const isWarn=!isOver&&(rem<=5||(rem/target)<=0.2);
+
+          timEl.textContent=isOver?('+'+fmtClock(-rem)):fmtClock(rem);
+          timEl.className=isOver?'over':(isWarn?'warn':'');
+          fillEl.style.width=Math.min(100,Math.max(0,(elapsed/target)*100))+'%';
+          fillEl.className=isOver?'over':(isWarn?'warn':'');
+
+          const cardKey=idx+'|'+curCards.length+'|'+fc+'|'+cc;
+          if(cardKey!==prevCardRenderKey){
+            prevCardRenderKey=cardKey;
+            if(card.sectionTitle){
+              secEl.textContent=String(card.sectionTitle);
+              secEl.style.display='inline-block';
+            } else {
+              secEl.textContent='';
+              secEl.style.display='none';
+            }
+            cntEl.textContent=(idx+1)+' / '+curCards.length;
+            hlEl.textContent=String(card.headline||'');
+            hlEl.style.color=fc;
+
+            cuesEl.replaceChildren();
+            if(Array.isArray(card.stageCues)){
+              for(const cue of card.stageCues){
+                const pill=document.createElement('span');
+                pill.className='tp-cue';
+                pill.style.color=cc;
+                pill.textContent=String(cue);
+                cuesEl.appendChild(pill);
+              }
+            }
+
+            bulEl.replaceChildren();
+            if(Array.isArray(card.subBullets)){
+              for(const b of card.subBullets){
+                const li=document.createElement('li');
+                li.className='tp-bullet';
+                const dot=document.createElement('span');
+                dot.className='tp-bullet-dot';
+                dot.textContent='•';
+                const txt=document.createElement('span');
+                txt.textContent=String(b);
+                li.appendChild(dot);
+                li.appendChild(txt);
+                bulEl.appendChild(li);
+              }
+            }
+
+            const nextCard=idx+1<curCards.length?curCards[idx+1]:null;
+            if(nextCard&&nextCard.headline){
+              nxtTxt.textContent=String(nextCard.headline);
+              nxtEl.style.display='flex';
+            } else {
+              nxtTxt.textContent='';
+              nxtEl.style.display='none';
+            }
+          }
+        }
+
         /* ---- connection ---- */
 
         function connect(){
@@ -1553,7 +1777,9 @@ class BrowserServer {
                 mEl=document.getElementById('main'),
                 dEl=document.getElementById('done'),
                 prEl=document.getElementById('preroll'),
-                prNum=document.getElementById('preroll-num');
+                prNum=document.getElementById('preroll-num'),
+                wrapEl=document.getElementById('prompter-wrap'),
+                tpEl=document.getElementById('talking-points');
 
           if(!s.isActive){wEl.style.display='flex';mEl.style.display='none';
             dEl.style.display='none';prEl.classList.remove('show');
@@ -1574,177 +1800,198 @@ class BrowserServer {
             mEl.classList.remove('preroll-active');
           }
 
-          const c=document.getElementById('text-container'),
-                pEl=document.getElementById('prompter'),
-                hasNewWords=Array.isArray(s.words);
-          if(hasNewWords){
-            curWords=s.words.map(w=>String(w));
-          }
-          if(Array.isArray(s.paragraphBreaks)){
-            curParagraphBreaks=s.paragraphBreaks.filter(n=>Number.isInteger(n)&&n>0);
-            curBreaksKey=curParagraphBreaks.join(',');
-          }
-          const words=curWords,
-                pBreaks=curParagraphBreaks,
-                fc=typeof s.fontColor==='string'?s.fontColor:'#ffffff',
+          const fc=typeof s.fontColor==='string'?s.fontColor:'#ffffff',
                 cc=typeof s.cueColor==='string'?s.cueColor:fc,
-                rgb=parseColor(fc),
-                crgb=parseColor(cc),
-                hlWords=s.highlightWords!==false,
-                hcc=Number.isFinite(s.highlightedCharCount)?s.highlightedCharCount:0;
+                hlWords=s.highlightWords!==false;
 
-          if(s.ergonomics){
-            const rawHex=typeof s.ergonomics.emphasisColor==='string'&&/^#[0-9a-fA-F]{6}$/.test(s.ergonomics.emphasisColor)?s.ergonomics.emphasisColor:'#FFD60A';
-            const rawMargin=Number.isFinite(s.ergonomics.marginPercent)?s.ergonomics.marginPercent:0;
-            const rawLH=Number.isFinite(s.ergonomics.lineSpacingMultiplier)?s.ergonomics.lineSpacingMultiplier:1.2;
-            const rawStyle=typeof s.ergonomics.eyeLineStyle==='string'?s.ergonomics.eyeLineStyle:'off';
-            window._danteErg={marginPercent:rawMargin,lineSpacingMultiplier:rawLH,eyeLineStyle:rawStyle,emphasisColor:rawHex};
-            const mPct=Math.max(0,Math.min(35,Math.round(rawMargin*100)));
-            const lh=Math.max(1.0,Math.min(2.2,rawLH))+0.25;
-            c.style.paddingLeft=mPct+'%';
-            c.style.paddingRight=mPct+'%';
-            c.style.lineHeight=lh.toFixed(2);
-            let guide=document.getElementById('eyeline-guide');
-            if(!guide&&pEl){
-              guide=document.createElement('div');
-              guide.id='eyeline-guide';
-              guide.style.cssText='position:fixed;left:0;right:0;top:40%;transform:translateY(-50%);pointer-events:none;z-index:5;display:none;align-items:center;justify-content:space-between;padding:0 12px;';
-              const arrowL=document.createElement('span');
-              arrowL.className='el-arrow-l';
-              arrowL.style.cssText='font-size:18px;font-weight:800;';
-              arrowL.textContent='▶';
-              const arrowR=document.createElement('span');
-              arrowR.className='el-arrow-r';
-              arrowR.style.cssText='font-size:18px;font-weight:800;';
-              arrowR.textContent='◀';
-              guide.appendChild(arrowL);
-              guide.appendChild(arrowR);
-              pEl.appendChild(guide);
+          if(s.displayMode==='talkingPoints'){
+            wrapEl.style.display='none';
+            const guide=document.getElementById('eyeline-guide');
+            if(guide)guide.style.display='none';
+            tpEl.style.display='flex';
+            renderTalkingPoints(s,fc,cc);
+          } else {
+            tpEl.style.display='none';
+            wrapEl.style.display='block';
+
+            const c=document.getElementById('text-container'),
+                  pEl=document.getElementById('prompter'),
+                  hasFreshWords=Array.isArray(s.words);
+            if(hasFreshWords){
+              curWords=s.words.map(w=>String(w));
             }
-            if(guide){
-              const bandRgb=parseColor(rawHex);
-              if(rawStyle==='off'){
-                guide.style.display='none';
-              } else {
-                guide.style.display='flex';
-                guide.style.height='1.6em';
-                guide.style.background=(rawStyle==='bar'||rawStyle==='arrowsAndBar')?rgba(bandRgb,0.12):'transparent';
-                guide.style.borderTop=(rawStyle==='bar'||rawStyle==='arrowsAndBar')?('1px solid '+rgba(bandRgb,0.32)):'none';
-                guide.style.borderBottom=(rawStyle==='bar'||rawStyle==='arrowsAndBar')?('1px solid '+rgba(bandRgb,0.32)):'none';
-                const showArrows=(rawStyle==='arrows'||rawStyle==='arrowsAndBar');
-                guide.querySelector('.el-arrow-l').style.visibility=showArrows?'visible':'hidden';
-                guide.querySelector('.el-arrow-r').style.visibility=showArrows?'visible':'hidden';
-                guide.querySelector('.el-arrow-l').style.color=rawHex;
-                guide.querySelector('.el-arrow-r').style.color=rawHex;
+            if(Array.isArray(s.paragraphBreaks)){
+              curParagraphBreaks=s.paragraphBreaks.filter(n=>Number.isInteger(n)&&n>0);
+              curBreaksKey=curParagraphBreaks.join(',');
+            }
+            if(s.ergonomics){
+              const rawHex=typeof s.ergonomics.emphasisColor==='string'&&/^#[0-9a-fA-F]{6}$/.test(s.ergonomics.emphasisColor)?s.ergonomics.emphasisColor:'#FFD60A';
+              const rawMargin=Number.isFinite(s.ergonomics.marginPercent)?s.ergonomics.marginPercent:0;
+              const rawLH=Number.isFinite(s.ergonomics.lineSpacingMultiplier)?s.ergonomics.lineSpacingMultiplier:1.2;
+              const rawStyle=typeof s.ergonomics.eyeLineStyle==='string'?s.ergonomics.eyeLineStyle:'off';
+              window._danteErg={marginPercent:rawMargin,lineSpacingMultiplier:rawLH,eyeLineStyle:rawStyle,emphasisColor:rawHex};
+              const mPct=Math.max(0,Math.min(35,Math.round(rawMargin*100)));
+              const lh=Math.max(1.0,Math.min(2.2,rawLH))+0.25;
+              c.style.paddingLeft=mPct+'%';
+              c.style.paddingRight=mPct+'%';
+              c.style.lineHeight=lh.toFixed(2);
+              let guide=document.getElementById('eyeline-guide');
+              if(!guide&&pEl){
+                guide=document.createElement('div');
+                guide.id='eyeline-guide';
+                guide.style.cssText='position:fixed;left:0;right:0;top:40%;transform:translateY(-50%);pointer-events:none;z-index:5;display:none;align-items:center;justify-content:space-between;padding:0 12px;';
+                const arrowL=document.createElement('span');
+                arrowL.className='el-arrow-l';
+                arrowL.style.cssText='font-size:18px;font-weight:800;';
+                arrowL.textContent='▶';
+                const arrowR=document.createElement('span');
+                arrowR.className='el-arrow-r';
+                arrowR.style.cssText='font-size:18px;font-weight:800;';
+                arrowR.textContent='◀';
+                guide.appendChild(arrowL);
+                guide.appendChild(arrowR);
+                pEl.appendChild(guide);
               }
-            }
-            applySmartFitLayout();
-          }
-          const empHex=(window._danteErg&&window._danteErg.emphasisColor)||'#FFD60A';
-          const ergb=parseColor(empHex);
-          if(Array.isArray(s.emphasizedWordIndices)){
-            window._danteEmpSet=new Set(s.emphasizedWordIndices);
-          }
-          const empSet=window._danteEmpSet||new Set();
-
-          // Rebuild paragraph & word spans only when words, paragraph breaks, or fresh script payload arrive
-          const wordKey=words.length+'|'+(words[0]||'')+'|'+(words[words.length-1]||'')+'|'+curBreaksKey;
-          if(hasNewWords||wordKey!==prevWordKey){
-            c.textContent='';
-            curWordNodes=[];
-            const breakSet=pBreaks.length?new Set(pBreaks):null;
-            const frag=document.createDocumentFragment();
-            let para=document.createElement('div');
-            para.className='para';
-            let cp=0;
-            for(let i=0;i<words.length;i++){
-              if(i>0&&breakSet&&breakSet.has(i)){
-                frag.appendChild(para);
-                para=document.createElement('div');
-                para.className='para';
+              if(guide){
+                const bandRgb=parseColor(rawHex);
+                if(rawStyle==='off'){
+                  guide.style.display='none';
+                } else {
+                  guide.style.display='flex';
+                  guide.style.height='1.6em';
+                  guide.style.background=(rawStyle==='bar'||rawStyle==='arrowsAndBar')?rgba(bandRgb,0.12):'transparent';
+                  guide.style.borderTop=(rawStyle==='bar'||rawStyle==='arrowsAndBar')?('1px solid '+rgba(bandRgb,0.32)):'none';
+                  guide.style.borderBottom=(rawStyle==='bar'||rawStyle==='arrowsAndBar')?('1px solid '+rgba(bandRgb,0.32)):'none';
+                  const showArrows=(rawStyle==='arrows'||rawStyle==='arrowsAndBar');
+                  guide.querySelector('.el-arrow-l').style.visibility=showArrows?'visible':'hidden';
+                  guide.querySelector('.el-arrow-r').style.visibility=showArrows?'visible':'hidden';
+                  guide.querySelector('.el-arrow-l').style.color=rawHex;
+                  guide.querySelector('.el-arrow-r').style.color=rawHex;
+                }
               }
-              const wd=words[i],ann=isAnnotation(wd),lc=letterCount(wd),emp=empSet.has(i);
-              const sp=document.createElement('span');
-              sp.className=ann?'w ann':(emp?'w emp':'w');
-              if(emp)sp.style.fontWeight='800';
-              sp.textContent=wd+' ';
-              para.appendChild(sp);
-              curWordNodes.push({el:sp,s:cp,l:wd.length,lc:lc,a:ann,e:emp});
-              cp+=wd.length+1;
-            }
-            frag.appendChild(para);
-            c.appendChild(frag);
-            prevWordKey=wordKey;
-            applySmartFitLayout();
-          }
-
-          // Find the next-word index (first non-fully-lit non-annotation)
-          let nextIdx=-1;
-          if(hlWords){
-            for(let i=0;i<curWordNodes.length;i++){
-              const n=curWordNodes[i];
-              if(n.a)continue;
-              const litCount=Math.max(0,Math.min(n.l,hcc-n.s));
-              if(litCount<n.lc){nextIdx=i;break}
-            }
-          }
-
-          // Color each word to match native WordFlowLayout
-          scrollTgt=null;
-          for(let i=0;i<curWordNodes.length;i++){
-            const n=curWordNodes[i],sp=n.el,emp=n.e;
-            const litCount=Math.max(0,Math.min(n.l,hcc-n.s));
-            const isFullyLit=litCount>=n.lc;
-            const charsInto=hcc-n.s;
-            const isCurrent=(i===nextIdx)||(charsInto>=0&&!isFullyLit&&!n.a);
-
-            let color,underline=false;
-
-            if(!hlWords){
-              color=n.a?rgba(crgb,0.4):(emp?empHex:fc);
-            } else if(n.a){
-              color=isFullyLit?rgba(crgb,0.5):rgba(crgb,0.2);
-            } else if(emp){
-              color=isFullyLit?rgba(ergb,0.32):(isCurrent?rgba(ergb,0.78):empHex);
-              underline=isCurrent;
-            } else if(isFullyLit){
-              color=rgba(rgb,0.3);
-            } else if(isCurrent){
-              color=rgba(rgb,0.6);
-              underline=true;
+              applySmartFitLayout();
             } else {
-              color=fc;
+              const guide=document.getElementById('eyeline-guide');
+              if(guide&&window._danteErg&&window._danteErg.eyeLineStyle&&window._danteErg.eyeLineStyle!=='off'){
+                guide.style.display='flex';
+              }
+            }
+            const empHex=(window._danteErg&&window._danteErg.emphasisColor)||'#FFD60A';
+            const ergb=parseColor(empHex);
+            if(Array.isArray(s.emphasizedWordIndices)){
+              window._danteEmpSet=new Set(s.emphasizedWordIndices);
+            }
+            const empSet=window._danteEmpSet||new Set();
+
+            const words=curWords,
+                  pBreaks=curParagraphBreaks,
+                  rgb=parseColor(fc),
+                  crgb=parseColor(cc),
+                  hcc=Number.isFinite(s.highlightedCharCount)?s.highlightedCharCount:0;
+
+            // Rebuild paragraph & word spans when words, wordsRevision, or paragraph breaks change
+            const wordKey=words.length+'|'+(words[0]||'')+'|'+(words[words.length-1]||'')+'|'+curBreaksKey;
+            const revChanged=(typeof s.wordsRevision==='number'&&s.wordsRevision!==prevWordsRev);
+            if(hasFreshWords||revChanged||wordKey!==prevWordKey){
+              c.textContent='';
+              curWordNodes=[];
+              const breakSet=pBreaks.length?new Set(pBreaks):null;
+              const frag=document.createDocumentFragment();
+              let para=document.createElement('div');
+              para.className='para';
+              let cp=0;
+              for(let i=0;i<words.length;i++){
+                if(i>0&&breakSet&&breakSet.has(i)){
+                  frag.appendChild(para);
+                  para=document.createElement('div');
+                  para.className='para';
+                }
+                const wd=words[i],ann=isAnnotation(wd),lc=letterCount(wd),emp=empSet.has(i);
+                const sp=document.createElement('span');
+                sp.className=ann?'w ann':(emp?'w emp':'w');
+                if(emp)sp.style.fontWeight='800';
+                sp.textContent=wd+' ';
+                para.appendChild(sp);
+                curWordNodes.push({el:sp,s:cp,l:wd.length,lc:lc,a:ann,e:emp});
+                cp+=wd.length+1;
+              }
+              frag.appendChild(para);
+              c.appendChild(frag);
+              prevWordKey=wordKey;
+              if(typeof s.wordsRevision==='number')prevWordsRev=s.wordsRevision;
+              applySmartFitLayout();
             }
 
-            sp.style.color=color;
-            sp.style.textDecoration=underline?'underline':'none';
-            sp.style.textDecorationColor=underline?color:'';
-            sp.style.textUnderlineOffset=underline?'4px':'';
+            // Find the next-word index (first non-fully-lit non-annotation)
+            let nextIdx=-1;
+            if(hlWords){
+              for(let i=0;i<curWordNodes.length;i++){
+                const n=curWordNodes[i];
+                if(n.a)continue;
+                const litCount=Math.max(0,Math.min(n.l,hcc-n.s));
+                if(litCount<n.lc){nextIdx=i;break}
+              }
+            }
 
-            if(isCurrent||(!scrollTgt&&isFullyLit)){
-              scrollTgt=sp;
+            // Color each word to match native WordFlowLayout
+            scrollTgt=null;
+            for(let i=0;i<curWordNodes.length;i++){
+              const n=curWordNodes[i],sp=n.el,emp=n.e;
+              const litCount=Math.max(0,Math.min(n.l,hcc-n.s));
+              const isFullyLit=litCount>=n.lc;
+              const charsInto=hcc-n.s;
+              const isCurrent=(i===nextIdx)||(charsInto>=0&&!isFullyLit&&!n.a);
+
+              let color,underline=false;
+
+              if(!hlWords){
+                color=n.a?rgba(crgb,0.4):(emp?empHex:fc);
+              } else if(n.a){
+                color=isFullyLit?rgba(crgb,0.5):rgba(crgb,0.2);
+              } else if(emp){
+                color=isFullyLit?rgba(ergb,0.32):(isCurrent?rgba(ergb,0.78):empHex);
+                underline=isCurrent;
+              } else if(isFullyLit){
+                color=rgba(rgb,0.3);
+              } else if(isCurrent){
+                color=rgba(rgb,0.6);
+                underline=true;
+              } else {
+                color=fc;
+              }
+
+              sp.style.color=color;
+              sp.style.textDecoration=underline?'underline':'none';
+              sp.style.textDecorationColor=underline?color:'';
+              sp.style.textUnderlineOffset=underline?'4px':'';
+
+              if(isCurrent||(!scrollTgt&&isFullyLit)){
+                scrollTgt=sp;
+              }
+            }
+
+            // Auto-scroll: keep active word visible inside camera reading zone using real DOM bounds
+            if(scrollTgt){
+              const p=document.getElementById('prompter'),
+                    r=scrollTgt.getBoundingClientRect(),
+                    pr=p.getBoundingClientRect(),
+                    szBox=sfState.enabled&&sfState.showGuide?document.getElementById('safe-zone-box'):null,
+                    szR=szBox?szBox.getBoundingClientRect():pr,
+                    fitsVisibly=p.scrollHeight<=p.clientHeight+2&&r.bottom<=szR.bottom+2&&r.top>=szR.top-2;
+              if(!fitsVisibly){
+                const mid=pr.top+pr.height*0.4;
+                if(r.top>mid+40||r.bottom<pr.top||r.bottom>szR.bottom)
+                  scrollTgt.scrollIntoView({behavior:'smooth',block:'center'});
+              }
             }
           }
-
-          // Auto-scroll: keep active word visible inside camera reading zone using real DOM bounds
-          if(scrollTgt){
-            const p=document.getElementById('prompter'),
-                  r=scrollTgt.getBoundingClientRect(),
-                  pr=p.getBoundingClientRect(),
-                  szBox=sfState.enabled&&sfState.showGuide?document.getElementById('safe-zone-box'):null,
-                  szR=szBox?szBox.getBoundingClientRect():pr,
-                  fitsVisibly=p.scrollHeight<=p.clientHeight+2&&r.bottom<=szR.bottom+2&&r.top>=szR.top-2;
-            if(!fitsVisibly){
-              const mid=pr.top+pr.height*0.4;
-              if(r.top>mid+40||r.bottom<pr.top||r.bottom>szR.bottom)
-                scrollTgt.scrollIntoView({behavior:'smooth',block:'center'});
-            }
-          }
-
           // Waveform with progress coloring (matches native AudioWaveformProgressView)
           const wf=document.getElementById('waveform'),
                 lv=s.audioLevels||[],
-                pct=s.totalCharCount>0?s.highlightedCharCount/s.totalCharCount:0;
+                tpIdx=curCards.length>0?Math.max(0,Math.min(curCards.length-1,Number(s.activeCardIndex)||0)):0,
+                pct=(s.displayMode==='talkingPoints'&&curCards.length>0)
+                  ?((tpIdx+1)/curCards.length)
+                  :(s.totalCharCount>0?s.highlightedCharCount/s.totalCharCount:0);
           while(wf.children.length<lv.length){
             const b=document.createElement('div');b.className='wf';wf.appendChild(b)}
           const barCount=wf.children.length;
