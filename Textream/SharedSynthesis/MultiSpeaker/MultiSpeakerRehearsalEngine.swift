@@ -55,13 +55,9 @@ final class MultiSpeakerRehearsalEngine {
     private(set) var scriptedTurnMetrics: [RehearsalTurnMetrics] = []
     private(set) var fallbackWarnings: [String] = []
 
-    private nonisolated final class GateHoldBox: @unchecked Sendable {
+    private nonisolated struct GateHoldBox: Sendable {
         let inputGate: AudioInputGate
         var token: UUID?
-
-        init(inputGate: AudioInputGate) {
-            self.inputGate = inputGate
-        }
     }
 
     @ObservationIgnored private let routingCoordinator: AudioRoutingCoordinator
@@ -74,7 +70,7 @@ final class MultiSpeakerRehearsalEngine {
     init(routingCoordinator: AudioRoutingCoordinator = .shared) {
         self.routingCoordinator = routingCoordinator
         self.transcriber = FreeformSpeechTranscriber(routingCoordinator: routingCoordinator)
-        self.gateHoldLock = OSAllocatedUnfairLock(initialState: GateHoldBox(inputGate: routingCoordinator.inputGate))
+        self.gateHoldLock = OSAllocatedUnfairLock(initialState: GateHoldBox(inputGate: routingCoordinator.inputGate, token: nil))
     }
 
     deinit {

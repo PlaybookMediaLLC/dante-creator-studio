@@ -65,7 +65,7 @@ final class ListeningPlaylistController {
     @ObservationIgnored private let routingCoordinator: AudioRoutingCoordinator
     @ObservationIgnored private let registerSystemMediaControls: Bool
 
-    private nonisolated final class ObserverBox: @unchecked Sendable {
+    private nonisolated struct ObserverBox {
         var notificationObservers: [NSObjectProtocol] = []
         var emergencyHaltToken: UUID?
         var routingCoordinator: AudioRoutingCoordinator?
@@ -75,23 +75,6 @@ final class ListeningPlaylistController {
         var previousTarget: Any?
         var remoteCommandTargetsRegistered: Bool = false
         let registerSystemMediaControls: Bool
-
-        init(registerSystemMediaControls: Bool, routingCoordinator: AudioRoutingCoordinator) {
-            self.registerSystemMediaControls = registerSystemMediaControls
-            self.routingCoordinator = routingCoordinator
-        }
-    }
-
-    private nonisolated final class CleanupPayload: @unchecked Sendable {
-        var observers: [NSObjectProtocol] = []
-        var emergencyHaltToken: UUID?
-        var routingCoordinator: AudioRoutingCoordinator?
-        var playTarget: Any?
-        var pauseTarget: Any?
-        var nextTarget: Any?
-        var previousTarget: Any?
-        var hadCommands: Bool = false
-        var useSystem: Bool = false
     }
 
     @ObservationIgnored private let observerLock: OSAllocatedUnfairLock<ObserverBox>
@@ -115,8 +98,8 @@ final class ListeningPlaylistController {
         self.registerSystemMediaControls = registerSystemMediaControls
         self.observerLock = OSAllocatedUnfairLock(
             initialState: ObserverBox(
-                registerSystemMediaControls: registerSystemMediaControls,
-                routingCoordinator: routingCoordinator
+                routingCoordinator: routingCoordinator,
+                registerSystemMediaControls: registerSystemMediaControls
             )
         )
 
@@ -165,17 +148,28 @@ final class ListeningPlaylistController {
     }
 
     deinit {
-        let payload = CleanupPayload()
-        observerLock.withLockUnchecked { box in
-            payload.observers = box.notificationObservers
-            payload.emergencyHaltToken = box.emergencyHaltToken
-            payload.routingCoordinator = box.routingCoordinator
-            payload.playTarget = box.playTarget
-            payload.pauseTarget = box.pauseTarget
-            payload.nextTarget = box.nextTarget
-            payload.previousTarget = box.previousTarget
-            payload.hadCommands = box.remoteCommandTargetsRegistered
-            payload.useSystem = box.registerSystemMediaControls
+        let extracted = observerLock.withLockUnchecked { box -> (
+            observers: [NSObjectProtocol],
+            emergencyHaltToken: UUID?,
+            routingCoordinator: AudioRoutingCoordinator?,
+            playTarget: Any?,
+            pauseTarget: Any?,
+            nextTarget: Any?,
+            previousTarget: Any?,
+            hadCommands: Bool,
+            useSystem: Bool
+        ) in
+            let snapshot = (
+                observers: box.notificationObservers,
+                emergencyHaltToken: box.emergencyHaltToken,
+                routingCoordinator: box.routingCoordinator,
+                playTarget: box.playTarget,
+                pauseTarget: box.pauseTarget,
+                nextTarget: box.nextTarget,
+                previousTarget: box.previousTarget,
+                hadCommands: box.remoteCommandTargetsRegistered,
+                useSystem: box.registerSystemMediaControls
+            )
             box.notificationObservers.removeAll()
             box.emergencyHaltToken = nil
             box.routingCoordinator = nil
@@ -184,23 +178,28 @@ final class ListeningPlaylistController {
             box.nextTarget = nil
             box.previousTarget = nil
             box.remoteCommandTargetsRegistered = false
+            return snapshot
         }
 
-        for observer in payload.observers {
+        for observer in extracted.observers {
             NotificationCenter.default.removeObserver(observer)
         }
-        if let haltToken = payload.emergencyHaltToken, let coord = payload.routingCoordinator {
+        if let haltToken = extracted.emergencyHaltToken, let coord = extracted.routingCoordinator {
             Task { @MainActor in
                 coord.unregisterEmergencyHaltHandler(haltToken)
             }
         }
-        if payload.hadCommands && payload.useSystem {
+        if extracted.hadCommands && extracted.useSystem {
+            nonisolated(unsafe) let playTarget = extracted.playTarget
+            nonisolated(unsafe) let pauseTarget = extracted.pauseTarget
+            nonisolated(unsafe) let nextTarget = extracted.nextTarget
+            nonisolated(unsafe) let previousTarget = extracted.previousTarget
             Task { @MainActor in
                 ListeningPlaylistController.clearSystemMediaControls(
-                    playTarget: payload.playTarget,
-                    pauseTarget: payload.pauseTarget,
-                    nextTarget: payload.nextTarget,
-                    previousTarget: payload.previousTarget
+                    playTarget: playTarget,
+                    pauseTarget: pauseTarget,
+                    nextTarget: nextTarget,
+                    previousTarget: previousTarget
                 )
             }
         }
