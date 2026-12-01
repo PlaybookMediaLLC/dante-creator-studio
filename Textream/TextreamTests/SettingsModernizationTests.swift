@@ -107,6 +107,9 @@ final class SettingsModernizationTests: XCTestCase {
         let formatShortcutResults = SettingsSearchIndex.search("format teleprompter")
         XCTAssertTrue(formatShortcutResults.contains(where: { $0.id == "shortcuts.formatTeleprompter" }))
 
+        let rambleLLMResults = SettingsSearchIndex.search("ollama ramble local llm")
+        XCTAssertTrue(rambleLLMResults.contains(where: { $0.id == "models.rambleLocalLLM" && $0.tab == .models }))
+
         let noResults = SettingsSearchIndex.search("nonexistent-xyz-token-12345")
         XCTAssertTrue(noResults.isEmpty)
         XCTAssertTrue(SettingsSearchIndex.matchingTabs(for: "nonexistent-xyz-token-12345").isEmpty)
@@ -250,6 +253,10 @@ final class SettingsModernizationTests: XCTestCase {
         settings.speakabilityLinterEnabled = false
         settings.speakabilityMaxWordsPerSentence = 30
         settings.speakabilityIncludePronunciationHints = true
+        settings.rambleLocalLLMEnabled = true
+        settings.rambleLocalLLMAllowLAN = true
+        settings.rambleLocalLLMEndpoint = "http://192.168.1.44:11434/v1/chat/completions"
+        settings.rambleLocalLLMModel = "qwen2.5:7b"
 
         // Verify custom sizes & max OBS port 65535 round-trip across reload before reset
         let reloadedBeforeReset = NotchSettings(defaults: defaults, notifyServices: false)
@@ -263,6 +270,10 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertFalse(reloadedBeforeReset.speakabilityLinterEnabled)
         XCTAssertEqual(reloadedBeforeReset.speakabilityMaxWordsPerSentence, 30)
         XCTAssertTrue(reloadedBeforeReset.speakabilityIncludePronunciationHints)
+        XCTAssertTrue(reloadedBeforeReset.rambleLocalLLMEnabled)
+        XCTAssertTrue(reloadedBeforeReset.rambleLocalLLMAllowLAN)
+        XCTAssertEqual(reloadedBeforeReset.rambleLocalLLMEndpoint, "http://192.168.1.44:11434/v1/chat/completions")
+        XCTAssertEqual(reloadedBeforeReset.rambleLocalLLMModel, "qwen2.5:7b")
 
         settings.resetToDefaults()
 
@@ -324,6 +335,10 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(settings.speakabilityLinterEnabled)
         XCTAssertEqual(settings.speakabilityMaxWordsPerSentence, SpeakabilityConfiguration.defaultMaxWordsPerSentence)
         XCTAssertFalse(settings.speakabilityIncludePronunciationHints)
+        XCTAssertFalse(settings.rambleLocalLLMEnabled)
+        XCTAssertFalse(settings.rambleLocalLLMAllowLAN)
+        XCTAssertEqual(settings.rambleLocalLLMEndpoint, NotchSettings.defaultRambleLocalLLMEndpoint)
+        XCTAssertEqual(settings.rambleLocalLLMModel, NotchSettings.defaultRambleLocalLLMModel)
     }
 
     func testSpeakabilitySettingsClampingAndDefaultGuard() throws {

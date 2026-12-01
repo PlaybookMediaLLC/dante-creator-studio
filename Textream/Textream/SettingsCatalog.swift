@@ -248,6 +248,15 @@ enum SettingsSearchIndex {
             keywords: ["pacing", "wpm", "coach", "tempo", "speed", "cadence"],
             icon: "gauge.with.needle"
         ),
+        SettingsSearchItem(
+            id: "general.markdownImport",
+            tab: .general,
+            section: "Script import",
+            title: "Split Markdown # Headings",
+            subtitle: "Split imported .md and .docx headings into pages and NLE chapter markers.",
+            keywords: ["import", "markdown", "docx", "keynote", "pptx", "rtf", "heading", "chapters", "fcpxml", "edl", "split"],
+            icon: "doc.badge.arrow.up"
+        ),
 
         // Appearance
         SettingsSearchItem(
@@ -479,6 +488,42 @@ enum SettingsSearchIndex {
             keywords: ["pronunciation", "hints", "numbers", "currency", "format", "teleprompter", "speakability", "brackets"],
             icon: "wand.and.stars"
         ),
+        SettingsSearchItem(
+            id: "reading.margins",
+            tab: .reading,
+            section: "Reading ergonomics",
+            title: "Horizontal Text Margins",
+            subtitle: "Narrow the teleprompter column width to reduce horizontal eye sweep.",
+            keywords: ["margin", "margins", "padding", "width", "column", "eye sweep", "ergonomics"],
+            icon: "arrow.left.and.right.text.vertical"
+        ),
+        SettingsSearchItem(
+            id: "reading.lineSpacing",
+            tab: .reading,
+            section: "Reading ergonomics",
+            title: "Line Spacing",
+            subtitle: "Adjust vertical breathing room between teleprompter lines from 1.0x to 2.2x.",
+            keywords: ["line spacing", "leading", "spacing", "line height", "ergonomics", "readability"],
+            icon: "text.line.first.and.arrowtriangle.forward"
+        ),
+        SettingsSearchItem(
+            id: "reading.eyeLine",
+            tab: .reading,
+            section: "Reading ergonomics",
+            title: "Eye-Line Focal Guide",
+            subtitle: "Show side arrows or a subtle focus band anchored to the active reading line.",
+            keywords: ["eye line", "eyeline", "guide", "arrows", "focus band", "camera", "lens", "indicator"],
+            icon: "scope"
+        ),
+        SettingsSearchItem(
+            id: "reading.emphasisColor",
+            tab: .reading,
+            section: "Reading ergonomics",
+            title: "Vocal Emphasis (**bold**) Color",
+            subtitle: "Choose the accent color for **bold** vocal emphasis cues in Dark & Light modes.",
+            keywords: ["bold", "vocal", "emphasis", "accent", "color", "highlight", "asterisk"],
+            icon: "bold"
+        ),
 
         // Guidance
         SettingsSearchItem(
@@ -545,6 +590,15 @@ enum SettingsSearchIndex {
             subtitle: "Download, import, switch, or delete local GGUF speech models from Hugging Face.",
             keywords: ["models", "gguf", "hugging face", "download", "whisper", "nemotron", "canary", "parakeet", "qwen", "apple silicon", "ram"],
             icon: "cpu"
+        ),
+        SettingsSearchItem(
+            id: "models.rambleLocalLLM",
+            tab: .models,
+            section: "Ramble script refinement",
+            title: "Optional Local LLM Server",
+            subtitle: "Connect a loopback Ollama or OpenAI-compatible local LLM to tighten voice rambles.",
+            keywords: ["ramble", "llm", "ollama", "lm studio", "local ai", "tighten", "script", "filler", "loopback"],
+            icon: "sparkles"
         ),
 
         // External Display

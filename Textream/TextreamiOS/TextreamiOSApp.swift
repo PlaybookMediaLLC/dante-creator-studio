@@ -100,6 +100,12 @@ struct TextreamiOSApp: App {
                     .preferredColorScheme(model.appAppearance.colorScheme)
                 #endif
             }
+            .onOpenURL { url in
+                guard url.isFileURL, ScriptImportFormat.isSupported(url: url) else { return }
+                Task {
+                    _ = try? await model.importDocument(from: url, options: model.defaultImportOptions)
+                }
+            }
             .task {
                 guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else { return }
                 await model.startCloudSyncOnLaunch()
@@ -176,6 +182,13 @@ struct TextreamiOSApp: App {
                 RootView(model: model, initialShowSpeakabilitySheet: true)
             } else if args.contains("-DanteSpeakabilityEditorPreview") {
                 RootView(model: model)
+            } else if args.contains("-DanteRamblePreview") {
+                IOSRambleSheet(
+                    model: model,
+                    initialPresetID: .shortsReels,
+                    previewInitialTranscript: Self.previewRambleTranscript,
+                    previewInitialPane: .diff
+                )
             } else {
                 RootView(model: model)
             }
@@ -443,5 +456,8 @@ struct TextreamiOSApp: App {
             )
         )
     }
+    private static let previewRambleTranscript = """
+    Um, hey everyone, so today I want to build — wait no, today I want to show you how I shoot 60 second videos in one single take. You know, most creators spend, like, two hours writing a rigid script, and honestly it sounds robotic on camera. Instead, just hit Ramble, talk naturally about your idea, and Dante strips the filler words, cleans up your restarts, and breaks every sentence into comfortable teleprompter lines that fit your exact target runtime.
+    """
     #endif
 }

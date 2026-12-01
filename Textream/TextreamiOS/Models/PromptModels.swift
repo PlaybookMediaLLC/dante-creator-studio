@@ -186,6 +186,17 @@ enum PromptFontFamily: String, CaseIterable, Identifiable, Codable {
         }
     }
 
+    /// Heavy-weight variant for `**vocal emphasis**` spans. OpenDyslexic ships a single regular face
+    /// so `PromptTextView` pairs it with a crisp negative `.strokeWidth` instead of falling back to system fonts.
+    func emphasizedUIFont(size: CGFloat) -> UIFont {
+        switch self {
+        case .sans, .serif, .mono:
+            return uiFont(size: size, weight: .heavy)
+        case .dyslexia:
+            return uiFont(size: size, weight: .regular)
+        }
+    }
+
     func swiftUIFont(size: CGFloat, weight: Font.Weight = .semibold) -> Font {
         switch self {
         case .sans:
@@ -292,10 +303,30 @@ struct PromptSessionConfiguration: Equatable {
     let speechLocaleIdentifier: String
     var targetWPM: Int = ScriptMetrics.defaultWPM
     var scriptTitle: String = "Untitled Take"
+    var pages: [String] = []
+    var pageTitles: [String] = []
+    var initialPageIndex: Int = 0
+    var readingMarginPercent: Double = ReadingErgonomicsBounds.defaultMargin
+    var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
+    var eyeLineIndicatorStyle: EyeLineIndicatorStyle = .off
+    var emphasisColorPreset: EmphasisColorPreset = .auto
     var preRollDuration: PreRollCountdownDuration = .off
     var preRollAudioCueEnabled: Bool = true
     var captureRigSettings: CaptureRigSettings = CaptureRigSettings()
     var smartTextFit: SmartTextFitConfiguration = .defaultForIOS()
+
+    var resolvedPages: [String] {
+        pages.isEmpty ? [script] : pages
+    }
+
+    var resolvedEmphasisUIColor: UIColor {
+        let rgb = emphasisColorPreset.resolvedRGB(
+            isDarkSurface: true,
+            primaryColorRawValue: textColor.rawValue,
+            isTranslucentSurface: usesCamera
+        )
+        return UIColor(red: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
+    }
 
     var usesCamera: Bool { cameraEnabled || sessionMode == .record }
     var requiresAudioCapture: Bool { followMode.requiresMicrophone || sessionMode == .record }
@@ -314,13 +345,19 @@ struct PromptDisplaySettings: Equatable {
     var mirrorAxis: PromptMirrorAxis
     var readingPosition: PromptReadingPosition
     var fontSize: PromptFontSize
-    var smartTextFit: SmartTextFitConfiguration
+    var readingMarginPercent: Double = ReadingErgonomicsBounds.defaultMargin
+    var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
+    var eyeLineIndicatorStyle: EyeLineIndicatorStyle = .off
+    var smartTextFit: SmartTextFitConfiguration = .defaultForIOS()
 
     init(configuration: PromptSessionConfiguration) {
         mirrorEnabled = configuration.mirrorEnabled
         mirrorAxis = configuration.mirrorAxis
         readingPosition = configuration.readingPosition
         fontSize = configuration.fontSize
+        readingMarginPercent = ReadingErgonomicsBounds.clampMargin(configuration.readingMarginPercent)
+        lineSpacingMultiplier = ReadingErgonomicsBounds.clampLineSpacing(configuration.lineSpacingMultiplier)
+        eyeLineIndicatorStyle = configuration.eyeLineIndicatorStyle
         smartTextFit = configuration.smartTextFit
     }
 }

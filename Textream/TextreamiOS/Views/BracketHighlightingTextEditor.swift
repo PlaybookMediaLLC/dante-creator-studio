@@ -149,7 +149,8 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 String(describing: font.pointSize),
                 textView.traitCollection.preferredContentSizeCategory.rawValue,
                 String(describing: parent.dynamicTypeSize),
-                String(textView.traitCollection.userInterfaceStyle.rawValue)
+                String(textView.traitCollection.userInterfaceStyle.rawValue),
+                String(textView.traitCollection.legibilityWeight.rawValue)
             ].joined(separator: "|")
 
             let documentChanged = lastDocumentIdentity != parent.documentIdentity
@@ -578,7 +579,13 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 let len = min(previousSelection.length, max(0, utf16Length - loc))
                 let clamped = NSRange(location: loc, length: len)
                 textView.selectedRange = clamped
-                textView.setContentOffset(previousOffset, animated: false)
+                textView.layoutIfNeeded()
+                let maxOffsetY = max(
+                    -textView.adjustedContentInset.top,
+                    textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom
+                )
+                let clampedY = min(max(previousOffset.y, -textView.adjustedContentInset.top), maxOffsetY)
+                textView.setContentOffset(CGPoint(x: previousOffset.x, y: clampedY), animated: false)
                 reportSelectionState(hasSelection: clamped.length > 0, selectionRange: clamped.length > 0 ? clamped : nil)
             }
         }
@@ -651,20 +658,54 @@ enum BracketCueTextStyling {
         let italicFont = font.fontDescriptor.withSymbolicTraits(.traitItalic)
             .map { UIFont(descriptor: $0, size: font.pointSize) }
             ?? font
+        let baseAlreadyBold = font.fontDescriptor.symbolicTraits.contains(.traitBold)
+        let boldFont: UIFont
+        if baseAlreadyBold {
+            boldFont = UIFont.systemFont(ofSize: font.pointSize, weight: .heavy)
+        } else if let boldDescriptor = font.fontDescriptor.withSymbolicTraits(.traitBold) {
+            boldFont = UIFont(descriptor: boldDescriptor, size: font.pointSize)
+        } else {
+            boldFont = UIFont.systemFont(ofSize: font.pointSize, weight: .bold)
+        }
         let cueAttributes: [NSAttributedString.Key: Any] = [
             .font: italicFont,
             .foregroundColor: UIColor.secondaryLabel,
             .backgroundColor: UIColor.secondaryLabel.withAlphaComponent(0.08)
         ]
+        let delimiterAttributes: [NSAttributedString.Key: Any] = [
+            .foregroundColor: UIColor.tertiaryLabel
+        ]
+        let emphasisAttributes: [NSAttributedString.Key: Any] = [
+            .font: boldFont
+        ]
+        let headingContentAttributes: [NSAttributedString.Key: Any] = [
+            .font: boldFont,
+            .foregroundColor: UIColor.systemBlue
+        ]
+
+        let rawString = text.string
+        let totalLength = text.length
 
         text.beginEditing()
         text.setAttributes(
             defaultAttributes,
-            range: NSRange(location: 0, length: text.length)
+            range: NSRange(location: 0, length: totalLength)
         )
+        for token in PromptMarkupParser.editorHighlightTokens(in: rawString) {
+            guard token.nsRange.location >= 0,
+                  NSMaxRange(token.nsRange) <= totalLength else { continue }
+            switch token.kind {
+            case .emphasisDelimiter, .headingPrefix:
+                text.addAttributes(delimiterAttributes, range: token.nsRange)
+            case .emphasisContent:
+                text.addAttributes(emphasisAttributes, range: token.nsRange)
+            case .headingContent:
+                text.addAttributes(headingContentAttributes, range: token.nsRange)
+            }
+        }
 
-        if highlightsEnabled && !diagnostics.isEmpty && text.length > 0 {
-            let lengthMatches = sourceUTF16Length == nil || sourceUTF16Length == text.length
+        if highlightsEnabled && !diagnostics.isEmpty && totalLength > 0 {
+            let lengthMatches = sourceUTF16Length == nil || sourceUTF16Length == totalLength
             if lengthMatches {
                 let ordered = diagnostics.sorted { lhs, rhs in
                     let lp = paintOrder(for: lhs.kind)
@@ -675,7 +716,7 @@ enum BracketCueTextStyling {
                 let nsText = text.mutableString
                 for diag in ordered {
                     guard diag.utf16Range.length > 0,
-                          SpeakabilityUTF16Range.isValid(diag.utf16Range, withinUTF16Length: text.length),
+                          SpeakabilityUTF16Range.isValid(diag.utf16Range, withinUTF16Length: totalLength),
                           !splitsUTF16SurrogatePair(diag.utf16Range, in: nsText) else {
                         continue
                     }
@@ -693,8 +734,8 @@ enum BracketCueTextStyling {
         }
 
         // Paint [stage cues] via setAttributes so cues NEVER inherit underlines.
-        for range in ranges(in: text.string) {
-            if SpeakabilityUTF16Range.isValid(range, withinUTF16Length: text.length) {
+        for range in ranges(in: rawString) {
+            if SpeakabilityUTF16Range.isValid(range, withinUTF16Length: totalLength) {
                 text.setAttributes(cueAttributes, range: range)
             }
         }

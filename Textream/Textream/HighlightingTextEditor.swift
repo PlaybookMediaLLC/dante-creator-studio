@@ -17,10 +17,51 @@ extension NSFont {
 }
 
 /// Explicit TextKit 1 `NSTextView` subclass providing IME `unmarkText()` refresh,
-/// hover tracking for Speakability diagnostics, and glyph-accurate hit-testing.
+/// hover tracking for Speakability diagnostics, glyph-accurate hit-testing, and
+/// drag-and-drop script/presentation file imports (`.md`, `.docx`, `.rtf`, `.txt`, `.pptx`, `.key`, `.dante`).
 final class SpeakabilityTextView: NSTextView {
+    private static let importExtensions: Set<String> = [
+        "dante", "md", "markdown", "txt", "docx", "rtf", "pptx", "key"
+    ]
+
     weak var speakabilityCoordinator: HighlightingTextEditor.Coordinator?
+    var onDropImportURLs: (([URL]) -> Void)?
     private var hoverTrackingArea: NSTrackingArea?
+
+    private func extractSupportedFileURLs(from draggingInfo: NSDraggingInfo) -> [URL] {
+        guard let urls = draggingInfo.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] else {
+            return []
+        }
+        return urls.filter { Self.importExtensions.contains($0.pathExtension.lowercased()) }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if onDropImportURLs != nil && !extractSupportedFileURLs(from: sender).isEmpty {
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if onDropImportURLs != nil && !extractSupportedFileURLs(from: sender).isEmpty {
+            return .copy
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let supported = extractSupportedFileURLs(from: sender)
+        if let handler = onDropImportURLs, !supported.isEmpty {
+            DispatchQueue.main.async {
+                handler(supported)
+            }
+            return true
+        }
+        return super.performDragOperation(sender)
+    }
 
     override func unmarkText() {
         super.unmarkText()
@@ -137,6 +178,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
     /// Continuously reported current caret position in the editor
     @Binding var editorCaretPosition: Int
     var onUserSelectionChange: (() -> Void)? = nil
+    var onDropImportURLs: (([URL]) -> Void)? = nil
+    var accessibilityLabel: String? = nil
+    var accessibilityIdentifier: String? = nil
 
     // Speakability Linter & Formatter integration (defaulted for full backward compatibility)
     var documentIdentity: String = ""
@@ -184,6 +228,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         let textView = SpeakabilityTextView(frame: .zero, textContainer: textContainer)
         textView.speakabilityCoordinator = context.coordinator
+        textView.onDropImportURLs = onDropImportURLs
         textView.isEditable = true
         textView.isSelectable = true
         textView.allowsUndo = true
@@ -200,6 +245,12 @@ struct HighlightingTextEditor: NSViewRepresentable {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         textView.setAccessibilityHelp("Use square brackets for stage directions. Press Shift Command F to format for teleprompter.")
+        if let accessibilityLabel {
+            textView.setAccessibilityLabel(accessibilityLabel)
+        }
+        if let accessibilityIdentifier {
+            textView.setAccessibilityIdentifier(accessibilityIdentifier)
+        }
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
@@ -212,7 +263,8 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         // Set initial text and apply Layer 1 + Layer 2 highlighting
         textView.string = text
-        context.coordinator.applyHighlighting(textView)
+        context.coordinator.applyHighlighting(textView, fullDocument: true)
+        context.coordinator.lastStyledLength = text.utf16.count
         context.coordinator.applyDiagnosticUnderlines(
             on: textView,
             colorScheme: colorScheme,
@@ -232,9 +284,16 @@ struct HighlightingTextEditor: NSViewRepresentable {
         guard let textView = scrollView.documentView as? SpeakabilityTextView else { return }
         let coordinator = context.coordinator
         coordinator.parent = self
+        textView.onDropImportURLs = onDropImportURLs
         coordinator.isUpdating = true
         defer { coordinator.isUpdating = false }
         textView.insertionPointColor = .labelColor
+        if let accessibilityLabel {
+            textView.setAccessibilityLabel(accessibilityLabel)
+        }
+        if let accessibilityIdentifier {
+            textView.setAccessibilityIdentifier(accessibilityIdentifier)
+        }
 
         let appearanceChanged = coordinator.lastColorScheme != colorScheme
         let fontChanged = coordinator.lastFont != font
@@ -263,12 +322,14 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
             textView.setSelectedRange(restoredRange)
             textView.font = font
-            coordinator.applyHighlighting(textView)
+            coordinator.applyHighlighting(textView, fullDocument: true)
+            coordinator.lastStyledLength = newLength
             coordinator.reportSelectionHasTextIfNeeded(restoredRange.length > 0)
         } else if appearanceChanged || fontChanged {
             textView.font = font
             if !textView.hasMarkedText() {
-                coordinator.applyHighlighting(textView)
+                coordinator.applyHighlighting(textView, fullDocument: true)
+                coordinator.lastStyledLength = textView.string.utf16.count
             }
         }
 
@@ -366,6 +427,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         var lastIncreaseContrast: Bool = false
         var lastFont: NSFont?
         var lastDocumentIdentity: String = ""
+        var lastStyledLength: Int = 0
         var isUpdating = false
 
         /// Dedicated per-editor undo manager isolated from Rename/Search/Quick Composer fields
@@ -376,6 +438,10 @@ struct HighlightingTextEditor: NSViewRepresentable {
         var lastHandledFocusRequestID: UUID?
         var lastRequestedBumpRange: NSRange?
 
+        private var cachedBaseFont: NSFont?
+        private var cachedItalicFont: NSFont?
+        private var cachedBoldFont: NSFont?
+        private var cachedHeadingFont: NSFont?
         private var lastDiagnosticsSignature: DiagnosticsSignature?
         private var hoveredDiagnosticRange: NSRange?
         private var lastAppliedBumpRange: NSRange?
@@ -383,6 +449,8 @@ struct HighlightingTextEditor: NSViewRepresentable {
         private var lastReportedSelectionHasText: Bool?
         private var toolTipOwner: SpeakabilityScrollViewToolTipOwner?
         private var lastToolTipBounds: NSRect = .zero
+
+        private static let paragraphScopeThreshold = 4_000
 
         init(_ parent: HighlightingTextEditor) {
             self.parent = parent
@@ -426,11 +494,14 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
+            guard !textView.hasMarkedText() else { return }
             parent.text = textView.string
             parent.updateWritingDirection(textView, text: textView.string)
-            if !textView.hasMarkedText() {
-                applyHighlighting(textView)
-            }
+            let newLength = textView.string.utf16.count
+            let isLarge = newLength > Self.paragraphScopeThreshold
+            let isMultiParagraphPaste = abs(newLength - lastStyledLength) > 80
+            applyHighlighting(textView, fullDocument: !isLarge || isMultiParagraphPaste)
+            lastStyledLength = newLength
             if let speakabilityTextView = textView as? SpeakabilityTextView {
                 clearHoveredRange(on: speakabilityTextView)
             }
@@ -460,7 +531,8 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         func handleIMEUnmarkText(_ textView: SpeakabilityTextView) {
             guard !isUpdating else { return }
-            applyHighlighting(textView)
+            applyHighlighting(textView, fullDocument: true)
+            lastStyledLength = textView.string.utf16.count
             if let colorScheme = lastColorScheme {
                 lastDiagnosticsSignature = nil
                 let increaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
@@ -472,7 +544,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
         }
 
-        // MARK: - Layer 1: Base Text + [Stage Cues] (O(N))
+        // MARK: - Layer 1: Base Text + Vocal Emphasis + Headings + [Stage Cues] (O(N))
 
         func defaultTypingAttributes() -> [NSAttributedString.Key: Any] {
             let paragraphStyle = NSMutableParagraphStyle()
@@ -484,7 +556,22 @@ struct HighlightingTextEditor: NSViewRepresentable {
             ]
         }
 
-        func applyHighlighting(_ textView: NSTextView) {
+        private func ensureDerivedFonts(for base: NSFont) -> (italic: NSFont, bold: NSFont, heading: NSFont) {
+            if let cachedBaseFont, cachedBaseFont == base,
+               let italic = cachedItalicFont, let bold = cachedBoldFont, let heading = cachedHeadingFont {
+                return (italic, bold, heading)
+            }
+            let italic = NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+            let bold = NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
+            let heading = NSFont.systemFont(ofSize: base.pointSize + 2, weight: .semibold)
+            cachedBaseFont = base
+            cachedItalicFont = italic
+            cachedBoldFont = bold
+            cachedHeadingFont = heading
+            return (italic, bold, heading)
+        }
+
+        func applyHighlighting(_ textView: NSTextView, fullDocument: Bool = true) {
             guard !textView.hasMarkedText() else { return }
             let wasUpdating = isUpdating
             isUpdating = true
@@ -493,24 +580,85 @@ struct HighlightingTextEditor: NSViewRepresentable {
             let fullRange = NSRange(location: 0, length: textStorage.length)
             let text = textStorage.string
 
+            let targetRange: NSRange
+            if fullDocument || fullRange.length == 0 {
+                targetRange = fullRange
+            } else {
+                targetRange = enclosingParagraphBlockRange(in: text as NSString, around: textView.selectedRange())
+            }
+
             let selectedRanges = textView.selectedRanges
+            let undoManager = textView.undoManager
+            undoManager?.disableUndoRegistration()
+            defer { undoManager?.enableUndoRegistration() }
+
+            let derived = ensureDerivedFonts(for: parent.font)
             let defaultAttributes = defaultTypingAttributes()
             let paragraphStyle = defaultAttributes[.paragraphStyle] as! NSParagraphStyle
 
             textStorage.beginEditing()
-            textStorage.setAttributes(defaultAttributes, range: fullRange)
+            textStorage.setAttributes(defaultAttributes, range: targetRange)
+            textView.typingAttributes = defaultAttributes
 
-            let cueRanges = SpeakabilityAnalyzer.nonEmptyBracketCueRanges(in: text)
+            // 1. Highlight **bold** vocal emphasis & # Heading chapter lines via shared PromptMarkupParser
+            let sliceText = (text as NSString).substring(with: targetRange)
+            let markupTokens = PromptMarkupParser.editorHighlightTokens(in: sliceText)
+            let isDark = (parent.colorScheme == .dark)
+            let emphasisTint: NSColor = isDark
+                ? NSColor(srgbRed: 1.0, green: 0.84, blue: 0.04, alpha: 1.0)
+                : NSColor(srgbRed: 0.71, green: 0.33, blue: 0.04, alpha: 1.0)
+            let headingTint: NSColor = NSColor.controlAccentColor
+
+            for token in markupTokens {
+                let globalRange = NSRange(
+                    location: targetRange.location + token.nsRange.location,
+                    length: token.nsRange.length
+                )
+                guard globalRange.location + globalRange.length <= textStorage.length else { continue }
+                switch token.kind {
+                case .emphasisDelimiter:
+                    textStorage.addAttributes([
+                        .font: parent.font,
+                        .foregroundColor: NSColor.tertiaryLabelColor,
+                        .paragraphStyle: paragraphStyle
+                    ], range: globalRange)
+                case .emphasisContent:
+                    textStorage.addAttributes([
+                        .font: derived.bold,
+                        .foregroundColor: emphasisTint,
+                        .paragraphStyle: paragraphStyle
+                    ], range: globalRange)
+                case .headingPrefix:
+                    textStorage.addAttributes([
+                        .font: derived.heading,
+                        .foregroundColor: NSColor.tertiaryLabelColor,
+                        .paragraphStyle: paragraphStyle
+                    ], range: globalRange)
+                case .headingContent:
+                    textStorage.addAttributes([
+                        .font: derived.heading,
+                        .foregroundColor: headingTint,
+                        .paragraphStyle: paragraphStyle
+                    ], range: globalRange)
+                }
+            }
+
+            // 2. Highlight [bracket] stage cues (O(N) scanner; never uses try! regex)
+            let cueRanges = SpeakabilityAnalyzer.nonEmptyBracketCueRanges(in: sliceText)
             if !cueRanges.isEmpty {
                 let annotationAttributes: [NSAttributedString.Key: Any] = [
-                    .font: NSFontManager.shared.convert(parent.font, toHaveTrait: .italicFontMask),
+                    .font: derived.italic,
                     .foregroundColor: NSColor.secondaryLabelColor,
                     .backgroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.08),
                     .paragraphStyle: paragraphStyle
                 ]
-                for range in cueRanges {
-                    if Self.isValidRange(range, length: textStorage.length) {
-                        textStorage.addAttributes(annotationAttributes, range: range)
+                for localRange in cueRanges {
+                    let globalRange = NSRange(
+                        location: targetRange.location + localRange.location,
+                        length: localRange.length
+                    )
+                    if Self.isValidRange(globalRange, length: textStorage.length) {
+                        textStorage.addAttributes(annotationAttributes, range: globalRange)
                     }
                 }
             }
@@ -878,6 +1026,21 @@ struct HighlightingTextEditor: NSViewRepresentable {
             let clampedLength = min(range.length, length - range.location)
             guard clampedLength > 0 else { return nil }
             return NSRange(location: range.location, length: clampedLength)
+        }
+
+        private func enclosingParagraphBlockRange(in nsString: NSString, around selection: NSRange) -> NSRange {
+            let length = nsString.length
+            guard length > 0 else { return NSRange(location: 0, length: 0) }
+            let clampedLoc = max(0, min(selection.location, length))
+            let searchBefore = NSRange(location: 0, length: clampedLoc)
+            let prevBreak = nsString.range(of: "\n\n", options: .backwards, range: searchBefore)
+            let blockStart = prevBreak.location == NSNotFound ? 0 : prevBreak.location + prevBreak.length
+
+            let selEnd = min(length, clampedLoc + selection.length)
+            let searchAfter = NSRange(location: selEnd, length: max(0, length - selEnd))
+            let nextBreak = nsString.range(of: "\n\n", options: [], range: searchAfter)
+            let blockEnd = nextBreak.location == NSNotFound ? length : nextBreak.location
+            return NSRange(location: blockStart, length: max(0, blockEnd - blockStart))
         }
     }
 }

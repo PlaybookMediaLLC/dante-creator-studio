@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -10,7 +11,13 @@ struct RootView: View {
     @State private var floatingActionOverlayHeight = RootFloatingActionLayout.fallbackOverlayHeight
     @State private var isShowingExpandedScriptEditor = false
     @State private var isInlineScriptEditorFocused = false
+    @State private var isDroppingDocument = false
+    @State private var dropImportError: String? = nil
     @State private var openStudioRemoteAfterSheetDismiss = false
+    @State private var openRambleAfterQuickComposerDismiss = false
+    @State private var pendingRamblePresetID: CreatorPresetID?
+    @State private var pendingRambleInitialText = ""
+    @State private var startSessionAfterRambleDismiss = false
     @State private var languageSuggestions = SpeechLanguageSuggestionCoordinator()
     @State private var foldLayout: PromptFoldLayout?
 
@@ -40,7 +47,7 @@ struct RootView: View {
     }
 
     private var editorDocumentIdentity: String {
-        model.selectedScriptID.uuidString
+        "\(model.selectedScriptID.uuidString)#\(model.selectedPageIndex)"
     }
 
     private var canFormatScript: Bool {
@@ -139,10 +146,39 @@ struct RootView: View {
                     openStudioRemoteAfterSheetDismiss = true
                 })
             }
-            .sheet(isPresented: $model.isShowingQuickComposer) {
-                QuickComposerSheet(model: model)
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
+            .sheet(isPresented: $model.isShowingQuickComposer, onDismiss: {
+                if openRambleAfterQuickComposerDismiss {
+                    openRambleAfterQuickComposerDismiss = false
+                    openRambleSheet(
+                        presetID: pendingRamblePresetID,
+                        initialText: pendingRambleInitialText
+                    )
+                }
+            }) {
+                QuickComposerSheet(model: model, onOpenRamble: { presetID, initialText in
+                    pendingRamblePresetID = presetID
+                    pendingRambleInitialText = initialText
+                    openRambleAfterQuickComposerDismiss = true
+                })
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $model.isShowingRambleSheet, onDismiss: {
+                pendingRamblePresetID = nil
+                pendingRambleInitialText = ""
+                if startSessionAfterRambleDismiss {
+                    startSessionAfterRambleDismiss = false
+                    model.startSession()
+                }
+            }) {
+                IOSRambleSheet(
+                    model: model,
+                    initialPresetID: pendingRamblePresetID ?? model.activePreset?.id,
+                    initialSeedText: pendingRambleInitialText,
+                    onRequestStartSession: {
+                        startSessionAfterRambleDismiss = true
+                    }
+                )
             }
             .sheet(isPresented: $model.isShowingOnboarding) {
                 CreatorOnboardingSheet(model: model)
@@ -168,6 +204,9 @@ struct RootView: View {
                         model.mirrorAxis = settings.mirrorAxis
                         model.readingPosition = settings.readingPosition
                         model.fontSize = settings.fontSize
+                        model.readingMarginPercent = settings.readingMarginPercent
+                        model.lineSpacingMultiplier = settings.lineSpacingMultiplier
+                        model.eyeLineIndicatorStyle = settings.eyeLineIndicatorStyle
                         model.smartTextFit = settings.smartTextFit
                     },
                     onCaptureSettingsChanged: { rigSettings in
@@ -175,6 +214,14 @@ struct RootView: View {
                     }
                 )
                 .preferredColorScheme(.dark)
+            }
+            .alert("Import Error", isPresented: Binding(
+                get: { dropImportError != nil },
+                set: { if !$0 { dropImportError = nil } }
+            )) {
+                Button("OK") { dropImportError = nil }
+            } message: {
+                Text(dropImportError ?? "")
             }
             .onChange(of: model.sessionMode) { _, mode in
                 if mode == .record { model.cameraEnabled = true }
@@ -241,6 +288,12 @@ struct RootView: View {
                 }
             }
             .onChange(of: model.selectedScriptID) { _, _ in
+                inspectedDiagnostic = nil
+                dismissFormatUndoBanner()
+                speakabilityFormatRequest = nil
+                scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+            }
+            .onChange(of: model.selectedPageIndex) { _, _ in
                 inspectedDiagnostic = nil
                 dismissFormatUndoBanner()
                 speakabilityFormatRequest = nil
@@ -495,10 +548,11 @@ struct RootView: View {
                         .foregroundStyle(palette.textSecondary)
                     HStack(spacing: 6) {
                         if let pageCount = model.activeScript?.pages.count, pageCount > 1 {
-                            Text("Page 1 of \(pageCount)")
+                            let currentPageNumber = min(model.selectedPageIndex + 1, pageCount)
+                            Text("Page \(currentPageNumber) of \(pageCount)")
                                 .font(.caption2.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(palette.accentText)
-                                .accessibilityLabel("Editing page 1 of \(pageCount). Additional pages from Mac are preserved.")
+                                .accessibilityLabel("Editing page \(currentPageNumber) of \(pageCount). Additional pages are preserved.")
                         }
                         if let targetSeconds = model.activePreset?.targetDurationSeconds,
                            metrics.spokenWordCount > 0 {
@@ -532,6 +586,56 @@ struct RootView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Edit script full screen")
                 .accessibilityIdentifier("expandScriptEditorButton")
+            }
+
+            if model.activePages.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(model.activePages.enumerated()), id: \.offset) { index, _ in
+                            let isCurrent = model.selectedPageIndex == index
+                            let pageTitle = model.titleForActivePage(at: index)
+                            Button {
+                                model.selectPage(at: index)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("P\(index + 1)")
+                                        .font(.caption2.monospacedDigit().weight(.bold))
+                                    if let pageTitle {
+                                        Text(pageTitle)
+                                            .font(.caption2.weight(.medium))
+                                            .lineLimit(1)
+                                            .frame(maxWidth: 90, alignment: .leading)
+                                    }
+                                }
+                                .foregroundStyle(isCurrent ? palette.textPrimary : palette.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    isCurrent ? palette.activeTabBackground : palette.canvasBackground,
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(isCurrent ? palette.accent.opacity(0.6) : palette.borderSubtle, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button {
+                            model.addPage()
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 24, height: 24)
+                                .background(palette.canvasBackground, in: Circle())
+                                .overlay(Circle().strokeBorder(palette.borderSubtle, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Add page")
+                    }
+                }
             }
 
             Rectangle()
@@ -638,38 +742,134 @@ struct RootView: View {
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                .strokeBorder(isDroppingDocument ? palette.accent : palette.borderSubtle, lineWidth: isDroppingDocument ? 2 : 1)
         )
+        .onDrop(of: ScriptImportFormat.allowedContentTypes, isTargeted: $isDroppingDocument) { providers in
+            handleDroppedDocumentProviders(providers)
+        }
+    }
+
+    private func handleDroppedDocumentProviders(_ providers: [NSItemProvider]) -> Bool {
+        let supportedTypes = ScriptImportFormat.allowedContentTypes
+        guard let provider = providers.first(where: { item in
+            supportedTypes.contains(where: { item.hasItemConformingToTypeIdentifier($0.identifier) })
+        }) else {
+            return false
+        }
+        guard let matchedType = supportedTypes.first(where: {
+            provider.hasItemConformingToTypeIdentifier($0.identifier)
+        }) else {
+            return false
+        }
+
+        _ = provider.loadFileRepresentation(forTypeIdentifier: matchedType.identifier) { url, error in
+            if let error {
+                Task { @MainActor in
+                    dropImportError = error.localizedDescription
+                }
+                return
+            }
+            guard let url else { return }
+            // Synchronously copy out of the system's ephemeral drop directory before this callback returns!
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("dante-drop-\(UUID().uuidString)", isDirectory: true)
+            let ext = url.pathExtension.isEmpty
+                ? (matchedType.preferredFilenameExtension ?? "txt")
+                : url.pathExtension
+            let baseName = url.deletingPathExtension().lastPathComponent
+            let destURL = tempDir.appendingPathComponent("\(baseName.isEmpty ? "DroppedScript" : baseName).\(ext)")
+            do {
+                try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: url, to: destURL)
+            } catch {
+                try? FileManager.default.removeItem(at: tempDir)
+                Task { @MainActor in
+                    dropImportError = error.localizedDescription
+                }
+                return
+            }
+
+            Task { @MainActor in
+                defer { try? FileManager.default.removeItem(at: tempDir) }
+                do {
+                    _ = try await model.importDocument(from: destURL, options: model.defaultImportOptions)
+                } catch {
+                    dropImportError = error.localizedDescription
+                }
+            }
+        }
+        return true
+    }
+
+    private func openRambleSheet(presetID: CreatorPresetID?, initialText: String) {
+        guard !model.isShowingSession else { return }
+        isInlineScriptEditorFocused = false
+        pendingRamblePresetID = presetID
+        pendingRambleInitialText = initialText
+        model.isShowingRambleSheet = true
     }
 
     @ViewBuilder
     private var editorBottomUtilityBar: some View {
         if !canFormatScript {
-            Text("Use [brackets] for stage directions. Dante displays them but skips them while following your voice.")
-                .font(.caption2)
-                .foregroundStyle(palette.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                    .font(.caption2)
+                    .foregroundStyle(palette.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                rambleButton
+            }
         } else if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 8) {
                 if model.speakabilityLinterEnabled {
                     speakabilityPillButton
                 }
-                formatForTeleprompterButton
+                HStack(spacing: 8) {
+                    rambleButton
+                    formatForTeleprompterButton
+                }
             }
         } else {
             HStack(spacing: 8) {
                 if model.speakabilityLinterEnabled {
                     speakabilityPillButton
                 } else {
-                    Text("Use [brackets] for stage cues")
+                    Text("Use [cues], **bold**, # chapters")
                         .font(.caption2)
                         .foregroundStyle(palette.textTertiary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
+                rambleButton
                 formatForTeleprompterButton
             }
         }
+    }
+
+    private var rambleButton: some View {
+        Button {
+            openRambleSheet(presetID: model.activePreset?.id, initialText: "")
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "waveform.and.mic")
+                    .font(.caption.weight(.semibold))
+                Text("Ramble")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(palette.accentText)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(palette.accentSubtle, in: Capsule())
+            .overlay(
+                Capsule().strokeBorder(palette.accent.opacity(0.45), lineWidth: 1)
+            )
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Record voice ramble into teleprompter script")
+        .accessibilityIdentifier("rootRambleButton")
     }
 
     private var speakabilityScoreTint: Color {
@@ -1160,7 +1360,7 @@ private struct ExpandedScriptEditor: View {
     }
 
     private var editorDocumentIdentity: String {
-        "expanded:\(model.selectedScriptID.uuidString)"
+        "expanded:\(model.selectedScriptID.uuidString)#\(model.selectedPageIndex)"
     }
 
     private var canFormatDraft: Bool {

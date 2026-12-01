@@ -137,6 +137,155 @@ nonisolated enum AudioSampleLevelMeter {
         }
     }
 
+    /// Measures per-channel RMS, true peak, dBFS, and clipping directly from an
+    /// `AVAudioPCMBuffer` on the CoreAudio realtime tap thread without heap allocations.
+    static func measure(from pcmBuffer: AVAudioPCMBuffer) -> AudioMeterSample? {
+        let frameLength = Int(pcmBuffer.frameLength)
+        let channelCount = Int(pcmBuffer.format.channelCount)
+        guard frameLength > 0, channelCount > 0 else { return nil }
+
+        let format = pcmBuffer.format
+        let asbd = format.streamDescription.pointee
+        guard asbd.mFormatID == kAudioFormatLinearPCM,
+              (asbd.mFormatFlags & kAudioFormatFlagIsBigEndian) == 0 else {
+            return nil
+        }
+
+        if !format.isInterleaved {
+            var hasSamples = false
+            var maxChannelRMS: Double = 0
+            var maxChannelPeak: Double = 0
+            var maxConsecutiveHot: Int = 0
+
+            func fold(_ accumulator: ChannelAccumulator) {
+                guard accumulator.count > 0 else { return }
+                hasSamples = true
+                let rms = min(1.0, sqrt(accumulator.squaredTotal / Double(accumulator.count)))
+                if rms > maxChannelRMS { maxChannelRMS = rms }
+                let clampedPeak = min(1.0, accumulator.peak)
+                if clampedPeak > maxChannelPeak { maxChannelPeak = clampedPeak }
+                if accumulator.maxConsecutiveHot > maxConsecutiveHot {
+                    maxConsecutiveHot = accumulator.maxConsecutiveHot
+                }
+            }
+
+            if let floatChannels = pcmBuffer.floatChannelData {
+                for ch in 0..<channelCount {
+                    var acc = ChannelAccumulator()
+                    let ptr = floatChannels[ch]
+                    for i in 0..<frameLength {
+                        acc.ingest(Double(ptr[i]))
+                    }
+                    fold(acc)
+                }
+            } else if let int16Channels = pcmBuffer.int16ChannelData {
+                for ch in 0..<channelCount {
+                    var acc = ChannelAccumulator()
+                    let ptr = int16Channels[ch]
+                    for i in 0..<frameLength {
+                        acc.ingest(Double(ptr[i]) / 32_768.0)
+                    }
+                    fold(acc)
+                }
+            } else if let int32Channels = pcmBuffer.int32ChannelData {
+                for ch in 0..<channelCount {
+                    var acc = ChannelAccumulator()
+                    let ptr = int32Channels[ch]
+                    for i in 0..<frameLength {
+                        acc.ingest(Double(ptr[i]) / 2_147_483_648.0)
+                    }
+                    fold(acc)
+                }
+            } else {
+                return nil
+            }
+
+            guard hasSamples else { return nil }
+            let isClipping = maxChannelPeak >= singleSampleClipThreshold || maxConsecutiveHot >= 2
+            return AudioMeterSample(
+                rmsLinear: CGFloat(maxChannelRMS),
+                peakLinear: CGFloat(maxChannelPeak),
+                rmsDecibels: AudioMeterSample.decibels(fromLinear: maxChannelRMS),
+                peakDecibels: AudioMeterSample.decibels(fromLinear: maxChannelPeak),
+                isClipping: isClipping
+            )
+        }
+
+        // Interleaved LPCM path using stack-backed temporary channel accumulators.
+        let abl = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: pcmBuffer.audioBufferList))
+        guard let firstBuffer = abl.first,
+              let rawData = firstBuffer.mData,
+              firstBuffer.mDataByteSize > 0 else {
+            return nil
+        }
+
+        let rawPointer = UnsafeRawPointer(rawData)
+        let byteCount = Int(firstBuffer.mDataByteSize)
+        let totalSamples = frameLength * channelCount
+
+        return withUnsafeTemporaryAllocation(of: ChannelAccumulator.self, capacity: channelCount) { accBuffer -> AudioMeterSample? in
+            for ch in 0..<channelCount {
+                accBuffer.initializeElement(at: ch, to: ChannelAccumulator())
+            }
+            defer { accBuffer.deinitialize() }
+
+            switch format.commonFormat {
+            case .pcmFormatFloat32:
+                let count = min(totalSamples, byteCount / MemoryLayout<Float>.size)
+                for idx in 0..<count {
+                    let raw = rawPointer.loadUnaligned(fromByteOffset: idx * MemoryLayout<Float>.size, as: Float.self)
+                    accBuffer[idx % channelCount].ingest(Double(raw))
+                }
+            case .pcmFormatFloat64:
+                let count = min(totalSamples, byteCount / MemoryLayout<Double>.size)
+                for idx in 0..<count {
+                    let raw = rawPointer.loadUnaligned(fromByteOffset: idx * MemoryLayout<Double>.size, as: Double.self)
+                    accBuffer[idx % channelCount].ingest(raw)
+                }
+            case .pcmFormatInt16:
+                let count = min(totalSamples, byteCount / MemoryLayout<Int16>.size)
+                for idx in 0..<count {
+                    let raw = rawPointer.loadUnaligned(fromByteOffset: idx * MemoryLayout<Int16>.size, as: Int16.self)
+                    accBuffer[idx % channelCount].ingest(Double(raw) / 32_768.0)
+                }
+            case .pcmFormatInt32:
+                let count = min(totalSamples, byteCount / MemoryLayout<Int32>.size)
+                for idx in 0..<count {
+                    let raw = rawPointer.loadUnaligned(fromByteOffset: idx * MemoryLayout<Int32>.size, as: Int32.self)
+                    accBuffer[idx % channelCount].ingest(Double(raw) / 2_147_483_648.0)
+                }
+            default:
+                return nil
+            }
+
+            var hasSamples = false
+            var maxChannelRMS: Double = 0
+            var maxChannelPeak: Double = 0
+            var maxConsecutiveHot: Int = 0
+            for ch in 0..<channelCount {
+                let channel = accBuffer[ch]
+                guard channel.count > 0 else { continue }
+                hasSamples = true
+                let rms = min(1.0, sqrt(channel.squaredTotal / Double(channel.count)))
+                if rms > maxChannelRMS { maxChannelRMS = rms }
+                let clampedPeak = min(1.0, channel.peak)
+                if clampedPeak > maxChannelPeak { maxChannelPeak = clampedPeak }
+                if channel.maxConsecutiveHot > maxConsecutiveHot {
+                    maxConsecutiveHot = channel.maxConsecutiveHot
+                }
+            }
+            guard hasSamples else { return nil }
+            let isClipping = maxChannelPeak >= singleSampleClipThreshold || maxConsecutiveHot >= 2
+            return AudioMeterSample(
+                rmsLinear: CGFloat(maxChannelRMS),
+                peakLinear: CGFloat(maxChannelPeak),
+                rmsDecibels: AudioMeterSample.decibels(fromLinear: maxChannelRMS),
+                peakDecibels: AudioMeterSample.decibels(fromLinear: maxChannelPeak),
+                isClipping: isClipping
+            )
+        }
+    }
+
     static func measure<S: Sequence>(_ samples: S) -> AudioMeterSample where S.Element == Double {
         var accumulator = ChannelAccumulator()
         for sample in samples {
