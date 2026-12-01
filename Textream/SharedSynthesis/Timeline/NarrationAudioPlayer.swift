@@ -61,7 +61,7 @@ final class NarrationAudioPlayer {
             channels: 1,
             interleaved: false
         )!
-        self.teardownLock = OSAllocatedUnfairLock(initialState: TeardownState(
+        self.teardownLock = OSAllocatedUnfairLock(uncheckedState: TeardownState(
             configChangeObserver: nil,
             emergencyHaltToken: nil,
             playbackTickTask: nil,
