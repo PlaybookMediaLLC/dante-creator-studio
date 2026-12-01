@@ -654,6 +654,53 @@ struct Issue27Tests {
         #expect(!follower.smartRetakeEnabled)
     }
 
+    @MainActor
+    @Test
+    func speechFollowerClosedGateCleansUpAndPreservesOffsetWithoutLeakingLease() async {
+        let (follower, coordinator) = SpeechFollower.makeIsolatedForTesting()
+        let initial = PromptScript("Alpha beta gamma delta epsilon")
+        let prepared = await follower.prepare(
+            source: initial,
+            mode: .voiceActivated,
+            localeIdentifier: "en-US",
+            smartRetakeEnabled: false
+        )
+        #expect(prepared)
+        let offset = initial.words[2].characterRange.lowerBound
+        follower.jump(to: offset, forceRestart: false)
+        follower.start()
+        #expect(follower.isListening)
+        #expect(follower.hasActiveLiveASRLease)
+
+        // Closing AudioInputGate during active following must tear down listening and release liveASR lease
+        // when updateSource(_:preservingCharacterCount:smartRetakeEnabled:) or resume(preservingOffset:) runs.
+        _ = coordinator.beginSynthesisPlayback()
+        #expect(!coordinator.isMicCaptureAllowed)
+
+        let updated = PromptScript("Alpha beta gamma zeta theta")
+        follower.updateSource(updated, preservingCharacterCount: offset, smartRetakeEnabled: false)
+        #expect(!follower.isListening)
+        #expect(!follower.hasActiveLiveASRLease)
+        #expect(follower.recognizedCharacterCount == offset)
+
+        follower.resume(preservingOffset: true)
+        #expect(!follower.isListening)
+        #expect(!follower.hasActiveLiveASRLease)
+        #expect(follower.recognizedCharacterCount == offset)
+
+        // Updating to an empty source while gate is open must also release any active lease.
+        coordinator.abortSynthesisPlaybackImmediately()
+        #expect(coordinator.isMicCaptureAllowed)
+        follower.resume(preservingOffset: true)
+        #expect(follower.isListening)
+        #expect(follower.hasActiveLiveASRLease)
+        #expect(follower.recognizedCharacterCount == offset)
+
+        follower.updateSource(PromptScript(""), preservingCharacterCount: 0, smartRetakeEnabled: false)
+        #expect(!follower.isListening)
+        #expect(!follower.hasActiveLiveASRLease)
+    }
+
     // MARK: - Synthetic Video & Luma Helpers
 
     private nonisolated static func writeSyntheticClip(

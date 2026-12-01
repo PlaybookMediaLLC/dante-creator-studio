@@ -2,6 +2,7 @@
 import CoreGraphics
 import CoreMedia
 import CoreVideo
+import DanteSynthesisKit
 import Foundation
 import Observation
 import os
@@ -30,6 +31,13 @@ nonisolated final class AudioLevelCoalescer: @unchecked Sendable {
             lastPublicationTime = timestamp
             defer { maximumLevel = 0 }
             return maximumLevel
+        }
+    }
+
+    nonisolated func reset() {
+        lock.withLock {
+            maximumLevel = 0
+            lastPublicationTime = -TimeInterval.infinity
         }
     }
 }
@@ -140,6 +148,24 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
                 isActive: recordingState.preventsIdleSleep,
                 owner: recordingIdleTimerOwner
             )
+            // Keep AVAudioSession immutable and .recording lease held through .stopping until file finalize completes
+            let activeCapture = isRecording
+            AudioRoutingCoordinator.shared.setCaptureRecordingActive(activeCapture)
+            if activeCapture {
+                let needsLease = recordingLeaseLock.withLock { $0 == nil }
+                if needsLease,
+                   let acquired = SpeechResourceArbiter.shared.acquireLease(
+                       priority: .recording,
+                       label: "ios-camera-recording"
+                   ) {
+                    recordingLeaseLock.withLock { $0 = acquired }
+                }
+            } else if let lease = recordingLeaseLock.withLock({ lease -> SpeechResourceLease? in
+                defer { lease = nil }
+                return lease
+            }) {
+                SpeechResourceArbiter.shared.releaseLease(lease)
+            }
             let isTransitioningOrRecording = recordingState == .starting
                 || recordingState == .recording
                 || recordingState == .stopping
@@ -267,6 +293,7 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
     @ObservationIgnored private var sessionNoticeDismissTask: Task<Void, Never>?
     @ObservationIgnored private let idleTimerCoordinator = PromptSessionIdleTimerCoordinator.shared
     @ObservationIgnored private let recordingIdleTimerOwner = UUID()
+    @ObservationIgnored nonisolated private let recordingLeaseLock = OSAllocatedUnfairLock<SpeechResourceLease?>(initialState: nil)
 
     override init() {
         super.init()
@@ -277,6 +304,15 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
 
     deinit {
         focusSettlementBox.cancel()
+        if let lease = recordingLeaseLock.withLock({ lease -> SpeechResourceLease? in
+            defer { lease = nil }
+            return lease
+        }) {
+            SpeechResourceArbiter.shared.releaseLease(lease)
+            Task { @MainActor in
+                AudioRoutingCoordinator.shared.setCaptureRecordingActive(false)
+            }
+        }
         for token in notificationTokens { NotificationCenter.default.removeObserver(token) }
     }
 
@@ -1058,6 +1094,11 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         from connection: AVCaptureConnection
     ) {
         guard output === audioDataOutput else { return }
+        let gateSnapshot = AudioInputGate.shared.snapshot()
+        guard gateSnapshot.isOpen else {
+            audioLevelCoalescer.reset()
+            return
+        }
         let flags = sampleQueueFlags.withLock { $0 }
         guard flags.analysisEnabled || flags.meteringEnabled else { return }
 
@@ -1084,11 +1125,14 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         }()
 
         let now = ProcessInfo.processInfo.systemUptime
+        let expectedGeneration = gateSnapshot.generation
 
         if flags.analysisEnabled,
            let publishedLevel = audioLevelCoalescer.levelToPublish(sample.rmsLinear, at: now) {
             Task { @MainActor [weak self] in
                 guard let self, self.isAudioAnalysisEnabled else { return }
+                let currentGate = AudioInputGate.shared.snapshot()
+                guard currentGate.isOpen, currentGate.generation == expectedGeneration else { return }
                 self.speechFollower?.processAudioLevel(publishedLevel, at: now)
             }
         }
@@ -1190,9 +1234,9 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
                     try? FileManager.default.removeItem(at: outputFileURL)
                     let message = "Recorded take was empty."
                     self.errorMessage = message
-                    self.stagedTakeFailureHandler?(outputFileURL, message)
                     self.recordingState = .idle
                     self.elapsedRecordingTime = 0
+                    self.stagedTakeFailureHandler?(outputFileURL, message)
                     self.endBackgroundTask()
                     return
                 }
@@ -1215,9 +1259,9 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
                     ofItemAtPath: outputFileURL.path
                 )
 
-                self.stagedTakeHandler?(outputFileURL, resolvedDuration)
                 self.recordingState = .idle
                 self.elapsedRecordingTime = 0
+                self.stagedTakeHandler?(outputFileURL, resolvedDuration)
                 self.endBackgroundTask()
                 return
             }

@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CoreAudio
 import CoreMedia
+import DanteSynthesisKit
 import Foundation
 import Observation
 import Speech
@@ -73,10 +74,32 @@ final class SpeechFollower {
     @ObservationIgnored private var shouldFollow = false
     @ObservationIgnored private var spokenAnchorPrefix = ""
     @ObservationIgnored private var lastJumpAt = Date.distantPast
+    @ObservationIgnored private var liveASRLease: SpeechResourceLease?
+    @ObservationIgnored private let audioRoutingCoordinator: AudioRoutingCoordinator
+    @ObservationIgnored nonisolated private let inputGate: AudioInputGate
+    @ObservationIgnored private let resourceArbiter: SpeechResourceArbiter
 
     @ObservationIgnored nonisolated private let requestLock = NSLock()
     @ObservationIgnored nonisolated(unsafe) private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored nonisolated(unsafe) private var activeFormatFingerprint: AudioFormatFingerprint?
+
+    init(audioRoutingCoordinator: AudioRoutingCoordinator = .shared) {
+        self.audioRoutingCoordinator = audioRoutingCoordinator
+        self.inputGate = audioRoutingCoordinator.inputGate
+        self.resourceArbiter = audioRoutingCoordinator.resourceArbiter
+    }
+
+    var hasActiveLiveASRLease: Bool {
+        liveASRLease != nil
+    }
+
+    static func makeIsolatedForTesting() -> (follower: SpeechFollower, coordinator: AudioRoutingCoordinator) {
+        let coordinator = AudioRoutingCoordinator(
+            inputGate: AudioInputGate(),
+            resourceArbiter: SpeechResourceArbiter()
+        )
+        return (SpeechFollower(audioRoutingCoordinator: coordinator), coordinator)
+    }
 
     func prepare(
         source: PromptScript,
@@ -114,6 +137,8 @@ final class SpeechFollower {
         preservingCharacterCount preserved: Int,
         smartRetakeEnabled: Bool? = nil
     ) {
+        let wasFollowing = shouldFollow
+        cleanupRecognition()
         self.source = newSource
         if let smartRetakeEnabled {
             self.smartRetakeEnabled = smartRetakeEnabled
@@ -123,14 +148,47 @@ final class SpeechFollower {
         recognizedCharacterCount = matcher.jump(to: clamped)
         lastMatchEvent = .unchanged
         spokenAnchorPrefix = ""
+        lastSpokenText = ""
+        voiceActivityDetector.reset()
+        isSpeaking = false
         lastJumpAt = Date.distantPast
-        if mode == .wordTracking, shouldFollow {
-            beginRecognition()
+        if wasFollowing && !newSource.text.isEmpty {
+            switch mode {
+            case .classic:
+                isStarting = false
+                isListening = false
+            case .voiceActivated:
+                if audioRoutingCoordinator.isMicCaptureAllowed {
+                    acquireLiveASRLeaseIfNeeded()
+                    isStarting = false
+                    isListening = true
+                } else {
+                    isStarting = false
+                    isListening = false
+                    releaseLiveASRLease()
+                }
+            case .wordTracking:
+                beginRecognition()
+            }
+        } else {
+            isStarting = false
+            isListening = false
+            retryCount = 0
+            if newSource.text.isEmpty {
+                releaseLiveASRLease()
+            }
         }
     }
 
     func start() {
         guard !source.text.isEmpty else { return }
+        if mode != .classic, !audioRoutingCoordinator.isMicCaptureAllowed {
+            cleanupRecognition()
+            isStarting = false
+            isListening = false
+            releaseLiveASRLease()
+            return
+        }
         shouldFollow = true
         errorMessage = nil
         voiceActivityDetector.reset()
@@ -142,9 +200,11 @@ final class SpeechFollower {
             isStarting = false
             isListening = false
         case .voiceActivated:
+            acquireLiveASRLeaseIfNeeded()
             isStarting = false
             isListening = true
         case .wordTracking:
+            acquireLiveASRLeaseIfNeeded()
             beginRecognition()
         }
     }
@@ -156,16 +216,39 @@ final class SpeechFollower {
         isSpeaking = false
         voiceActivityDetector.reset()
         cleanupRecognition()
+        releaseLiveASRLease()
     }
 
     func resume(preservingOffset: Bool = false) {
         guard !source.text.isEmpty else { return }
+        if mode != .classic, !audioRoutingCoordinator.isMicCaptureAllowed {
+            cleanupRecognition()
+            isStarting = false
+            isListening = false
+            releaseLiveASRLease()
+            return
+        }
         if preservingOffset {
             recognizedCharacterCount = matcher.jump(to: recognizedCharacterCount)
         } else {
             recognizedCharacterCount = matcher.restartFromCurrentProgress()
         }
         start()
+    }
+
+    private func acquireLiveASRLeaseIfNeeded() {
+        guard liveASRLease == nil else { return }
+        liveASRLease = resourceArbiter.acquireLease(
+            priority: .liveASR,
+            label: "ios-speech-follower"
+        )
+    }
+
+    private func releaseLiveASRLease() {
+        if let lease = liveASRLease {
+            liveASRLease = nil
+            resourceArbiter.releaseLease(lease)
+        }
     }
 
     func stop(resetProgress: Bool = false) {
@@ -198,8 +281,15 @@ final class SpeechFollower {
                 isStarting = false
                 isListening = false
             case .voiceActivated:
-                isStarting = false
-                isListening = true
+                if audioRoutingCoordinator.isMicCaptureAllowed {
+                    acquireLiveASRLeaseIfNeeded()
+                    isStarting = false
+                    isListening = true
+                } else {
+                    isStarting = false
+                    isListening = false
+                    releaseLiveASRLease()
+                }
             case .wordTracking:
                 beginRecognition()
             }
@@ -207,6 +297,9 @@ final class SpeechFollower {
             isStarting = false
             isListening = false
             retryCount = 0
+            if newSource.text.isEmpty {
+                releaseLiveASRLease()
+            }
         }
     }
 
@@ -262,9 +355,9 @@ final class SpeechFollower {
     }
 
     nonisolated func consumeAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
+        guard inputGate.isOpen else { return }
         let incomingFingerprint = AudioFormatFingerprint.from(sampleBuffer: sampleBuffer)
         var shouldRestartForFormatChange = false
-
         requestLock.lock()
         if let request = recognitionRequest {
             if AudioFormatFingerprint.requiresRestart(
@@ -298,7 +391,22 @@ final class SpeechFollower {
     }
 
     private func beginRecognition() {
-        guard shouldFollow, mode == .wordTracking, !source.text.isEmpty else { return }
+        guard shouldFollow, mode == .wordTracking else { return }
+        guard !source.text.isEmpty else {
+            cleanupRecognition()
+            isStarting = false
+            isListening = false
+            releaseLiveASRLease()
+            return
+        }
+        guard audioRoutingCoordinator.isMicCaptureAllowed else {
+            cleanupRecognition()
+            isStarting = false
+            isListening = false
+            releaseLiveASRLease()
+            return
+        }
+        acquireLiveASRLeaseIfNeeded()
         cleanupRecognition()
         generation &+= 1
         let currentGeneration = generation
@@ -348,7 +456,7 @@ final class SpeechFollower {
             let errorMessage = speechError?.localizedDescription
             Task { @MainActor [weak self] in
                 guard let self, self.generation == currentGeneration, self.shouldFollow else { return }
-                if let transcript {
+                if let transcript, self.inputGate.isOpen {
                     self.retryCount = 0
                     self.handleTranscript(transcript)
                 }
@@ -452,6 +560,7 @@ final class SpeechFollower {
         isSpeaking = false
         errorMessage = message
         cleanupRecognition()
+        releaseLiveASRLease()
     }
 
     // Speech invokes its authorization completion on an arbitrary queue. Keep

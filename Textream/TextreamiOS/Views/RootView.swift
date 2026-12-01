@@ -18,6 +18,8 @@ struct RootView: View {
     @State private var startSessionAfterRambleDismiss = false
     @State private var languageSuggestions = SpeechLanguageSuggestionCoordinator()
     @State private var foldLayout: PromptFoldLayout?
+    @State private var tableRead = TableReadController()
+    @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -88,6 +90,9 @@ struct RootView: View {
             }
             .ignoresSafeArea(.keyboard)
         }
+        .accessibilityAction(.magicTap) {
+            toggleIOSTableRead()
+        }
         .sheet(isPresented: $model.isShowingSettings, onDismiss: {
             if openStudioRemoteAfterSheetDismiss {
                 openStudioRemoteAfterSheetDismiss = false
@@ -149,6 +154,51 @@ struct RootView: View {
             StudioRemoteView(model: model)
                 .preferredColorScheme(model.appAppearance.colorScheme)
         }
+        .sheet(isPresented: $model.isShowingRehearsalStudio) {
+            RehearsalStudioView(
+                scriptID: model.selectedScriptID,
+                scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
+                pages: model.activePages,
+                targetWPM: model.activeTargetWPM,
+                dictionary: pronunciationDictionary,
+                onAddPronunciationAlias: { entry in
+                    var updated = pronunciationDictionary
+                    updated.upsert(entry, mergeAliasesOnly: true)
+                    pronunciationDictionary = updated
+                    PronunciationDictionaryPersistence().save(updated)
+                },
+                onStartProductionShoot: { handoff in
+                    model.setActiveTargetWPM(handoff.targetWPM)
+                    model.startSession()
+                }
+            )
+            .preferredColorScheme(model.appAppearance.colorScheme)
+        }
+        .sheet(isPresented: $model.isShowingPronunciationEditor) {
+            PronunciationEditorSheet(
+                scriptID: model.selectedScriptID,
+                rawScriptText: model.activePages.joined(separator: "\n\n"),
+                localeIdentifier: model.effectiveSpeechLocaleIdentifier,
+                dictionary: $pronunciationDictionary,
+                onSave: { updated in
+                    PronunciationDictionaryPersistence().save(updated)
+                }
+            )
+            .preferredColorScheme(model.appAppearance.colorScheme)
+        }
+        .sheet(isPresented: $model.isShowingVoiceoverStudio) {
+            VoiceoverStudioView(
+                scriptID: model.selectedScriptID,
+                scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
+                pages: model.activePages,
+                localeIdentifier: model.effectiveSpeechLocaleIdentifier,
+                dictionary: pronunciationDictionary,
+                speakerAssignments: model.activeScript?.speakerVoiceAssignments,
+                installedModelRevision: "kokoro-v3",
+                onExportCompleted: nil
+            )
+            .preferredColorScheme(model.appAppearance.colorScheme)
+        }
         .fullScreenCover(isPresented: $isShowingExpandedScriptEditor) {
             ExpandedScriptEditor(
                 model: model,
@@ -176,6 +226,7 @@ struct RootView: View {
                 },
                 onPagesDidUpdate: { pages, scriptID in
                     model.updatePages(pages, forScriptID: scriptID)
+                    tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
                 }
             )
             .preferredColorScheme(.dark)
@@ -192,12 +243,17 @@ struct RootView: View {
             if mode == .record { model.cameraEnabled = true }
         }
         .onChange(of: model.script) { _, script in
+            tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
             languageSuggestions.schedule(
                 text: script,
-                currentLocaleIdentifier: model.speechLocaleIdentifier
+                currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier
             )
         }
-        .onChange(of: model.speechLocaleIdentifier) { _, localeIdentifier in
+        .onChange(of: tableRead.activePageIndex) { _, pageIndex in
+            guard tableRead.isPlaying, pageIndex != model.currentPageIndex else { return }
+            model.selectPage(at: pageIndex)
+        }
+        .onChange(of: model.effectiveSpeechLocaleIdentifier) { _, localeIdentifier in
             guard !isShowingExpandedScriptEditor else { return }
             languageSuggestions.reset(
                 text: model.script,
@@ -529,7 +585,7 @@ struct RootView: View {
             if let suggestion = languageSuggestions.suggestion {
                 LanguageSuggestionBanner(
                     suggestion: suggestion,
-                    currentLocaleIdentifier: model.speechLocaleIdentifier,
+                    currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier,
                     onUse: useSuggestedLanguage,
                     onDismiss: { languageSuggestions.dismiss(suggestion) }
                 )
@@ -539,11 +595,64 @@ struct RootView: View {
             BracketHighlightingTextEditor(
                 text: $model.script,
                 isFocused: $isInlineScriptEditorFocused,
+                playbackHighlightRange: tableRead.activePageIndex == model.currentPageIndex ? tableRead.activeHighlightRange : nil,
                 accessibilityLabel: "Script",
                 accessibilityIdentifier: "scriptEditor"
             )
             .padding(2)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HStack(spacing: 8) {
+                Button {
+                    toggleIOSTableRead()
+                } label: {
+                    Label(tableRead.isPlaying ? "Stop Read" : "Table Read", systemImage: tableRead.isPlaying ? "stop.fill" : "speaker.wave.2")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.canStart)
+
+                Button {
+                    tableRead.stop()
+                    model.isShowingRehearsalStudio = true
+                } label: {
+                    Label("Rehearse", systemImage: "waveform.and.mic")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    tableRead.stop()
+                    model.isShowingVoiceoverStudio = true
+                } label: {
+                    Label("Voiceover", systemImage: "waveform.badge.plus")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.canStart)
+
+                Button {
+                    model.isShowingPronunciationEditor = true
+                } label: {
+                    Image(systemName: "character.phonetic")
+                        .font(.caption.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Pronunciations and Speakability")
+
+                Spacer()
+            }
 
             HStack(spacing: 8) {
                 Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
@@ -641,8 +750,22 @@ struct RootView: View {
         return true
     }
 
+    private func toggleIOSTableRead() {
+        if tableRead.isPlaying || tableRead.isSynthesizing {
+            tableRead.stop()
+        } else {
+            tableRead.localeIdentifier = model.effectiveSpeechLocaleIdentifier
+            tableRead.startTableRead(
+                scriptID: model.selectedScriptID,
+                pages: model.activePages,
+                dictionary: pronunciationDictionary
+            )
+        }
+    }
+
     private func openRambleSheet(presetID: CreatorPresetID?, initialText: String) {
         guard !model.isShowingSession else { return }
+        tableRead.stop()
         isInlineScriptEditorFocused = false
         pendingRamblePresetID = presetID
         pendingRambleInitialText = initialText
@@ -651,7 +774,7 @@ struct RootView: View {
 
     private func useSuggestedLanguage() {
         guard let localeIdentifier = languageSuggestions.useSuggestedLocale() else { return }
-        model.speechLocaleIdentifier = localeIdentifier
+        model.setActiveLocaleIdentifier(localeIdentifier)
     }
 
     private var setupPanel: some View {
@@ -914,7 +1037,13 @@ struct RootView: View {
 
     private var startSessionButton: some View {
         Button {
-            model.startSession()
+            if tableRead.isPlaying || tableRead.isSynthesizing {
+                tableRead.handoffToTeleprompter {
+                    model.startSession()
+                }
+            } else {
+                model.startSession()
+            }
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: startSessionIcon)
@@ -1029,7 +1158,7 @@ private struct ExpandedScriptEditor: View {
                 if let suggestion = languageSuggestions.suggestion {
                     LanguageSuggestionBanner(
                         suggestion: suggestion,
-                        currentLocaleIdentifier: model.speechLocaleIdentifier,
+                        currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier,
                         onUse: useSuggestedLanguage,
                         onDismiss: { languageSuggestions.dismiss(suggestion) }
                     )
@@ -1077,7 +1206,7 @@ private struct ExpandedScriptEditor: View {
             }
             languageSuggestions.schedule(
                 text: text,
-                currentLocaleIdentifier: model.speechLocaleIdentifier
+                currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier
             )
         }
         .onChange(of: model.script) { _, updatedScript in
@@ -1086,7 +1215,7 @@ private struct ExpandedScriptEditor: View {
                 draft = updatedScript
             }
         }
-        .onChange(of: model.speechLocaleIdentifier) { _, localeIdentifier in
+        .onChange(of: model.effectiveSpeechLocaleIdentifier) { _, localeIdentifier in
             languageSuggestions.reset(
                 text: draft,
                 currentLocaleIdentifier: localeIdentifier
@@ -1102,7 +1231,7 @@ private struct ExpandedScriptEditor: View {
 
     private func useSuggestedLanguage() {
         guard let localeIdentifier = languageSuggestions.useSuggestedLocale() else { return }
-        model.speechLocaleIdentifier = localeIdentifier
+        model.setActiveLocaleIdentifier(localeIdentifier)
     }
 }
 

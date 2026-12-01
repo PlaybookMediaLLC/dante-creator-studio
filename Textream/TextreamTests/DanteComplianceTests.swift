@@ -115,6 +115,17 @@ final class DanteComplianceTests: XCTestCase {
         XCTAssertTrue(entries[0].fullText.contains("Copyright (c) 2026 Fatih Kadir Akin"))
     }
 
+    func testMacOpenSourceLicenseCatalogIncludesSpeechSynthesisWhenEnabled() {
+        let entries = OpenSourceLicenseCatalog.entries(
+            includeLocalSpeechModels: true,
+            includeSpeechSynthesis: true,
+            synthesisLicenseText: "FluidAudio Apache-2.0 Notice"
+        )
+        let ids = entries.map(\.id)
+        XCTAssertEqual(ids, ["textream", "opendyslexic", "transcribecpp", "speech-models", "fluidaudio-kokoro"])
+        XCTAssertTrue(entries.last?.fullText.contains("FluidAudio Apache-2.0 Notice") == true)
+    }
+
     func testScriptMetricsCountsSpokenWordsExcludingAnnotations() {
         let metrics = ScriptMetrics.measure(
             pages: ["Hello [smile] world", "One two three [pause]"],

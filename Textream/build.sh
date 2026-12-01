@@ -149,6 +149,7 @@ if [ -f "$COMPLIANCE_SCRIPT" ]; then
     --require-privacy-reason NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
     --require-privacy-reason NSPrivacyAccessedAPICategorySystemBootTime:35F9.1 \
     --require-privacy-reason NSPrivacyAccessedAPICategoryDiskSpace:E174.1 \
+    --require-privacy-reason NSPrivacyAccessedAPICategoryDiskSpace:85F4.1 \
     --require-privacy-reason NSPrivacyAccessedAPICategoryFileTimestamp:C617.1
 elif [ "${REQUIRE_NOTARIZATION:-0}" = 1 ]; then
   echo "ERROR: Required bundle compliance script not found at $COMPLIANCE_SCRIPT" >&2

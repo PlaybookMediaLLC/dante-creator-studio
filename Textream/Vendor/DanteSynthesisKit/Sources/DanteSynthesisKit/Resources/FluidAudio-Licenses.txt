@@ -1,0 +1,36 @@
+On-Device Speech Synthesis — Third-Party Licenses & Notices
+===========================================================
+
+Dante for Creators integrates permissive open-source speech synthesis components
+via an audited build of FluidAudio with GPL-licensed LuxTTS G2P resources excluded.
+No model weights are bundled in the application binary; user-selected Kokoro packs
+are downloaded on demand and remain governed by their respective open licenses.
+
+1. FluidAudio (Audited Fork — PlaybookMediaLLC/FluidAudio, derived from FluidInference/FluidAudio)
+   License: Apache License, Version 2.0
+   Copyright (c) 2025-2026 Fluid Inference contributors
+   Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+   this software except in compliance with the License. You may obtain a copy of
+   the License at https://www.apache.org/licenses/LICENSE-2.0.
+   Modifications by Playbook Interactive Media LLC: excluded LuxTtsG2pResources,
+   added offlineOnly network guard, G2PModel.cleanup(), and public asset pins.
+
+2. Kokoro-82M Core ML Model Weights & Stock Voices (FluidInference/kokoro-82m-coreml, derived from hexgrad/Kokoro-82M & laishere/kokoro-coreml)
+   License: Apache License, Version 2.0
+   Copyright (c) 2024-2026 hexgrad, laishere, and Fluid Inference contributors
+
+3. NemoTextProcessing (FluidInference/text-processing-rs)
+   License: Apache License, Version 2.0
+   Copyright (c) 2024-2026 Fluid Inference and NVIDIA NeMo text-processing contributors
+
+4. FastClusterWrapper (fastcluster)
+   License: BSD-2-Clause License
+   Copyright (c) 2011 Daniel Müllner
+
+5. Misaki English Lexicon & BART G2P
+   License: Apache License, Version 2.0
+   Copyright (c) 2024-2026 hexgrad and Misaki contributors
+
+Unless required by applicable law or agreed to in writing, software distributed
+under these licenses is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied.

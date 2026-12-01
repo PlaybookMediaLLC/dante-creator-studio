@@ -11,10 +11,7 @@
       "TextreamiOS/Capture/SavedRecordingsStore.swift": 3,
       "TextreamiOS/Models/StudioRemoteClient.swift": 1
     },
-    "try_bang": {
-      "Textream/HighlightingTextEditor.swift": 1,
-      "TextreamiOS/Views/BracketHighlightingTextEditor.swift": 1
-    },
+    "try_bang": {},
     "fatal_error": {
       "Textream/Benchmark.swift": 1,
       "TextreamiOS/Capture/CameraPreview.swift": 1

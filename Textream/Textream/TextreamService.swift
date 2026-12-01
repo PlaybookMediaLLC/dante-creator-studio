@@ -1321,6 +1321,18 @@ class TextreamService: NSObject, ObservableObject {
             guard let self, !self.overlayController.overlayContent.isInlineEditing else { return }
             self.overlayController.triggerDropMarker(label: label ?? "Studio Marker")
         }
+        directorServer.onSpeakProducerCue = { cueText in
+            Task { @MainActor in
+                let settings = NotchSettings.shared
+                AudioRoutingCoordinator.shared.livePrivateCuesOptIn = settings.allowDirectorSpokenCues
+                AudioRoutingCoordinator.shared.screenCaptureDisclosureAccepted = settings.screenCaptureCueDisclosureAccepted
+                AudioRoutingCoordinator.shared.usbLoopbackVerified = settings.usbLoopbackVerified
+                AudioRoutingCoordinator.shared.selectedSecondaryCueDeviceUID = settings.selectedSecondaryCueDeviceUID.isEmpty
+                    ? nil
+                    : settings.selectedSecondaryCueDeviceUID
+                RecordingCueScheduler.shared.enqueueProducerCue(cueText)
+            }
+        }
         directorServer.onListScripts = { [weak self] in
             MainActor.assumeIsolated {
                 StudioRemoteScriptListPayload(
@@ -1664,28 +1676,41 @@ class TextreamService: NSObject, ObservableObject {
         exportLastTake(format: format, record: estimated)
     }
 
-    // URL scheme handler: dante://read?text=Hello%20World (never triggers OBS StartRecord, mutates activeScriptID, or interrupts an active take)
+    /// Validates `dante://` URLs strictly for visual teleprompter reading (`#101a`).
+    /// Only exact `dante://read?text=...` or `dante:///read?text=...` URLs are accepted;
+    /// deep links are strictly forbidden from triggering TTS synthesis or Director spoken cues.
+    static func allowedVisualReadText(from url: URL) -> String? {
+        guard url.scheme?.lowercased() == DanteAppLinks.urlScheme else { return nil }
+        let host = (url.host ?? "").lowercased()
+        let path = url.path.lowercased()
+        let isValidVisualRoute = (host == "read" && (path.isEmpty || path == "/"))
+            || (host.isEmpty && path == "/read")
+        guard isValidVisualRoute else { return nil }
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let textParam = components.queryItems?.first(where: { $0.name == "text" })?.value,
+              !textParam.isEmpty,
+              textParam.count <= 50_000 else {
+            return nil
+        }
+        return textParam
+    }
+
+    // URL scheme handler: dante://read?text=Hello%20World (never triggers TTS, OBS StartRecord, mutates activeScriptID, or interrupts an active take)
     @discardableResult
     func handleURL(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == DanteAppLinks.urlScheme else { return false }
+        guard let textParam = Self.allowedVisualReadText(from: url) else { return false }
         guard !overlayController.isActiveSession, !directorIsReading else { return false }
 
-        if url.host == "read" || url.path == "/read" {
-            if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-               let textParam = components.queryItems?.first(where: { $0.name == "text" })?.value {
-                let launched = readText(
-                    textParam,
-                    pageIndex: 0,
-                    scriptIDOverride: .some(nil),
-                    scriptTitleOverride: "Quick Read",
-                    isExternalLaunch: true
-                )
-                if launched {
-                    activeAdHocText = textParam
-                }
-                return launched
-            }
+        let launched = readText(
+            textParam,
+            pageIndex: 0,
+            scriptIDOverride: .some(nil),
+            scriptTitleOverride: "Quick Read",
+            isExternalLaunch: true
+        )
+        if launched {
+            activeAdHocText = textParam
         }
-        return false
+        return launched
     }
 }

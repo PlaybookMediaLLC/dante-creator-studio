@@ -3,10 +3,13 @@
 //  Dante for Creators
 //
 //  Zero-dependency OBS Studio WebSocket v5 client supporting bidirectional
-//  recording sync (op: 5 RecordStateChanged events, op: 6 StartRecord /
-//  StopRecord / GetRecordStatus requests, and op: 7 RequestResponse correlation).
+//  recording sync (op: 5 RecordStateChanged/StreamStateChanged/Inputs events,
+//  op: 6 StartRecord/StopRecord/GetRecordStatus/GetStreamStatus/GetInputList
+//  requests, op: 7 RequestResponse correlation), fail-closed desktop-audio
+//  input audit (`#101a`), and AudioRoutingCoordinator + SpeechResourceArbiter coordination.
 //
 
+import DanteSynthesisKit
 import Darwin
 import Foundation
 import Observation
@@ -123,8 +126,21 @@ final class OBSWebSocketClient {
     }
     private(set) var isOBSRecording: Bool = false
     private(set) var isOBSPaused: Bool = false
+    private(set) var isOBSStreaming: Bool = false
+    private(set) var recordingState: OBSRecordingState = .idle
+    private(set) var trackedInputs: [OBSInputDescriptor] = []
+    private(set) var isInputsAuditComplete: Bool = true
     private(set) var lastRecordingStartedAt: TimeInterval? = nil
     private(set) var lastRequestError: String? = nil
+
+    /// True if OBS has any unmuted desktop/screen audio capture input OR if we are connected
+    /// and the initial `GetInputList` audit has not yet returned (fail-closed `#101a`).
+    var hasUnmutedDesktopAudioCapture: Bool {
+        if state.isConnected && !isInputsAuditComplete {
+            return true
+        }
+        return trackedInputs.contains(where: \.isUnmutedDesktopAudioCapture)
+    }
 
     @ObservationIgnored var onRecordingStarting: (() -> Void)?
     @ObservationIgnored var onRecordingStarted: ((TimeInterval) -> Void)?
@@ -145,6 +161,10 @@ final class OBSWebSocketClient {
     @ObservationIgnored private var activePassword: String = ""
     @ObservationIgnored private var didReceiveHello: Bool = false
     @ObservationIgnored private var recordStateRevision: UInt64 = 0
+    @ObservationIgnored private var wasConnectedBeforeDrop: Bool = false
+    @ObservationIgnored private var pendingMuteRequestMap: [String: String] = [:]
+    @ObservationIgnored private nonisolated(unsafe) var obsRecordingLease: SpeechResourceLease?
+    @ObservationIgnored private var hasNotifiedRecordingStarted: Bool = false
 
     nonisolated init() {
         self.transportFactory = { url in URLSessionOBSWebSocketTransport(url: url) }
@@ -174,6 +194,9 @@ final class OBSWebSocketClient {
         for (_, pending) in pendingRequests {
             pending.timeoutTask.cancel()
             pending.continuation.resume(throwing: OBSClientError.disconnected)
+        }
+        if let lease = obsRecordingLease {
+            SpeechResourceArbiter.shared.releaseLease(lease)
         }
     }
 
@@ -240,6 +263,8 @@ final class OBSWebSocketClient {
         activePassword = password
         didReceiveHello = false
         lastRequestError = nil
+        wasConnectedBeforeDrop = false
+        isInputsAuditComplete = false
         state = .connecting
 
         let transport = transportFactory(url)
@@ -261,12 +286,21 @@ final class OBSWebSocketClient {
         transport?.cancel(closeCode: .normalClosure, reason: nil)
         activePassword = ""
         didReceiveHello = false
+        wasConnectedBeforeDrop = false
         isOBSRecording = false
         isOBSPaused = false
+        isOBSStreaming = false
+        hasNotifiedRecordingStarted = false
+        isInputsAuditComplete = true
+        trackedInputs = []
+        pendingMuteRequestMap = [:]
+        recordingState = .idle
         lastRecordingStartedAt = nil
         lastRequestError = nil
+        releaseRecordingLeaseIfHeld()
         drainPendingRequests(with: OBSClientError.disconnected)
         state = .disconnected
+        syncAudioRoutingSafetyState()
     }
 
     func sendRequest(
@@ -332,6 +366,7 @@ final class OBSWebSocketClient {
             }
             if response.statusCode == OBSRequestResponse.statusOutputRunning {
                 isOBSRecording = true
+                updateCompositeRecordingState()
                 return response
             }
             let err = OBSClientError.requestFailed(
@@ -360,6 +395,7 @@ final class OBSWebSocketClient {
             if response.statusCode == OBSRequestResponse.statusOutputNotRunning {
                 isOBSRecording = false
                 isOBSPaused = false
+                updateCompositeRecordingState()
                 return response
             }
             let err = OBSClientError.requestFailed(
@@ -379,17 +415,26 @@ final class OBSWebSocketClient {
 
     private func fetchRecordStatus(for transport: any OBSWebSocketTransport) async {
         let revisionBefore = recordStateRevision
-        guard let response = try? await sendRequest(.getRecordStatus, timeout: defaultStartTimeout),
-              response.result,
-              activeTransport === transport,
-              recordStateRevision == revisionBefore else {
-            return
+        if let response = try? await sendRequest(.getRecordStatus, timeout: defaultStartTimeout),
+           response.result,
+           activeTransport === transport,
+           recordStateRevision == revisionBefore {
+            if let active = response.outputActive {
+                isOBSRecording = active
+            }
+            if let paused = response.outputPaused {
+                isOBSPaused = paused
+            }
+            updateCompositeRecordingState()
         }
-        if let active = response.outputActive {
-            isOBSRecording = active
-        }
-        if let paused = response.outputPaused {
-            isOBSPaused = paused
+        guard activeTransport === transport, state.isConnected else { return }
+        for payload in [
+            OBSWebSocketProtocol.makeGetStreamStatusPayload(),
+            OBSWebSocketProtocol.makeGetInputListPayload(),
+        ] {
+            if let payload, let text = String(data: payload, encoding: .utf8) {
+                try? await transport.send(text)
+            }
         }
     }
 
@@ -416,9 +461,16 @@ final class OBSWebSocketClient {
                     didReceiveHello = false
                     isOBSRecording = false
                     isOBSPaused = false
+                    isOBSStreaming = false
+                    hasNotifiedRecordingStarted = false
+                    isInputsAuditComplete = false
                     lastRecordingStartedAt = nil
                     drainPendingRequests(with: OBSClientError.disconnected)
                     state = .error(Self.errorMessage(forCloseCode: closeCode))
+                    // Fail-closed (#101a): unexpected disconnect transitions to unknownDisconnected
+                    recordingState = wasConnectedBeforeDrop ? .unknownDisconnected : .idle
+                    releaseRecordingLeaseIfHeld()
+                    syncAudioRoutingSafetyState()
                 }
                 break
             }
@@ -448,7 +500,8 @@ final class OBSWebSocketClient {
             activePassword = ""
             if let identifyData = OBSWebSocketProtocol.makeIdentifyPayload(
                 rpcVersion: OBSWebSocketProtocol.supportedRPCVersion,
-                authentication: authString
+                authentication: authString,
+                eventSubscriptions: OBSWebSocketProtocol.outputsAndInputsEventSubscription
             ), let text = String(data: identifyData, encoding: .utf8) {
                 try await transport.send(text)
             }
@@ -461,7 +514,10 @@ final class OBSWebSocketClient {
             }
             activePassword = ""
             lastRequestError = nil
+            wasConnectedBeforeDrop = true
+            isInputsAuditComplete = false
             state = .connected(activeHost)
+            updateCompositeRecordingState()
             // Never await fetchRecordStatus inline inside runReceiveLoop (would deadlock op:7 read).
             recordStatusTask?.cancel()
             recordStatusTask = Task { @MainActor [weak self] in
@@ -469,42 +525,148 @@ final class OBSWebSocketClient {
             }
 
         case 5: // Event (ignored prior to op:2 Identified)
-            guard state.isConnected,
-                  let event = OBSWebSocketProtocol.parseRecordStateEventDetails(from: data) else {
-                return
-            }
-            recordStateRevision &+= 1
-            switch event.outputState {
-            case .starting:
-                onRecordingStarting?()
-            case .started:
-                let timestamp = clock()
-                isOBSRecording = true
-                isOBSPaused = false
-                lastRecordingStartedAt = timestamp
-                onRecordingStarted?(timestamp)
-            case .stopped:
-                isOBSRecording = false
-                isOBSPaused = false
-                onRecordingStopped?(event.outputFilename)
-            case .paused:
-                isOBSPaused = true
-            case .resumed:
-                isOBSPaused = false
-            case .stopping:
-                break
+            guard state.isConnected else { return }
+            if let event = OBSWebSocketProtocol.parseRecordStateEventDetails(from: data) {
+                recordStateRevision &+= 1
+                applyRecordStateEvent(event.outputState, outputFilename: event.outputFilename)
+            } else if let streamActive = OBSWebSocketProtocol.parseStreamStateEvent(from: data) {
+                isOBSStreaming = streamActive
+                updateCompositeRecordingState()
+            } else if let muteEvent = OBSWebSocketProtocol.parseInputMuteStateChangedEvent(from: data) {
+                applyInputMuteUpdate(name: muteEvent.inputName, isMuted: muteEvent.isMuted)
+            } else if let created = OBSWebSocketProtocol.parseInputCreatedEvent(from: data) {
+                trackedInputs.removeAll { $0.inputName == created.inputName }
+                trackedInputs.append(created)
+                syncAudioRoutingSafetyState()
+                if OBSInputDescriptor.desktopAudioCaptureKinds.contains(created.inputKind.lowercased()) {
+                    await queryInputMute(inputName: created.inputName, on: transport)
+                }
+            } else if let removedName = OBSWebSocketProtocol.parseInputRemovedEvent(from: data) {
+                trackedInputs.removeAll { $0.inputName == removedName }
+                syncAudioRoutingSafetyState()
+            } else if let renamed = OBSWebSocketProtocol.parseInputNameChangedEvent(from: data) {
+                if let idx = trackedInputs.firstIndex(where: { $0.inputName == renamed.oldName }) {
+                    let old = trackedInputs[idx]
+                    trackedInputs[idx] = OBSInputDescriptor(
+                        inputName: renamed.newName,
+                        inputKind: old.inputKind,
+                        isMuted: old.isMuted
+                    )
+                    syncAudioRoutingSafetyState()
+                }
             }
 
         case 7: // RequestResponse (ignored prior to op:2 Identified)
-            guard state.isConnected,
-                  let response = OBSWebSocketProtocol.parseRequestResponse(from: data) else {
-                return
+            guard state.isConnected else { return }
+            if let response = OBSWebSocketProtocol.parseRequestResponse(from: data),
+               pendingRequests[response.requestId] != nil {
+                resolvePendingRequest(id: response.requestId, response: response)
+            } else if let streamActive = OBSWebSocketProtocol.parseGetStreamStatusResponse(from: data) {
+                isOBSStreaming = streamActive
+                updateCompositeRecordingState()
+            } else if let inputs = OBSWebSocketProtocol.parseGetInputListResponse(from: data) {
+                trackedInputs = inputs
+                isInputsAuditComplete = true
+                syncAudioRoutingSafetyState()
+                for input in inputs where OBSInputDescriptor.desktopAudioCaptureKinds.contains(input.inputKind.lowercased()) {
+                    await queryInputMute(inputName: input.inputName, on: transport)
+                }
+            } else if let muteResp = OBSWebSocketProtocol.parseGetInputMuteResponse(from: data),
+                      let inputName = pendingMuteRequestMap.removeValue(forKey: muteResp.requestId) {
+                applyInputMuteUpdate(name: inputName, isMuted: muteResp.isMuted)
+            } else if let recActive = OBSWebSocketProtocol.parseGetRecordStatusResponse(from: data) {
+                isOBSRecording = recActive
+                updateCompositeRecordingState()
             }
-            resolvePendingRequest(id: response.requestId, response: response)
 
         default:
             break
         }
+    }
+
+    private func queryInputMute(inputName: String, on transport: any OBSWebSocketTransport) async {
+        let reqID = "dante-mute-\(UUID().uuidString)"
+        pendingMuteRequestMap[reqID] = inputName
+        if let payload = OBSWebSocketProtocol.makeGetInputMutePayload(inputName: inputName, requestId: reqID),
+           let text = String(data: payload, encoding: .utf8) {
+            try? await transport.send(text)
+        }
+    }
+
+    func applyRecordStateEvent(_ recordState: OBSRecordOutputState, outputFilename: String? = nil) {
+        switch recordState {
+        case .starting:
+            // Acquire recording resource lease early before output buffers spin up
+            isOBSRecording = true
+            updateCompositeRecordingState()
+            onRecordingStarting?()
+        case .started:
+            let timestamp = clock()
+            isOBSRecording = true
+            isOBSPaused = false
+            lastRecordingStartedAt = timestamp
+            updateCompositeRecordingState()
+            if !hasNotifiedRecordingStarted {
+                hasNotifiedRecordingStarted = true
+                onRecordingStarted?(timestamp)
+            }
+        case .resumed:
+            isOBSRecording = true
+            isOBSPaused = false
+            updateCompositeRecordingState()
+        case .stopped:
+            isOBSRecording = false
+            isOBSPaused = false
+            hasNotifiedRecordingStarted = false
+            updateCompositeRecordingState()
+            onRecordingStopped?(outputFilename)
+        case .paused:
+            isOBSPaused = true
+        case .stopping:
+            break
+        }
+    }
+
+    private func applyInputMuteUpdate(name: String, isMuted: Bool) {
+        if let idx = trackedInputs.firstIndex(where: { $0.inputName == name }) {
+            let existing = trackedInputs[idx]
+            trackedInputs[idx] = OBSInputDescriptor(
+                inputName: existing.inputName,
+                inputKind: existing.inputKind,
+                isMuted: isMuted
+            )
+            syncAudioRoutingSafetyState()
+        }
+    }
+
+    private func updateCompositeRecordingState() {
+        if isOBSRecording || isOBSStreaming {
+            recordingState = .active(recording: isOBSRecording, streaming: isOBSStreaming)
+            if obsRecordingLease == nil {
+                obsRecordingLease = SpeechResourceArbiter.shared.acquireLease(
+                    priority: .recording,
+                    label: "obs-live-output"
+                )
+            }
+        } else {
+            recordingState = .idle
+            releaseRecordingLeaseIfHeld()
+        }
+        syncAudioRoutingSafetyState()
+    }
+
+    private func releaseRecordingLeaseIfHeld() {
+        if let lease = obsRecordingLease {
+            obsRecordingLease = nil
+            SpeechResourceArbiter.shared.releaseLease(lease)
+        }
+    }
+
+    private func syncAudioRoutingSafetyState() {
+        AudioRoutingCoordinator.shared.updateOBSState(
+            recordingState: recordingState,
+            hasUnmutedDesktopAudioCapture: hasUnmutedDesktopAudioCapture
+        )
     }
 
     private func resolvePendingRequest(id: String, response: OBSRequestResponse) {

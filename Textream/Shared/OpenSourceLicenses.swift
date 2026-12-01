@@ -19,6 +19,8 @@ enum OpenSourceLicenseCatalog {
     static func entries(
         includeLocalSpeechModels: Bool,
         includeSparkle: Bool = false,
+        includeSpeechSynthesis: Bool = false,
+        synthesisLicenseText: String? = nil,
         bundle: Bundle = .main
     ) -> [OpenSourceLicenseEntry] {
         var result: [OpenSourceLicenseEntry] = [
@@ -65,6 +67,21 @@ enum OpenSourceLicenseCatalog {
                     summary: "User-selected GGUF speech recognition models downloaded on demand from Hugging Face are governed by their respective open licenses.",
                     fullText: speechModelAttributionsText,
                     urlString: "https://huggingface.co/handy-computer"
+                )
+            )
+        }
+
+        if includeSpeechSynthesis {
+            let trimmedNotice = synthesisLicenseText?.trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(
+                OpenSourceLicenseEntry(
+                    id: "fluidaudio-kokoro",
+                    name: "FluidAudio, Kokoro-82M & NemoTextProcessing",
+                    licenseType: "Apache 2.0 · BSD-2-Clause · MIT",
+                    copyright: "Fluid Inference, Hexgrad (Kokoro-82M), NVIDIA NeMo / text-processing-rs, Misaki G2P, FastCluster contributors",
+                    summary: "On-device Core ML neural speech synthesis runtime, English G2P/text normalization, and optional user-downloaded Kokoro-82M voice packs.",
+                    fullText: (trimmedNotice?.isEmpty == false ? trimmedNotice! : speechSynthesisFallbackLicense),
+                    urlString: "https://github.com/PlaybookMediaLLC/FluidAudio"
                 )
             )
         }
@@ -184,5 +201,12 @@ enum OpenSourceLicenseCatalog {
     COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
     IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
     CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+    """
+
+    private static let speechSynthesisFallbackLicense = """
+    FluidAudio (PlaybookMediaLLC/FluidAudio), Kokoro-82M, NemoTextProcessing (text-processing-rs),
+    and Misaki English G2P are licensed under the Apache License, Version 2.0.
+    FastClusterWrapper is licensed under the BSD-2-Clause License.
+    GPL-3.0 components (LuxTtsG2pResources / eSpeak-NG) are strictly excluded from Dante for Creators.
     """
 }
