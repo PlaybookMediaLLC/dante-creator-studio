@@ -886,14 +886,36 @@ nonisolated enum NLEMarkerExporter {
             )
         }
 
+        let sortedMarkers = record.markers.sorted { lhs, rhs in
+            if lhs.timestampSeconds != rhs.timestampSeconds {
+                return lhs.timestampSeconds < rhs.timestampSeconds
+            }
+            return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
+        }
+
+        // Single winning chapter-marker per quantized start frame (.chapter > .pageBreak > .goodTakeStart)
+        var winningChapterIDByFrame: [Int64: UUID] = [:]
+        var winningPriorityByFrame: [Int64: Int] = [:]
+        for marker in sortedMarkers {
+            let clampedStart = min(max(0, totalFrames - 1), timebase.snappedFrameCount(seconds: marker.timestampSeconds))
+            let prio = chapterPriority(for: marker.kind)
+            if prio > 0 {
+                let existingPrio = winningPriorityByFrame[clampedStart] ?? 0
+                if prio > existingPrio {
+                    winningPriorityByFrame[clampedStart] = prio
+                    winningChapterIDByFrame[clampedStart] = marker.id
+                }
+            }
+        }
+
         var markerLines: [String] = []
-        for marker in record.markers.sorted(by: { $0.timestampSeconds < $1.timestampSeconds }) {
+        let oneFrameStr = timebase.fcpxmlTime(forFrameCount: 1)
+        for marker in sortedMarkers {
             let clampedStart = min(max(0, totalFrames - 1), timebase.snappedFrameCount(seconds: marker.timestampSeconds))
             let startStr = timebase.fcpxmlTime(forFrameCount: clampedStart)
-            let oneFrameStr = timebase.fcpxmlTime(forFrameCount: 1)
             let valueEscaped = xmlEscape(marker.label)
             let noteEscaped = xmlEscape(marker.kind.displayLabel)
-            if marker.kind == .pageBreak || marker.kind == .goodTakeStart {
+            if winningChapterIDByFrame[clampedStart] == marker.id {
                 markerLines.append(
                     "                    <chapter-marker start=\"\(startStr)\" duration=\"\(oneFrameStr)\" value=\"\(valueEscaped)\" posterOffset=\"0s\" note=\"\(noteEscaped)\"/>"
                 )

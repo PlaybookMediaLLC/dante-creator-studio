@@ -1193,7 +1193,7 @@ nonisolated struct SyncedScriptFingerprint: Codable, Equatable, Sendable {
     init(script: DanteScript) {
         self.syncTimestampMillis = Int64((script.syncTimestamp.timeIntervalSince1970 * 1000.0).rounded())
         self.isDeleted = script.isDeleted
-        let canonical = "\(script.title)\u{1E}\(script.pages.joined(separator: "\u{1F}"))\u{1E}\(script.targetWPM)\u{1E}\(script.isPinned ? "1" : "0")\u{1E}\(script.presetID?.rawValue ?? "")\u{1E}\(script.folderID?.uuidString ?? "")\u{1E}\(script.tags.joined(separator: "\u{1F}"))\u{1E}\(script.pageTitles.joined(separator: "\u{1F}"))"
+        let canonical = script.canonicalTieBreakerKey
         #if canImport(CryptoKit)
         let digest = SHA256.hash(data: Data(canonical.utf8))
         self.contentDigest = digest.map { String(format: "%02x", $0) }.joined()

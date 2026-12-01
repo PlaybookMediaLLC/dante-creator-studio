@@ -406,7 +406,9 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
               isPinned == other.isPinned,
               folderID == other.folderID,
               tags == other.tags,
-              pageTitles == other.pageTitles else {
+              pageTitles == other.pageTitles,
+              localeIdentifier == other.localeIdentifier,
+              speakerVoiceAssignments == other.speakerVoiceAssignments else {
             return false
         }
         let tol = Self.syncDateToleranceSeconds
@@ -432,9 +434,9 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         return max(now, minimumNext)
     }
 
-    /// Canonical tie-breaker key ensuring `DanteScript.merge(local: a, remote: b)` is
-    /// strictly commutative when both sides share an identical `syncTimestamp` and deletion state.
-    private nonisolated var canonicalTieBreakerKey: String {
+    /// Canonical tie-breaker and content-digest key ensuring `DanteScript.merge(local: a, remote: b)`
+    /// and `SyncedScriptFingerprint` stay strictly deterministic and in parity across all synced fields.
+    nonisolated var canonicalTieBreakerKey: String {
         let joinedPages = pages.joined(separator: "\u{1F}")
         let joinedTags = tags.joined(separator: "\u{1F}")
         let joinedTitles = pageTitles.joined(separator: "\u{1F}")

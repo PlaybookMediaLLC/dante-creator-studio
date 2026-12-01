@@ -855,7 +855,14 @@ struct PromptScript: Equatable, Sendable {
                 let end = word.index(start, offsetBy: partCharCount)
                 let part = String(word[start..<end])
                 let rawStartUTF16 = parsed.utf16RawOffset(forPlainCharOffset: plainSubOffset)
-                let rawEndUTF16 = parsed.utf16RawOffset(forPlainCharOffset: plainSubOffset + partCharCount)
+                let rawEndUTF16: Int
+                if partCharCount > 0, !parsed.rawCharToUTF16.isEmpty {
+                    let lastRawCharIdx = parsed.rawOffset(forPlainOffset: plainSubOffset + partCharCount - 1)
+                    let endIdx = min(lastRawCharIdx + 1, parsed.rawCharToUTF16.count - 1)
+                    rawEndUTF16 = parsed.rawCharToUTF16[endIdx]
+                } else {
+                    rawEndUTF16 = rawStartUTF16
+                }
                 let rawLengthUTF16 = max(0, rawEndUTF16 - rawStartUTF16)
                 let isInsideAnnotationSpan = !boundaryIndex.isMultiple(of: 2)
                 let range = offset..<endOffset

@@ -8,14 +8,14 @@ import Foundation
 /// Backward-compatible façade over `ScriptImporter` and `ArchiveZipReader`.
 typealias PPTXZipReader = ArchiveZipReader
 
-enum PresentationNotesExtractor {
+nonisolated enum PresentationNotesExtractor {
 
-    enum ExtractionError: LocalizedError {
+    nonisolated enum ExtractionError: LocalizedError {
         case unsupportedFormat
         case extractionFailed(String)
         case noNotesFound
 
-        var errorDescription: String? {
+        nonisolated var errorDescription: String? {
             switch self {
             case .unsupportedFormat:
                 return "Unsupported file format. Please drop a .pptx or .key file."
