@@ -122,8 +122,8 @@ final class SmartRetakeTests: XCTestCase {
         XCTAssertEqual(PromptMatcher.editDistance("", "abc"), 3)
         XCTAssertEqual(PromptMatcher.editDistance("abc", ""), 3)
         XCTAssertEqual(PromptMatcher.editDistance("kitten", "sitting"), 3)
-        // CRLF is a single extended grapheme cluster in Swift, matching "\n" with distance 1
-        XCTAssertEqual(PromptMatcher.editDistance("a\r\nb", "a\nb"), 1)
+        // CRLF is a single extended grapheme cluster (grapheme distance 1 vs UTF-8 byte distance 2)
+        XCTAssertEqual(PromptMatcher.editDistance("a\r\nb", "axb"), 1)
         // NFC vs NFD canonical equivalence ("café" == "cafe\u{0301}")
         XCTAssertEqual(PromptMatcher.editDistance("caf\u{00E9}", "cafe\u{0301}"), 0)
         // CJK characters
@@ -137,12 +137,17 @@ final class SmartRetakeTests: XCTestCase {
         _ = pairMatcher.match(transcript: "we need topic a backlog item")
         XCTAssertGreaterThan(pairMatcher.recognizedCharacterCount, 20)
 
-        // Annotations-only (n == 0) and single-token (n == 1) scripts never trap
+        // Truly empty, annotations-only (n == 0), single-token (n == 1), and CJK short-token scripts
+        var trulyEmpty = PromptMatcher(source: PromptScript(""))
+        XCTAssertEqual(trulyEmpty.match(transcript: "hello"), 0)
         var emptyMatcher = PromptMatcher(source: PromptScript("[pause] [smile]"))
         XCTAssertEqual(emptyMatcher.matchWithEvent(transcript: "hello world"), .unchanged)
+        XCTAssertEqual(emptyMatcher.recognizedCharacterCount, emptyMatcher.source.characterCount)
         var singleMatcher = PromptMatcher(source: PromptScript("Creators"))
         _ = singleMatcher.match(transcript: "creators")
         XCTAssertEqual(singleMatcher.recognizedCharacterCount, singleMatcher.source.characterCount)
+        var cjkMatcher = PromptMatcher(source: PromptScript("今天录制视频"))
+        XCTAssertEqual(cjkMatcher.match(transcript: "今天录制视频"), cjkMatcher.source.characterCount)
 
         // Struct value-copy isolation: mutating a copy does not mutate the original
         var original = PromptMatcher(source: pairScript)

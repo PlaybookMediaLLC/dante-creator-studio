@@ -134,7 +134,8 @@ struct PromptMatcherTests {
         #expect(PromptMatcher.editDistance("", "") == 0)
         #expect(PromptMatcher.editDistance("", "abc") == 3)
         #expect(PromptMatcher.editDistance("kitten", "sitting") == 3)
-        #expect(PromptMatcher.editDistance("a\r\nb", "a\nb") == 1)
+        // CRLF is a single extended grapheme cluster (grapheme distance 1 vs UTF-8 byte distance 2)
+        #expect(PromptMatcher.editDistance("a\r\nb", "axb") == 1)
         #expect(PromptMatcher.editDistance("caf\u{00E9}", "cafe\u{0301}") == 0)
         #expect(PromptMatcher.editDistance("今天录制", "今天播报") == 2)
     }
@@ -146,16 +147,25 @@ struct PromptMatcherTests {
         let reached = speak("we need topic a backlog item", into: &pairMatcher)
         #expect(reached > 20)
 
-        var emptyMatcher = PromptMatcher(source: PromptScript("[pause]"))
-        #expect(emptyMatcher.match(transcript: "hello") == 0)
+        // Truly empty vs annotations-only (advances past leading annotation)
+        var trulyEmpty = PromptMatcher(source: PromptScript(""))
+        #expect(trulyEmpty.match(transcript: "hello") == 0)
+        var annotationOnly = PromptMatcher(source: PromptScript("[pause]"))
+        #expect(annotationOnly.match(transcript: "hello") == annotationOnly.source.characterCount)
+        #expect(annotationOnly.matchWithEvent(transcript: "hello") == .unchanged)
 
+        // Single-token and CJK short-token scripts (<4-char pair skip path)
         var singleMatcher = PromptMatcher(source: PromptScript("Creators"))
         #expect(singleMatcher.match(transcript: "creators") == singleMatcher.source.characterCount)
+        var cjkMatcher = PromptMatcher(source: PromptScript("今天录制视频"))
+        #expect(cjkMatcher.match(transcript: "今天录制视频") == cjkMatcher.source.characterCount)
 
+        // Value-copy isolation: mutating a copy leaves original and its DP buffers intact
         var original = PromptMatcher(source: pairScript)
         var copy = original
         _ = speak("we need topic a backlog item before shipping today", into: &copy)
         #expect(original.recognizedCharacterCount == 0)
         #expect(copy.recognizedCharacterCount > 0)
+        #expect(speak("we need to pick", into: &original) > 0)
     }
 }
