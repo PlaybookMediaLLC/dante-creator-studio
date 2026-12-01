@@ -157,15 +157,11 @@ final class RehearsalCoordinator {
     /// Optional earcon/haptic hook invoked BEFORE acoustic drain finishes (VoiceOver-safe `#98`).
     @ObservationIgnored var onPreTurnReadinessSignal: (@MainActor () -> Void)?
 
-    /// Swift 6 Sendable teardown box so `deinit` never reads `@MainActor`-isolated stored properties directly.
-    private nonisolated final class TeardownHandles: @unchecked Sendable {
+    /// Swift 6 Sendable teardown state so `deinit` never reads `@MainActor`-isolated stored properties directly.
+    private nonisolated struct TeardownHandles: Sendable {
         let routingCoordinator: AudioRoutingCoordinator
         var emergencyHaltToken: UUID?
         var stageCueTimerTask: Task<Void, Never>?
-
-        init(routingCoordinator: AudioRoutingCoordinator) {
-            self.routingCoordinator = routingCoordinator
-        }
     }
 
     @ObservationIgnored private let teardownLock: OSAllocatedUnfairLock<TeardownHandles>
