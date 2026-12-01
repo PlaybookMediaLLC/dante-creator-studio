@@ -13,27 +13,33 @@ import (
 	"time"
 )
 
-func TestResolveRetriesHTTP618WithBackoffAndCacheReset(t *testing.T) {
+func TestResolveRetriesHTTP618WithBackoffAndFullCacheReset(t *testing.T) {
 	pkgDir := t.TempDir()
 	cacheDir := filepath.Join(t.TempDir(), "spm cli cache")
 
-	// Seed corrupt artifact markers that must be cleared after attempt 2.
+	// Seed corrupt state across .build and --cache-path (artifacts, checkouts, repositories, manifests).
 	pkgArtifacts := filepath.Join(pkgDir, ".build", "artifacts")
+	pkgCheckouts := filepath.Join(pkgDir, ".build", "checkouts")
 	wsState := filepath.Join(pkgDir, ".build", "workspace-state.json")
 	cacheArtifacts := filepath.Join(cacheDir, "artifacts")
-	for _, dir := range []string{pkgArtifacts, cacheArtifacts} {
+	cacheRepos := filepath.Join(cacheDir, "repositories")
+	cacheManifests := filepath.Join(cacheDir, "manifests")
+	for _, dir := range []string{pkgArtifacts, pkgCheckouts, cacheArtifacts, cacheRepos, cacheManifests} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(pkgArtifacts, "stale.bin"), []byte("bad"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(wsState, []byte("{corrupt"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cacheArtifacts, "stale.zip"), []byte("bad"), 0o644); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{
+		filepath.Join(pkgArtifacts, "stale.bin"),
+		filepath.Join(pkgCheckouts, "stale.swift"),
+		wsState,
+		filepath.Join(cacheArtifacts, "stale.zip"),
+		filepath.Join(cacheRepos, "corrupt.git"),
+		filepath.Join(cacheManifests, "manifest.db"),
+	} {
+		if err := os.WriteFile(f, []byte("corrupt"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	origExec := execSwiftCommand
@@ -54,11 +60,14 @@ func TestResolveRetriesHTTP618WithBackoffAndCacheReset(t *testing.T) {
 				fmt.Fprintln(stderr, "error: failed downloading 'https://github.com/handy-computer/transcribe.cpp/releases/download/v0.2.3/TranscribeCpp.xcframework.zip' which is required by binary target 'CTranscribe': badResponseStatusCode(618)")
 				return errors.New("exit status 1")
 			}
-			// On attempt 3, corrupt markers must have been wiped.
-			for _, p := range []string{pkgArtifacts, wsState, cacheArtifacts} {
+			// On attempt 3, corrupt .build and cache contents must have been wiped (with cacheDir recreated).
+			for _, p := range []string{pkgArtifacts, pkgCheckouts, wsState, cacheArtifacts, cacheRepos, cacheManifests} {
 				if _, err := os.Stat(p); !os.IsNotExist(err) {
 					t.Errorf("expected %s to be cleared before attempt 3", p)
 				}
+			}
+			if info, err := os.Stat(cacheDir); err != nil || !info.IsDir() {
+				t.Errorf("expected cacheDir %s to be recreated before attempt 3", cacheDir)
 			}
 			return nil
 		}
@@ -93,8 +102,13 @@ func TestResolveRetriesHTTP618WithBackoffAndCacheReset(t *testing.T) {
 	}
 }
 
-func TestBuildRetriesDeferredHTTP618DownloadError(t *testing.T) {
+func TestBuildRetriesDeferredHTTP618AndExhaustionReportsAttempts(t *testing.T) {
 	pkgDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "spm-cache")
+	if err := os.MkdirAll(filepath.Join(cacheDir, "manifests"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
 	origExec := execSwiftCommand
 	origSleep := sleepDuration
 	t.Cleanup(func() {
@@ -102,6 +116,7 @@ func TestBuildRetriesDeferredHTTP618DownloadError(t *testing.T) {
 		sleepDuration = origSleep
 	})
 
+	// Case 1: maxAttempts == 2 clears cache after attempt 1 and succeeds on attempt 2.
 	buildAttempts := 0
 	var sleeps []time.Duration
 	execSwiftCommand = func(args []string, stdout, stderr io.Writer) error {
@@ -111,6 +126,9 @@ func TestBuildRetriesDeferredHTTP618DownloadError(t *testing.T) {
 				fmt.Fprintln(stderr, "error: failed downloading 'https://github.com/handy-computer/transcribe.cpp/releases/download/v0.2.3/TranscribeCpp.xcframework.zip': badResponseStatusCode(618)")
 				return errors.New("exit status 1")
 			}
+			if _, err := os.Stat(filepath.Join(cacheDir, "manifests")); !os.IsNotExist(err) {
+				t.Errorf("expected cache manifests to be cleared before attempt 2 when maxAttempts=2")
+			}
 		}
 		return nil
 	}
@@ -118,8 +136,8 @@ func TestBuildRetriesDeferredHTTP618DownloadError(t *testing.T) {
 		sleeps = append(sleeps, d)
 	}
 
-	cfg := spmRetryConfig{maxAttempts: 3, initialDelay: 3 * time.Second, maxDelay: 10 * time.Second}
-	if err := resolveAndBuildSwiftPackage(pkgDir, "", cfg); err != nil {
+	cfg := spmRetryConfig{maxAttempts: 2, initialDelay: 3 * time.Second, maxDelay: 10 * time.Second}
+	if err := resolveAndBuildSwiftPackage(pkgDir, cacheDir, cfg); err != nil {
 		t.Fatalf("expected deferred download retry to succeed, got: %v", err)
 	}
 	if buildAttempts != 2 {
@@ -127,6 +145,28 @@ func TestBuildRetriesDeferredHTTP618DownloadError(t *testing.T) {
 	}
 	if !reflect.DeepEqual(sleeps, []time.Duration{3 * time.Second}) {
 		t.Fatalf("unexpected sleeps: %v", sleeps)
+	}
+
+	// Case 2: exhausted transient download retries on build return a wrapped attempt count.
+	buildAttempts = 0
+	sleeps = nil
+	execSwiftCommand = func(args []string, stdout, stderr io.Writer) error {
+		if args[0] == "build" {
+			buildAttempts++
+			fmt.Fprintln(stderr, "error: failed downloading binary target: badResponseStatusCode(618)")
+			return errors.New("exit status 1")
+		}
+		return nil
+	}
+	err := resolveAndBuildSwiftPackage(pkgDir, "", spmRetryConfig{maxAttempts: 3, initialDelay: 2 * time.Second, maxDelay: 3 * time.Second})
+	if err == nil || !strings.Contains(err.Error(), "swift build failed after 3 attempts") {
+		t.Fatalf("expected wrapped build exhaustion error, got: %v", err)
+	}
+	if buildAttempts != 3 {
+		t.Fatalf("expected 3 build attempts, got %d", buildAttempts)
+	}
+	if !reflect.DeepEqual(sleeps, []time.Duration{2 * time.Second, 3 * time.Second}) {
+		t.Fatalf("unexpected clamped build sleeps: %v", sleeps)
 	}
 }
 
@@ -154,8 +194,9 @@ func TestBuildFailsFastOnSwiftCompilerError(t *testing.T) {
 	}
 
 	cfg := spmRetryConfig{maxAttempts: 5, initialDelay: 5 * time.Second, maxDelay: 60 * time.Second}
-	if err := resolveAndBuildSwiftPackage(pkgDir, "", cfg); err == nil {
-		t.Fatal("expected compiler error to fail build")
+	err := resolveAndBuildSwiftPackage(pkgDir, "", cfg)
+	if err == nil || !strings.Contains(err.Error(), "swift build failed:") {
+		t.Fatalf("expected wrapped compiler failure error, got: %v", err)
 	}
 	if buildAttempts != 1 {
 		t.Fatalf("expected fail-fast (1 build attempt) on compiler error, got %d", buildAttempts)
@@ -200,7 +241,7 @@ func TestResolveExhaustsRetriesWithClampedBackoff(t *testing.T) {
 
 func TestLoadSPMCachePathAndRetryConfigValidation(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	t.Setenv("HOME", home+"//")
 
 	unsafe := []string{
 		"/", "/tmp", "/var", "/private/tmp", "/private/var", "/Users", "/home",
@@ -220,9 +261,11 @@ func TestLoadSPMCachePathAndRetryConfigValidation(t *testing.T) {
 		t.Fatalf("expected valid cache path %q, got (%q, %v)", valid, got, err)
 	}
 
-	t.Setenv("SPM_RESOLVE_MAX_ATTEMPTS", "0")
-	if _, err := loadSPMRetryConfig(); err == nil {
-		t.Error("expected SPM_RESOLVE_MAX_ATTEMPTS=0 to be rejected")
+	for _, bad := range []string{"0", "-1", "abc", "+5"} {
+		t.Setenv("SPM_RESOLVE_MAX_ATTEMPTS", bad)
+		if _, err := loadSPMRetryConfig(); err == nil {
+			t.Errorf("expected invalid SPM_RESOLVE_MAX_ATTEMPTS=%q to be rejected", bad)
+		}
 	}
 	t.Setenv("SPM_RESOLVE_MAX_ATTEMPTS", "3")
 	t.Setenv("SPM_RESOLVE_INITIAL_DELAY", "30")

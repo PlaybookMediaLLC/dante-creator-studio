@@ -12,6 +12,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -193,8 +194,14 @@ func isSafeCachePath(raw string) bool {
 	case "/", ".", "..", "/tmp", "/var", "/private/tmp", "/private/var", "/Users", "/home":
 		return false
 	}
-	if home := strings.TrimRight(strings.TrimSpace(os.Getenv("HOME")), "/"); home != "" && trimmed == home {
-		return false
+	if home := strings.TrimSpace(os.Getenv("HOME")); home != "" {
+		for strings.Contains(home, "//") {
+			home = strings.ReplaceAll(home, "//", "/")
+		}
+		home = strings.TrimRight(home, "/")
+		if home != "" && trimmed == home {
+			return false
+		}
 	}
 	if strings.HasPrefix(trimmed, "/") && strings.Count(trimmed, "/") < 2 {
 		return false
@@ -218,12 +225,13 @@ func shouldClearArtifactsBeforeRetry(attempt, maxAttempts int) bool {
 func clearSwiftPMArtifacts(pkgDir, cachePath string) {
 	for _, target := range []string{
 		filepath.Join(pkgDir, ".build", "artifacts"),
+		filepath.Join(pkgDir, ".build", "checkouts"),
 		filepath.Join(pkgDir, ".build", "workspace-state.json"),
 	} {
 		_ = os.RemoveAll(target)
 	}
 	if cachePath != "" && isSafeCachePath(cachePath) {
-		_ = os.RemoveAll(filepath.Join(cachePath, "artifacts"))
+		_ = os.RemoveAll(cachePath)
 	}
 }
 
@@ -259,12 +267,6 @@ func isTransientSwiftPMDownloadError(output string) bool {
 }
 
 func resolveAndBuildSwiftPackage(pkgDir, cachePath string, cfg spmRetryConfig) error {
-	if cachePath != "" {
-		if err := os.MkdirAll(cachePath, 0o755); err != nil {
-			return err
-		}
-	}
-
 	// Step 1: Resolve dependencies & remote binary targets with exponential backoff.
 	// GitHub release asset downloads (e.g. TranscribeCpp.xcframework.zip) can intermittently
 	// return HTTP 618 (jwt:expired) or transient CDN timeouts; each retry requests a fresh URL.
@@ -286,7 +288,7 @@ func resolveAndBuildSwiftPackage(pkgDir, cachePath string, cfg spmRetryConfig) e
 		}
 		fmt.Fprintf(os.Stderr, "[speech-tracking] WARNING: swift package resolve failed on attempt %d/%d (%v)\n", attempt, cfg.maxAttempts, err)
 		if shouldClearArtifactsBeforeRetry(attempt, cfg.maxAttempts) {
-			fmt.Fprintln(os.Stderr, "[speech-tracking] Clearing cached SwiftPM artifacts before retry")
+			fmt.Fprintln(os.Stderr, "[speech-tracking] Clearing cached SwiftPM state before retry")
 			clearSwiftPMArtifacts(pkgDir, cachePath)
 		}
 		if delay > 0 {
@@ -301,18 +303,26 @@ func resolveAndBuildSwiftPackage(pkgDir, cachePath string, cfg spmRetryConfig) e
 	buildArgs := swiftPackageArgs([]string{"build", "-c", "release"}, pkgDir, cachePath)
 	delay = cfg.initialDelay
 	for attempt := 1; attempt <= cfg.maxAttempts; attempt++ {
+		if cachePath != "" {
+			if err := os.MkdirAll(cachePath, 0o755); err != nil {
+				return err
+			}
+		}
 		buf := &tailBuffer{limit: maxCapturedBuildOutput}
 		out := io.MultiWriter(os.Stderr, buf)
 		err := execSwiftCommand(buildArgs, out, out)
 		if err == nil {
 			return nil
 		}
-		if !isTransientSwiftPMDownloadError(buf.String()) || attempt >= cfg.maxAttempts {
-			return err
+		if !isTransientSwiftPMDownloadError(buf.String()) {
+			return fmt.Errorf("swift build failed: %w", err)
+		}
+		if attempt >= cfg.maxAttempts {
+			return fmt.Errorf("swift build failed after %d attempts: %w", cfg.maxAttempts, err)
 		}
 		fmt.Fprintf(os.Stderr, "[speech-tracking] WARNING: swift build hit a transient SwiftPM download failure on attempt %d/%d (%v)\n", attempt, cfg.maxAttempts, err)
 		if shouldClearArtifactsBeforeRetry(attempt, cfg.maxAttempts) {
-			fmt.Fprintln(os.Stderr, "[speech-tracking] Clearing cached SwiftPM artifacts before retry")
+			fmt.Fprintln(os.Stderr, "[speech-tracking] Clearing cached SwiftPM state before retry")
 			clearSwiftPMArtifacts(pkgDir, cachePath)
 		}
 		if delay > 0 {
@@ -355,7 +365,8 @@ func (b *tailBuffer) String() string {
 
 func must(err error) {
 	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
 			fail(string(ee.Stderr))
 		}
 		fail(err.Error())

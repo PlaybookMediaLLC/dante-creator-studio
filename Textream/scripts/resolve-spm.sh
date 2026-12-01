@@ -284,10 +284,10 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
   # wipe cached artifacts/SourcePackages to recover from a stale or corrupted cache.
   if [ "$attempt" -eq 2 ] || { [ "$attempt" -eq 1 ] && [ "$MAX_ATTEMPTS" -eq 2 ]; }; then
     if [ "$MODE" = "swiftpm" ]; then
-      echo "[resolve-spm] Clearing cached SwiftPM artifacts before retry for ${TARGET_LABEL}" >&2
-      rm -rf -- "$PACKAGE_PATH/.build/artifacts" "$PACKAGE_PATH/.build/workspace-state.json"
+      echo "[resolve-spm] Clearing cached SwiftPM state before retry for ${TARGET_LABEL}" >&2
+      rm -rf -- "$PACKAGE_PATH/.build/artifacts" "$PACKAGE_PATH/.build/checkouts" "$PACKAGE_PATH/.build/workspace-state.json"
       if [ -n "$CACHE_PATH" ]; then
-        rm -rf -- "$CACHE_PATH/artifacts"
+        rm -rf -- "$CACHE_PATH"
       fi
     else
       echo "[resolve-spm] Clearing cached SourcePackages directory before retry: ${SOURCE_PACKAGES_DIR}" >&2

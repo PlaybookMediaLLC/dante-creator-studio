@@ -28,6 +28,16 @@ jobs:
       - name: Run Python unit tests
         run: python3 -B -m unittest discover -s tests -p 'test_*.py' -v
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Run Go benchmark runner unit tests
+        run: |
+          (cd benchmarks/speech-tracking && go vet run.go run_test.go && go test -v -race run.go run_test.go)
+          (cd benchmarks/desktop && go vet run.go download_test.go && go test -v -race run.go download_test.go)
+
   macos-and-ios-tests:
     name: macOS & iOS Build + Unit Tests + Speech Benchmark
     runs-on: macos-26
@@ -42,18 +52,6 @@ jobs:
         with:
           go-version: "1.23"
 
-      - name: Cache SwiftPM CLI artifacts (speech-tracking)
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/spm-cli-cache
-          key: spm-cli-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('benchmarks/speech-tracking/Package.swift', 'Textream/Vendor/TranscribeCpp/Package.swift') }}
-
-      - name: Run speech-tracking benchmark gate
-        working-directory: benchmarks/speech-tracking
-        env:
-          SPM_CACHE_PATH: ${{ runner.temp }}/spm-cli-cache
-        run: go run run.go -check
-
       - name: Detect Xcode version
         id: xcode
         run: |
@@ -61,6 +59,21 @@ jobs:
           printf '%s\n' "$XCODE_INFO"
           XCODE_KEY="$(printf '%s' "$XCODE_INFO" | tr '\n' '-' | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
           echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM CLI artifacts (speech-tracking)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/spm-cli-cache
+            benchmarks/speech-tracking/.build/artifacts
+            benchmarks/speech-tracking/.build/workspace-state.json
+          key: spm-cli-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('benchmarks/speech-tracking/Package.swift', 'Textream/Vendor/TranscribeCpp/Package.swift') }}
+
+      - name: Run speech-tracking benchmark gate
+        working-directory: benchmarks/speech-tracking
+        env:
+          SPM_CACHE_PATH: ${{ runner.temp }}/spm-cli-cache
+        run: go run run.go -check
 
       - name: Cache SwiftPM source packages
         uses: actions/cache@v4

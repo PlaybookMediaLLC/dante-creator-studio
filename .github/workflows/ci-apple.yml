@@ -7,8 +7,13 @@ on:
       - 'scripts/**'
       - 'tests/**'
       - 'benchmarks/desktop/run.go'
+      - 'benchmarks/desktop/download_test.go'
+      - 'benchmarks/speech-tracking/run.go'
+      - 'benchmarks/speech-tracking/run_test.go'
       - 'benchmarks/speech-synthesis/**'
       - '.github/workflows/ci-apple.yml'
+      - '.github/workflows/ci-build-test.yml'
+      - '.github/workflows/ios-tests.yml'
       - '.github/workflows/release.yml'
       - '.github/workflows/desktop-bench.yml'
       - '.github/workflows/speech-tracking.yml'
@@ -66,8 +71,12 @@ jobs:
       - name: Cache SwiftPM CLI artifacts (DanteSynthesisKit)
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/spm-cli-dsk-cache
-          key: spm-cli-dsk-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Textream/Vendor/DanteSynthesisKit/Package.swift', 'Textream/Vendor/DanteSynthesisKit/Package@swift-6.2.swift', 'Textream/Vendor/DanteSynthesisKit/Package.resolved') }}
+          path: |
+            ${{ runner.temp }}/spm-cli-dsk-cache
+            Textream/Vendor/DanteSynthesisKit/.build/artifacts
+            Textream/Vendor/DanteSynthesisKit/.build/checkouts
+            Textream/Vendor/DanteSynthesisKit/.build/workspace-state.json
+          key: spm-cli-dsk-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/DanteSynthesisKit/Package.swift', 'Textream/Vendor/DanteSynthesisKit/Package@swift-6.2.swift', 'Textream/Vendor/DanteSynthesisKit/Package.resolved') }}
 
       - name: Resolve DanteSynthesisKit SwiftPM dependencies
         run: |

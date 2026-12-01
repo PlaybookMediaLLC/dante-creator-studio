@@ -359,20 +359,29 @@ class SwiftPMResolutionTests(unittest.TestCase):
                     self.assertNotIn("-clonedSourcePackagesDirPath", archive_cmd)
                     self.assertNotIn("", archive_cmd)
 
-    def test_package_path_mode_resolves_and_retries_http_618_with_cache_reset(self):
+    def test_package_path_mode_resolves_and_retries_http_618_with_full_cache_reset(self):
         pkg = self.root / "My Swift Package"
         pkg.mkdir(parents=True)
         (pkg / "Package.swift").write_text("// swift-tools-version: 5.9\n")
 
-        # Seed corrupt markers in both .build and --cache-path.
+        # Seed corrupt markers across .build (artifacts, checkouts, workspace-state) and --cache-path (artifacts, repositories, manifests).
         pkg_marker = pkg / ".build/artifacts/corrupt.marker"
         pkg_marker.parent.mkdir(parents=True, exist_ok=True)
         pkg_marker.write_text("bad")
+        checkout_marker = pkg / ".build/checkouts/corrupt.swift"
+        checkout_marker.parent.mkdir(parents=True, exist_ok=True)
+        checkout_marker.write_text("bad")
         ws_marker = pkg / ".build/workspace-state.json"
         ws_marker.write_text("{corrupt")
         cache_marker = self.cache_dir / "artifacts/corrupt.zip"
         cache_marker.parent.mkdir(parents=True, exist_ok=True)
         cache_marker.write_text("bad")
+        repo_marker = self.cache_dir / "repositories/corrupt.git"
+        repo_marker.parent.mkdir(parents=True, exist_ok=True)
+        repo_marker.write_text("bad")
+        manifest_marker = self.cache_dir / "manifests/manifest.db"
+        manifest_marker.parent.mkdir(parents=True, exist_ok=True)
+        manifest_marker.write_text("bad")
 
         result, state = self.run_resolve(
             "--package-path", str(pkg),
@@ -398,9 +407,44 @@ class SwiftPMResolutionTests(unittest.TestCase):
         self.assertFalse(state["calls"][2]["ws_marker"])
         self.assertFalse(state["calls"][2]["cache_marker"])
         self.assertIn("::warning::", result.stdout)
-        self.assertFalse(pkg_marker.exists())
-        self.assertFalse(ws_marker.exists())
-        self.assertFalse(cache_marker.exists())
+        for p in (pkg_marker, checkout_marker, ws_marker, cache_marker, repo_marker, manifest_marker):
+            self.assertFalse(p.exists(), f"Expected {p} to be cleared on retry self-heal")
+        self.assertTrue(self.cache_dir.is_dir(), "Expected cache_dir to be recreated before retry")
+
+    def test_package_path_mode_without_cache_path_with_env_and_exhaustion(self):
+        pkg = self.root / "StandalonePkg"
+        pkg.mkdir(parents=True)
+        (pkg / "Package.swift").write_text("// swift-tools-version: 5.9\n")
+
+        # 1) Without --cache-path or SPM_CACHE_PATH: omits --cache-path flag.
+        result, state = self.run_resolve(
+            "--package-path", str(pkg),
+            "--max-attempts", "2",
+            "--initial-delay", "0",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(state["attempts"], 1)
+        self.assertEqual(state["calls"][0]["args"], ["package", "resolve", "--package-path", str(pkg)])
+
+        # 2) With SPM_CACHE_PATH env var and exhausted retries: propagates exit code and emits ::error::.
+        self.state_file.unlink(missing_ok=True)
+        result, state = self.run_resolve(
+            "--package-path", str(pkg),
+            "--max-attempts", "2",
+            "--initial-delay", "0",
+            SPM_CACHE_PATH=str(self.cache_dir),
+            FAIL_UNTIL="5",
+            FAIL_CODE="1",
+            GITHUB_ACTIONS="true",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(state["attempts"], 2)
+        self.assertEqual(
+            state["calls"][0]["args"],
+            ["package", "resolve", "--package-path", str(pkg), "--cache-path", str(self.cache_dir)],
+        )
+        self.assertIn("::error::", result.stdout)
+        self.assertIn("after 2 attempts", result.stderr)
 
     def test_package_path_mode_rejects_invalid_combinations_and_unsafe_cache_paths(self):
         pkg = self.root / "ValidPkg"
@@ -462,13 +506,19 @@ class SwiftPMResolutionTests(unittest.TestCase):
                 self.assertIn("runs-on: macos-26", wf_text)
                 self.assertNotIn("runs-on: macos-15", wf_text)
 
-        # Speech-tracking workflows must cache SwiftPM CLI artifacts and pass SPM_CACHE_PATH
+        # Speech-tracking workflows must cache SwiftPM CLI + extracted .build artifacts with Xcode version key and run Go unit tests
         for wf_name in ("ci-build-test.yml", "speech-tracking.yml"):
             with self.subTest(speech_tracking_cache=wf_name):
                 wf_text = (ROOT / ".github/workflows" / wf_name).read_text()
-                self.assertIn("path: ${{ runner.temp }}/spm-cli-cache", wf_text)
-                self.assertIn("key: spm-cli-v1-", wf_text)
+                self.assertIn("${{ runner.temp }}/spm-cli-cache", wf_text)
+                self.assertIn("benchmarks/speech-tracking/.build/artifacts", wf_text)
+                self.assertIn("benchmarks/speech-tracking/.build/workspace-state.json", wf_text)
+                self.assertIn("key: spm-cli-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-", wf_text)
                 self.assertIn("SPM_CACHE_PATH: ${{ runner.temp }}/spm-cli-cache", wf_text)
+                self.assertIn("go test -v -race run.go run_test.go", wf_text)
+
+        ci_build_text = (ROOT / ".github/workflows/ci-build-test.yml").read_text()
+        self.assertIn("go test -v -race run.go download_test.go", ci_build_text)
 
         release_text = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertIn("SPM_SOURCE_PACKAGES_DIR: ${{ runner.temp }}/spm-source-packages", release_text)
@@ -476,12 +526,16 @@ class SwiftPMResolutionTests(unittest.TestCase):
         self.assertIn("tests/test_bundle_compliance.py", release_text)
         self.assertIn("scripts/verify_bundle_compliance.py", release_text)
         self.assertIn("--retry-all-errors", release_text)
+        self.assertIn("refusing to overwrite Sparkle feed history", release_text)
 
         ci_apple_text = (ROOT / ".github/workflows/ci-apple.yml").read_text()
         self.assertIn("scripts/verify_bundle_compliance.py", ci_apple_text)
         self.assertIn("ARCHS=x86_64", ci_apple_text)
         self.assertIn("--package-path Textream/Vendor/DanteSynthesisKit", ci_apple_text)
-        self.assertIn("path: ${{ runner.temp }}/spm-cli-dsk-cache", ci_apple_text)
+        self.assertIn("${{ runner.temp }}/spm-cli-dsk-cache", ci_apple_text)
+        self.assertIn("Textream/Vendor/DanteSynthesisKit/.build/artifacts", ci_apple_text)
+        self.assertIn("Textream/Vendor/DanteSynthesisKit/.build/checkouts", ci_apple_text)
+        self.assertIn("key: spm-cli-dsk-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-", ci_apple_text)
 
         bench_text = (ROOT / ".github/workflows/desktop-bench.yml").read_text()
         self.assertIn("SPM_SOURCE_PACKAGES_DIR: ${{ runner.temp }}/spm-source-packages", bench_text)
@@ -499,6 +553,10 @@ class SwiftPMResolutionTests(unittest.TestCase):
         self.assertIn('os.Getenv("SPM_CACHE_PATH")', speech_go)
         self.assertIn("resolveAndBuildSwiftPackage", speech_go)
         self.assertIn("badresponsestatuscode(", speech_go)
+
+        synth_go = (ROOT / "benchmarks/speech-synthesis/run.go").read_text()
+        self.assertIn("resolve-spm.sh", synth_go)
+        self.assertIn('os.Getenv("SPM_CACHE_PATH")', synth_go)
 
     def test_xcode_version_sanitization_from_workflow_is_cache_key_safe(self):
         release_text = (ROOT / ".github/workflows/release.yml").read_text()

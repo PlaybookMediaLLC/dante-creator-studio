@@ -1187,6 +1187,7 @@ func fetchModel(repo, quant string) string {
 func download(url, dest, sha string) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = 30 * time.Second
+	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
 	must(downloadWithRetry(client, url, dest, sha, 5, 2*time.Second, time.Sleep))
 }
@@ -1202,8 +1203,11 @@ func downloadWithRetry(client *http.Client, url, dest, sha string, maxAttempts i
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
-	delay := initialDelay
 	const maxDelay = 30 * time.Second
+	delay := initialDelay
+	if delay > maxDelay {
+		delay = maxDelay
+	}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		fmt.Fprintf(os.Stderr, "downloading %s (attempt %d/%d)\n", url, attempt, maxAttempts)
 		retryable, err := downloadOnce(client, url, dest, sha)
