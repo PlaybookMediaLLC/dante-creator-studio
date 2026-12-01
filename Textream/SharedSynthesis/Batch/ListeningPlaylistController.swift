@@ -97,7 +97,7 @@ final class ListeningPlaylistController {
         self.routingCoordinator = routingCoordinator
         self.registerSystemMediaControls = registerSystemMediaControls
         self.observerLock = OSAllocatedUnfairLock(
-            initialState: ObserverBox(
+            uncheckedState: ObserverBox(
                 routingCoordinator: routingCoordinator,
                 registerSystemMediaControls: registerSystemMediaControls
             )
