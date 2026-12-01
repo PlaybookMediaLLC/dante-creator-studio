@@ -909,6 +909,21 @@ class NotchSettings {
         smartTextFitConfig = defaultsConfig
     }
 
+    var rambleLocalLLMEnabled: Bool {
+        didSet { defaults.set(rambleLocalLLMEnabled, forKey: "dante.mac.rambleLocalLLMEnabled") }
+    }
+
+    var rambleLocalLLMAllowLAN: Bool {
+        didSet { defaults.set(rambleLocalLLMAllowLAN, forKey: "dante.mac.rambleLocalLLMAllowLAN") }
+    }
+
+    var rambleLocalLLMEndpoint: String {
+        didSet { defaults.set(rambleLocalLLMEndpoint, forKey: "dante.mac.rambleLocalLLMEndpoint") }
+    }
+
+    var rambleLocalLLMModel: String {
+        didSet { defaults.set(rambleLocalLLMModel, forKey: "dante.mac.rambleLocalLLMModel") }
+    }
     var font: NSFont {
         fontFamilyPreset.font(size: teleprompterFontSize)
     }
@@ -1128,7 +1143,14 @@ class NotchSettings {
             : presetZone.verticalOffsetRatio
         self.smartTextFitShowGuide = defaults.object(forKey: "dante.mac.smartTextFitShowGuide") as? Bool ?? defaultFit.showViewingGuide
         self.smartTextFitCenterText = defaults.object(forKey: "dante.mac.smartTextFitCenterText") as? Bool ?? defaultFit.centerTextInSafeZone
+        self.rambleLocalLLMEnabled = defaults.object(forKey: "dante.mac.rambleLocalLLMEnabled") as? Bool ?? false
+        self.rambleLocalLLMAllowLAN = defaults.object(forKey: "dante.mac.rambleLocalLLMAllowLAN") as? Bool ?? false
+        self.rambleLocalLLMEndpoint = defaults.string(forKey: "dante.mac.rambleLocalLLMEndpoint") ?? Self.defaultRambleLocalLLMEndpoint
+        self.rambleLocalLLMModel = defaults.string(forKey: "dante.mac.rambleLocalLLMModel") ?? Self.defaultRambleLocalLLMModel
     }
+
+    static let defaultRambleLocalLLMEndpoint = "http://127.0.0.1:11434"
+    static let defaultRambleLocalLLMModel = ""
 
     /// Restores every user-configurable preference to its factory default.
     /// Intentionally preserves lifetime onboarding milestone `hasCompletedFirstSession`.
@@ -1197,5 +1219,9 @@ class NotchSettings {
         preRollCountdown = .off
         preRollAudioCueEnabled = false
         resetSmartTextFit()
+        rambleLocalLLMEnabled = false
+        rambleLocalLLMAllowLAN = false
+        rambleLocalLLMEndpoint = Self.defaultRambleLocalLLMEndpoint
+        rambleLocalLLMModel = Self.defaultRambleLocalLLMModel
     }
 }

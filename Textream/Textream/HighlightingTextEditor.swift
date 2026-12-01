@@ -74,6 +74,8 @@ struct HighlightingTextEditor: NSViewRepresentable {
     @Binding var editorCaretPosition: Int
     var onUserSelectionChange: (() -> Void)? = nil
     var onDropImportURLs: (([URL]) -> Void)? = nil
+    var accessibilityLabel: String? = nil
+    var accessibilityIdentifier: String? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -107,6 +109,12 @@ struct HighlightingTextEditor: NSViewRepresentable {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         textView.onDropImportURLs = onDropImportURLs
+        if let accessibilityLabel {
+            textView.setAccessibilityLabel(accessibilityLabel)
+        }
+        if let accessibilityIdentifier {
+            textView.setAccessibilityIdentifier(accessibilityIdentifier)
+        }
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
@@ -131,14 +139,29 @@ struct HighlightingTextEditor: NSViewRepresentable {
         context.coordinator.isUpdating = true
         defer { context.coordinator.isUpdating = false }
         textView.insertionPointColor = .labelColor
+        if let accessibilityLabel {
+            textView.setAccessibilityLabel(accessibilityLabel)
+        }
+        if let accessibilityIdentifier {
+            textView.setAccessibilityIdentifier(accessibilityIdentifier)
+        }
 
         let appearanceChanged = context.coordinator.lastColorScheme != colorScheme
         let fontChanged = context.coordinator.lastFont != font
         if textView.string != text {
             guard !textView.hasMarkedText() else { return }
-            let selectedRanges = textView.selectedRanges
+            let previousRanges = textView.selectedRanges
             textView.string = text
-            textView.selectedRanges = selectedRanges
+            let maxLength = (text as NSString).length
+            let clampedRanges: [NSValue] = previousRanges.map { value in
+                let raw = value.rangeValue
+                let location = min(max(0, raw.location), maxLength)
+                let length = min(max(0, raw.length), maxLength - location)
+                return NSValue(range: NSRange(location: location, length: length))
+            }
+            textView.selectedRanges = clampedRanges.isEmpty
+                ? [NSValue(range: NSRange(location: maxLength, length: 0))]
+                : clampedRanges
             textView.font = font
             context.coordinator.applyHighlighting(textView, fullDocument: true)
             context.coordinator.lastStyledLength = text.utf16.count

@@ -439,7 +439,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             "-DanteQuickComposerPreview",
             "-DanteStudioRemotePreview",
             "-DanteStudioRemoteScriptsPreview",
-            "-DanteCameraRigPreview"
+            "-DanteCameraRigPreview",
+            "-DanteRamblePreview"
         ]
         if args.contains(where: { previewFlags.contains($0) }) {
             return true

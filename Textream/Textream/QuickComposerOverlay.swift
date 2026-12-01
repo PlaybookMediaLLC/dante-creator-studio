@@ -20,6 +20,7 @@ struct QuickComposerOverlay: View {
     let onCreateScript: (_ title: String, _ text: String, _ preset: CreatorPreset, _ folderID: UUID?, _ startImmediately: Bool) -> Void
     let onSelectScript: (_ script: DanteScript) -> Void
     let onImportFile: () -> Void
+    var onOpenRamble: ((_ presetID: CreatorPresetID) -> Void)? = nil
     let onDismiss: () -> Void
 
     @State private var draftText: String = ""
@@ -80,6 +81,27 @@ struct QuickComposerOverlay: View {
                         .foregroundStyle(palette.textPrimary)
 
                     Spacer()
+
+                    if let onOpenRamble {
+                        Button {
+                            onDismiss()
+                            onOpenRamble(selectedPresetID)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "waveform.and.mic")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("Ramble")
+                                    .font(.system(size: 11, weight: .semibold))
+                                DanteKeycapBadge(label: "⇧⌘R", palette: palette)
+                            }
+                            .foregroundStyle(palette.accentText)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(palette.accentSubtle, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Speak freely and transform your voice ramble into a formatted script (⇧⌘R)")
+                    }
 
                     Button {
                         onDismiss()

@@ -24,6 +24,16 @@ nonisolated struct AudioFormatFingerprint: Equatable, Sendable {
         )
     }
 
+    static func from(audioFormat: AVAudioFormat) -> AudioFormatFingerprint {
+        let asbd = audioFormat.streamDescription.pointee
+        return AudioFormatFingerprint(
+            sampleRate: asbd.mSampleRate,
+            channels: asbd.mChannelsPerFrame,
+            formatFlags: asbd.mFormatFlags,
+            bitsPerChannel: asbd.mBitsPerChannel
+        )
+    }
+
     static func requiresRestart(
         current: AudioFormatFingerprint?,
         incoming: AudioFormatFingerprint?

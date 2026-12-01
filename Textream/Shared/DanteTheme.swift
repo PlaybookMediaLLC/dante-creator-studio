@@ -229,6 +229,39 @@ struct DantePalette: Sendable {
             ? Color(red: 248.0 / 255.0, green: 113.0 / 255.0, blue: 113.0 / 255.0)
             : Color(red: 185.0 / 255.0, green: 28.0 / 255.0, blue: 28.0 / 255.0)
     }
+
+    /// Solid recording button fill (`#DC2626`) achieving 4.83:1 WCAG AA contrast against white text/icons.
+    var recordActionFill: Color {
+        Color(red: 220.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0)
+    }
+
+    /// Removed filler diff foreground (`#FCD34D` dark / `#92400E` light — WCAG AA >= 5.7:1 on `diffFillerBackground`).
+    var diffFillerText: Color {
+        isDark
+            ? Color(red: 252.0 / 255.0, green: 211.0 / 255.0, blue: 77.0 / 255.0)
+            : Color(red: 146.0 / 255.0, green: 64.0 / 255.0, blue: 14.0 / 255.0)
+    }
+
+    /// Removed filler diff highlight background.
+    var diffFillerBackground: Color {
+        isDark
+            ? Color(red: 245.0 / 255.0, green: 158.0 / 255.0, blue: 11.0 / 255.0).opacity(0.18)
+            : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0).opacity(0.14)
+    }
+
+    /// Collapsed false-start diff foreground (`#FDA4AF` dark / `#9F1239` light — WCAG AA >= 6.1:1 on `diffFalseStartBackground`).
+    var diffFalseStartText: Color {
+        isDark
+            ? Color(red: 253.0 / 255.0, green: 164.0 / 255.0, blue: 175.0 / 255.0)
+            : Color(red: 159.0 / 255.0, green: 18.0 / 255.0, blue: 57.0 / 255.0)
+    }
+
+    /// Collapsed false-start diff highlight background.
+    var diffFalseStartBackground: Color {
+        isDark
+            ? Color(red: 244.0 / 255.0, green: 63.0 / 255.0, blue: 94.0 / 255.0).opacity(0.20)
+            : Color(red: 225.0 / 255.0, green: 29.0 / 255.0, blue: 72.0 / 255.0).opacity(0.13)
+    }
 }
 
 // MARK: - Folder Color Resolver (Dark & Light Adaptive)

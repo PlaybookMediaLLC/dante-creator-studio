@@ -457,22 +457,30 @@ nonisolated final class LocalSpeechEngine: @unchecked Sendable {
     // MARK: - Rolling-window (Whisper) path
 
     private func feedWindow(_ chunk: [Float]) {
-        windowAudio.append(contentsOf: chunk)
-        samplesSinceRun += chunk.count
+        guard !chunk.isEmpty else { return }
+        var offset = 0
 
-        if windowAudio.count >= Self.windowLimitSamples {
-            if let error = runWindow(final: true) {
-                finish(error: error)
-                return
+        while offset < chunk.count {
+            let remainingSpace = max(1, Self.windowLimitSamples - windowAudio.count)
+            let take = min(remainingSpace, chunk.count - offset)
+            let sliceEnd = offset + take
+            windowAudio.append(contentsOf: chunk[offset..<sliceEnd])
+            samplesSinceRun += take
+            offset = sliceEnd
+
+            if windowAudio.count >= Self.windowLimitSamples {
+                if let error = runWindow(final: true) {
+                    finish(error: error)
+                    return
+                }
+                windowNeedsFinalRetry = false
+                let overlap = windowAudio.suffix(Self.windowOverlapSamples)
+                windowAudio = Array(overlap)
+                lastWindowTranscript = ""
+                samplesSinceRun = 0
+                windowNeedsReanchor = true
+                windowHasAudioOverlap = true
             }
-            windowNeedsFinalRetry = false
-            let overlap = windowAudio.suffix(Self.windowOverlapSamples)
-            windowAudio = Array(overlap)
-            lastWindowTranscript = ""
-            samplesSinceRun = 0
-            windowNeedsReanchor = true
-            windowHasAudioOverlap = true
-            return
         }
 
         guard samplesSinceRun >= runIntervalSamples, windowAudio.count >= 8_000 else { return }
