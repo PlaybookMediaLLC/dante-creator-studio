@@ -3,8 +3,8 @@
 //  Dante for Creators
 //
 //  Records monotonic word-level timestamps and timeline markers (retakes,
-//  page breaks, stage cues, manual markers) during a teleprompter take for
-//  broadcast-ready caption (.srt/.vtt) and NLE marker (.fcpxml/.edl/.csv) export.
+//  chapters, page breaks, stage cues, manual markers) during a teleprompter take
+//  for broadcast-ready caption (.srt/.vtt) and NLE marker (.fcpxml/.edl/.csv) export.
 //
 
 import Foundation
@@ -12,6 +12,7 @@ import Foundation
 nonisolated enum TakeMarkerKind: String, Codable, Equatable, Sendable {
     case goodTakeStart
     case retake
+    case chapter
     case pageBreak
     case stageCue
     case manual
@@ -26,6 +27,7 @@ nonisolated enum TakeMarkerKind: String, Codable, Equatable, Sendable {
         switch self {
         case .goodTakeStart: return "Good Take"
         case .retake:        return "Retake"
+        case .chapter:       return "Chapter"
         case .pageBreak:     return "Page Break"
         case .stageCue:      return "Stage Cue"
         case .manual:        return "Marker"
@@ -163,9 +165,107 @@ nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Senda
             return $0.wordIndex < $1.wordIndex
         }
     }
+
+    /// Synthesizes an estimated-timestamp chapter record directly from a `DanteScript`
+    /// (covering both split `pageTitles` and inline `# Heading` lines) using `script.targetWPM`.
+    static func estimatedRecord(from script: DanteScript) -> TakeTranscriptRecord {
+        let safeWPM = Double(ScriptMetrics.clampedWPM(script.targetWPM))
+        let secondsPerWord = 60.0 / safeWPM
+        var cumulativeWords = 0
+        var lastTimestamp: Double = -1.0
+        var markers: [TakeMarker] = []
+        var timings: [WordTimingSample] = []
+
+        func nextMonotonicTimestamp(forWordCount words: Int) -> Double {
+            let raw = Double(words) * secondsPerWord
+            let ts = lastTimestamp < 0 ? raw : max(raw, lastTimestamp + (1.0 / 30.0))
+            lastTimestamp = ts
+            return ts
+        }
+
+        for (pageIndex, pageText) in script.pages.enumerated() {
+            let prompt = PromptScript(pageText)
+            let pageTitle = script.titleForPage(at: pageIndex)
+
+            if let pageTitle {
+                let ts = nextMonotonicTimestamp(forWordCount: cumulativeWords)
+                markers.append(TakeMarker(
+                    kind: .chapter,
+                    timestampSeconds: ts,
+                    label: pageTitle,
+                    wordIndex: cumulativeWords
+                ))
+            } else if script.pages.count > 1 {
+                let ts = nextMonotonicTimestamp(forWordCount: cumulativeWords)
+                markers.append(TakeMarker(
+                    kind: .pageBreak,
+                    timestampSeconds: ts,
+                    label: "Page \(pageIndex + 1)",
+                    wordIndex: cumulativeWords
+                ))
+            }
+
+            let spokenWords = prompt.words.filter { !$0.isAnnotation }
+            var emittedHeadingStarts = Set<Int>()
+            var spokenCursor = 0
+
+            for heading in prompt.chapterHeadings {
+                while spokenCursor < spokenWords.count
+                    && spokenWords[spokenCursor].characterRange.upperBound <= heading.characterRange.lowerBound {
+                    spokenCursor += 1
+                }
+                if emittedHeadingStarts.insert(heading.characterRange.lowerBound).inserted {
+                    let ts = nextMonotonicTimestamp(forWordCount: cumulativeWords + spokenCursor)
+                    markers.append(TakeMarker(
+                        kind: .chapter,
+                        timestampSeconds: ts,
+                        label: heading.title,
+                        wordIndex: cumulativeWords + spokenCursor
+                    ))
+                }
+            }
+
+            for (idx, word) in spokenWords.enumerated() {
+                let wStart = Double(cumulativeWords + idx) * secondsPerWord
+                let wEnd = wStart + max(0.08, secondsPerWord)
+                timings.append(WordTimingSample(
+                    wordIndex: cumulativeWords + idx,
+                    text: word.text,
+                    startSeconds: wStart,
+                    endSeconds: wEnd,
+                    passIndex: 0
+                ))
+            }
+
+            cumulativeWords += spokenWords.count
+        }
+
+        if markers.isEmpty {
+            markers.append(TakeMarker(
+                kind: .goodTakeStart,
+                timestampSeconds: 0,
+                label: script.displayTitle,
+                wordIndex: 0
+            ))
+        }
+
+        let estimatedDuration = max(
+            Double(cumulativeWords) * secondsPerWord,
+            (markers.map(\.timestampSeconds).max() ?? 0) + 1.0
+        )
+        return TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: script.displayTitle,
+            createdAt: Date(),
+            durationSeconds: estimatedDuration,
+            targetWPM: script.targetWPM,
+            wordTimings: timings,
+            markers: markers
+        )
+    }
 }
 
-struct TakeTimelineRecorder: Sendable {
+nonisolated struct TakeTimelineRecorder: Sendable {
     private var sessionID: UUID = UUID()
     private var script: PromptScript
     private var spokenWords: [PromptWord]
@@ -176,11 +276,21 @@ struct TakeTimelineRecorder: Sendable {
     private var lastEventAt: TimeInterval?
     private var lastSpokenWordCursor: Int = 0
     private var currentPassIndex: Int = 0
+    private var emittedInlineChapterOffsets: Set<Int> = []
+    private var inlineChapterOffsetByMarkerID: [UUID: Int] = [:]
+    private var pendingInitialChapterTitle: String? = nil
+    private var initialChapterMarkerID: UUID? = nil
     private var recordedTimings: [WordTimingSample] = []
     private var recordedMarkers: [TakeMarker] = []
     private(set) var isOBSAnchored: Bool = false
 
-    init(script: PromptScript, initialPageIndex: Int = 0) {
+    private static func normalizedChapterTitle(_ title: String?) -> String? {
+        guard let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    init(script: PromptScript, initialPageIndex: Int = 0, initialChapterTitle: String? = nil) {
         let spoken = script.words.filter { !$0.isAnnotation }
         let safePage = max(0, initialPageIndex)
         self.script = script
@@ -188,6 +298,7 @@ struct TakeTimelineRecorder: Sendable {
         self.currentPageIndex = safePage
         self.baseOffsetByPage = [safePage: 0]
         self.nextPageWordOffset = spoken.count
+        self.pendingInitialChapterTitle = Self.normalizedChapterTitle(initialChapterTitle)
     }
 
     var currentSessionID: UUID {
@@ -207,13 +318,23 @@ struct TakeTimelineRecorder: Sendable {
         !recordedTimings.isEmpty || !recordedMarkers.isEmpty
     }
 
-    /// True only when at least one word timing or non-start marker (manual/retake/pageBreak/stageCue)
-    /// was recorded, preventing empty 0-word aborted launches from cluttering Takes History.
+    /// True only when at least one word timing or meaningful marker (manual/retake/pageBreak/stageCue/
+    /// non-initial chapter) was recorded, preventing empty 0-word aborted launches from cluttering Takes History.
     var hasMeaningfulContent: Bool {
-        !recordedTimings.isEmpty || recordedMarkers.contains(where: { $0.kind != .goodTakeStart })
+        !recordedTimings.isEmpty || recordedMarkers.contains(where: { marker in
+            if marker.kind == .goodTakeStart { return false }
+            if let initialID = initialChapterMarkerID, marker.id == initialID {
+                return false
+            }
+            return true
+        })
     }
 
-    mutating func reset(script: PromptScript? = nil, initialPageIndex: Int? = nil) {
+    mutating func reset(
+        script: PromptScript? = nil,
+        initialPageIndex: Int? = nil,
+        initialChapterTitle: String? = nil
+    ) {
         if let script {
             self.script = script
             self.spokenWords = script.words.filter { !$0.isAnnotation }
@@ -227,16 +348,30 @@ struct TakeTimelineRecorder: Sendable {
         lastEventAt = nil
         lastSpokenWordCursor = 0
         currentPassIndex = 0
+        emittedInlineChapterOffsets.removeAll(keepingCapacity: true)
+        inlineChapterOffsetByMarkerID.removeAll(keepingCapacity: true)
+        pendingInitialChapterTitle = Self.normalizedChapterTitle(initialChapterTitle)
+        initialChapterMarkerID = nil
         isOBSAnchored = false
         recordedTimings.removeAll(keepingCapacity: true)
         recordedMarkers.removeAll(keepingCapacity: true)
     }
 
-    /// Anchors take start (for example, right when camera recording begins).
+    private mutating func emitInitialChapterIfNeeded(overrideTitle: String? = nil) {
+        guard initialChapterMarkerID == nil else { return }
+        guard let title = Self.normalizedChapterTitle(overrideTitle) ?? pendingInitialChapterTitle else { return }
+        let marker = TakeMarker(kind: .chapter, timestampSeconds: 0, label: title, wordIndex: 0)
+        initialChapterMarkerID = marker.id
+        pendingInitialChapterTitle = nil
+        recordedMarkers.append(marker)
+    }
+
+    /// Anchors take start (for example, right when camera recording or reading begins).
     mutating func markStart(
         at timestamp: TimeInterval,
         label: String = "Take Start",
-        isOBSAnchored: Bool = false
+        isOBSAnchored: Bool = false,
+        chapterTitle: String? = nil
     ) {
         if startedAt == nil {
             startedAt = timestamp
@@ -247,6 +382,7 @@ struct TakeTimelineRecorder: Sendable {
                 TakeMarker(kind: .goodTakeStart, timestampSeconds: 0, label: label, wordIndex: 0),
                 at: 0
             )
+            emitInitialChapterIfNeeded(overrideTitle: chapterTitle)
         }
     }
 
@@ -255,14 +391,16 @@ struct TakeTimelineRecorder: Sendable {
     mutating func anchorStart(
         at timestamp: TimeInterval,
         label: String = "OBS Record Start",
-        isOBSAnchored: Bool = true
+        isOBSAnchored: Bool = true,
+        chapterTitle: String? = nil
     ) {
         guard let oldStart = startedAt else {
-            markStart(at: timestamp, label: label, isOBSAnchored: isOBSAnchored)
+            markStart(at: timestamp, label: label, isOBSAnchored: isOBSAnchored, chapterTitle: chapterTitle)
             return
         }
 
         let shift = oldStart - timestamp
+        let pinnedInitialID = initialChapterMarkerID
         if shift >= 0 {
             recordedTimings = recordedTimings.map { sample in
                 let shiftedStart = max(0, sample.startSeconds + shift)
@@ -277,6 +415,15 @@ struct TakeTimelineRecorder: Sendable {
             }
             recordedMarkers = recordedMarkers.compactMap { marker in
                 guard marker.kind != .goodTakeStart else { return nil }
+                if let pinnedInitialID, marker.id == pinnedInitialID {
+                    return TakeMarker(
+                        id: marker.id,
+                        kind: marker.kind,
+                        timestampSeconds: 0,
+                        label: marker.label,
+                        wordIndex: 0
+                    )
+                }
                 return TakeMarker(
                     id: marker.id,
                     kind: marker.kind,
@@ -286,7 +433,8 @@ struct TakeTimelineRecorder: Sendable {
                 )
             }
         } else {
-            // Rebase forward: drop words and markers that occurred strictly before frame 00:00:00:00.
+            // Rebase forward: drop words and markers that occurred strictly before frame 00:00:00:00,
+            // while keeping the session's initial page chapter marker pinned at 00:00:00:00.
             recordedTimings = recordedTimings.compactMap { sample in
                 let shiftedEnd = sample.endSeconds + shift
                 guard shiftedEnd > 0 else { return nil }
@@ -299,10 +447,23 @@ struct TakeTimelineRecorder: Sendable {
                     passIndex: sample.passIndex
                 )
             }
+            var droppedMarkerIDs: [UUID] = []
             recordedMarkers = recordedMarkers.compactMap { marker in
                 guard marker.kind != .goodTakeStart else { return nil }
+                if let pinnedInitialID, marker.id == pinnedInitialID {
+                    return TakeMarker(
+                        id: marker.id,
+                        kind: marker.kind,
+                        timestampSeconds: 0,
+                        label: marker.label,
+                        wordIndex: 0
+                    )
+                }
                 let shifted = marker.timestampSeconds + shift
-                guard shifted >= 0 else { return nil }
+                guard shifted >= 0 else {
+                    droppedMarkerIDs.append(marker.id)
+                    return nil
+                }
                 return TakeMarker(
                     id: marker.id,
                     kind: marker.kind,
@@ -310,6 +471,11 @@ struct TakeTimelineRecorder: Sendable {
                     label: marker.label,
                     wordIndex: marker.wordIndex
                 )
+            }
+            for droppedID in droppedMarkerIDs {
+                if let offset = inlineChapterOffsetByMarkerID.removeValue(forKey: droppedID) {
+                    emittedInlineChapterOffsets.remove(offset)
+                }
             }
         }
 
@@ -320,47 +486,84 @@ struct TakeTimelineRecorder: Sendable {
             TakeMarker(kind: .goodTakeStart, timestampSeconds: 0, label: label, wordIndex: 0),
             at: 0
         )
+        emitInitialChapterIfNeeded(overrideTitle: chapterTitle)
     }
 
     /// Switches to another page within the same continuous take, preserving startedAt (and any
-    /// OBS 00:00:00:00 anchor), prior pages' timings, and unique per-page word indices.
-    mutating func switchToPage(index: Int, script: PromptScript, at timestamp: TimeInterval) {
+    /// OBS 00:00:00:00 anchor), prior pages' timings, unique per-page word indices, and chapter labels.
+    mutating func switchToPage(
+        index: Int,
+        script: PromptScript,
+        chapterTitle: String? = nil,
+        at timestamp: TimeInterval
+    ) {
         let safePage = max(0, index)
-        let elapsed = startedAt.map { max(0, timestamp - $0) } ?? 0
         let spoken = script.words.filter { !$0.isAnnotation }
 
         self.script = script
         self.spokenWords = spoken
+        self.emittedInlineChapterOffsets.removeAll(keepingCapacity: true)
+        self.inlineChapterOffsetByMarkerID.removeAll(keepingCapacity: true)
 
+        let cleanTitle = Self.normalizedChapterTitle(chapterTitle)
+        if startedAt == nil {
+            // Before any speech/anchor occurs, treat the destination page as the take's starting page
+            // so pre-speech page navigation never persists empty 0-word takes or shadows frame 0 in EDL/FCPXML.
+            currentPageIndex = safePage
+            baseOffsetByPage = [safePage: 0]
+            nextPageWordOffset = spoken.count
+            lastSpokenWordCursor = 0
+            pendingInitialChapterTitle = cleanTitle
+            return
+        }
+
+        self.pendingInitialChapterTitle = nil
+        let elapsed = max(0, timestamp - (startedAt ?? timestamp))
+
+        let markerWordOffset: Int
         if let existingOffset = baseOffsetByPage[safePage] {
             currentPassIndex += 1
-            recordedMarkers.append(
-                TakeMarker(
-                    kind: .pageBreak,
-                    timestampSeconds: elapsed,
-                    label: "Page \(safePage + 1)",
-                    wordIndex: existingOffset
-                )
-            )
+            markerWordOffset = existingOffset
         } else {
             let assignedOffset = nextPageWordOffset
             baseOffsetByPage[safePage] = assignedOffset
             nextPageWordOffset += spoken.count
+            markerWordOffset = assignedOffset
+        }
+
+        if let cleanTitle {
+            recordedMarkers.append(
+                TakeMarker(
+                    kind: .chapter,
+                    timestampSeconds: elapsed,
+                    label: cleanTitle,
+                    wordIndex: markerWordOffset
+                )
+            )
+        } else {
             recordedMarkers.append(
                 TakeMarker(
                     kind: .pageBreak,
                     timestampSeconds: elapsed,
                     label: "Page \(safePage + 1)",
-                    wordIndex: assignedOffset
+                    wordIndex: markerWordOffset
                 )
             )
         }
 
         currentPageIndex = safePage
         lastSpokenWordCursor = 0
-        if startedAt != nil {
-            lastEventAt = max(lastEventAt ?? timestamp, timestamp)
-        }
+        lastEventAt = max(lastEventAt ?? timestamp, timestamp)
+    }
+
+    /// Compatibility overload for iOS (`PromptSessionController`) and multi-page chapter tests.
+    mutating func switchPage(
+        to script: PromptScript,
+        pageIndex: Int,
+        chapterTitle: String?,
+        at timestamp: TimeInterval
+    ) {
+        switchToPage(index: pageIndex, script: script, chapterTitle: chapterTitle, at: timestamp)
     }
 
     /// Updates the current page script in place (for Director Mode live edits) without wiping
@@ -392,12 +595,30 @@ struct TakeTimelineRecorder: Sendable {
                 TakeMarker(kind: .goodTakeStart, timestampSeconds: 0, label: "Take Start", wordIndex: 0),
                 at: 0
             )
+            emitInitialChapterIfNeeded()
         }
 
         let startOrigin = startedAt ?? timestamp
         let elapsed = max(0, timestamp - startOrigin)
         let prevElapsed = max(0, (lastEventAt ?? timestamp) - startOrigin)
         let pageOffset = currentPageWordOffset
+
+        // Emit inline `# Heading` chapter markers the first time spoken reading crosses each heading
+        if newCursor > 0 && !script.chapterHeadings.isEmpty {
+            for heading in script.chapterHeadings {
+                if clampedOffset >= heading.characterRange.lowerBound
+                    && emittedInlineChapterOffsets.insert(heading.characterRange.lowerBound).inserted {
+                    let marker = TakeMarker(
+                        kind: .chapter,
+                        timestampSeconds: elapsed,
+                        label: heading.title,
+                        wordIndex: pageOffset + newCursor
+                    )
+                    inlineChapterOffsetByMarkerID[marker.id] = heading.characterRange.lowerBound
+                    recordedMarkers.append(marker)
+                }
+            }
+        }
 
         if isRetake || newCursor < lastSpokenWordCursor {
             currentPassIndex += 1
@@ -446,13 +667,18 @@ struct TakeTimelineRecorder: Sendable {
         lastEventAt = max(lastEventAt ?? timestamp, timestamp)
     }
 
-    mutating func recordPageBreak(pageNumber: Int, at timestamp: TimeInterval) {
+    mutating func recordPageBreak(
+        pageNumber: Int,
+        at timestamp: TimeInterval,
+        chapterTitle: String? = nil
+    ) {
         let elapsed = startedAt.map { max(0, timestamp - $0) } ?? 0
+        let cleanTitle = chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         recordedMarkers.append(
             TakeMarker(
-                kind: .pageBreak,
+                kind: (cleanTitle?.isEmpty == false) ? .chapter : .pageBreak,
                 timestampSeconds: elapsed,
-                label: "Page \(pageNumber)",
+                label: (cleanTitle?.isEmpty == false) ? cleanTitle! : "Page \(pageNumber)",
                 wordIndex: currentPageWordOffset + lastSpokenWordCursor
             )
         )

@@ -71,7 +71,8 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 String(describing: font.pointSize),
                 textView.traitCollection.preferredContentSizeCategory.rawValue,
                 String(describing: parent.dynamicTypeSize),
-                String(textView.traitCollection.userInterfaceStyle.rawValue)
+                String(textView.traitCollection.userInterfaceStyle.rawValue),
+                String(textView.traitCollection.legibilityWeight.rawValue)
             ].joined(separator: "|")
 
             // Never replace or restyle the storage while an input method owns
@@ -274,6 +275,15 @@ enum BracketCueTextStyling {
         if let paragraphStyle {
             defaultAttributes[.paragraphStyle] = paragraphStyle
         }
+        let baseAlreadyBold = font.fontDescriptor.symbolicTraits.contains(.traitBold)
+        let boldFont: UIFont
+        if baseAlreadyBold {
+            boldFont = UIFont.systemFont(ofSize: font.pointSize, weight: .heavy)
+        } else if let boldDescriptor = font.fontDescriptor.withSymbolicTraits(.traitBold) {
+            boldFont = UIFont(descriptor: boldDescriptor, size: font.pointSize)
+        } else {
+            boldFont = UIFont.systemFont(ofSize: font.pointSize, weight: .bold)
+        }
         // Non-italic high-contrast pill tint compatible with OpenDyslexic3-Regular.ttf (#97)
         var cueAttributes: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -283,13 +293,39 @@ enum BracketCueTextStyling {
         if let paragraphStyle {
             cueAttributes[.paragraphStyle] = paragraphStyle
         }
+        let delimiterAttributes: [NSAttributedString.Key: Any] = [
+            .foregroundColor: UIColor.tertiaryLabel
+        ]
+        let emphasisAttributes: [NSAttributedString.Key: Any] = [
+            .font: boldFont
+        ]
+        let headingContentAttributes: [NSAttributedString.Key: Any] = [
+            .font: boldFont,
+            .foregroundColor: UIColor.systemBlue
+        ]
+
+        let rawString = text.string
+        let totalLength = text.length
 
         text.beginEditing()
         text.setAttributes(
             defaultAttributes,
-            range: NSRange(location: 0, length: text.length)
+            range: NSRange(location: 0, length: totalLength)
         )
-        for range in ranges(in: text.string) where range.location >= 0 && NSMaxRange(range) <= text.length {
+        for token in PromptMarkupParser.editorHighlightTokens(in: rawString) {
+            guard token.nsRange.location >= 0,
+                  NSMaxRange(token.nsRange) <= totalLength else { continue }
+            switch token.kind {
+            case .emphasisDelimiter, .headingPrefix:
+                text.addAttributes(delimiterAttributes, range: token.nsRange)
+            case .emphasisContent:
+                text.addAttributes(emphasisAttributes, range: token.nsRange)
+            case .headingContent:
+                text.addAttributes(headingContentAttributes, range: token.nsRange)
+            }
+        }
+        for range in ranges(in: rawString) {
+            guard range.location >= 0, NSMaxRange(range) <= totalLength else { continue }
             text.addAttributes(cueAttributes, range: range)
         }
         text.endEditing()

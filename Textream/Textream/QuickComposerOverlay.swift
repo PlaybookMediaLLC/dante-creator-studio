@@ -15,13 +15,16 @@ struct QuickComposerOverlay: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var settings: NotchSettings
     let scripts: [DanteScript]
-    let onCreateScript: (_ title: String, _ text: String, _ preset: CreatorPreset, _ startImmediately: Bool) -> Void
+    var folders: [DanteFolder] = []
+    var initialFolderID: UUID? = nil
+    let onCreateScript: (_ title: String, _ text: String, _ preset: CreatorPreset, _ folderID: UUID?, _ startImmediately: Bool) -> Void
     let onSelectScript: (_ script: DanteScript) -> Void
     let onImportFile: () -> Void
     let onDismiss: () -> Void
 
     @State private var draftText: String = ""
     @State private var selectedPresetID: CreatorPresetID = .youtubeStudio
+    @State private var selectedFolderID: UUID? = nil
     @FocusState private var isComposerFocused: Bool
 
     private var palette: DantePalette {
@@ -30,6 +33,11 @@ struct QuickComposerOverlay: View {
 
     private var selectedPreset: CreatorPreset {
         CreatorPreset.preset(for: selectedPresetID)
+    }
+
+    private var selectedFolder: DanteFolder? {
+        guard let selectedFolderID else { return nil }
+        return folders.first { $0.id == selectedFolderID }
     }
 
     private var trimmedDraft: String {
@@ -168,7 +176,7 @@ struct QuickComposerOverlay: View {
                             .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .help("Import .dante or .pptx file")
+                    .help("Import script or presentation (.md, .docx, .rtf, .txt, .pptx, .key, .dante)")
 
                     // Creator preset picker
                     Menu {
@@ -201,6 +209,54 @@ struct QuickComposerOverlay: View {
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
+
+                    if !folders.isEmpty {
+                        Menu {
+                            Button {
+                                selectedFolderID = nil
+                            } label: {
+                                HStack {
+                                    Label("Unfiled", systemImage: "tray")
+                                    if selectedFolderID == nil { Image(systemName: "checkmark") }
+                                }
+                            }
+                            Divider()
+                            ForEach(folders) { folder in
+                                Button {
+                                    selectedFolderID = folder.id
+                                } label: {
+                                    HStack {
+                                        Label(folder.name, systemImage: folder.iconName)
+                                        if selectedFolderID == folder.id { Image(systemName: "checkmark") }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: selectedFolder?.iconName ?? "folder")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(selectedFolder?.colorToken.resolvedColor(colorScheme: colorScheme) ?? palette.textTertiary)
+                                Text(selectedFolder?.name ?? "Unfiled")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: 88, alignment: .leading)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8, weight: .semibold))
+                                    .foregroundStyle(palette.textTertiary)
+                            }
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                            )
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help("Choose Project Folder")
+                    }
 
                     // Guidance mode picker
                     Menu {
@@ -353,7 +409,7 @@ struct QuickComposerOverlay: View {
                     Rectangle().fill(palette.borderSubtle).frame(height: 1)
                 }
             }
-            .frame(width: 580)
+            .frame(width: folders.isEmpty ? 580 : 620)
             .background(palette.elevatedSurface)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
@@ -363,6 +419,7 @@ struct QuickComposerOverlay: View {
             .shadow(color: .black.opacity(palette.isDark ? 0.55 : 0.16), radius: 28, y: 14)
         }
         .onAppear {
+            selectedFolderID = initialFolderID
             isComposerFocused = true
         }
     }
@@ -378,7 +435,7 @@ struct QuickComposerOverlay: View {
     private func submit(startImmediately: Bool) {
         let content = draftText
         let inferredTitle = trimmedDraft.isEmpty ? "Untitled Script" : ""
-        onCreateScript(inferredTitle, content, selectedPreset, startImmediately)
+        onCreateScript(inferredTitle, content, selectedPreset, selectedFolderID, startImmediately)
         onDismiss()
     }
 }

@@ -7,21 +7,35 @@ enum TextBaseDirection: Equatable {
 }
 
 /// Infers the base direction from the first strong alphabetic character,
-/// ignoring bracketed teleprompter cues such as `[pause]`.
+/// ignoring bracketed teleprompter cues such as `[pause]` and line-leading `# Heading` lines.
 func textBaseDirection(in text: String) -> TextBaseDirection {
     var isInsideAnnotation = false
 
-    for scalar in text.unicodeScalars {
-        if scalar == "[" {
-            isInsideAnnotation = true
-            continue
+    for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        let trimmedLeading = rawLine.drop(while: { $0 == " " })
+        let leadingSpaces = rawLine.count - trimmedLeading.count
+        if leadingSpaces <= 3 {
+            let hashes = trimmedLeading.prefix(while: { $0 == "#" })
+            if hashes.count >= 1 && hashes.count <= 6 {
+                let afterHashes = trimmedLeading.dropFirst(hashes.count)
+                if let sep = afterHashes.first, sep == " " || sep == "\t" {
+                    continue
+                }
+            }
         }
-        if scalar == "]", isInsideAnnotation {
-            isInsideAnnotation = false
-            continue
+
+        for scalar in rawLine.unicodeScalars {
+            if scalar == "[" {
+                isInsideAnnotation = true
+                continue
+            }
+            if scalar == "]", isInsideAnnotation {
+                isInsideAnnotation = false
+                continue
+            }
+            guard !isInsideAnnotation, scalar.properties.isAlphabetic else { continue }
+            return isRightToLeftScript(scalar) ? .rightToLeft : .leftToRight
         }
-        guard !isInsideAnnotation, scalar.properties.isAlphabetic else { continue }
-        return isRightToLeftScript(scalar) ? .rightToLeft : .leftToRight
     }
 
     return .natural
