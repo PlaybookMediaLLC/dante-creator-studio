@@ -17,6 +17,7 @@ extension Notification.Name {
     static let openAbout = Notification.Name("openAbout")
     static let openOnboarding = Notification.Name("openOnboarding")
     static let openQuickComposer = Notification.Name("openQuickComposer")
+    static let openRambleComposer = Notification.Name("openRambleComposer")
     static let openTakesHistory = Notification.Name("openTakesHistory")
     static let newScript = Notification.Name("newScript")
     static let startPrompter = Notification.Name("startPrompter")
@@ -172,6 +173,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if TextreamService.shared.hasUnsavedChanges {
             guard TextreamService.shared.confirmDiscardIfNeeded() else { return false }
         }
+        DictationManager.stopAllActive()
         NSApp.terminate(nil)
         return false
     }
@@ -199,6 +201,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        DictationManager.stopAllActive()
         TextreamService.shared.overlayController.finalizeBeforeTermination()
         TakeHistoryStore.shared.flushBackgroundIO()
         TextreamService.shared.obsClient.disconnect()
@@ -228,21 +231,31 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        var importURLs: [URL] = []
         for url in urls {
             let ext = url.pathExtension.lowercased()
             if ext == DanteAppLinks.fileExtension {
                 TextreamService.shared.openFileAtURL(url)
-                // Show the main window for file opens
                 for window in NSApp.windows where !(window is NSPanel) {
                     window.makeKeyAndOrderFront(nil)
                 }
                 NSApp.activate(ignoringOtherApps: true)
+            } else if url.isFileURL && ScriptImportFormat.isSupported(url: url) {
+                importURLs.append(url)
             } else {
                 let wasExternal = TextreamService.shared.launchedExternally
                 if TextreamService.shared.handleURL(url), !wasExternal {
                     NSApp.setActivationPolicy(.accessory)
                 }
             }
+        }
+        if !importURLs.isEmpty {
+            NSApp.setActivationPolicy(.regular)
+            for window in NSApp.windows where !(window is NSPanel) {
+                window.makeKeyAndOrderFront(nil)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            TextreamService.shared.requestImport(urls: importURLs)
         }
     }
 }
@@ -264,6 +277,8 @@ struct TextreamApp: App {
                 .onOpenURL { url in
                     if url.pathExtension.lowercased() == DanteAppLinks.fileExtension {
                         TextreamService.shared.openFileAtURL(url)
+                    } else if url.isFileURL && ScriptImportFormat.isSupported(url: url) {
+                        TextreamService.shared.requestImport(urls: [url])
                     } else {
                         _ = TextreamService.shared.handleURL(url)
                     }
@@ -304,12 +319,17 @@ struct TextreamApp: App {
                 }
                 .keyboardShortcut("k", modifiers: .command)
 
+                Button("Ramble to Script…") {
+                    NotificationCenter.default.post(name: .openRambleComposer, object: nil)
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+
                 Button("New Script") {
                     NotificationCenter.default.post(name: .newScript, object: nil)
                 }
                 .keyboardShortcut("n", modifiers: .command)
 
-                Button("Open File or Presentation…") {
+                Button("Import Script or Presentation…") {
                     TextreamService.shared.openFile()
                 }
                 .keyboardShortcut("o", modifiers: .command)
@@ -353,6 +373,17 @@ struct TextreamApp: App {
                     }
                 }
                 .disabled(service.lastTakeRecord == nil && takeHistory.latestExportableEntry == nil)
+
+                Menu("Export Script Chapters") {
+                    ForEach([TakeExportFormat.fcpxml, .edl, .premiereCSV]) { format in
+                        Button(format.label) {
+                            if let active = ScriptLibraryStore.shared.activeScript {
+                                TextreamService.shared.exportScriptChapters(for: active, format: format)
+                            }
+                        }
+                    }
+                }
+                .disabled(ScriptLibraryStore.shared.activeScript == nil)
 
                 Divider()
 

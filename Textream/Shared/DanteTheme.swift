@@ -177,10 +177,10 @@ struct DantePalette: Sendable {
             : Color(red: 92.0 / 255.0, green: 92.0 / 255.0, blue: 100.0 / 255.0)
     }
 
-    /// Muted metadata / timestamps / shortcut hints (`#86868F` dark / `#666670` light — WCAG AA).
+    /// Muted metadata / timestamps / shortcut hints (`#8E8E98` dark / `#666670` light — WCAG AA >= 4.65:1 on elevatedSurface).
     var textTertiary: Color {
         isDark
-            ? Color(red: 134.0 / 255.0, green: 134.0 / 255.0, blue: 143.0 / 255.0)
+            ? Color(red: 142.0 / 255.0, green: 142.0 / 255.0, blue: 152.0 / 255.0)
             : Color(red: 102.0 / 255.0, green: 102.0 / 255.0, blue: 112.0 / 255.0)
     }
 
@@ -228,6 +228,80 @@ struct DantePalette: Sendable {
         isDark
             ? Color(red: 248.0 / 255.0, green: 113.0 / 255.0, blue: 113.0 / 255.0)
             : Color(red: 185.0 / 255.0, green: 28.0 / 255.0, blue: 28.0 / 255.0)
+    }
+
+    /// Solid recording button fill (`#DC2626`) achieving 4.83:1 WCAG AA contrast against white text/icons.
+    var recordActionFill: Color {
+        Color(red: 220.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0)
+    }
+
+    /// Removed filler diff foreground (`#FCD34D` dark / `#92400E` light — WCAG AA >= 5.7:1 on `diffFillerBackground`).
+    var diffFillerText: Color {
+        isDark
+            ? Color(red: 252.0 / 255.0, green: 211.0 / 255.0, blue: 77.0 / 255.0)
+            : Color(red: 146.0 / 255.0, green: 64.0 / 255.0, blue: 14.0 / 255.0)
+    }
+
+    /// Removed filler diff highlight background.
+    var diffFillerBackground: Color {
+        isDark
+            ? Color(red: 245.0 / 255.0, green: 158.0 / 255.0, blue: 11.0 / 255.0).opacity(0.18)
+            : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0).opacity(0.14)
+    }
+
+    /// Collapsed false-start diff foreground (`#FDA4AF` dark / `#9F1239` light — WCAG AA >= 6.1:1 on `diffFalseStartBackground`).
+    var diffFalseStartText: Color {
+        isDark
+            ? Color(red: 253.0 / 255.0, green: 164.0 / 255.0, blue: 175.0 / 255.0)
+            : Color(red: 159.0 / 255.0, green: 18.0 / 255.0, blue: 57.0 / 255.0)
+    }
+
+    /// Collapsed false-start diff highlight background.
+    var diffFalseStartBackground: Color {
+        isDark
+            ? Color(red: 244.0 / 255.0, green: 63.0 / 255.0, blue: 94.0 / 255.0).opacity(0.20)
+            : Color(red: 225.0 / 255.0, green: 29.0 / 255.0, blue: 72.0 / 255.0).opacity(0.13)
+    }
+}
+
+// MARK: - Folder Color Resolver (Dark & Light Adaptive)
+
+extension FolderColorToken {
+    func color(isDark: Bool) -> Color {
+        switch self {
+        case .blue:
+            return isDark
+                ? Color(red: 96.0 / 255.0, green: 165.0 / 255.0, blue: 250.0 / 255.0)
+                : Color(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0)
+        case .purple:
+            return isDark
+                ? Color(red: 192.0 / 255.0, green: 132.0 / 255.0, blue: 252.0 / 255.0)
+                : Color(red: 126.0 / 255.0, green: 34.0 / 255.0, blue: 206.0 / 255.0)
+        case .emerald:
+            return isDark
+                ? Color(red: 52.0 / 255.0, green: 211.0 / 255.0, blue: 153.0 / 255.0)
+                : Color(red: 5.0 / 255.0, green: 150.0 / 255.0, blue: 105.0 / 255.0)
+        case .amber:
+            return isDark
+                ? Color(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0)
+                : Color(red: 180.0 / 255.0, green: 83.0 / 255.0, blue: 9.0 / 255.0)
+        case .rose:
+            return isDark
+                ? Color(red: 251.0 / 255.0, green: 113.0 / 255.0, blue: 133.0 / 255.0)
+                : Color(red: 190.0 / 255.0, green: 18.0 / 255.0, blue: 60.0 / 255.0)
+        case .slate:
+            return isDark
+                ? Color(red: 148.0 / 255.0, green: 163.0 / 255.0, blue: 184.0 / 255.0)
+                : Color(red: 71.0 / 255.0, green: 85.0 / 255.0, blue: 105.0 / 255.0)
+        }
+    }
+
+    func color(in palette: DantePalette) -> Color {
+        color(isDark: palette.isDark)
+    }
+
+    func resolvedColor(colorScheme: ColorScheme) -> Color {
+        color(isDark: colorScheme == .dark)
     }
 }
 

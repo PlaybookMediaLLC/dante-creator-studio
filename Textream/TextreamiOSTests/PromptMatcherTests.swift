@@ -128,4 +128,28 @@ struct PromptMatcherTests {
         #expect(read < laterCopy)
         #expect(reread < laterCopy)
     }
+
+    @Test
+    func boldEmphasisMatchesCleanlyAndInlineChapterHeadingIsSkipped() {
+        let rich = PromptScript("""
+        # Opening Hook
+        Welcome back **creators** to the **studio** today!
+        # Next Section
+        Let us test smooth tracking.
+        """)
+        var matcher = PromptMatcher(source: rich)
+        let afterFirst = speak("welcome back creators to the studio today", into: &matcher)
+        let todayEnd = rich.text.range(of: "today!").map {
+            rich.text.distance(from: rich.text.startIndex, to: $0.upperBound)
+        }!
+        #expect(afterFirst >= todayEnd)
+
+        // Crossing "# Next Section" advances seamlessly to spoken words without speaking "Next Section"
+        let afterSecond = speak(
+            "let us test smooth tracking",
+            into: &matcher,
+            after: "welcome back creators to the studio today"
+        )
+        #expect(afterSecond >= rich.characterCount - 2)
+    }
 }

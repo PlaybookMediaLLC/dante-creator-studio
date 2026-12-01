@@ -1489,6 +1489,10 @@ struct SettingsInlinePrompterPreview: View {
     let cueColor: FontColorPreset
     let cueBrightness: CueBrightness
     let palette: DantePalette
+    var marginPercent: Double = ReadingErgonomicsBounds.defaultMargin
+    var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
+    var eyeLineIndicatorStyle: EyeLineIndicatorStyle = .off
+    var emphasisColorPreset: EmphasisColorPreset = .auto
 
     private var previewPointSize: CGFloat {
         min(max(fontSize, 12), 36)
@@ -1502,20 +1506,42 @@ struct SettingsInlinePrompterPreview: View {
         return "Custom (\(rounded)pt)"
     }
 
+    private var emphasisColor: Color {
+        emphasisColorPreset.resolvedColor(
+            isDarkSurface: true,
+            primaryColorRawValue: highlightColor.rawValue
+        )
+    }
+
     private var previewAttributedText: AttributedString {
-        var spoken = AttributedString("Clear communication begins ")
+        var spoken = AttributedString("Clear communication begins when we ")
         spoken.foregroundColor = highlightColor.color
+
+        var boldWord = AttributedString("slow down")
+        boldWord.foregroundColor = emphasisColor
+        boldWord.font = Font(fontFamily.emphasizedFont(size: previewPointSize))
+
+        var mid = AttributedString(" ")
+        mid.foregroundColor = highlightColor.color
 
         var cue = AttributedString("[look at camera] ")
         cue.foregroundColor = cueColor.color.opacity(cueBrightness.unreadOpacity)
 
-        var upcoming = AttributedString("when we slow down and connect.")
+        var upcoming = AttributedString("and connect with one person at a time.")
         upcoming.foregroundColor = Color.white.opacity(0.42)
 
-        return spoken + cue + upcoming
+        return spoken + boldWord + mid + cue + upcoming
     }
 
     var body: some View {
+        let nsFont = fontFamily.font(size: previewPointSize, weight: .semibold)
+        let intrinsicH = nsFont.ascender - nsFont.descender + nsFont.leading
+        let computedLineSpacing = ReadingErgonomicsLayout.macOSLineSpacing(
+            fontPointSize: previewPointSize,
+            intrinsicLineHeight: intrinsicH,
+            multiplier: lineSpacingMultiplier
+        )
+
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Circle()
@@ -1531,10 +1557,53 @@ struct SettingsInlinePrompterPreview: View {
                     .foregroundStyle(Color.white.opacity(0.5))
             }
 
-            Text(previewAttributedText)
-                .font(Font(fontFamily.font(size: previewPointSize, weight: .semibold)))
-                .lineSpacing(4)
-                .fixedSize(horizontal: false, vertical: true)
+            GeometryReader { geo in
+                let inset = ReadingErgonomicsLayout.horizontalInset(
+                    containerWidth: geo.size.width,
+                    baseInset: 16,
+                    marginPercent: marginPercent,
+                    minTextWidth: 160
+                )
+                let lineH = max(18, ceil(intrinsicH))
+                let anchorY = lineH * 0.5 + 4
+                ZStack(alignment: .topLeading) {
+                    if eyeLineIndicatorStyle.showsBand {
+                        EyeLineGuideOverlay(
+                            style: eyeLineIndicatorStyle,
+                            anchorY: anchorY,
+                            lineHeight: lineH,
+                            leadingInset: inset,
+                            trailingInset: inset,
+                            accentColor: emphasisColor,
+                            isDarkSurface: true,
+                            rendersBar: true,
+                            rendersArrows: false
+                        )
+                    }
+
+                    Text(previewAttributedText)
+                        .font(Font(nsFont))
+                        .lineSpacing(computedLineSpacing)
+                        .padding(.top, 4)
+                        .padding(.horizontal, inset)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if eyeLineIndicatorStyle.showsArrows {
+                        EyeLineGuideOverlay(
+                            style: eyeLineIndicatorStyle,
+                            anchorY: anchorY,
+                            lineHeight: lineH,
+                            leadingInset: inset,
+                            trailingInset: inset,
+                            accentColor: emphasisColor,
+                            isDarkSurface: true,
+                            rendersBar: false,
+                            rendersArrows: true
+                        )
+                    }
+                }
+            }
+            .frame(minHeight: max(58, ceil(intrinsicH) * 2 + computedLineSpacing + 16))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)

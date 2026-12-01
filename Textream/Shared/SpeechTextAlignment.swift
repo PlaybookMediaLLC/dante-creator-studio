@@ -4,7 +4,7 @@ import Foundation
 /// iOS apps so both treat cues identically.
 nonisolated enum SpeechTextAlignment {
     /// Per-word flag: is this word part of a cue?
-    static func annotationFlags(for words: [String]) -> [Bool] {
+    nonisolated static func annotationFlags(for words: [String]) -> [Bool] {
         var closingAtOrAfter = Array(repeating: false, count: words.count)
         var hasClosing = false
         for index in words.indices.reversed() {
@@ -29,7 +29,7 @@ nonisolated enum SpeechTextAlignment {
         return flags
     }
 
-    static func annotationRanges(in text: String) -> [Range<Int>] {
+    nonisolated static func annotationRanges(in text: String) -> [Range<Int>] {
         var ranges: [Range<Int>] = []
         var openingIndex: Int?
         for (index, character) in text.enumerated() {
@@ -47,7 +47,7 @@ nonisolated enum SpeechTextAlignment {
 
     /// Moves `offset` past any cue it sits in or that starts right after it (ignoring
     /// whitespace), so the highlight never stops on something the reader won't say.
-    static func advancePastAnnotations(in text: String, ranges: [Range<Int>], from offset: Int) -> Int {
+    nonisolated static func advancePastAnnotations(in text: String, ranges: [Range<Int>], from offset: Int) -> Int {
         let characters = Array(text)
         var current = max(0, min(offset, characters.count))
         var skippedAnnotation = false

@@ -60,6 +60,7 @@ final class TakeSessionController {
     func beginSession(
         script: PromptScript,
         pageIndex: Int = 0,
+        chapterTitle: String? = nil,
         scriptID: UUID?,
         scriptTitle: String,
         targetWPM: Int,
@@ -82,7 +83,8 @@ final class TakeSessionController {
         )
         self.timelineRecorder = TakeTimelineRecorder(
             script: script,
-            initialPageIndex: pageIndex
+            initialPageIndex: pageIndex,
+            initialChapterTitle: chapterTitle
         )
 
         self.paceSnapshot = nil
@@ -99,7 +101,11 @@ final class TakeSessionController {
 
         if let anchorTimestamp {
             let label = obsAnchored ? "OBS Record Start" : "Take Start"
-            timelineRecorder.anchorStart(at: anchorTimestamp, label: label, isOBSAnchored: obsAnchored)
+            timelineRecorder.anchorStart(
+                at: anchorTimestamp,
+                label: label,
+                isOBSAnchored: obsAnchored
+            )
             pacingEngine.anchorStart(at: anchorTimestamp)
             self.isOBSAnchored = obsAnchored
             self.timerAnchorDate = Date().addingTimeInterval(anchorTimestamp - clock())
@@ -190,10 +196,15 @@ final class TakeSessionController {
         }
     }
 
-    func switchToPage(index: Int, script: PromptScript, at timestamp: TimeInterval? = nil) {
+    func switchToPage(
+        index: Int,
+        script: PromptScript,
+        chapterTitle: String? = nil,
+        at timestamp: TimeInterval? = nil
+    ) {
         let now = timestamp ?? clock()
         pacingEngine.switchToPage(index: index, script: script, at: now)
-        timelineRecorder.switchToPage(index: index, script: script, at: now)
+        timelineRecorder.switchToPage(index: index, script: script, chapterTitle: chapterTitle, at: now)
         completedAt = nil
         lastRecordedCharacterOffset = 0
         if timelineRecorder.hasMeaningfulContent {

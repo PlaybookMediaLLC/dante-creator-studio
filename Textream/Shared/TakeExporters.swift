@@ -115,6 +115,8 @@ nonisolated struct CaptionCue: Equatable, Sendable {
 }
 
 nonisolated enum CaptionExporter {
+    private static let maxExportSeconds: Double = 86_400.0 * 365.0
+
     static func buildCues(
         from record: TakeTranscriptRecord,
         maxCharsPerLine: Int = 42,
@@ -220,8 +222,6 @@ nonisolated enum CaptionExporter {
         formatSubtitleTimestamp(seconds, millisecondSeparator: ".")
     }
 
-    private static let maxExportSeconds: Double = 86_400.0 * 365.0
-
     private static func formatSubtitleTimestamp(_ seconds: Double, millisecondSeparator: String) -> String {
         let safeSeconds = seconds.isFinite ? min(max(0, seconds), maxExportSeconds) : 0
         let totalMillis = max(0, Int((safeSeconds * 1000.0).rounded()))
@@ -283,14 +283,45 @@ nonisolated enum NLEMarkerExporter {
         return max(0, Int((clamped * Double(max(1, fps))).rounded()))
     }
 
+    private static func chapterPriority(for kind: TakeMarkerKind) -> Int {
+        switch kind {
+        case .chapter:       return 3
+        case .pageBreak:     return 2
+        case .goodTakeStart: return 1
+        default:             return 0
+        }
+    }
+
     static func exportFCPXML(from record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
         let fps = TakeExportFormat.normalizedFrameRate(frameRate)
-        let sortedMarkers = record.markers.sorted(by: { $0.timestampSeconds < $1.timestampSeconds })
+        let sortedMarkers = record.markers.sorted { lhs, rhs in
+            if lhs.timestampSeconds != rhs.timestampSeconds {
+                return lhs.timestampSeconds < rhs.timestampSeconds
+            }
+            return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
+        }
+
+        // Determine the single winning chapter-marker per quantized start frame
+        // (priority: .chapter > .pageBreak > .goodTakeStart) so FCP never receives duplicate chapter-markers at 0s.
+        var winningChapterIDByFrame: [Int: UUID] = [:]
+        var winningPriorityByFrame: [Int: Int] = [:]
+        var maxMarkerEndFrames = 0
+
+        for marker in sortedMarkers {
+            let startFrames = safeFrameIndex(marker.timestampSeconds, fps: fps)
+            maxMarkerEndFrames = max(maxMarkerEndFrames, startFrames + 1)
+            let prio = chapterPriority(for: marker.kind)
+            if prio > 0 {
+                let existingPrio = winningPriorityByFrame[startFrames] ?? 0
+                if prio > existingPrio {
+                    winningPriorityByFrame[startFrames] = prio
+                    winningChapterIDByFrame[startFrames] = marker.id
+                }
+            }
+        }
+
         let durationFrames = safeFrameIndex(record.durationSeconds, fps: fps)
-        let maxMarkerEndFrame = sortedMarkers.map { marker -> Int in
-            safeFrameIndex(marker.timestampSeconds, fps: fps) + 1
-        }.max() ?? 0
-        let totalFrames = max(fps, max(durationFrames, maxMarkerEndFrame))
+        let totalFrames = max(fps, max(durationFrames, maxMarkerEndFrames))
         let titleEscaped = xmlEscape(record.scriptTitle)
 
         var markerLines: [String] = []
@@ -298,9 +329,10 @@ nonisolated enum NLEMarkerExporter {
             let startFrames = safeFrameIndex(marker.timestampSeconds, fps: fps)
             let valueEscaped = xmlEscape(marker.label)
             let noteEscaped = xmlEscape(marker.kind.displayLabel)
-            if marker.kind == .pageBreak || marker.kind == .goodTakeStart {
+            let isWinningChapter = winningChapterIDByFrame[startFrames] == marker.id
+            if isWinningChapter {
                 markerLines.append(
-                    "                    <chapter-marker start=\"\(startFrames)/\(fps)s\" duration=\"1/\(fps)s\" value=\"\(valueEscaped)\" note=\"\(noteEscaped)\"/>"
+                    "                    <chapter-marker start=\"\(startFrames)/\(fps)s\" duration=\"1/\(fps)s\" value=\"\(valueEscaped)\" posterOffset=\"0s\" note=\"\(noteEscaped)\"/>"
                 )
             } else {
                 markerLines.append(
@@ -335,27 +367,50 @@ nonisolated enum NLEMarkerExporter {
 
     static func exportDaVinciEDL(from record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
         let fps = TakeExportFormat.normalizedFrameRate(frameRate)
-        let safeTitle = sanitizeEDLField(record.scriptTitle).uppercased()
+        let safeTitle = sanitizeEDLField(record.scriptTitle, maxLength: 120).uppercased()
         var lines: [String] = [
-            "TITLE: \(safeTitle)",
+            "TITLE: \(safeTitle.isEmpty ? "UNTITLED TAKE" : safeTitle)",
             "FCM: NON-DROP FRAME",
             ""
         ]
-        let sortedMarkers = record.markers.sorted { $0.timestampSeconds < $1.timestampSeconds }
-        for (idx, marker) in sortedMarkers.enumerated() {
-            let eventNum = String(format: "%03d", idx + 1)
+
+        // Sort chronologically and deduplicate colliding markers at the same quantized frame (highest priority wins)
+        let sortedMarkers = record.markers.sorted { lhs, rhs in
+            let lhsFrame = safeFrameIndex(lhs.timestampSeconds, fps: fps)
+            let rhsFrame = safeFrameIndex(rhs.timestampSeconds, fps: fps)
+            if lhsFrame != rhsFrame {
+                return lhsFrame < rhsFrame
+            }
+            let lhsPriority = chapterPriority(for: lhs.kind)
+            let rhsPriority = chapterPriority(for: rhs.kind)
+            if lhsPriority != rhsPriority {
+                return lhsPriority > rhsPriority
+            }
+            return lhs.timestampSeconds < rhs.timestampSeconds
+        }
+        var emittedFrames = Set<Int>()
+        var eventIndex = 0
+
+        for marker in sortedMarkers {
             let frameIn = safeFrameIndex(marker.timestampSeconds, fps: fps)
+            guard emittedFrames.insert(frameIn).inserted else { continue }
+            eventIndex += 1
+            if eventIndex > 999 { break }
+
+            let eventNum = String(format: "%03d", eventIndex)
             let tcIn = formatSMPTE(totalFrames: frameIn, fps: fps)
             let tcOut = formatSMPTE(totalFrames: frameIn + 1, fps: fps)
             let color: String
             switch marker.kind {
             case .retake:        color = "ResolveColorRed"
             case .goodTakeStart: color = "ResolveColorGreen"
+            case .chapter:       color = "ResolveColorBlue"
             case .pageBreak:     color = "ResolveColorBlue"
             case .stageCue:      color = "ResolveColorYellow"
             case .manual:        color = "ResolveColorCyan"
             }
-            let safeLabel = sanitizeEDLField(marker.label).replacingOccurrences(of: "|", with: "-")
+            let safeLabel = sanitizeEDLField(marker.label, maxLength: 120)
+                .replacingOccurrences(of: "|", with: "-")
             lines.append("\(eventNum)  001      V     C        \(tcIn) \(tcOut) \(tcIn) \(tcOut)")
             lines.append(" |C:\(color) |M:\(safeLabel) |D:1")
             lines.append("")
@@ -370,7 +425,7 @@ nonisolated enum NLEMarkerExporter {
             let tc = formatSMPTE(marker.timestampSeconds, fps: fps)
             let name = csvEscape(marker.label)
             let desc = csvEscape(marker.kind.displayLabel)
-            let markerType = marker.kind == .pageBreak ? "Chapter" : "Comment"
+            let markerType = (marker.kind == .chapter || marker.kind == .pageBreak) ? "Chapter" : "Comment"
             lines.append("\(name),\(desc),\(tc),\(tc),00:00:00:00,\(markerType)")
         }
         return lines.joined(separator: "\n") + "\n"
@@ -389,7 +444,7 @@ nonisolated enum NLEMarkerExporter {
         let totalSeconds = clampedFrames / safeFPS
         let secs = totalSeconds % 60
         let minutes = (totalSeconds / 60) % 60
-        let hours = totalSeconds / 3600
+        let hours = (totalSeconds / 3600) % 24
         return String(format: "%02d:%02d:%02d:%02d", hours, minutes, secs, frames)
     }
 
@@ -409,8 +464,13 @@ nonisolated enum NLEMarkerExporter {
         return String(String.UnicodeScalarView(cleaned))
     }
 
-    private static func sanitizeEDLField(_ text: String) -> String {
-        flattenLineBreaksAndStripControls(text)
+    private static func sanitizeEDLField(_ text: String, maxLength: Int = 120) -> String {
+        let compact = flattenLineBreaksAndStripControls(text)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if compact.count > maxLength {
+            return String(compact.prefix(maxLength))
+        }
+        return compact
     }
 
     private static func xmlEscape(_ text: String) -> String {
@@ -427,12 +487,33 @@ nonisolated enum NLEMarkerExporter {
             .replacingOccurrences(of: ">", with: "&gt;")
     }
 
+    private static func isPlainNumericLiteral(_ text: String) -> Bool {
+        guard text.count >= 2 else { return false }
+        let body = text.dropFirst()
+        var sawDigit = false
+        var sawDot = false
+        for ch in body {
+            if ch.isASCII && ch.isNumber {
+                sawDigit = true
+            } else if ch == "." && !sawDot {
+                sawDot = true
+            } else {
+                return false
+            }
+        }
+        return sawDigit
+    }
+
     private static func csvEscape(_ text: String) -> String {
         var sanitized = flattenLineBreaksAndStripControls(text)
-        // Neutralize spreadsheet formula injection (CWE-1236) on untrusted marker labels.
-        let trimmedLeading = sanitized.drop(while: { $0 == " " })
+        // Neutralize spreadsheet formula injection (CWE-1236) on untrusted marker labels
+        // while allowing plain signed numeric literals (e.g. "-3.5", "+1.5").
+        let trimmedLeading = sanitized.drop(while: { $0.isWhitespace })
         if let first = trimmedLeading.first, first == "=" || first == "+" || first == "-" || first == "@" {
-            sanitized = "'" + sanitized
+            let candidate = String(trimmedLeading).trimmingCharacters(in: .whitespaces)
+            if first == "=" || first == "@" || !isPlainNumericLiteral(candidate) {
+                sanitized = "'" + sanitized
+            }
         }
         let escaped = sanitized.replacingOccurrences(of: "\"", with: "\"\"")
         if escaped.contains(",") || escaped.contains("\"") {

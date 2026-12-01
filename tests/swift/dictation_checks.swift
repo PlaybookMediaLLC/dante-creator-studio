@@ -114,6 +114,7 @@ private enum DictationChecks {
         }
         session.start()
         assert(requests[0].shouldReportPartialResults && requests[0].addsPunctuation)
+        assert(!requests[0].requiresOnDeviceRecognition, "Default AppleDictationSession keeps requiresOnDeviceRecognition = false")
         handlers[0]("First phrase.", true, nil, nil)
         pump()
         assert(tasks.count == 2 && tasks[0].cancellations == 1)
@@ -133,6 +134,28 @@ private enum DictationChecks {
         pump()
         assert(delivered.count == count && tasks.count == 2)
         print("PASS: request-only rollover, final words before completion, stale callback fencing")
+
+        // Verify opt-in offline requiresOnDeviceRecognition + explicit rollover()
+        var offlineTasks: [FakeTask] = []
+        var offlineRequests: [SFSpeechAudioBufferRecognitionRequest] = []
+        var offlineSegments = 0
+        let offlineSession = AppleDictationSession(
+            finalizationTimeout: 0.02,
+            requiresOnDeviceRecognition: true
+        ) { request, _ in
+            let task = FakeTask()
+            offlineTasks.append(task)
+            offlineRequests.append(request)
+            return task
+        }
+        offlineSession.onSegment = { offlineSegments += 1 }
+        offlineSession.start()
+        assert(offlineRequests.count == 1 && offlineRequests[0].requiresOnDeviceRecognition)
+        offlineSession.rollover()
+        assert(offlineTasks.count == 2 && offlineTasks[0].cancellations == 1 && offlineSegments == 2)
+        assert(offlineRequests[1].requiresOnDeviceRecognition)
+        offlineSession.cancel()
+        print("PASS: requiresOnDeviceRecognition opt-in and explicit rollover()")
 
         var failure: String?
         session.onFailure = { failure = $0 }

@@ -69,6 +69,7 @@ class DirectorServer {
 
     // Content state
     private var totalCharCount: Int = 0
+    private var parsedMarkup: ParsedPromptMarkup = PromptMarkupParser.parse("")
     private weak var speechRecognizer: SpeechRecognizer?
     private weak var overlayContent: OverlayContent?
     private var contentActive: Bool = false
@@ -222,23 +223,44 @@ class DirectorServer {
         speechRecognizer: SpeechRecognizer,
         words: [String],
         totalCharCount: Int,
-        overlayContent: OverlayContent? = nil
+        overlayContent: OverlayContent? = nil,
+        rawText: String? = nil
     ) {
         self.speechRecognizer = speechRecognizer
         self.overlayContent = overlayContent
         self.totalCharCount = totalCharCount
+        self.parsedMarkup = PromptMarkupParser.parse(Self.normalizeDirectorRawText(rawText ?? words.joined(separator: " ")))
         self.contentActive = true
         lastBroadcastState = nil
         startBroadcasting()
         broadcastCurrentState()
     }
 
-    func updateContent(words: [String], totalCharCount: Int) {
+    func updateContent(words: [String], totalCharCount: Int, rawText: String? = nil) {
         self.totalCharCount = totalCharCount
+        if let rawText {
+            self.parsedMarkup = PromptMarkupParser.parse(Self.normalizeDirectorRawText(rawText))
+        } else {
+            self.parsedMarkup = PromptMarkupParser.parse(words.joined(separator: " "))
+        }
         lastBroadcastState = nil
         if contentActive {
             broadcastCurrentState()
         }
+    }
+
+    /// Mirrors `normalizeDirectorText` in the Web Director JS so UTF-16 offsets stay 1-to-1.
+    static func normalizeDirectorRawText(_ text: String) -> String {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.components(separatedBy: "\n").compactMap { line -> String? in
+            let collapsed = line
+                .split(omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+                .joined(separator: " ")
+            return collapsed.isEmpty ? nil : collapsed
+        }
+        return lines.joined(separator: "\n")
     }
 
     func hideContent() {
@@ -359,7 +381,7 @@ class DirectorServer {
     private func buildHTTPResponse() -> Data {
         let html = Self.generateHTML(wsPort: activeWSPort == 0 ? wsPort : activeWSPort, authToken: authToken)
         let body = Data(html.utf8)
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n"
         return Data(header.utf8) + body
     }
 
@@ -1142,7 +1164,9 @@ class DirectorServer {
             }
         }
 
+        let rawUTF16Boundary = parsedMarkup.utf16RawOffset(forPlainCharOffset: effective)
         let preRoll = (overlayContent?.preRollRemaining ?? 0) > 0 ? overlayContent?.preRollRemaining : nil
+
         return DirectorState(
             highlightedCharCount: effective,
             totalCharCount: totalCharCount,
@@ -1163,6 +1187,7 @@ class DirectorServer {
                 ? overlayContent?.scriptTitle
                 : serviceScriptTitle,
             scrollSpeed: NotchSettings.shared.scrollSpeed,
+            directorRawCharCount: rawUTF16Boundary,
             preRollRemaining: preRoll,
             activeScriptID: serviceScriptID,
             displayMode: tpDisplayMode,
@@ -1399,9 +1424,10 @@ class DirectorServer {
             document.getElementById('progress-text').textContent=pct+'%';
           }
 
-          // Update read boundary
-          lastReadCount=s.highlightedCharCount;
-          updateReadBoundary(s.highlightedCharCount);
+          // Update read boundary (use UTF-16 raw offset when **bold** or # headings are present)
+          const rawReadPos=s.directorRawCharCount!=null?s.directorRawCharCount:s.highlightedCharCount;
+          lastReadCount=rawReadPos;
+          updateReadBoundary(rawReadPos);
 
           // Waveform
           const wf=document.getElementById('waveform'),

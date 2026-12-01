@@ -17,7 +17,9 @@ final class AppModel {
     private enum Key {
         static let script = "ios.script"
         static let scriptLibrary = "ios.scriptLibrary"
+        static let folderLibrary = "ios.folderLibrary"
         static let selectedScriptID = "ios.selectedScriptID"
+        static let selectedPageIndex = "ios.selectedPageIndex"
         static let hasCompletedOnboarding = "ios.hasCompletedOnboarding"
         static let sessionMode = "ios.sessionMode"
         static let cameraEnabled = "ios.cameraEnabled"
@@ -35,6 +37,12 @@ final class AppModel {
         static let speechLocale = "ios.speechLocale"
         static let appAppearance = "ios.appAppearance"
         static let iCloudSyncEnabled = "ios.iCloudSyncEnabled"
+        static let readingMarginPercent = "ios.readingMarginPercent"
+        static let lineSpacingMultiplier = "ios.lineSpacingMultiplier"
+        static let eyeLineIndicatorStyle = "ios.eyeLineIndicatorStyle"
+        static let emphasisColorPreset = "ios.emphasisColorPreset"
+        static let splitMarkdownOnHeadings = "ios.splitMarkdownOnHeadings"
+        static let markdownHeadingSplitLevel = "ios.markdownHeadingSplitLevel"
         static let preRollCountdown = "ios.preRollCountdown"
         static let preRollAudioCueEnabled = "ios.preRollAudioCueEnabled"
         static let lanSyncEnabled = "ios.lanSyncEnabled"
@@ -54,23 +62,32 @@ final class AppModel {
     @ObservationIgnored private let syncCoordinator: ScriptSyncCoordinator
     @ObservationIgnored private let lanSyncBridge: any LANScriptSyncBridge
     @ObservationIgnored private var allScripts: [DanteScript]
+    @ObservationIgnored private var allFolders: [DanteFolder]
     @ObservationIgnored private var isSynchronizingLibrary = false
     @ObservationIgnored private var syncTask: Task<Void, Never>?
+    @ObservationIgnored private var isSyncing = false
+    @ObservationIgnored private var needsFollowUpSync = false
     @ObservationIgnored private var lanSyncTask: Task<Void, Never>?
     @ObservationIgnored private var diskSaveTask: Task<Void, Never>?
     @ObservationIgnored private var lastCloudSyncAttemptAt: Date?
 
     let studioRemoteClient = StudioRemoteClient()
     private(set) var scripts: [DanteScript]
+    private(set) var folders: [DanteFolder]
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
     private(set) var lastLANSyncAt: Date?
     private(set) var isSyncingLAN = false
     private(set) var lastLANSyncError: String?
     var selectedScriptID: UUID
+    private(set) var selectedPageIndex: Int = 0
+    var selectedFolderFilter: ScriptFolderFilter = .all
+    var selectedTagFilter: String? = nil
 
     var script: String {
         didSet {
-            defaults.set(script, forKey: Key.script)
+            if filePersistence == nil {
+                defaults.set(script, forKey: Key.script)
+            }
             if !isSynchronizingLibrary {
                 syncScriptTextToActiveLibraryEntry(script)
             }
@@ -168,12 +185,46 @@ final class AppModel {
     var hasCompletedOnboarding: Bool {
         didSet { defaults.set(hasCompletedOnboarding, forKey: Key.hasCompletedOnboarding) }
     }
+    var readingMarginPercent: Double {
+        didSet {
+            let clamped = ReadingErgonomicsBounds.clampMargin(readingMarginPercent)
+            if clamped != readingMarginPercent {
+                readingMarginPercent = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Key.readingMarginPercent)
+        }
+    }
+    var lineSpacingMultiplier: Double {
+        didSet {
+            let clamped = ReadingErgonomicsBounds.clampLineSpacing(lineSpacingMultiplier)
+            if clamped != lineSpacingMultiplier {
+                lineSpacingMultiplier = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Key.lineSpacingMultiplier)
+        }
+    }
+    var eyeLineIndicatorStyle: EyeLineIndicatorStyle {
+        didSet { defaults.set(eyeLineIndicatorStyle.rawValue, forKey: Key.eyeLineIndicatorStyle) }
+    }
+    var emphasisColorPreset: EmphasisColorPreset {
+        didSet { defaults.set(emphasisColorPreset.rawValue, forKey: Key.emphasisColorPreset) }
+    }
+    var splitMarkdownOnHeadings: Bool {
+        didSet { defaults.set(splitMarkdownOnHeadings, forKey: Key.splitMarkdownOnHeadings) }
+    }
+    var markdownHeadingSplitLevel: MarkdownHeadingSplitLevel {
+        didSet { defaults.set(markdownHeadingSplitLevel.rawValue, forKey: Key.markdownHeadingSplitLevel) }
+    }
+
     var isShowingSession = false
     var isShowingSettings = false
     var isShowingLibrary = false
     var isShowingOnboarding = false
     var isShowingQuickComposer = false
     var isShowingStudioRemote = false
+    var isShowingRambleSheet = false
 
     init(
         defaults: UserDefaults = .standard,
@@ -188,6 +239,13 @@ final class AppModel {
         let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
         self.syncCoordinator = coordinator
         self.lanSyncBridge = lanSyncBridge ?? self.studioRemoteClient
+
+        let loadedFolders = Self.loadInitialFolders(
+            defaults: defaults,
+            filePersistence: resolvedPersistence
+        )
+        self.allFolders = loadedFolders
+        self.folders = loadedFolders.filter { !$0.isDeleted }
 
         let loadedAll = Self.loadInitialScripts(
             defaults: defaults,
@@ -208,10 +266,16 @@ final class AppModel {
         let initialSelected = visible.first(where: { $0.id == savedSelection }) ?? visible[0]
         self.selectedScriptID = initialSelected.id
 
-        if let explicitSavedScript = defaults.string(forKey: Key.script) {
+        let savedPageIdx = defaults.integer(forKey: Key.selectedPageIndex)
+        let clampedPageIdx = max(0, min(savedPageIdx, max(0, initialSelected.pages.count - 1)))
+        self.selectedPageIndex = clampedPageIdx
+
+        if resolvedPersistence == nil,
+           let explicitSavedScript = defaults.string(forKey: Key.script),
+           initialSelected.pages.count <= 1 {
             script = explicitSavedScript
         } else {
-            script = initialSelected.pages.first ?? Self.sampleScript
+            script = initialSelected.pages[clampedPageIdx]
         }
 
         let restoredSessionMode = SessionMode(
@@ -273,6 +337,28 @@ final class AppModel {
         )
         preRollAudioCueEnabled = defaults.object(forKey: Key.preRollAudioCueEnabled) as? Bool ?? true
         hasCompletedOnboarding = defaults.bool(forKey: Key.hasCompletedOnboarding)
+
+        if defaults.object(forKey: Key.readingMarginPercent) != nil {
+            readingMarginPercent = ReadingErgonomicsBounds.clampMargin(defaults.double(forKey: Key.readingMarginPercent))
+        } else {
+            readingMarginPercent = ReadingErgonomicsBounds.defaultMargin
+        }
+        if defaults.object(forKey: Key.lineSpacingMultiplier) != nil {
+            lineSpacingMultiplier = ReadingErgonomicsBounds.clampLineSpacing(defaults.double(forKey: Key.lineSpacingMultiplier))
+        } else {
+            lineSpacingMultiplier = ReadingErgonomicsBounds.defaultLineSpacing
+        }
+        eyeLineIndicatorStyle = EyeLineIndicatorStyle(
+            rawValue: defaults.string(forKey: Key.eyeLineIndicatorStyle) ?? ""
+        ) ?? .off
+        emphasisColorPreset = EmphasisColorPreset(
+            rawValue: defaults.string(forKey: Key.emphasisColorPreset) ?? ""
+        ) ?? .auto
+        splitMarkdownOnHeadings = defaults.object(forKey: Key.splitMarkdownOnHeadings) as? Bool ?? true
+        markdownHeadingSplitLevel = MarkdownHeadingSplitLevel(
+            rawValue: defaults.string(forKey: Key.markdownHeadingSplitLevel) ?? ""
+        ) ?? .h1Only
+
         if let savedLocale = defaults.string(forKey: Key.speechLocale), !savedLocale.isEmpty {
             speechLocaleIdentifier = savedLocale
         } else {
@@ -305,10 +391,30 @@ final class AppModel {
     }
 
     var normalizedScript: PromptScript { PromptScript(script) }
-    var canStart: Bool { !normalizedScript.text.isEmpty }
+
+    var canStart: Bool {
+        if let active = activeScript {
+            return active.pages.contains { !PromptScript($0).text.isEmpty }
+        }
+        return !normalizedScript.text.isEmpty
+    }
 
     var activeScript: DanteScript? {
         scripts.first { $0.id == selectedScriptID }
+    }
+
+    var activePages: [String] {
+        activeScript?.pages ?? [script]
+    }
+
+    var activePageTitles: [String] {
+        activeScript?.pageTitles ?? []
+    }
+
+    func titleForActivePage(at index: Int) -> String? {
+        guard index >= 0, index < activePageTitles.count else { return nil }
+        let trimmed = activePageTitles[index].trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     var activeTargetWPM: Int {
@@ -320,7 +426,63 @@ final class AppModel {
     }
 
     var scriptMetrics: ScriptMetrics {
-        ScriptMetrics.measure(text: script, wordsPerMinute: activeTargetWPM)
+        ScriptMetrics.measure(pages: activePages, wordsPerMinute: activeTargetWPM)
+    }
+
+    var defaultImportOptions: ScriptImportOptions {
+        ScriptImportOptions(
+            splitMarkdownHeadings: splitMarkdownOnHeadings,
+            headingSplitLevel: markdownHeadingSplitLevel,
+            preserveBoldEmphasis: true
+        )
+    }
+
+    var validFolderIDs: Set<UUID> {
+        Set(folders.map(\.id))
+    }
+
+    var availableTags: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for item in scripts {
+            for tag in item.tags {
+                let key = tag.lowercased()
+                if seen.insert(key).inserted {
+                    result.append(tag)
+                }
+            }
+        }
+        return result.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    func folder(for item: DanteScript) -> DanteFolder? {
+        guard let fid = item.folderID else { return nil }
+        return folders.first { $0.id == fid }
+    }
+
+    func scriptCount(for filter: ScriptFolderFilter) -> Int {
+        let validIDs = validFolderIDs
+        switch filter {
+        case .all:
+            return scripts.count
+        case .unfiled:
+            return scripts.filter { item in
+                guard let fid = item.folderID else { return true }
+                return !validIDs.contains(fid)
+            }.count
+        case .folder(let folderID):
+            return scripts.filter { $0.folderID == folderID }.count
+        }
+    }
+
+    func filteredScripts(query: String = "") -> [DanteScript] {
+        ScriptLibraryPersistence.filtered(
+            scripts,
+            query: query,
+            folderFilter: selectedFolderFilter,
+            validFolderIDs: validFolderIDs,
+            tag: selectedTagFilter
+        )
     }
 
     var isLANSyncReady: Bool {
@@ -425,7 +587,7 @@ final class AppModel {
         hasCompletedOnboarding = true
     }
 
-    func apply(preset: CreatorPreset) {
+    func apply(preset: CreatorPreset, preserveScriptTargetWPM: Bool = false) {
         sessionMode = preset.prefersRecordModeOnIOS ? .record : .read
         if sessionMode == .record {
             cameraEnabled = true
@@ -439,7 +601,9 @@ final class AppModel {
 
         if let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) {
             allScripts[idx].presetID = preset.id
-            allScripts[idx].targetWPM = preset.targetWPM
+            if !preserveScriptTargetWPM {
+                allScripts[idx].targetWPM = preset.targetWPM
+            }
             allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
             refreshVisibleScripts()
             persistLibrary()
@@ -489,15 +653,31 @@ final class AppModel {
     }
 
     func syncWithCloud() async {
-        lastCloudSyncAttemptAt = Date()
-        let merged = await syncCoordinator.synchronize(
-            snapshotProvider: { [weak self] in self?.allScripts ?? [] },
-            enabled: iCloudSyncEnabled
-        )
-        let didChange = applyMergedScripts(merged, hardDeletedIDs: syncCoordinator.lastHardDeletedIDs)
-        if didChange && merged != allScripts {
-            scheduleSync()
+        if isSyncing {
+            needsFollowUpSync = true
+            return
         }
+        isSyncing = true
+        defer { isSyncing = false }
+
+        repeat {
+            needsFollowUpSync = false
+            lastCloudSyncAttemptAt = Date()
+            let merged = await syncCoordinator.synchronize(
+                localScripts: allScripts,
+                localFolders: allFolders,
+                enabled: iCloudSyncEnabled
+            )
+            let scriptsChanged = applyMergedScripts(
+                merged.scripts,
+                hardDeletedIDs: syncCoordinator.lastHardDeletedIDs
+            )
+            let localFolderEdited = applyMergedFolders(merged.folders)
+            if (localFolderEdited || (scriptsChanged && merged.scripts != allScripts))
+                && iCloudSyncEnabled {
+                needsFollowUpSync = true
+            }
+        } while needsFollowUpSync
     }
 
     func handleRemoteCloudKitNotification() async -> BackgroundPullResult {
@@ -563,6 +743,28 @@ final class AppModel {
     }
 
     @discardableResult
+    private func applyMergedFolders(_ incomingFolders: [DanteFolder]) -> Bool {
+        let remergedFolders = DanteFolder.merge(local: allFolders, remote: incomingFolders)
+        let incomingByID = Dictionary(incomingFolders.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let localWonFolder = remergedFolders.contains { item in
+            guard let inc = incomingByID[item.id] else { return true }
+            return !inc.isSyncEquivalent(to: item)
+        }
+        let nextAllFolders = ScriptLibraryPersistence.sortedFolders(remergedFolders)
+        let visibleFolders = nextAllFolders.filter { !$0.isDeleted }
+        if nextAllFolders != allFolders {
+            allFolders = nextAllFolders
+            folders = visibleFolders
+            if case .folder(let activeFolderID) = selectedFolderFilter,
+               !visibleFolders.contains(where: { $0.id == activeFolderID }) {
+                selectedFolderFilter = .all
+            }
+            persistLibrary(triggerSync: false)
+        }
+        return localWonFolder
+    }
+
+    @discardableResult
     private func applyMergedScripts(
         _ incoming: [DanteScript],
         hardDeletedIDs: Set<UUID>
@@ -589,7 +791,10 @@ final class AppModel {
         allScripts = nextAll
         scripts = visible
         if let active = visible.first(where: { $0.id == selectedScriptID }) {
-            let nextText = active.pages.first ?? ""
+            let clamped = max(0, min(selectedPageIndex, max(0, active.pages.count - 1)))
+            selectedPageIndex = clamped
+            defaults.set(clamped, forKey: Key.selectedPageIndex)
+            let nextText = active.pages[clamped]
             if script != nextText {
                 isSynchronizingLibrary = true
                 script = nextText
@@ -598,6 +803,7 @@ final class AppModel {
         } else if let first = visible.first {
             selectScript(first)
         }
+
         persistLibrary(triggerSync: false)
         return true
     }
@@ -607,15 +813,112 @@ final class AppModel {
         scripts = allScripts.filter { !$0.isDeleted }
     }
 
-    // MARK: - Creator Script Library
+    private func refreshVisibleFolders() {
+        allFolders = ScriptLibraryPersistence.sortedFolders(allFolders)
+        folders = allFolders.filter { !$0.isDeleted }
+    }
+
+    // MARK: - Folders (Non-Destructive Delete)
 
     @discardableResult
-    func createNewScript(title: String = "Untitled Script", text: String = "") -> DanteScript {
+    func createFolder(
+        name: String,
+        colorToken: FolderColorToken = .blue,
+        iconName: String = DanteFolder.defaultIconName
+    ) -> DanteFolder {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextOrder = (folders.map(\.sortOrder).max() ?? -1) + 1
+        let folder = DanteFolder(
+            name: trimmed.isEmpty ? "New Project" : trimmed,
+            colorToken: colorToken,
+            iconName: iconName,
+            sortOrder: nextOrder
+        )
+        allFolders.append(folder)
+        refreshVisibleFolders()
+        persistLibrary()
+        return folder
+    }
+
+    func renameFolder(id: UUID, to newName: String) {
+        guard let idx = allFolders.firstIndex(where: { $0.id == id && !$0.isDeleted }) else { return }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        allFolders[idx].name = trimmed
+        allFolders[idx].updatedAt = Date()
+        refreshVisibleFolders()
+        persistLibrary()
+    }
+
+    func updateFolder(
+        id: UUID,
+        name: String? = nil,
+        colorToken: FolderColorToken? = nil,
+        iconName: String? = nil
+    ) {
+        guard let idx = allFolders.firstIndex(where: { $0.id == id && !$0.isDeleted }) else { return }
+        if let name {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { allFolders[idx].name = trimmed }
+        }
+        if let colorToken {
+            allFolders[idx].colorToken = colorToken
+        }
+        if let iconName, !iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            allFolders[idx].iconName = iconName
+        }
+        allFolders[idx].updatedAt = Date()
+        refreshVisibleFolders()
+        persistLibrary()
+    }
+
+    /// Soft-deletes ONLY the `DanteFolder` tombstone; member scripts stay untouched and appear as Unfiled.
+    func deleteFolder(id: UUID) {
+        guard let idx = allFolders.firstIndex(where: { $0.id == id && !$0.isDeleted }) else { return }
+        let now = Date()
+        allFolders[idx].deletedAt = now
+        allFolders[idx].updatedAt = now
+        folders = allFolders.filter { !$0.isDeleted }
+        if selectedFolderFilter == .folder(id) {
+            selectedFolderFilter = .all
+        }
+        persistLibrary()
+    }
+
+    // MARK: - Creator Script Library & Multi-Page Management
+
+    @discardableResult
+    func createNewScript(
+        title: String = "Untitled Script",
+        text: String = "",
+        pages: [String]? = nil,
+        presetID: CreatorPresetID? = nil,
+        targetWPM: Int? = nil,
+        folderID: UUID? = nil,
+        tags: [String] = [],
+        pageTitles: [String] = []
+    ) -> DanteScript {
+        let resolvedPages = (pages?.isEmpty == false) ? pages! : [text]
+        let resolvedFolderID: UUID?
+        if let folderID {
+            resolvedFolderID = validFolderIDs.contains(folderID) ? folderID : nil
+        } else if case .folder(let activeFolderID) = selectedFolderFilter,
+                  validFolderIDs.contains(activeFolderID) {
+            resolvedFolderID = activeFolderID
+        } else {
+            resolvedFolderID = nil
+        }
+        let resolvedPresetID = presetID ?? activePreset?.id
+        let resolvedPreset = resolvedPresetID.map { CreatorPreset.preset(for: $0) }
+        let resolvedWPM = targetWPM ?? resolvedPreset?.targetWPM ?? activeTargetWPM
         let newEntry = DanteScript(
             title: title,
-            pages: [text],
-            presetID: activePreset?.id,
-            targetWPM: activeTargetWPM
+            pages: resolvedPages,
+            presetID: resolvedPresetID,
+            targetWPM: max(80, min(260, resolvedWPM)),
+            folderID: resolvedFolderID,
+            tags: tags,
+            pageTitles: pageTitles
         )
         allScripts.insert(newEntry, at: 0)
         refreshVisibleScripts()
@@ -631,25 +934,108 @@ final class AppModel {
             title: "\(preset.name) Script",
             pages: [combinedText],
             presetID: preset.id,
-            targetWPM: preset.targetWPM
+            targetWPM: preset.targetWPM,
+            folderID: activeFolderFilterID
         )
         allScripts.insert(newEntry, at: 0)
         refreshVisibleScripts()
         selectScript(newEntry)
         apply(preset: preset)
-        persistLibrary()
         return newEntry
     }
 
+    private var activeFolderFilterID: UUID? {
+        if case .folder(let id) = selectedFolderFilter, validFolderIDs.contains(id) {
+            return id
+        }
+        return nil
+    }
+
     func selectScript(_ entry: DanteScript) {
+        let isDifferentScript = selectedScriptID != entry.id
         selectedScriptID = entry.id
         defaults.set(entry.id.uuidString, forKey: Key.selectedScriptID)
-        let nextText = entry.pages.first ?? ""
+        if isDifferentScript {
+            selectedPageIndex = 0
+        } else {
+            selectedPageIndex = max(0, min(selectedPageIndex, max(0, entry.pages.count - 1)))
+        }
+        defaults.set(selectedPageIndex, forKey: Key.selectedPageIndex)
+        let nextText = entry.pages.indices.contains(selectedPageIndex) ? entry.pages[selectedPageIndex] : ""
         if script != nextText {
             isSynchronizingLibrary = true
             script = nextText
             isSynchronizingLibrary = false
         }
+    }
+
+    func selectPage(at index: Int) {
+        guard let active = activeScript else { return }
+        let clamped = max(0, min(index, max(0, active.pages.count - 1)))
+        selectedPageIndex = clamped
+        defaults.set(clamped, forKey: Key.selectedPageIndex)
+        isSynchronizingLibrary = true
+        script = active.pages[clamped]
+        isSynchronizingLibrary = false
+    }
+
+    func addPage() {
+        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
+        allScripts[idx].pages.append("")
+        if !allScripts[idx].pageTitles.isEmpty {
+            while allScripts[idx].pageTitles.count < allScripts[idx].pages.count {
+                allScripts[idx].pageTitles.append("")
+            }
+        }
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        let newIndex = allScripts[idx].pages.count - 1
+        refreshVisibleScripts()
+        selectedPageIndex = newIndex
+        defaults.set(newIndex, forKey: Key.selectedPageIndex)
+        isSynchronizingLibrary = true
+        script = ""
+        isSynchronizingLibrary = false
+        persistLibrary()
+    }
+
+    func removePage(at index: Int) {
+        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }),
+              allScripts[idx].pages.count > 1,
+              allScripts[idx].pages.indices.contains(index) else { return }
+        allScripts[idx].pages.remove(at: index)
+        if index < allScripts[idx].pageTitles.count {
+            allScripts[idx].pageTitles.remove(at: index)
+        }
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        let nextIndex = max(0, min(selectedPageIndex, allScripts[idx].pages.count - 1))
+        let nextText = allScripts[idx].pages[nextIndex]
+        refreshVisibleScripts()
+        selectedPageIndex = nextIndex
+        defaults.set(nextIndex, forKey: Key.selectedPageIndex)
+        isSynchronizingLibrary = true
+        script = nextText
+        isSynchronizingLibrary = false
+        persistLibrary()
+    }
+
+    func moveScript(scriptID: UUID, toFolderID folderID: UUID?) {
+        guard let idx = allScripts.firstIndex(where: { $0.id == scriptID && !$0.isDeleted }) else { return }
+        let validated = folderID.flatMap { validFolderIDs.contains($0) ? $0 : nil }
+        guard allScripts[idx].folderID != validated else { return }
+        allScripts[idx].folderID = validated
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        refreshVisibleScripts()
+        persistLibrary()
+    }
+
+    func updateTags(scriptID: UUID, tags: [String]) {
+        guard let idx = allScripts.firstIndex(where: { $0.id == scriptID && !$0.isDeleted }) else { return }
+        let normalized = DanteScript.normalizedTags(tags)
+        guard allScripts[idx].tags != normalized else { return }
+        allScripts[idx].tags = normalized
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        refreshVisibleScripts()
+        persistLibrary()
     }
 
     func renameScript(scriptID: UUID, to newTitle: String) {
@@ -671,12 +1057,16 @@ final class AppModel {
     @discardableResult
     func duplicateScript(scriptID: UUID) -> DanteScript? {
         guard let existing = scripts.first(where: { $0.id == scriptID }) else { return nil }
+        let validFolder = existing.folderID.flatMap { validFolderIDs.contains($0) ? $0 : nil }
         let copy = DanteScript(
             title: "\(existing.displayTitle) Copy",
             pages: existing.pages,
             presetID: existing.presetID,
             targetWPM: existing.targetWPM,
-            isPinned: false
+            isPinned: false,
+            folderID: validFolder,
+            tags: existing.tags,
+            pageTitles: existing.pageTitles
         )
         allScripts.insert(copy, at: 0)
         refreshVisibleScripts()
@@ -718,23 +1108,47 @@ final class AppModel {
             }
         }
         if resolvedID == selectedScriptID {
-            let nextFirst = normalized[0]
-            if script != nextFirst {
+            let clamped = max(0, min(selectedPageIndex, normalized.count - 1))
+            let nextSelected = normalized[clamped]
+            if script != nextSelected {
                 isSynchronizingLibrary = true
-                script = nextFirst
+                script = nextSelected
                 isSynchronizingLibrary = false
             }
         }
     }
 
+    /// Imports `.md`, `.docx`, `.rtf`, `.txt`, `.pptx`, or `.key` off the main actor and stores
+    /// the resulting multi-page script (with chapter/slide titles) into the library.
+    @discardableResult
+    func importDocument(
+        from url: URL,
+        options: ScriptImportOptions? = nil,
+        folderID: UUID? = nil
+    ) async throws -> DanteScript {
+        let resolvedOptions = options ?? defaultImportOptions
+        let document = try await Task.detached(priority: .userInitiated) {
+            try await ScriptImporter.importDocument(from: url, options: resolvedOptions)
+        }.value
+        return createNewScript(
+            title: document.title,
+            pages: document.pages,
+            presetID: document.suggestedPresetID ?? activePreset?.id,
+            folderID: folderID,
+            pageTitles: document.pageTitles
+        )
+    }
+
     private func syncScriptTextToActiveLibraryEntry(_ newText: String) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
-        guard allScripts[idx].pages.first != newText else { return }
         if allScripts[idx].pages.isEmpty {
-            allScripts[idx].pages = [newText]
-        } else {
-            // Preserve pages[1...] synced from multi-page macOS scripts.
-            allScripts[idx].pages[0] = newText
+            allScripts[idx].pages = [""]
+        }
+        let clampedPage = max(0, min(selectedPageIndex, allScripts[idx].pages.count - 1))
+        guard allScripts[idx].pages[clampedPage] != newText else { return }
+        allScripts[idx].pages[clampedPage] = newText
+        if let fid = allScripts[idx].folderID, !validFolderIDs.contains(fid) {
+            allScripts[idx].folderID = nil
         }
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         refreshVisibleScripts()
@@ -743,7 +1157,8 @@ final class AppModel {
 
     private func persistLibrary(triggerSync: Bool = true, immediateDiskWrite: Bool = true) {
         defaults.set(selectedScriptID.uuidString, forKey: Key.selectedScriptID)
-        if immediateDiskWrite {
+        defaults.set(selectedPageIndex, forKey: Key.selectedPageIndex)
+        if immediateDiskWrite || filePersistence == nil {
             flushPendingDiskSave()
         } else {
             diskSaveTask?.cancel()
@@ -770,8 +1185,14 @@ final class AppModel {
             if filePersistence.save(allScripts) {
                 defaults.removeObject(forKey: Key.scriptLibrary)
             }
-        } else if let encoded = try? StudioRemoteCodec.makeEncoder().encode(allScripts) {
-            defaults.set(encoded, forKey: Key.scriptLibrary)
+            filePersistence.saveFolders(allFolders)
+        } else {
+            if let encoded = try? ScriptLibraryJSONCodec.encode(allScripts) {
+                defaults.set(encoded, forKey: Key.scriptLibrary)
+            }
+            if let encodedFolders = try? ScriptLibraryJSONCodec.encode(allFolders) {
+                defaults.set(encodedFolders, forKey: Key.folderLibrary)
+            }
         }
     }
 
@@ -780,28 +1201,47 @@ final class AppModel {
         filePersistence: ScriptLibraryPersistence?
     ) -> [DanteScript] {
         // File storage is primary on production iOS to avoid the 4 MB UserDefaults ceiling.
-        if let fileLoaded = filePersistence?.load(), !fileLoaded.isEmpty {
-            if defaults.data(forKey: Key.scriptLibrary) != nil {
-                defaults.removeObject(forKey: Key.scriptLibrary)
+        if let filePersistence {
+            let fileLoaded = filePersistence.load()
+            if !fileLoaded.isEmpty {
+                if defaults.data(forKey: Key.scriptLibrary) != nil {
+                    defaults.removeObject(forKey: Key.scriptLibrary)
+                }
+                return fileLoaded
             }
-            return fileLoaded
+            // One-time migration from legacy UserDefaults blobs to Application Support JSON
+            if let data = defaults.data(forKey: Key.scriptLibrary) {
+                let migrated = ScriptLibraryJSONCodec.decodeArrayLossy(DanteScript.self, from: data)
+                if !migrated.isEmpty {
+                    let sorted = ScriptLibraryPersistence.sorted(migrated)
+                    if filePersistence.save(sorted) {
+                        defaults.removeObject(forKey: Key.scriptLibrary)
+                        defaults.removeObject(forKey: Key.script)
+                    }
+                    return sorted
+                }
+            }
+            if let existingSingleScript = defaults.string(forKey: Key.script) {
+                let migrated = [
+                    DanteScript(
+                        title: "My Script",
+                        pages: [existingSingleScript],
+                        presetID: .shortsReels,
+                        targetWPM: ScriptMetrics.defaultWPM
+                    )
+                ]
+                if filePersistence.save(migrated) {
+                    defaults.removeObject(forKey: Key.script)
+                }
+                return migrated
+            }
+            return [DanteScript.welcomeScript(forMac: false)]
         }
 
         if let data = defaults.data(forKey: Key.scriptLibrary) {
-            let decoded: [DanteScript]? = (try? StudioRemoteCodec.makeDecoder().decode([DanteScript].self, from: data))
-                ?? {
-                    let legacy = JSONDecoder()
-                    legacy.dateDecodingStrategy = .iso8601
-                    return try? legacy.decode([DanteScript].self, from: data)
-                }()
-            if let decoded, !decoded.isEmpty {
-                let sorted = ScriptLibraryPersistence.sorted(decoded)
-                if let filePersistence {
-                    if filePersistence.save(sorted) {
-                        defaults.removeObject(forKey: Key.scriptLibrary)
-                    }
-                }
-                return sorted
+            let decoded = ScriptLibraryJSONCodec.decodeArrayLossy(DanteScript.self, from: data)
+            if !decoded.isEmpty {
+                return ScriptLibraryPersistence.sorted(decoded)
             }
         }
 
@@ -819,15 +1259,25 @@ final class AppModel {
         return [DanteScript.welcomeScript(forMac: false)]
     }
 
-    func configuration() -> PromptSessionConfiguration {
-        var resolvedPages = activeScript?.pages ?? [script]
-        if resolvedPages.isEmpty {
-            resolvedPages = [script]
-        } else {
-            resolvedPages[0] = script
+    private static func loadInitialFolders(
+        defaults: UserDefaults,
+        filePersistence: ScriptLibraryPersistence?
+    ) -> [DanteFolder] {
+        if let filePersistence {
+            return filePersistence.loadFolders()
         }
+        if let data = defaults.data(forKey: Key.folderLibrary) {
+            let decoded = ScriptLibraryJSONCodec.decodeArrayLossy(DanteFolder.self, from: data)
+            return ScriptLibraryPersistence.sortedFolders(decoded)
+        }
+        return []
+    }
+
+    func configuration() -> PromptSessionConfiguration {
+        let pages = activePages
+        let clampedPage = max(0, min(selectedPageIndex, max(0, pages.count - 1)))
         return PromptSessionConfiguration(
-            script: script,
+            script: pages[clampedPage],
             sessionMode: sessionMode,
             cameraEnabled: cameraEnabled,
             followMode: followMode,
@@ -844,6 +1294,13 @@ final class AppModel {
             speechLocaleIdentifier: speechLocaleIdentifier,
             targetWPM: activeTargetWPM,
             scriptTitle: activeScript?.displayTitle ?? "Untitled Take",
+            pages: pages,
+            pageTitles: activePageTitles,
+            initialPageIndex: clampedPage,
+            readingMarginPercent: readingMarginPercent,
+            lineSpacingMultiplier: lineSpacingMultiplier,
+            eyeLineIndicatorStyle: eyeLineIndicatorStyle,
+            emphasisColorPreset: emphasisColorPreset,
             preRollDuration: preRollCountdown,
             preRollAudioCueEnabled: preRollAudioCueEnabled,
             captureRigSettings: CaptureRigSettings(
@@ -853,7 +1310,6 @@ final class AppModel {
                 showSocialSafeZones: showSocialSafeZones,
                 showRuleOfThirdsGrid: showRuleOfThirdsGrid
             ),
-            pages: resolvedPages,
             scriptID: activeScript?.id,
             displayMode: displayMode,
             talkingPointsDefaultCardSeconds: talkingPointsDefaultCardSeconds,

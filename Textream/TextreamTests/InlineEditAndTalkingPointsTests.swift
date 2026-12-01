@@ -110,6 +110,52 @@ final class InlineEditAndTalkingPointsTests: XCTestCase {
         XCTAssertEqual(mappedBack, targetPromptOffset)
     }
 
+    func testInlineEditPreservesBoldMarkupDelimitersSymmetrically() throws {
+        // 1. Leading bold at start of sentence
+        let leadingBold = "**Hello** world. Second line."
+        let leadingCtx = try XCTUnwrap(PromptInlineEditor.extractContext(from: leadingBold, at: 0, scope: .sentence))
+        XCTAssertEqual(leadingCtx.segmentText, "**Hello** world.")
+        let leadingResult = try PromptInlineEditor.apply(editedSegment: "Hi world.", to: leadingBold, context: leadingCtx)
+        XCTAssertEqual(leadingResult.updatedRawText, "Hi world. Second line.")
+
+        // 2. Leading bold on second sentence
+        let secondBold = "First sentence. **Second** sentence."
+        let secondPrompt = PromptScript(secondBold)
+        let secondStart = try XCTUnwrap(secondPrompt.sentenceStartOffsets.last)
+        let secondCtx = try XCTUnwrap(PromptInlineEditor.extractContext(from: secondBold, at: secondStart, scope: .sentence))
+        XCTAssertEqual(secondCtx.segmentText, "**Second** sentence.")
+        let secondResult = try PromptInlineEditor.apply(editedSegment: "Updated sentence.", to: secondBold, context: secondCtx)
+        XCTAssertEqual(secondResult.updatedRawText, "First sentence. Updated sentence.")
+
+        // 3. Trailing bold & mid-sentence bold
+        let trailingBold = "Keep **emphasis** and **finish.**"
+        let trailingCtx = try XCTUnwrap(PromptInlineEditor.extractContext(from: trailingBold, at: 0, scope: .sentence))
+        XCTAssertEqual(trailingCtx.segmentText, trailingBold)
+        let trailingResult = try PromptInlineEditor.apply(editedSegment: "Keep plain text.", to: trailingBold, context: trailingCtx)
+        XCTAssertEqual(trailingResult.updatedRawText, "Keep plain text.")
+
+        // 4. Whole-sentence bold with embedded stage cue
+        let boldWithCue = "**Hello [pause] world.**"
+        let cueCtx = try XCTUnwrap(PromptInlineEditor.extractContext(from: boldWithCue, at: 0, scope: .sentence))
+        XCTAssertEqual(cueCtx.segmentText, boldWithCue)
+        let cueResult = try PromptInlineEditor.apply(editedSegment: "Plain cue line.", to: boldWithCue, context: cueCtx)
+        XCTAssertEqual(cueResult.updatedRawText, "Plain cue line.")
+
+        // 5. Cross-sentence bold leaves outer delimiters untouched so neither sentence strands `**`
+        let crossBold = "**First. Second.**"
+        let crossPrompt = PromptScript(crossBold)
+        let crossCtx1 = try XCTUnwrap(PromptInlineEditor.extractContext(from: crossBold, at: 0, scope: .sentence))
+        XCTAssertEqual(crossCtx1.segmentText, "First.")
+        let crossRes1 = try PromptInlineEditor.apply(editedSegment: "Intro.", to: crossBold, context: crossCtx1)
+        XCTAssertEqual(crossRes1.updatedRawText, "**Intro. Second.**")
+
+        let crossSecondStart = try XCTUnwrap(crossPrompt.sentenceStartOffsets.last)
+        let crossCtx2 = try XCTUnwrap(PromptInlineEditor.extractContext(from: crossBold, at: crossSecondStart, scope: .sentence))
+        XCTAssertEqual(crossCtx2.segmentText, "Second.")
+        let crossRes2 = try PromptInlineEditor.apply(editedSegment: "Outro.", to: crossBold, context: crossCtx2)
+        XCTAssertEqual(crossRes2.updatedRawText, "**First. Outro.**")
+    }
+
     // MARK: - Pillar 2: TalkingPointsParser, Deck & Timers
 
     func testTalkingPointsParserHandlesMarkdownEdgeCasesTimersAndSectionBudgets() {

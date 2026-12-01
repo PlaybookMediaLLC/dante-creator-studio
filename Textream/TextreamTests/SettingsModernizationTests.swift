@@ -104,6 +104,9 @@ final class SettingsModernizationTests: XCTestCase {
         let inlineEditResults = SettingsSearchIndex.search("inline edit")
         XCTAssertTrue(inlineEditResults.contains(where: { $0.id == "shortcuts.editInline" }))
 
+        let rambleLLMResults = SettingsSearchIndex.search("ollama ramble local llm")
+        XCTAssertTrue(rambleLLMResults.contains(where: { $0.id == "models.rambleLocalLLM" && $0.tab == .models }))
+
         let noResults = SettingsSearchIndex.search("nonexistent-xyz-token-12345")
         XCTAssertTrue(noResults.isEmpty)
         XCTAssertTrue(SettingsSearchIndex.matchingTabs(for: "nonexistent-xyz-token-12345").isEmpty)
@@ -248,6 +251,10 @@ final class SettingsModernizationTests: XCTestCase {
         settings.talkingPointsDefaultCardSeconds = 45
         settings.talkingPointsShowNextPreview = false
         settings.talkingPointsAutoAdvanceOnVoice = false
+        settings.rambleLocalLLMEnabled = true
+        settings.rambleLocalLLMAllowLAN = true
+        settings.rambleLocalLLMEndpoint = "http://192.168.1.44:11434/v1/chat/completions"
+        settings.rambleLocalLLMModel = "qwen2.5:7b"
 
         // Verify custom sizes & max OBS port 65535 round-trip across reload before reset
         let reloadedBeforeReset = NotchSettings(defaults: defaults, notifyServices: false)
@@ -262,6 +269,10 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(reloadedBeforeReset.talkingPointsDefaultCardSeconds, 45)
         XCTAssertFalse(reloadedBeforeReset.talkingPointsShowNextPreview)
         XCTAssertFalse(reloadedBeforeReset.talkingPointsAutoAdvanceOnVoice)
+        XCTAssertTrue(reloadedBeforeReset.rambleLocalLLMEnabled)
+        XCTAssertTrue(reloadedBeforeReset.rambleLocalLLMAllowLAN)
+        XCTAssertEqual(reloadedBeforeReset.rambleLocalLLMEndpoint, "http://192.168.1.44:11434/v1/chat/completions")
+        XCTAssertEqual(reloadedBeforeReset.rambleLocalLLMModel, "qwen2.5:7b")
 
         settings.resetToDefaults()
 
@@ -324,6 +335,10 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(settings.talkingPointsDefaultCardSeconds, 20)
         XCTAssertTrue(settings.talkingPointsShowNextPreview)
         XCTAssertTrue(settings.talkingPointsAutoAdvanceOnVoice)
+        XCTAssertFalse(settings.rambleLocalLLMEnabled)
+        XCTAssertFalse(settings.rambleLocalLLMAllowLAN)
+        XCTAssertEqual(settings.rambleLocalLLMEndpoint, NotchSettings.defaultRambleLocalLLMEndpoint)
+        XCTAssertEqual(settings.rambleLocalLLMModel, NotchSettings.defaultRambleLocalLLMModel)
     }
 
     // MARK: - Opt-In Live Preview Policy

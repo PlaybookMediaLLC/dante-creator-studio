@@ -665,12 +665,8 @@ class SpeechRecognizer {
             recognitionRequest.shouldReportPartialResults = true
             recognitionRequest.taskHint = .dictation
 
-            // Add contextual strings from the source text to improve STT accuracy
-            let upcoming = String(sourceText.dropFirst(matcher.matchStartOffset))
-            let contextWords = upcoming.split(separator: " ")
-                .map { String($0).lowercased().filter { $0.isLetter || $0.isNumber } }
-                .filter { $0.count >= 5 }
-            let uniqueContextWords = Array(Set(contextWords).prefix(50))
+            // Add contextual strings from upcoming spoken script words (excluding cues & chapter headings)
+            let uniqueContextWords = upcomingContextualStrings(limit: 50)
             if !uniqueContextWords.isEmpty {
                 recognitionRequest.contextualStrings = uniqueContextWords
             }
@@ -990,15 +986,29 @@ class SpeechRecognizer {
         )
     }
 
+    private func upcomingContextualStrings(limit: Int = 50) -> [String] {
+        var seen = Set<String>()
+        var words: [String] = []
+        for word in matcher.source.words where !word.isAnnotation && word.characterRange.lowerBound >= matcher.matchStartOffset {
+            let cleaned = word.text.lowercased().filter { $0.isLetter || $0.isNumber }
+            guard cleaned.count >= 5, seen.insert(cleaned).inserted else { continue }
+            words.append(cleaned)
+            if words.count >= limit { break }
+        }
+        return words
+    }
+
     private func localInitialPrompt() -> String? {
         // Vocabulary hint, not a script echo: pasting the upcoming sentence as
         // the prompt can make Whisper skip words it assumes are already
-        // transcribed. Distinctive words only (Handy's custom-words approach).
-        let upcoming = String(sourceText.dropFirst(matcher.matchStartOffset))
+        // transcribed. Distinctive spoken words only (excluding cues & chapter headings).
         var seen = Set<String>()
         var words: [String] = []
-        for raw in upcoming.split(separator: " ").prefix(80) {
-            let word = raw.trimmingCharacters(in: .punctuationCharacters)
+        var scanned = 0
+        for promptWord in matcher.source.words where !promptWord.isAnnotation && promptWord.characterRange.lowerBound >= matcher.matchStartOffset {
+            scanned += 1
+            if scanned > 80 { break }
+            let word = promptWord.text.trimmingCharacters(in: .punctuationCharacters)
             guard word.count >= 6, seen.insert(word.lowercased()).inserted else { continue }
             words.append(word)
             if words.count >= 15 { break }
@@ -1073,12 +1083,8 @@ class SpeechRecognizer {
         newRequest.shouldReportPartialResults = true
         newRequest.taskHint = .dictation
 
-        // Add contextual strings for the remaining text
-        let upcoming = String(sourceText.dropFirst(matcher.matchStartOffset))
-        let contextWords = upcoming.split(separator: " ")
-            .map { String($0).lowercased().filter { $0.isLetter || $0.isNumber } }
-            .filter { $0.count >= 5 }
-        let uniqueWords = Array(Set(contextWords).prefix(50))
+        // Add contextual strings for the remaining spoken text (excluding cues & chapter headings)
+        let uniqueWords = upcomingContextualStrings(limit: 50)
         if !uniqueWords.isEmpty {
             newRequest.contextualStrings = uniqueWords
         }

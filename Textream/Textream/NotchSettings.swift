@@ -83,7 +83,8 @@ enum FontFamilyPreset: String, CaseIterable, Identifiable {
             }
             return NSFont.monospacedSystemFont(ofSize: size, weight: weight)
         case .dyslexia:
-            if let dyslexicFont = NSFont(name: "OpenDyslexic3", size: size) {
+            if let dyslexicFont = NSFont(name: "OpenDyslexicThree-Regular", size: size)
+                ?? NSFont(name: "OpenDyslexic3", size: size) {
                 return dyslexicFont
             }
             // Fallback to rounded system font if OpenDyslexic not available
@@ -91,6 +92,17 @@ enum FontFamilyPreset: String, CaseIterable, Identifiable {
                 return NSFont(descriptor: designed, size: size) ?? base
             }
             return base
+        }
+    }
+
+    /// Bold/heavy emphasis font matching the active family. Keeps OpenDyslexic3 intact
+    /// (differentiated via emphasis color & subtle stroke) since only Regular is bundled.
+    func emphasizedFont(size: CGFloat) -> NSFont {
+        switch self {
+        case .sans, .serif, .mono:
+            return font(size: size, weight: .heavy)
+        case .dyslexia:
+            return font(size: size, weight: .bold)
         }
     }
 }
@@ -681,6 +693,49 @@ class NotchSettings {
         }
     }
 
+    // MARK: - Reading Ergonomics & Import Settings
+
+    /// Extra horizontal text margin per side as a fraction of viewport width (`0.0...0.35`).
+    var readingMarginPercent: Double {
+        didSet {
+            let clamped = ReadingErgonomicsBounds.clampMargin(readingMarginPercent)
+            if clamped != readingMarginPercent {
+                readingMarginPercent = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.readingMarginPercent")
+        }
+    }
+
+    /// Inter-line spacing multiplier (`1.0...2.2`, default `1.2`).
+    var lineSpacingMultiplier: Double {
+        didSet {
+            let clamped = ReadingErgonomicsBounds.clampLineSpacing(lineSpacingMultiplier)
+            if clamped != lineSpacingMultiplier {
+                lineSpacingMultiplier = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.lineSpacingMultiplier")
+        }
+    }
+
+    var eyeLineIndicatorStyle: EyeLineIndicatorStyle {
+        didSet { defaults.set(eyeLineIndicatorStyle.rawValue, forKey: "dante.mac.eyeLineIndicatorStyle") }
+    }
+
+    var emphasisColorPreset: EmphasisColorPreset {
+        didSet { defaults.set(emphasisColorPreset.rawValue, forKey: "dante.mac.emphasisColorPreset") }
+    }
+
+    var splitMarkdownOnHeadings: Bool {
+        didSet { defaults.set(splitMarkdownOnHeadings, forKey: "dante.mac.splitMarkdownOnHeadings") }
+    }
+
+    var markdownHeadingSplitLevel: MarkdownHeadingSplitLevel {
+        didSet { defaults.set(markdownHeadingSplitLevel.rawValue, forKey: "dante.mac.markdownHeadingSplitLevel") }
+    }
+
+    // MARK: - Global Hotkeys & Pre-Roll Countdown
     static var defaultGlobalHotkeysEnabled: Bool {
         #if APP_STORE
         return false
@@ -889,8 +944,49 @@ class NotchSettings {
         let defaultsConfig = SmartTextFitConfiguration.defaultForMac()
         smartTextFitConfig = defaultsConfig
     }
+
+    var rambleLocalLLMEnabled: Bool {
+        didSet { defaults.set(rambleLocalLLMEnabled, forKey: "dante.mac.rambleLocalLLMEnabled") }
+    }
+
+    var rambleLocalLLMAllowLAN: Bool {
+        didSet { defaults.set(rambleLocalLLMAllowLAN, forKey: "dante.mac.rambleLocalLLMAllowLAN") }
+    }
+
+    var rambleLocalLLMEndpoint: String {
+        didSet { defaults.set(rambleLocalLLMEndpoint, forKey: "dante.mac.rambleLocalLLMEndpoint") }
+    }
+
+    var rambleLocalLLMModel: String {
+        didSet { defaults.set(rambleLocalLLMModel, forKey: "dante.mac.rambleLocalLLMModel") }
+    }
+
     var font: NSFont {
         fontFamilyPreset.font(size: teleprompterFontSize)
+    }
+
+    var emphasizedFont: NSFont {
+        fontFamilyPreset.emphasizedFont(size: teleprompterFontSize)
+    }
+
+    func emphasizedFont(for baseFont: NSFont) -> NSFont {
+        fontFamilyPreset.emphasizedFont(size: baseFont.pointSize)
+    }
+
+    func resolvedEmphasisColor(isDarkSurface: Bool, isTranslucentSurface: Bool = false) -> Color {
+        emphasisColorPreset.resolvedColor(
+            isDarkSurface: isDarkSurface,
+            primaryColorRawValue: fontColorPreset.rawValue,
+            isTranslucentSurface: isTranslucentSurface
+        )
+    }
+
+    var defaultImportOptions: ScriptImportOptions {
+        ScriptImportOptions(
+            splitMarkdownHeadings: splitMarkdownOnHeadings,
+            headingSplitLevel: markdownHeadingSplitLevel,
+            preserveBoldEmphasis: true
+        )
     }
 
     var editorFont: NSFont {
@@ -1026,6 +1122,30 @@ class NotchSettings {
         } else {
             self.takeExportFrameRate = 30
         }
+        if defaults.object(forKey: "dante.mac.readingMarginPercent") != nil {
+            self.readingMarginPercent = ReadingErgonomicsBounds.clampMargin(
+                defaults.double(forKey: "dante.mac.readingMarginPercent")
+            )
+        } else {
+            self.readingMarginPercent = ReadingErgonomicsBounds.defaultMargin
+        }
+        if defaults.object(forKey: "dante.mac.lineSpacingMultiplier") != nil {
+            self.lineSpacingMultiplier = ReadingErgonomicsBounds.clampLineSpacing(
+                defaults.double(forKey: "dante.mac.lineSpacingMultiplier")
+            )
+        } else {
+            self.lineSpacingMultiplier = ReadingErgonomicsBounds.defaultLineSpacing
+        }
+        self.eyeLineIndicatorStyle = EyeLineIndicatorStyle(
+            rawValue: defaults.string(forKey: "dante.mac.eyeLineIndicatorStyle") ?? ""
+        ) ?? .off
+        self.emphasisColorPreset = EmphasisColorPreset(
+            rawValue: defaults.string(forKey: "dante.mac.emphasisColorPreset") ?? ""
+        ) ?? .auto
+        self.splitMarkdownOnHeadings = defaults.object(forKey: "dante.mac.splitMarkdownOnHeadings") as? Bool ?? true
+        self.markdownHeadingSplitLevel = MarkdownHeadingSplitLevel(
+            rawValue: defaults.string(forKey: "dante.mac.markdownHeadingSplitLevel") ?? ""
+        ) ?? .h1Only
         self.globalHotkeysEnabled = defaults.object(forKey: "dante.mac.globalHotkeysEnabled") as? Bool ?? Self.defaultGlobalHotkeysEnabled
         if defaults.object(forKey: "dante.mac.preRollCountdown") != nil {
             self.preRollCountdown = PreRollCountdownDuration(seconds: defaults.integer(forKey: "dante.mac.preRollCountdown"))
@@ -1065,7 +1185,14 @@ class NotchSettings {
             : presetZone.verticalOffsetRatio
         self.smartTextFitShowGuide = defaults.object(forKey: "dante.mac.smartTextFitShowGuide") as? Bool ?? defaultFit.showViewingGuide
         self.smartTextFitCenterText = defaults.object(forKey: "dante.mac.smartTextFitCenterText") as? Bool ?? defaultFit.centerTextInSafeZone
+        self.rambleLocalLLMEnabled = defaults.object(forKey: "dante.mac.rambleLocalLLMEnabled") as? Bool ?? false
+        self.rambleLocalLLMAllowLAN = defaults.object(forKey: "dante.mac.rambleLocalLLMAllowLAN") as? Bool ?? false
+        self.rambleLocalLLMEndpoint = defaults.string(forKey: "dante.mac.rambleLocalLLMEndpoint") ?? Self.defaultRambleLocalLLMEndpoint
+        self.rambleLocalLLMModel = defaults.string(forKey: "dante.mac.rambleLocalLLMModel") ?? Self.defaultRambleLocalLLMModel
     }
+
+    static let defaultRambleLocalLLMEndpoint = "http://127.0.0.1:11434"
+    static let defaultRambleLocalLLMModel = ""
 
     /// Restores every user-configurable preference to its factory default.
     /// Intentionally preserves lifetime onboarding milestone `hasCompletedFirstSession`.
@@ -1124,6 +1251,12 @@ class NotchSettings {
         obsTriggerRecordingOnStart = false
         obsStopRecordingOnStop = true
         takeExportFrameRate = 30
+        readingMarginPercent = ReadingErgonomicsBounds.defaultMargin
+        lineSpacingMultiplier = ReadingErgonomicsBounds.defaultLineSpacing
+        eyeLineIndicatorStyle = .off
+        emphasisColorPreset = .auto
+        splitMarkdownOnHeadings = true
+        markdownHeadingSplitLevel = .h1Only
         globalHotkeysEnabled = Self.defaultGlobalHotkeysEnabled
         preRollCountdown = .off
         preRollAudioCueEnabled = false
@@ -1132,5 +1265,9 @@ class NotchSettings {
         talkingPointsShowNextPreview = true
         talkingPointsAutoAdvanceOnVoice = true
         resetSmartTextFit()
+        rambleLocalLLMEnabled = false
+        rambleLocalLLMAllowLAN = false
+        rambleLocalLLMEndpoint = Self.defaultRambleLocalLLMEndpoint
+        rambleLocalLLMModel = Self.defaultRambleLocalLLMModel
     }
 }

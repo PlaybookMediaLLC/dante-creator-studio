@@ -96,9 +96,13 @@ nonisolated enum PromptInlineEditor {
         return result
     }
 
-    /// Maps each `PromptWord` in `prompt.words` to its exact Character sub-range inside `normalizedRaw`.
+    /// Maps each `PromptWord` in `prompt.words` to its exact tight Character sub-range inside
+    /// `normalizedRaw`, accounting for `PromptMarkupParser` emphasis (`**bold**`) and ATX heading
+    /// (`# Title`) syntax without absorbing trailing closing delimiters.
     static func rawWordRanges(in normalizedRaw: String, prompt: PromptScript) -> [Range<Int>] {
-        let spans = rawTokenSpans(in: normalizedRaw)
+        let parsed = PromptMarkupParser.parse(normalizedRaw)
+        let spans = rawTokenSpans(in: parsed.plainText)
+        let rawCount = normalizedRaw.count
         guard !prompt.words.isEmpty, !spans.isEmpty else { return [] }
 
         var rawTokenCollapsedStart: [Int] = []
@@ -118,14 +122,47 @@ nonisolated enum PromptInlineEditor {
                 currentRawIdx += 1
             }
             let clampedRawIdx = min(currentRawIdx, spans.count - 1)
-            let rawSpan = spans[clampedRawIdx].range
+            let plainSpan = spans[clampedRawIdx].range
             let subOffset = max(0, word.characterRange.lowerBound - rawTokenCollapsedStart[clampedRawIdx])
-            let start = min(rawSpan.upperBound, rawSpan.lowerBound + subOffset)
-            let end = min(rawSpan.upperBound, start + word.text.count)
-            wordRanges.append(start..<end)
+            let plainStart = min(plainSpan.upperBound, plainSpan.lowerBound + subOffset)
+            let plainEnd = min(plainSpan.upperBound, plainStart + word.text.count)
+            let rawStart = parsed.rawOffset(forPlainOffset: plainStart)
+            let rawEnd: Int
+            if plainEnd > plainStart {
+                rawEnd = min(rawCount, parsed.rawOffset(forPlainOffset: plainEnd - 1) + 1)
+            } else {
+                rawEnd = rawStart
+            }
+            wordRanges.append(rawStart..<max(rawStart, rawEnd))
         }
 
         return wordRanges
+    }
+
+    /// Expands `[rawStart, rawEnd)` to include opening/closing `**` delimiters for any balanced
+    /// bold emphasis pair whose entire content lies within `[rawStart, rawEnd)`. Cross-sentence
+    /// emphasis spans remain outside the slice so editing one sentence never strands unmatched `**`.
+    private static func expandBalancedEmphasisDelimiters(
+        rawStart: Int,
+        rawEnd: Int,
+        in normalizedRaw: String,
+        rawCharCount: Int
+    ) -> (start: Int, end: Int) {
+        guard normalizedRaw.contains("**") else { return (rawStart, rawEnd) }
+        var expandedStart = rawStart
+        var expandedEnd = rawEnd
+        for match in PromptMarkupParser.boldDelimiterCharRanges(in: normalizedRaw) {
+            let contentStart = match.openStart + 2
+            let contentEnd = match.closeStart
+            guard contentStart >= rawStart && contentEnd <= rawEnd else { continue }
+            if contentStart == rawStart {
+                expandedStart = min(expandedStart, match.openStart)
+            }
+            if contentEnd == rawEnd {
+                expandedEnd = max(expandedEnd, min(rawCharCount, match.closeStart + 2))
+            }
+        }
+        return (expandedStart, expandedEnd)
     }
 
     /// Splices `replacement` into `\n`-normalized `text` at a Swift Character range.
@@ -190,14 +227,20 @@ nonisolated enum PromptInlineEditor {
 
             // Cue-only / punctuation-only scripts have no sentenceStartOffsets: target all words.
             if prompt.sentenceStartOffsets.isEmpty {
-                let rawStart = wordRawRanges.first?.lowerBound ?? 0
-                let rawEnd = wordRawRanges.last?.upperBound ?? rawChars.count
+                let tightStart = wordRawRanges.first?.lowerBound ?? 0
+                let tightEnd = wordRawRanges.last?.upperBound ?? rawChars.count
+                let expanded = expandBalancedEmphasisDelimiters(
+                    rawStart: tightStart,
+                    rawEnd: tightEnd,
+                    in: normalizedRaw,
+                    rawCharCount: rawChars.count
+                )
                 return PromptInlineEditContext(
-                    rawSegmentStartOffset: rawStart,
-                    rawSegmentEndOffset: rawEnd,
-                    segmentText: String(rawChars[rawStart..<rawEnd]),
-                    leadingContextPreview: makeLeadingPreview(rawChars: rawChars, before: rawStart),
-                    trailingContextPreview: makeTrailingPreview(rawChars: rawChars, after: rawEnd),
+                    rawSegmentStartOffset: expanded.start,
+                    rawSegmentEndOffset: expanded.end,
+                    segmentText: String(rawChars[expanded.start..<expanded.end]),
+                    leadingContextPreview: makeLeadingPreview(rawChars: rawChars, before: expanded.start),
+                    trailingContextPreview: makeTrailingPreview(rawChars: rawChars, after: expanded.end),
                     segmentStartPromptOffset: 0,
                     originalPromptOffset: clampedOffset,
                     scope: .sentence
@@ -220,14 +263,20 @@ nonisolated enum PromptInlineEditor {
             }
 
             guard let startIdx = firstWordIdx, var endIdx = lastWordIdx else {
-                let fallbackStart = wordRawRanges.first?.lowerBound ?? 0
-                let fallbackEnd = wordRawRanges.last?.upperBound ?? rawChars.count
+                let tightStart = wordRawRanges.first?.lowerBound ?? 0
+                let tightEnd = wordRawRanges.last?.upperBound ?? rawChars.count
+                let expanded = expandBalancedEmphasisDelimiters(
+                    rawStart: tightStart,
+                    rawEnd: tightEnd,
+                    in: normalizedRaw,
+                    rawCharCount: rawChars.count
+                )
                 return PromptInlineEditContext(
-                    rawSegmentStartOffset: fallbackStart,
-                    rawSegmentEndOffset: fallbackEnd,
-                    segmentText: String(rawChars[fallbackStart..<fallbackEnd]),
-                    leadingContextPreview: makeLeadingPreview(rawChars: rawChars, before: fallbackStart),
-                    trailingContextPreview: makeTrailingPreview(rawChars: rawChars, after: fallbackEnd),
+                    rawSegmentStartOffset: expanded.start,
+                    rawSegmentEndOffset: expanded.end,
+                    segmentText: String(rawChars[expanded.start..<expanded.end]),
+                    leadingContextPreview: makeLeadingPreview(rawChars: rawChars, before: expanded.start),
+                    trailingContextPreview: makeTrailingPreview(rawChars: rawChars, after: expanded.end),
                     segmentStartPromptOffset: 0,
                     originalPromptOffset: clampedOffset,
                     scope: .sentence
@@ -252,8 +301,16 @@ nonisolated enum PromptInlineEditor {
                 endIdx = trimmedEndIdx
             }
 
-            let rawStart = wordRawRanges[startIdx].lowerBound
-            let rawEnd = wordRawRanges[endIdx].upperBound
+            let tightStart = wordRawRanges[startIdx].lowerBound
+            let tightEnd = wordRawRanges[endIdx].upperBound
+            let expanded = expandBalancedEmphasisDelimiters(
+                rawStart: tightStart,
+                rawEnd: tightEnd,
+                in: normalizedRaw,
+                rawCharCount: rawChars.count
+            )
+            let rawStart = expanded.start
+            let rawEnd = expanded.end
             let segment = String(rawChars[rawStart..<rawEnd])
 
             return PromptInlineEditContext(

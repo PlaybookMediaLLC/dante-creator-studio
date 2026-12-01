@@ -9,14 +9,19 @@
 
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct QuickComposerSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Bindable var model: AppModel
+    var onOpenRamble: ((CreatorPresetID, String) -> Void)? = nil
 
     @State private var draft = ""
     @State private var selectedPresetID: CreatorPresetID = .shortsReels
+    @State private var selectedFolderID: UUID? = nil
+    @State private var isShowingImporter = false
+    @State private var importError: String? = nil
     @FocusState private var isFocused: Bool
 
     private var palette: DantePalette {
@@ -25,6 +30,11 @@ struct QuickComposerSheet: View {
 
     private var selectedPreset: CreatorPreset {
         CreatorPreset.preset(for: selectedPresetID)
+    }
+
+    private var selectedFolder: DanteFolder? {
+        guard let selectedFolderID else { return nil }
+        return model.folders.first { $0.id == selectedFolderID }
     }
 
     private var trimmedDraft: String {
@@ -51,8 +61,61 @@ struct QuickComposerSheet: View {
                 Text("New script")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
 
-                Spacer()
+                Spacer(minLength: 6)
+
+                if let onOpenRamble {
+                    Button {
+                        let preset = selectedPresetID
+                        let initialText = draft
+                        isFocused = false
+                        onOpenRamble(preset, initialText)
+                        dismiss()
+                    } label: {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "waveform.and.mic")
+                                    .font(.caption.weight(.semibold))
+                                Text("Ramble")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(palette.accentText)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(palette.accentSubtle, in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(palette.accent.opacity(0.4), lineWidth: 1)
+                            )
+
+                            Image(systemName: "waveform.and.mic")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.accentText)
+                                .frame(width: 32, height: 32)
+                                .background(palette.accentSubtle, in: Circle())
+                                .overlay(
+                                    Circle().strokeBorder(palette.accent.opacity(0.4), lineWidth: 1)
+                                )
+                        }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Voice Ramble to Script")
+                    .accessibilityIdentifier("quickComposerRambleButton")
+                }
+
+                Button {
+                    isShowingImporter = true
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .background(palette.surface, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Import document")
 
                 Button {
                     dismiss()
@@ -62,12 +125,14 @@ struct QuickComposerSheet: View {
                         .foregroundStyle(palette.textSecondary)
                         .frame(width: 28, height: 28)
                         .background(palette.surface, in: Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close quick composer")
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 14)
+            .padding(.vertical, 8)
             .overlay(alignment: .bottom) {
                 Rectangle().fill(palette.borderSubtle).frame(height: 1)
             }
@@ -75,7 +140,7 @@ struct QuickComposerSheet: View {
             // Inline composer
             ZStack(alignment: .topLeading) {
                 if draft.isEmpty {
-                    Text("Paste or type your script, or pick a creator preset below…")
+                    Text("Paste or type your script, or import .md, .docx, .rtf, .txt, .pptx, or .key…")
                         .font(.body)
                         .foregroundStyle(palette.textTertiary)
                         .padding(.horizontal, 18)
@@ -97,91 +162,128 @@ struct QuickComposerSheet: View {
             // Bottom selector strip + cobalt launch button
             VStack(spacing: 10) {
                 HStack(spacing: 8) {
-                    Menu {
-                        ForEach(CreatorPreset.all) { preset in
-                            Button {
-                                selectedPresetID = preset.id
-                                model.apply(preset: preset)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Menu {
+                                ForEach(CreatorPreset.all) { preset in
+                                    Button {
+                                        selectedPresetID = preset.id
+                                        model.apply(preset: preset)
+                                    } label: {
+                                        Label("\(preset.name) · \(preset.targetWPM) WPM", systemImage: preset.systemImage)
+                                    }
+                                }
                             } label: {
-                                Label("\(preset.name) · \(preset.targetWPM) WPM", systemImage: preset.systemImage)
+                                HStack(spacing: 5) {
+                                    Image(systemName: selectedPreset.systemImage)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.accent)
+                                    Text(selectedPreset.shortName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.textPrimary)
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(palette.textTertiary)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                                )
+                            }
+
+                            if !model.folders.isEmpty {
+                                Menu {
+                                    Button {
+                                        selectedFolderID = nil
+                                    } label: {
+                                        Label("Unfiled", systemImage: selectedFolderID == nil ? "checkmark" : "tray")
+                                    }
+                                    Divider()
+                                    ForEach(model.folders) { folder in
+                                        Button {
+                                            selectedFolderID = folder.id
+                                        } label: {
+                                            Label(folder.name, systemImage: selectedFolderID == folder.id ? "checkmark" : folder.iconName)
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: selectedFolder?.iconName ?? "folder")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(selectedFolder?.colorToken.resolvedColor(colorScheme: colorScheme) ?? palette.textTertiary)
+                                        Text(selectedFolder?.name ?? "Unfiled")
+                                            .font(.caption.weight(.medium))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(palette.textSecondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                                    )
+                                }
+                            }
+
+                            Menu {
+                                ForEach(SessionMode.allCases) { mode in
+                                    Button {
+                                        model.sessionMode = mode
+                                        if mode == .record { model.cameraEnabled = true }
+                                    } label: {
+                                        Label(mode.label, systemImage: mode.icon)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: model.sessionMode.icon)
+                                        .font(.caption.weight(.medium))
+                                    Text(model.sessionMode.label)
+                                        .font(.caption.weight(.medium))
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(palette.textTertiary)
+                                }
+                                .foregroundStyle(palette.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                                )
+                            }
+
+                            Menu {
+                                ForEach(FollowMode.allCases) { mode in
+                                    Button {
+                                        model.followMode = mode
+                                    } label: {
+                                        Label(mode.label, systemImage: mode.icon)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: model.followMode.icon)
+                                        .font(.caption.weight(.medium))
+                                    Text(model.followMode.shortLabel)
+                                        .font(.caption.weight(.medium))
+                                }
+                                .foregroundStyle(palette.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                                )
                             }
                         }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: selectedPreset.systemImage)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(palette.accent)
-                            Text(selectedPreset.shortName)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(palette.textPrimary)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(palette.textTertiary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
                     }
-
-                    Menu {
-                        ForEach(SessionMode.allCases) { mode in
-                            Button {
-                                model.sessionMode = mode
-                                if mode == .record { model.cameraEnabled = true }
-                            } label: {
-                                Label(mode.label, systemImage: mode.icon)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: model.sessionMode.icon)
-                                .font(.caption.weight(.medium))
-                            Text(model.sessionMode.label)
-                                .font(.caption.weight(.medium))
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(palette.textTertiary)
-                        }
-                        .foregroundStyle(palette.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
-                    }
-
-                    Menu {
-                        ForEach(FollowMode.allCases) { mode in
-                            Button {
-                                model.followMode = mode
-                            } label: {
-                                Label(mode.label, systemImage: mode.icon)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: model.followMode.icon)
-                                .font(.caption.weight(.medium))
-                            Text(model.followMode.shortLabel)
-                                .font(.caption.weight(.medium))
-                        }
-                        .foregroundStyle(palette.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
-                    }
-
-                    Spacer()
 
                     Button {
                         commit(startImmediately: !trimmedDraft.isEmpty)
@@ -223,9 +325,44 @@ struct QuickComposerSheet: View {
         }
         .background(palette.elevatedSurface.ignoresSafeArea())
         .preferredColorScheme(model.appAppearance.colorScheme)
+        .fileImporter(
+            isPresented: $isShowingImporter,
+            allowedContentTypes: ScriptImportFormat.allowedContentTypes,
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                Task {
+                    do {
+                        _ = try await model.importDocument(
+                            from: url,
+                            options: model.defaultImportOptions,
+                            folderID: selectedFolderID
+                        )
+                        dismiss()
+                    } catch {
+                        importError = error.localizedDescription
+                    }
+                }
+            case .failure(let error):
+                importError = error.localizedDescription
+            }
+        }
+        .alert("Import Error", isPresented: Binding(
+            get: { importError != nil },
+            set: { if !$0 { importError = nil } }
+        )) {
+            Button("OK") { importError = nil }
+        } message: {
+            Text(importError ?? "")
+        }
         .onAppear {
             if let activePreset = model.activePreset {
                 selectedPresetID = activePreset.id
+            }
+            if case .folder(let folderID) = model.selectedFolderFilter {
+                selectedFolderID = folderID
             }
             isFocused = true
         }
@@ -234,7 +371,7 @@ struct QuickComposerSheet: View {
     private func commit(startImmediately: Bool) {
         let content = draft
         let title = trimmedDraft.isEmpty ? "Untitled Script" : ""
-        model.createNewScript(title: title, text: content)
+        model.createNewScript(title: title, text: content, folderID: selectedFolderID)
         model.apply(preset: selectedPreset)
         dismiss()
         if startImmediately && !trimmedDraft.isEmpty {

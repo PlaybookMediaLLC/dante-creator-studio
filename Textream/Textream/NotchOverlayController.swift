@@ -63,13 +63,18 @@ class OverlayContent {
     var scriptTitle: String = ""
     var rawText: String = ""
 
-    // Page picker
+    // Page picker & chapter titles
     var pageCount: Int = 1
     var currentPageIndex: Int = 0
     var pagePreviews: [String] = []
+    var pageTitles: [String] = []
     var showPagePicker: Bool = false
     var showSmartFitPopover: Bool = false
     var jumpToPageIndex: Int? = nil
+
+    // Monotonic revisions for layout cache & multi-page TakeTimelineRecorder lifecycle
+    var sessionRevision: Int = 0
+    var contentRevision: Int = 0
 
     // Live studio remote telemetry & triggers
     var livePaceWPM: Int = 0
@@ -97,6 +102,35 @@ class OverlayContent {
     var activeCardIndex: Int = 0
     var cardElapsedSeconds: Int = 0
 
+    private static var nextContentRevision: Int = 0
+
+    static func allocateContentRevision() -> Int {
+        nextContentRevision &+= 1
+        if nextContentRevision == 0 {
+            nextContentRevision = 1
+        }
+        return nextContentRevision
+    }
+
+    var currentPageTitle: String? {
+        guard currentPageIndex >= 0, currentPageIndex < pageTitles.count else { return nil }
+        let trimmed = pageTitles[currentPageIndex].trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func applyScriptText(_ text: String, hasNextPage: Bool? = nil) {
+        rawText = text
+        let built = PromptScript(text)
+        promptScript = built
+        words = built.words.map(\.text)
+        paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: text, script: built)
+        totalCharCount = built.characterCount
+        if let hasNextPage {
+            self.hasNextPage = hasNextPage
+        }
+        contentRevision = Self.allocateContentRevision()
+    }
+
     // Pre-roll countdown & global hotkey status
     var preRollRemaining: Int = 0
     var preRollTotal: Int = 0
@@ -109,6 +143,7 @@ class OverlayContent {
         preRollRemaining = 0
         preRollTotal = 0
         showPagePicker = false
+        showSmartFitPopover = false
         jumpToPageIndex = nil
         livePaceWPM = 0
         livePaceDeltaSeconds = 0
@@ -282,6 +317,7 @@ class NotchOverlayController: NSObject {
     func show(
         text: String,
         pageIndex: Int = 0,
+        chapterTitle: String? = nil,
         hasNextPage: Bool = false,
         targetWPM: Int = ScriptMetrics.defaultWPM,
         scriptID: UUID? = nil,
@@ -313,7 +349,7 @@ class NotchOverlayController: NSObject {
         self.activePromptText = text
         observeDismiss()
 
-        // Populate overlay content
+        // Populate overlay content & start a new TakeTimelineRecorder session
         overlayContent.resetForNewSession(
             bannerDismissedForLaunch: hasDismissedAccessibilityBannerForLaunch
         )
@@ -323,15 +359,11 @@ class NotchOverlayController: NSObject {
         overlayContent.hasNextPage = hasNextPage
         overlayContent.targetWPM = clampedWPM
         overlayContent.currentPageIndex = pageIndex
+        overlayContent.sessionRevision &+= 1
         overlayContent.scriptTitle = resolvedTitle
-        overlayContent.showPagePicker = false
-        overlayContent.jumpToPageIndex = nil
-        overlayContent.livePaceWPM = 0
-        overlayContent.livePaceDeltaSeconds = 0
-        overlayContent.liveElapsedSeconds = 0
         overlayContent.liveEffectiveCharCount = 0
 
-        let (normalized, promptScript, recognitionText) = populateDisplayContent(
+        let (_, promptScript, recognitionText) = populateDisplayContent(
             rawText: text,
             targetWPM: clampedWPM,
             startAtLastCard: false
@@ -351,6 +383,7 @@ class NotchOverlayController: NSObject {
         takeSession.beginSession(
             script: promptScript,
             pageIndex: pageIndex,
+            chapterTitle: chapterTitle,
             scriptID: scriptID,
             scriptTitle: resolvedTitle,
             targetWPM: clampedWPM,
@@ -401,7 +434,7 @@ class NotchOverlayController: NSObject {
         updateKeepAwakeActivity(enabled: settings.keepScreenAwake)
         updateTalkingPointsTimerLifecycle()
 
-        benchLog("overlay.show", ["mode": settings.overlayMode.rawValue, "words": normalized.count])
+        benchLog("overlay.show", ["mode": settings.overlayMode.rawValue, "words": overlayContent.words.count])
         benchAttachProbe(to: panel, label: "overlay") { [weak speechRecognizer] in
             speechRecognizer?.recognizedCharCount ?? 0
         }
@@ -464,7 +497,7 @@ class NotchOverlayController: NSObject {
                 defaultCardSeconds: settings.talkingPointsDefaultCardSeconds
             )
             let spokenPrompt = deck.spokenPromptScript
-            let displayWords = splitTextIntoWords(spokenPrompt.text)
+            let displayWords = spokenPrompt.words.map(\.text)
             overlayContent.talkingPointsDeck = deck
             overlayContent.talkingPointsDeckRevision &+= 1
             overlayContent.activeCardIndex = startAtLastCard ? max(0, deck.cards.count - 1) : 0
@@ -473,18 +506,14 @@ class NotchOverlayController: NSObject {
             overlayContent.promptScript = spokenPrompt
             overlayContent.paragraphBreakBeforeWordIndices = []
             overlayContent.totalCharCount = spokenPrompt.characterCount
+            overlayContent.contentRevision = OverlayContent.allocateContentRevision()
             return (displayWords, spokenPrompt, spokenPrompt.text)
         } else {
-            let normalized = splitTextIntoWords(rawText)
-            let promptScript = PromptScript(rawText)
             overlayContent.talkingPointsDeck = nil
             overlayContent.activeCardIndex = 0
             overlayContent.cardElapsedSeconds = 0
-            overlayContent.words = normalized
-            overlayContent.promptScript = promptScript
-            overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakWordIndices(in: rawText)
-            overlayContent.totalCharCount = normalized.joined(separator: " ").count
-            return (normalized, promptScript, rawText)
+            overlayContent.applyScriptText(rawText)
+            return (overlayContent.words, overlayContent.promptScript, rawText)
         }
     }
 
@@ -544,14 +573,20 @@ class NotchOverlayController: NSObject {
         }
     }
 
-    func updateContent(text: String, pageIndex: Int, hasNextPage: Bool, startAtLastCard: Bool = false) {
+    func updateContent(
+        text: String,
+        pageIndex: Int,
+        chapterTitle: String? = nil,
+        hasNextPage: Bool,
+        startAtLastCard: Bool = false
+    ) {
         if overlayContent.isInlineEditing {
             exitInlineEdit(reactivatePreviousApp: false)
         }
         cancelPreRoll()
         activePromptText = text
 
-        // Fully reset speech state for new page
+        // Fully reset speech state for new page (sessionRevision is NOT incremented on page flips)
         speechRecognizer.recognizedCharCount = 0
         speechRecognizer.shouldDismiss = false
         speechRecognizer.shouldAdvancePage = false
@@ -565,12 +600,14 @@ class NotchOverlayController: NSObject {
         overlayContent.hasNextPage = hasNextPage
         overlayContent.currentPageIndex = pageIndex
         overlayContent.showPagePicker = false
+        overlayContent.showSmartFitPopover = false
         overlayContent.jumpToPageIndex = nil
         overlayContent.contentResetRevision &+= 1
 
         takeSession.switchToPage(
             index: pageIndex,
             script: promptScript,
+            chapterTitle: chapterTitle ?? overlayContent.currentPageTitle,
             at: ProcessInfo.processInfo.systemUptime
         )
 
@@ -600,6 +637,7 @@ class NotchOverlayController: NSObject {
     func restartCurrentPage(
         text: String,
         hasNextPage: Bool,
+        chapterTitle: String? = nil,
         anchorTimestamp: TimeInterval? = nil,
         obsAnchored: Bool = false
     ) {
@@ -640,6 +678,7 @@ class NotchOverlayController: NSObject {
         )
         overlayContent.hasNextPage = hasNextPage
         overlayContent.showPagePicker = false
+        overlayContent.showSmartFitPopover = false
         overlayContent.jumpToPageIndex = nil
         overlayContent.livePaceWPM = 0
         overlayContent.livePaceDeltaSeconds = 0
@@ -653,6 +692,7 @@ class NotchOverlayController: NSObject {
         takeSession.beginSession(
             script: promptScript,
             pageIndex: overlayContent.currentPageIndex,
+            chapterTitle: chapterTitle,
             scriptID: takeSession.scriptID,
             scriptTitle: takeSession.scriptTitle,
             targetWPM: takeSession.targetWPM,
@@ -965,16 +1005,16 @@ class NotchOverlayController: NSObject {
             finalPreservedOffset = newDeck.cards.indices.contains(clampedCard)
                 ? newDeck.cards[clampedCard].promptCharacterRange.lowerBound
                 : 0
-            finalDisplayWords = splitTextIntoWords(finalPromptScript.text)
+            finalDisplayWords = finalPromptScript.words.map(\.text)
             finalParagraphBreaks = []
             finalTotalChars = finalPromptScript.characterCount
             recognitionText = finalPromptScript.text
         } else {
             finalPromptScript = result.updatedPromptScript
             finalPreservedOffset = result.preservedPromptOffset
-            finalDisplayWords = splitTextIntoWords(result.updatedRawText)
-            finalParagraphBreaks = paragraphBreakWordIndices(in: result.updatedRawText)
-            finalTotalChars = finalDisplayWords.joined(separator: " ").count
+            finalDisplayWords = finalPromptScript.words.map(\.text)
+            finalParagraphBreaks = paragraphBreakWordIndices(in: result.updatedRawText, script: finalPromptScript)
+            finalTotalChars = finalPromptScript.characterCount
             recognitionText = result.updatedRawText
         }
 
@@ -982,6 +1022,7 @@ class NotchOverlayController: NSObject {
         overlayContent.promptScript = finalPromptScript
         overlayContent.paragraphBreakBeforeWordIndices = finalParagraphBreaks
         overlayContent.totalCharCount = finalTotalChars
+        overlayContent.contentRevision = OverlayContent.allocateContentRevision()
         overlayContent.inlineEditTargetCharOffset = finalPreservedOffset
         overlayContent.inlineEditError = nil
 
@@ -1428,6 +1469,7 @@ class NotchOverlayController: NSObject {
         overlayContent.isClassicPaused = true
         talkingPointsTimer?.cancel()
         talkingPointsTimer = nil
+        overlayContent.showSmartFitPopover = false
 
         // Synchronously stop pre-roll, global/local key monitors, and speech capture
         cancelPreRoll()
@@ -1640,6 +1682,7 @@ class NotchOverlayController: NSObject {
         dismissGeneration &+= 1
         pendingDismissWorkItem?.cancel()
         pendingDismissWorkItem = nil
+        overlayContent.showSmartFitPopover = false
         cancelPreRoll()
         talkingPointsTimer?.cancel()
         talkingPointsTimer = nil
@@ -2448,9 +2491,12 @@ struct NotchBlurView: NSViewRepresentable {
         v.blendingMode = .behindWindow
         v.material = .hudWindow
         v.state = .active
+        v.appearance = NSAppearance(named: .darkAqua)
         return v
     }
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.appearance = NSAppearance(named: .darkAqua)
+    }
 }
 
 // MARK: - Dynamic Island Shape (concave top corners, convex bottom corners)
@@ -3118,7 +3164,7 @@ struct NotchOverlayView: View {
         return VStack(spacing: 0) {
             GeometryReader { geo in
                 let textHeight = geo.size.height
-                let fitResult: SmartTextFitResult? = settings.smartTextFitEnabled
+                let fitResult: SmartTextFitResult? = (!isTalkingPoints && settings.smartTextFitEnabled)
                     ? SmartTextFitCache.resolve(
                         words: words,
                         paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
@@ -3183,6 +3229,16 @@ struct NotchOverlayView: View {
                                     : [],
                                 scrollPreservationRevision: content.inlineEditRevision,
                                 isScrollWheelEnabled: !content.isInlineEditing,
+                                promptScript: content.promptScript,
+                                contentRevision: content.contentRevision,
+                                lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                                horizontalMarginPercent: fitResult != nil ? 0 : settings.readingMarginPercent,
+                                baseHorizontalInset: fitResult.map { max(6, $0.innerMargin) } ?? 12,
+                                minTextColumnWidth: fitResult != nil ? 120 : 180,
+                                eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
+                                emphasizedFont: settings.emphasizedFont(for: resolvedFont),
+                                emphasisColor: settings.resolvedEmphasisColor(isDarkSurface: true),
+                                isDarkSurface: true,
                                 showParagraphDividerDots: settings.showParagraphDividers,
                                 lineSpacingOverride: fitResult?.extraLineSpacing,
                                 paragraphSpacingOverride: fitResult?.paragraphSpacing,
@@ -3194,7 +3250,6 @@ struct NotchOverlayView: View {
 
                             if let fitResult {
                                 scrollView
-                                    .padding(.horizontal, max(6, fitResult.innerMargin))
                                     .frame(
                                         width: fitResult.safeZoneRect.width,
                                         height: fitResult.safeZoneRect.height
@@ -3204,7 +3259,6 @@ struct NotchOverlayView: View {
                                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
                             } else {
                                 scrollView
-                                    .padding(.horizontal, 12)
                                     .padding(.top, 6)
                             }
 
@@ -3221,12 +3275,14 @@ struct NotchOverlayView: View {
                         .mask {
                             VStack(spacing: 0) {
                                 Color.white
-                                LinearGradient(
-                                    colors: [.white, .clear],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                                .frame(height: compactControlFadeHeight)
+                                if settings.eyeLineIndicatorStyle == .off {
+                                    LinearGradient(
+                                        colors: [.white, .clear],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                    .frame(height: compactControlFadeHeight)
+                                }
                             }
                         }
                     }
@@ -3640,8 +3696,10 @@ struct NotchOverlayView: View {
 
                 ForEach(0..<content.pageCount, id: \.self) { i in
                     let preview = i < content.pagePreviews.count ? content.pagePreviews[i] : ""
+                    let chapterTitle = (i < content.pageTitles.count && !content.pageTitles[i].isEmpty)
+                        ? content.pageTitles[i] : preview
                     let isCurrent = i == content.currentPageIndex
-                    if !preview.isEmpty {
+                    if !chapterTitle.isEmpty {
                         Button {
                             content.jumpToPageIndex = i
                             content.showPagePicker = false
@@ -3651,7 +3709,7 @@ struct NotchOverlayView: View {
                                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(isCurrent ? palette.accent : palette.textPrimary)
                                     .frame(width: 20)
-                                Text(preview)
+                                Text(chapterTitle)
                                     .font(.system(size: 12, weight: isCurrent ? .medium : .regular))
                                     .foregroundStyle(isCurrent ? palette.textPrimary : palette.textSecondary)
                                     .lineLimit(1)
@@ -4321,9 +4379,17 @@ struct FloatingOverlayView: View {
                 }
 
                 if content.pageCount > 1 {
-                    Text("Page \(content.currentPageIndex + 1) / \(content.pageCount)")
+                    let badgeTitle: String = {
+                        if let title = content.currentPageTitle {
+                            return "P\(content.currentPageIndex + 1)/\(content.pageCount) · \(title)"
+                        }
+                        return "Page \(content.currentPageIndex + 1) / \(content.pageCount)"
+                    }()
+                    Text(badgeTitle)
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(palette.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(
@@ -4374,7 +4440,7 @@ struct FloatingOverlayView: View {
         return VStack(spacing: 0) {
             GeometryReader { geo in
                 let textHeight = geo.size.height
-                let fitResult: SmartTextFitResult? = settings.smartTextFitEnabled
+                let fitResult: SmartTextFitResult? = (!isTalkingPoints && settings.smartTextFitEnabled)
                     ? SmartTextFitCache.resolve(
                         words: words,
                         paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
@@ -4439,6 +4505,19 @@ struct FloatingOverlayView: View {
                                     : [],
                                 scrollPreservationRevision: content.inlineEditRevision,
                                 isScrollWheelEnabled: !content.isInlineEditing,
+                                promptScript: content.promptScript,
+                                contentRevision: content.contentRevision,
+                                lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                                horizontalMarginPercent: fitResult != nil ? 0 : settings.readingMarginPercent,
+                                baseHorizontalInset: fitResult.map { max(8, $0.innerMargin) } ?? 16,
+                                minTextColumnWidth: fitResult != nil ? 120 : 180,
+                                eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
+                                emphasizedFont: settings.emphasizedFont(for: resolvedFont),
+                                emphasisColor: settings.resolvedEmphasisColor(
+                                    isDarkSurface: palette.isDark,
+                                    isTranslucentSurface: settings.floatingGlassEffect
+                                ),
+                                isDarkSurface: palette.isDark,
                                 showParagraphDividerDots: settings.showParagraphDividers,
                                 lineSpacingOverride: fitResult?.extraLineSpacing,
                                 paragraphSpacingOverride: fitResult?.paragraphSpacing,
@@ -4450,7 +4529,6 @@ struct FloatingOverlayView: View {
 
                             if let fitResult {
                                 scrollView
-                                    .padding(.horizontal, max(8, fitResult.innerMargin))
                                     .frame(
                                         width: fitResult.safeZoneRect.width,
                                         height: fitResult.safeZoneRect.height
@@ -4460,7 +4538,6 @@ struct FloatingOverlayView: View {
                                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
                             } else {
                                 scrollView
-                                    .padding(.horizontal, 16)
                                     .padding(.top, 10)
                             }
 
@@ -4881,8 +4958,10 @@ struct FloatingOverlayView: View {
 
                 ForEach(0..<content.pageCount, id: \.self) { i in
                     let preview = i < content.pagePreviews.count ? content.pagePreviews[i] : ""
+                    let chapterTitle = (i < content.pageTitles.count && !content.pageTitles[i].isEmpty)
+                        ? content.pageTitles[i] : preview
                     let isCurrent = i == content.currentPageIndex
-                    if !preview.isEmpty {
+                    if !chapterTitle.isEmpty {
                         Button {
                             content.jumpToPageIndex = i
                             content.showPagePicker = false
@@ -4892,7 +4971,7 @@ struct FloatingOverlayView: View {
                                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(isCurrent ? palette.accent : palette.textPrimary)
                                     .frame(width: 24)
-                                Text(preview)
+                                Text(chapterTitle)
                                     .font(.system(size: 13, weight: isCurrent ? .medium : .regular))
                                     .foregroundStyle(isCurrent ? palette.textPrimary : palette.textSecondary)
                                     .lineLimit(1)

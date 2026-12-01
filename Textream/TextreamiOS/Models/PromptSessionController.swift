@@ -122,12 +122,15 @@ extension PromptCaptureControlling {
 @MainActor
 final class PromptSessionController {
     let configuration: PromptSessionConfiguration
+    let pageTitles: [String]
+    private(set) var currentPageIndex: Int
     let speechFollower: SpeechFollower
     let captureController: CaptureController
     let multiTakeStore: MultiTakeSessionStore
 
     private(set) var prompt: PromptScript
     private(set) var sessionPages: [String]
+    var pages: [String] { sessionPages }
     private(set) var talkingPointsDeck: TalkingPointsDeck
     private(set) var activeCardIndex: Int = 0
     private(set) var cardElapsedSeconds: TimeInterval = 0
@@ -206,12 +209,15 @@ final class PromptSessionController {
         multiTakeStore: MultiTakeSessionStore? = nil
     ) {
         self.configuration = configuration
+        let resolvedPages = configuration.resolvedPages
+        let initialIndex = max(0, min(configuration.initialPageIndex, max(0, resolvedPages.count - 1)))
+        self.pageTitles = configuration.pageTitles
+        self.currentPageIndex = initialIndex
         self.captureRigSettings = configuration.captureRigSettings
         let store = multiTakeStore ?? MultiTakeSessionStore()
         self.multiTakeStore = store
 
-        let rawPages = configuration.pages.isEmpty ? [configuration.script] : configuration.pages
-        let normalizedPages = rawPages.map { PromptInlineEditor.normalizeLineEndings($0) }
+        let normalizedPages = resolvedPages.map { PromptInlineEditor.normalizeLineEndings($0) }
         self.sessionPages = normalizedPages
 
         // Build multi-take scenes when Record + Multi-Take is active.
@@ -269,7 +275,10 @@ final class PromptSessionController {
                 hasStructuredBullets: false,
                 spokenPromptScript: PromptScript("")
             )
-            builtPrompt = PromptScript(normalizedPages.first ?? configuration.script)
+            let initialPageText = normalizedPages.indices.contains(initialIndex)
+                ? normalizedPages[initialIndex]
+                : (normalizedPages.first ?? configuration.script)
+            builtPrompt = PromptScript(initialPageText)
         }
 
         self.talkingPointsDeck = initialDeck
@@ -278,7 +287,14 @@ final class PromptSessionController {
             script: builtPrompt,
             targetWPM: configuration.targetWPM
         )
-        self.timelineRecorder = TakeTimelineRecorder(script: builtPrompt)
+        let initialChapterTitle: String? = (initialIndex >= 0 && initialIndex < configuration.pageTitles.count)
+            ? configuration.pageTitles[initialIndex]
+            : nil
+        self.timelineRecorder = TakeTimelineRecorder(
+            script: builtPrompt,
+            initialPageIndex: initialIndex,
+            initialChapterTitle: initialChapterTitle
+        )
         self.showsCamera = configuration.usesCamera
         let initialScrollSpeed = min(
             PromptScrollSpeedAdjustment.maximumSpeed,
@@ -302,6 +318,27 @@ final class PromptSessionController {
         activeBridge.stagedTakeFailureHandler = { [weak self] url, message in
             self?.handleStagedTakeFailed(url: url, message: message)
         }
+    }
+
+    var pageCount: Int { pages.count }
+
+    var hasPreviousPage: Bool { currentPageIndex > 0 }
+
+    var hasNextPage: Bool { currentPageIndex + 1 < pages.count }
+
+    func titleForPage(at index: Int) -> String? {
+        guard index >= 0, index < pageTitles.count else { return nil }
+        let trimmed = pageTitles[index].trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    var currentPageTitle: String? {
+        titleForPage(at: currentPageIndex)
+    }
+
+    var nextPageTitle: String? {
+        guard hasNextPage else { return nil }
+        return titleForPage(at: currentPageIndex + 1)
     }
 
     var takeSummary: TakeSummary {
@@ -547,6 +584,47 @@ final class PromptSessionController {
         }
     }
 
+    func goToPage(_ index: Int) {
+        guard !isLaunchingRecording,
+              !isInlineEditing,
+              !isMultiTakeActive,
+              !isTalkingPoints,
+              pages.indices.contains(index),
+              index != currentPageIndex else { return }
+        cancelPreRoll()
+        let now = ProcessInfo.processInfo.systemUptime
+        let nextPrompt = PromptScript(pages[index])
+        currentPageIndex = index
+        prompt = nextPrompt
+        timerWordProgress = 0
+        lastPacedCharacterOffset = 0
+        pacingEngine = PacingCoachEngine(
+            script: nextPrompt,
+            targetWPM: configuration.targetWPM
+        )
+        timelineRecorder.switchPage(
+            to: nextPrompt,
+            pageIndex: index,
+            chapterTitle: currentPageTitle,
+            at: now
+        )
+        speechFollower.updateSource(nextPrompt)
+        lastTickTime = now
+        if !isPromptRunning && configuration.sessionMode == .read && canStartPrompt {
+            startPrompt()
+        }
+    }
+
+    func goToNextPage() {
+        guard hasNextPage else { return }
+        goToPage(currentPageIndex + 1)
+    }
+
+    func goToPreviousPage() {
+        guard hasPreviousPage else { return }
+        goToPage(currentPageIndex - 1)
+    }
+
     func toggleRecording() async {
         guard configuration.sessionMode == .record, !isShutDown, !isInlineEditing, !isReviewingMultiTake else { return }
 
@@ -671,8 +749,11 @@ final class PromptSessionController {
             return ctx
         }
 
-        inlineEditTargetPageIndex = 0
-        let pageRaw = PromptInlineEditor.normalizeLineEndings(sessionPages.first ?? "")
+        let targetPageIdx = max(0, min(currentPageIndex, max(0, sessionPages.count - 1)))
+        inlineEditTargetPageIndex = targetPageIdx
+        let pageRaw = PromptInlineEditor.normalizeLineEndings(
+            sessionPages.indices.contains(targetPageIdx) ? sessionPages[targetPageIdx] : ""
+        )
         inlineEditSourceRawText = pageRaw
         guard let ctx = PromptInlineEditor.extractContext(
             from: pageRaw,
@@ -1123,32 +1204,39 @@ final class PromptSessionController {
     // MARK: - Pro Camera & Audio Rig Controls
 
     func setCaptureResolution(_ resolution: CaptureResolution) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         guard captureController.setResolution(resolution) else { return }
         captureRigSettings.resolution = resolution
     }
 
     func setCaptureFrameRate(_ frameRate: CaptureFrameRate) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         guard captureController.setFrameRate(frameRate) else { return }
         captureRigSettings.frameRate = frameRate
     }
 
     func selectZoomPreset(_ preset: CameraZoomPreset) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         captureController.selectZoomPreset(preset)
     }
 
     func focusAndExpose(atDevicePoint point: CGPoint, lock: Bool) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         captureController.focusAndExpose(atDevicePoint: point, lock: lock)
     }
 
     func toggleFocusExposureLock() {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         captureController.toggleFocusExposureLock()
     }
 
     func setExposureBias(_ ev: Float) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         captureController.setExposureBias(ev)
     }
 
     func selectAudioInput(uid: String?) {
+        guard !isPreRollActive, !isLaunchingRecording else { return }
         guard captureController.selectAudioInput(uid: uid) else { return }
         captureRigSettings.preferredAudioInputUID = uid
     }
@@ -1394,7 +1482,11 @@ final class PromptSessionController {
 
         if started {
             if !isMultiTakeActive {
-                timelineRecorder.reset(script: prompt)
+                timelineRecorder.reset(
+                    script: prompt,
+                    initialPageIndex: currentPageIndex,
+                    initialChapterTitle: currentPageTitle
+                )
             }
             if effectiveCharacterCount == 0 {
                 pacingEngine.reset(script: prompt, targetWPM: configuration.targetWPM)
@@ -1402,7 +1494,10 @@ final class PromptSessionController {
                 manualRetakeCount = 0
                 paceSnapshot = nil
             }
-            timelineRecorder.markStart(at: ProcessInfo.processInfo.systemUptime)
+            timelineRecorder.markStart(
+                at: ProcessInfo.processInfo.systemUptime,
+                chapterTitle: currentPageTitle
+            )
             startPrompt()
         }
     }
@@ -1420,7 +1515,11 @@ final class PromptSessionController {
         }
         if resetPacingAndTimeline {
             pacingEngine.reset(script: prompt, targetWPM: configuration.targetWPM)
-            timelineRecorder.reset(script: prompt)
+            timelineRecorder.reset(
+                script: prompt,
+                initialPageIndex: currentPageIndex,
+                initialChapterTitle: currentPageTitle
+            )
             lastPacedCharacterOffset = 0
             manualRetakeCount = 0
             paceSnapshot = nil
@@ -1456,12 +1555,16 @@ final class PromptSessionController {
                 advanceCard()
             } else if isMultiTakeActive {
                 selectScene(at: activeSceneIndex + 1)
+            } else {
+                goToNextPage()
             }
         case .previousPage:
             if isTalkingPoints {
                 rewindCard()
             } else if isMultiTakeActive {
                 selectScene(at: activeSceneIndex - 1)
+            } else {
+                goToPreviousPage()
             }
         case .editCurrentLine:
             if canEditInline {
@@ -1487,8 +1590,10 @@ final class PromptSessionController {
 
     private func startPrompt() {
         guard canStartPrompt, !isFinished, !isInlineEditing else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        timelineRecorder.markStart(at: now, chapterTitle: currentPageTitle)
         isPromptRunning = true
-        lastTickTime = ProcessInfo.processInfo.systemUptime
+        lastTickTime = now
         switch configuration.followMode {
         case .classic:
             break

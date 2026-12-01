@@ -168,6 +168,48 @@ struct Issue27Tests {
         #expect(reloaded.activeScript?.pages == ["Updated page one", "Page two preserved"])
     }
 
+    @MainActor
+    @Test
+    func multiPageInlineEditTargetsCurrentPageAndPersists() async throws {
+        let mock = Issue27MockCaptureController()
+        let pages = [
+            "Page one stays intact.",
+            "Page two **bold** opening. Second line on page two."
+        ]
+        let controller = PromptSessionController(
+            configuration: makeConfig(
+                script: pages[0],
+                pages: pages,
+                sessionMode: .read,
+                followMode: .classic
+            ),
+            captureBridge: mock
+        )
+        await controller.prepare()
+        defer { controller.shutdown() }
+
+        var persistedPages: [String] = []
+        controller.onPagesDidUpdate = { updated, _ in
+            persistedPages = updated
+        }
+
+        controller.goToPage(1)
+        #expect(controller.currentPageIndex == 1)
+
+        let ctx = try #require(controller.beginInlineEdit())
+        #expect(ctx.segmentText == "Page two **bold** opening.")
+
+        let committed = controller.commitInlineEdit(
+            editedText: "Page two revised opening.",
+            resumeAfterSave: false
+        )
+        #expect(committed == true)
+        #expect(persistedPages.count == 2)
+        #expect(persistedPages[0] == "Page one stays intact.")
+        #expect(persistedPages[1] == "Page two revised opening. Second line on page two.")
+        #expect(controller.pages == persistedPages)
+    }
+
     // MARK: - Pillar 1: Inline Quick Edit on iOS
 
     @MainActor

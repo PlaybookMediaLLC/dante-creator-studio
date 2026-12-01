@@ -68,7 +68,8 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 String(describing: font.pointSize),
                 textView.traitCollection.preferredContentSizeCategory.rawValue,
                 String(describing: parent.dynamicTypeSize),
-                String(textView.traitCollection.userInterfaceStyle.rawValue)
+                String(textView.traitCollection.userInterfaceStyle.rawValue),
+                String(textView.traitCollection.legibilityWeight.rawValue)
             ].joined(separator: "|")
 
             // Never replace or restyle the storage while an input method owns
@@ -165,7 +166,13 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                     max(0, utf16Length - min(previousSelection.location, utf16Length))
                 )
             )
-            textView.setContentOffset(previousOffset, animated: false)
+            textView.layoutIfNeeded()
+            let maxOffsetY = max(
+                -textView.adjustedContentInset.top,
+                textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom
+            )
+            let clampedY = min(max(previousOffset.y, -textView.adjustedContentInset.top), maxOffsetY)
+            textView.setContentOffset(CGPoint(x: previousOffset.x, y: clampedY), animated: false)
         }
 
         private func applyHighlighting(to textView: UITextView, font: UIFont) {
@@ -213,18 +220,53 @@ enum BracketCueTextStyling {
         let italicFont = font.fontDescriptor.withSymbolicTraits(.traitItalic)
             .map { UIFont(descriptor: $0, size: font.pointSize) }
             ?? font
+        let baseAlreadyBold = font.fontDescriptor.symbolicTraits.contains(.traitBold)
+        let boldFont: UIFont
+        if baseAlreadyBold {
+            boldFont = UIFont.systemFont(ofSize: font.pointSize, weight: .heavy)
+        } else if let boldDescriptor = font.fontDescriptor.withSymbolicTraits(.traitBold) {
+            boldFont = UIFont(descriptor: boldDescriptor, size: font.pointSize)
+        } else {
+            boldFont = UIFont.systemFont(ofSize: font.pointSize, weight: .bold)
+        }
         let cueAttributes: [NSAttributedString.Key: Any] = [
             .font: italicFont,
             .foregroundColor: UIColor.secondaryLabel,
             .backgroundColor: UIColor.secondaryLabel.withAlphaComponent(0.08)
         ]
+        let delimiterAttributes: [NSAttributedString.Key: Any] = [
+            .foregroundColor: UIColor.tertiaryLabel
+        ]
+        let emphasisAttributes: [NSAttributedString.Key: Any] = [
+            .font: boldFont
+        ]
+        let headingContentAttributes: [NSAttributedString.Key: Any] = [
+            .font: boldFont,
+            .foregroundColor: UIColor.systemBlue
+        ]
+
+        let rawString = text.string
+        let totalLength = text.length
 
         text.beginEditing()
         text.setAttributes(
             defaultAttributes,
-            range: NSRange(location: 0, length: text.length)
+            range: NSRange(location: 0, length: totalLength)
         )
-        for range in ranges(in: text.string) {
+        for token in PromptMarkupParser.editorHighlightTokens(in: rawString) {
+            guard token.nsRange.location >= 0,
+                  NSMaxRange(token.nsRange) <= totalLength else { continue }
+            switch token.kind {
+            case .emphasisDelimiter, .headingPrefix:
+                text.addAttributes(delimiterAttributes, range: token.nsRange)
+            case .emphasisContent:
+                text.addAttributes(emphasisAttributes, range: token.nsRange)
+            case .headingContent:
+                text.addAttributes(headingContentAttributes, range: token.nsRange)
+            }
+        }
+        for range in ranges(in: rawString) {
+            guard range.location >= 0, NSMaxRange(range) <= totalLength else { continue }
             text.addAttributes(cueAttributes, range: range)
         }
         text.endEditing()

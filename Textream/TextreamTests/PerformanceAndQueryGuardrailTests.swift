@@ -1,0 +1,393 @@
+//
+//  PerformanceAndQueryGuardrailTests.swift
+//  TextreamTests
+//
+//  Deterministic query-performance, algorithmic-scaling, and hot-path speed
+//  guardrails protecting ScriptLibrary search, LWW sync merge, TakeHistory
+//  persistence & O(1) indexed lookups, PromptMatcher real-time tracking,
+//  SmartTextFitEngine layout solving, and TakeExporters throughput.
+//
+
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import Textream
+
+final class PerformanceAndQueryGuardrailTests: XCTestCase {
+
+    // MARK: - Helpers
+
+    private func makeLibrary(count: Int, wordsPerPage: Int = 80, pagesPerScript: Int = 3) -> [DanteScript] {
+        let baseDate = Date(timeIntervalSince1970: 1_760_000_000)
+        let filler = (0..<wordsPerPage).map { "studio\($0 % 17)" }.joined(separator: " ")
+        return (0..<count).map { index in
+            let needle = (index % 25 == 0) ? " keynote-guardrail-hit-\(index)" : ""
+            let pages = (0..<pagesPerScript).map { page in
+                page == pagesPerScript - 1
+                    ? "Page \(page + 1) intro \(filler)\(needle)"
+                    : "Page \(page + 1) body \(filler)"
+            }
+            return DanteScript(
+                title: "Episode \(index) Studio Notes",
+                pages: pages,
+                presetID: .youtubeStudio,
+                targetWPM: 150,
+                isPinned: index % 50 == 0,
+                createdAt: baseDate.addingTimeInterval(Double(index)),
+                updatedAt: baseDate.addingTimeInterval(Double(index * 10))
+            )
+        }
+    }
+
+    private func referenceFiltered(_ scripts: [DanteScript], query: String) -> [DanteScript] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ScriptLibraryPersistence.sorted(scripts) }
+        return ScriptLibraryPersistence.sorted(scripts).filter { script in
+            script.displayTitle.localizedCaseInsensitiveContains(trimmed)
+                || script.combinedText.localizedCaseInsensitiveContains(trimmed)
+        }
+    }
+
+    /// Generates lexically varied prose without short modular cycles so `PromptMatcher`
+    /// exercises realistic vocabulary lookups and advances cleanly across spoken partials.
+    private func makeLongProse(wordCount: Int) -> String {
+        let vocab = [
+            "welcome", "creators", "studio", "teleprompter", "camera", "lens", "natural",
+            "delivery", "pacing", "section", "narrative", "audience", "framing", "smooth",
+            "clarity", "rehearsal", "chapter", "audio", "timeline", "lighting", "focus",
+            "monologue", "cadence", "broadcast", "editorial", "keynote", "producer",
+            "capture", "horizon"
+        ] // 29 words (prime)
+        let modifiers = [
+            "amber", "brisk", "cobalt", "direct", "earnest", "fluent", "golden",
+            "honest", "lucid", "modern", "nimble", "polished", "quiet", "radiant",
+            "steady", "tactile", "upbeat", "vivid", "warm", "zenith", "crisp",
+            "balanced", "dynamic"
+        ] // 23 words (prime)
+        var words: [String] = []
+        words.reserveCapacity(wordCount)
+        for i in 0..<wordCount {
+            var token: String
+            if i % 14 == 0 {
+                // Distinct per-sentence topic anchor prevents false refrain ties across paragraphs
+                let sentenceIdx = i / 14
+                token = "\(modifiers[sentenceIdx % modifiers.count])\(vocab[(sentenceIdx * 5) % vocab.count])"
+            } else if i % 5 == 0 {
+                token = modifiers[(i * 7 + 2) % modifiers.count]
+            } else {
+                token = vocab[(i * 11 + 3) % vocab.count]
+            }
+            if i % 14 == 13 {
+                token += "."
+            }
+            if i % 70 == 69 {
+                token += "\n\n"
+            }
+            words.append(token)
+        }
+        return words.joined(separator: " ")
+    }
+
+    // MARK: - 1. Script Library Query Correctness, Speed & Linear Scaling
+
+    func testScriptLibraryFilteredMatchesReferenceSemanticsAcrossEdgeCases() {
+        let base = Date(timeIntervalSince1970: 1_760_000_000)
+        let scripts = [
+            DanteScript(title: "Alpha Launch", pages: ["First page", "Second page"], isPinned: false, updatedAt: base.addingTimeInterval(10)),
+            DanteScript(title: "Alpha Tie", pages: ["Shared tie body"], isPinned: false, createdAt: base, updatedAt: base.addingTimeInterval(10)),
+            DanteScript(title: "Alpha Tie Two", pages: ["Shared tie body"], isPinned: false, createdAt: base, updatedAt: base.addingTimeInterval(10)),
+            DanteScript(title: "Beta Notes", pages: ["Line one\n\nLine two", "Final cue"], isPinned: true, updatedAt: base.addingTimeInterval(5)),
+            DanteScript(title: "", pages: ["Untitled hook body", "CrossBoundaryEnd", "CrossBoundaryStart"], isPinned: false, updatedAt: base.addingTimeInterval(20)),
+            DanteScript(title: "Gamma", pages: ["Completely unrelated text"], isPinned: false, updatedAt: base.addingTimeInterval(30))
+        ]
+
+        let queries = [
+            "",
+            "   ",
+            "alpha",
+            "shared tie body",
+            "SECOND PAGE",
+            "Untitled hook",
+            "CrossBoundaryEnd\n\nCrossBoundaryStart",
+            "Line one\rLine two",
+            "nonexistent-query-token"
+        ]
+
+        for query in queries {
+            let actual = ScriptLibraryPersistence.filtered(scripts, query: query)
+            let expected = referenceFiltered(scripts, query: query)
+            XCTAssertEqual(actual, expected, "Mismatch for query: \(query)")
+        }
+    }
+
+    func testScriptLibraryQueryPerformanceAndLinearScalingAt500Scripts() {
+        let small = makeLibrary(count: 100)
+        let large = makeLibrary(count: 500)
+
+        // Warm up caches/ICU tables on both sizes
+        _ = ScriptLibraryPersistence.filtered(small, query: "keynote-guardrail-hit")
+        _ = ScriptLibraryPersistence.filtered(large, query: "keynote-guardrail-hit")
+
+        // Run the EXACT same (hit + miss) query pair on both 100-script and 500-script sets
+        // so expected linear work ratio is strictly 5x.
+        let smallStart = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<5 {
+            let hits = ScriptLibraryPersistence.filtered(small, query: "keynote-guardrail-hit")
+            let misses = ScriptLibraryPersistence.filtered(small, query: "guaranteed-miss-xyz-999")
+            XCTAssertEqual(hits.count, 4)
+            XCTAssertTrue(misses.isEmpty)
+        }
+        let smallElapsed = (CFAbsoluteTimeGetCurrent() - smallStart) / 5.0
+
+        let largeStart = CFAbsoluteTimeGetCurrent()
+        var largeHits: [DanteScript] = []
+        for _ in 0..<5 {
+            largeHits = ScriptLibraryPersistence.filtered(large, query: "keynote-guardrail-hit")
+            let misses = ScriptLibraryPersistence.filtered(large, query: "guaranteed-miss-xyz-999")
+            XCTAssertTrue(misses.isEmpty)
+        }
+        let largeElapsed = (CFAbsoluteTimeGetCurrent() - largeStart) / 5.0
+
+        XCTAssertEqual(largeHits.count, 20)
+        #if DEBUG
+        let maxAbsoluteSeconds = 0.60
+        #else
+        let maxAbsoluteSeconds = 0.25
+        #endif
+        XCTAssertLessThan(largeElapsed, maxAbsoluteSeconds, "500-script library query regressed: \(largeElapsed * 1000)ms")
+        // 5x script growth must scale sub-quadratically (3x headroom over linear 5x + 50ms CI jitter floor).
+        XCTAssertLessThan(
+            largeElapsed,
+            max(0.050, smallElapsed * 15.0),
+            "ScriptLibraryPersistence.filtered scaling looks non-linear (100=\(smallElapsed)s, 500=\(largeElapsed)s)"
+        )
+    }
+
+    // MARK: - 2. Cross-Device LWW Merge Performance (500 x 500)
+
+    func testDanteScriptMerge500x500CompletesWithinBudget() {
+        let local = makeLibrary(count: 500, wordsPerPage: 40, pagesPerScript: 2)
+        let now = Date(timeIntervalSince1970: 1_760_100_000)
+        var remote: [DanteScript] = local.prefix(250).map { script in
+            var copy = script
+            copy.title += " (iOS edit)"
+            copy.updatedAt = script.updatedAt.addingTimeInterval(60)
+            return copy
+        }
+        remote.append(contentsOf: makeLibrary(count: 250, wordsPerPage: 40, pagesPerScript: 2))
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let merged = DanteScript.merge(local: local, remote: remote, now: now)
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+
+        XCTAssertEqual(merged.count, 750)
+        #if DEBUG
+        let mergeBudget = 0.50
+        #else
+        let mergeBudget = 0.20
+        #endif
+        XCTAssertLessThan(elapsed, mergeBudget, "500x500 DanteScript.merge regressed: \(elapsed * 1000)ms")
+    }
+
+    // MARK: - 3. TakeHistory Persistence & O(1) Indexed Query Throughput (500 Takes)
+
+    @MainActor
+    func testTakeHistory500TakesPersistenceAndIndexedQueryPerformance() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DantePerfTakeHistory-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let persistence = TakeHistoryPersistence(baseDirectoryURL: tempDir)
+        let scriptIDs = (0..<25).map { _ in UUID() }
+        let baseDate = Date(timeIntervalSince1970: 1_760_000_000)
+
+        var entries: [PersistedTakeEntry] = []
+        entries.reserveCapacity(TakeHistoryPersistence.maxRetainedTakes)
+        for i in 0..<TakeHistoryPersistence.maxRetainedTakes {
+            let sid = scriptIDs[i % scriptIDs.count]
+            let summary = TakeSummary(
+                durationSeconds: 45.0 + Double(i % 60),
+                averageWPM: 148,
+                targetWPM: 150,
+                spokenWordsCompleted: 110,
+                totalSpokenWords: 120,
+                completionRatio: 0.92,
+                retakeCount: i % 3,
+                longestPauseSeconds: 1.4
+            )
+            entries.append(
+                PersistedTakeEntry(
+                    id: UUID(),
+                    scriptID: sid,
+                    scriptTitle: "Script \(i % scriptIDs.count)",
+                    createdAt: baseDate.addingTimeInterval(Double(i * 15)),
+                    summary: summary,
+                    wordTimingCount: 110,
+                    markerCount: 3,
+                    obsAnchored: i % 2 == 0,
+                    obsOutputFilename: "take-\(i).mov"
+                )
+            )
+        }
+
+        #if DEBUG
+        let ioBudget = 1.00
+        let queryBudget = 0.50
+        #else
+        let ioBudget = 0.35
+        let queryBudget = 0.10
+        #endif
+
+        let saveStart = CFAbsoluteTimeGetCurrent()
+        XCTAssertTrue(persistence.saveIndex(entries))
+        let saveElapsed = CFAbsoluteTimeGetCurrent() - saveStart
+        XCTAssertLessThan(saveElapsed, ioBudget, "Saving 500-take index regressed: \(saveElapsed * 1000)ms")
+
+        let loadStart = CFAbsoluteTimeGetCurrent()
+        let loadResult = persistence.loadIndexResult()
+        let loadElapsed = CFAbsoluteTimeGetCurrent() - loadStart
+        guard case .loaded(let loadedEntries) = loadResult else {
+            return XCTFail("Expected .loaded result for 500-take index, got \(loadResult)")
+        }
+        XCTAssertEqual(loadedEntries.count, TakeHistoryPersistence.maxRetainedTakes)
+        XCTAssertLessThan(loadElapsed, ioBudget, "Loading 500-take index regressed: \(loadElapsed * 1000)ms")
+
+        let store = TakeHistoryStore(persistence: persistence, pruneOrphansOnLaunch: false)
+        XCTAssertEqual(store.entries.count, TakeHistoryPersistence.maxRetainedTakes)
+
+        // 10,000 indexed lookups must stay O(1) (an O(N) regression would execute 5M+ comparisons).
+        let sampleTakeID = loadedEntries[250].id
+        let queryStart = CFAbsoluteTimeGetCurrent()
+        var totalSeen = 0
+        for i in 0..<10_000 {
+            let sid = scriptIDs[i % scriptIDs.count]
+            totalSeen += store.takeCount(forScriptID: sid)
+            _ = store.takes(forScriptID: sid)
+            _ = store.takeNumber(for: sampleTakeID)
+        }
+        let queryElapsed = CFAbsoluteTimeGetCurrent() - queryStart
+        XCTAssertEqual(totalSeen, 200_000)
+        XCTAssertLessThan(queryElapsed, queryBudget, "10,000 indexed TakeHistoryStore queries regressed: \(queryElapsed * 1000)ms")
+    }
+
+    // MARK: - 4. PromptMatcher Real-Time Latency on 10,000-Word Script
+
+    @MainActor
+    func testPromptMatcherRealTimeLatencyOnTenThousandWordScript() {
+        let prose = makeLongProse(wordCount: 10_000)
+        let script = PromptScript(prose)
+        var matcher = PromptMatcher(source: script, smartRetakeEnabled: true)
+
+        let spokenWords = Array(script.words.filter { !$0.isAnnotation }.prefix(45))
+        var transcript = ""
+        var sampleTimesMs: [Double] = []
+        sampleTimesMs.reserveCapacity(spokenWords.count)
+
+        for word in spokenWords {
+            transcript += transcript.isEmpty ? word.text : " \(word.text)"
+            let t0 = CFAbsoluteTimeGetCurrent()
+            _ = matcher.matchWithEvent(transcript: transcript)
+            sampleTimesMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+        }
+
+        let sorted = sampleTimesMs.sorted()
+        let p95 = sorted[Int(Double(sorted.count - 1) * 0.95)]
+        // Verify genuine forward progress across the spoken prefix (not stalled on a refrain).
+        let expectedFloorOffset = spokenWords[35].characterRange.lowerBound
+        XCTAssertGreaterThanOrEqual(
+            matcher.recognizedCharacterCount,
+            expectedFloorOffset,
+            "PromptMatcher stalled before word 35 on diverse 10k-word prose"
+        )
+
+        #if DEBUG
+        let p95BudgetMs = 150.0
+        #else
+        let p95BudgetMs = 25.0
+        #endif
+        XCTAssertLessThan(p95, p95BudgetMs, "PromptMatcher 10k-word p95 latency regressed: \(p95)ms")
+    }
+
+    // MARK: - 5. SmartTextFitEngine Solver Speed on Large Script
+
+    func testSmartTextFitEngineSolverPerformanceOnFiveThousandWordScript() {
+        let prose = makeLongProse(wordCount: 5_000)
+        let viewport = CGSize(width: 1280, height: 720)
+        var config = SmartTextFitConfiguration.defaultForMac()
+        config.isEnabled = true
+        config.autoFit = true
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let resolved = SmartTextFitEngine.resolve(
+            script: prose,
+            baseFontSize: 36,
+            viewport: viewport,
+            configuration: config,
+            bounds: .fullscreenDisplay
+        )
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+
+        XCTAssertGreaterThanOrEqual(resolved.fontSize, SmartTextFitReadabilityBounds.fullscreenDisplay.minFontSize)
+        #if DEBUG
+        let fitBudget = 0.60
+        #else
+        let fitBudget = 0.25
+        #endif
+        XCTAssertLessThan(elapsed, fitBudget, "SmartTextFitEngine 5k-word resolve regressed: \(elapsed * 1000)ms")
+    }
+
+    // MARK: - 6. TakeExporters Throughput for 30-Minute Take (3,000 Words)
+
+    @MainActor
+    func testTakeExportersThroughputForLargeTake() {
+        let wordCount = 3_000
+        let timings: [WordTimingSample] = (0..<wordCount).map { i in
+            let start = Double(i) * 0.4
+            let suffix = (i % 12 == 11) ? "." : ""
+            return WordTimingSample(
+                wordIndex: i,
+                text: "word\(i % 100)\(suffix)",
+                startSeconds: start,
+                endSeconds: start + 0.35,
+                passIndex: 0
+            )
+        }
+        let markers: [TakeMarker] = (0..<40).map { i in
+            TakeMarker(
+                kind: i == 0 ? .goodTakeStart : (i % 4 == 0 ? .retake : .manual),
+                timestampSeconds: Double(i) * 30.0,
+                label: "Marker #\(i)",
+                wordIndex: i * 50
+            )
+        }
+        let record = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "30-Minute Deep Dive <4K>",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_000),
+            durationSeconds: 1_200.0,
+            targetWPM: 150,
+            wordTimings: timings,
+            markers: markers
+        )
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let srt = CaptionExporter.exportSRT(from: record)
+        let vtt = CaptionExporter.exportVTT(from: record)
+        let fcpxml = NLEMarkerExporter.exportFCPXML(from: record, frameRate: 30)
+        let edl = NLEMarkerExporter.exportDaVinciEDL(from: record, frameRate: 30)
+        let csv = NLEMarkerExporter.exportPremiereCSV(from: record, frameRate: 30)
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+
+        XCTAssertFalse(srt.isEmpty)
+        XCTAssertTrue(vtt.hasPrefix("WEBVTT\n\n"))
+        XCTAssertTrue(fcpxml.contains("<fcpxml version=\"1.10\">"))
+        XCTAssertTrue(edl.contains("FCM: NON-DROP FRAME"))
+        XCTAssertTrue(csv.hasPrefix("Marker Name,Description,In,Out,Duration,Marker Type\n"))
+        #if DEBUG
+        let exportBudget = 1.00
+        #else
+        let exportBudget = 0.35
+        #endif
+        XCTAssertLessThan(elapsed, exportBudget, "Exporting 3,000-word take across all 5 formats regressed: \(elapsed * 1000)ms")
+    }
+}

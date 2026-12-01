@@ -36,6 +36,7 @@ class ExternalDisplayController {
         totalCharCount: Int,
         paragraphBreakBeforeWordIndices: Set<Int> = [],
         hasNextPage: Bool = false,
+        promptScript: PromptScript? = nil,
         takeSession: TakeSessionController? = nil,
         preRollSource: OverlayContent? = nil
     ) {
@@ -46,10 +47,12 @@ class ExternalDisplayController {
         dismiss()
 
         overlayContent.words = words
-        overlayContent.promptScript = PromptScript(words.joined(separator: " "))
+        overlayContent.promptScript = promptScript ?? PromptScript(words.joined(separator: " "))
         overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
         overlayContent.totalCharCount = totalCharCount
         overlayContent.hasNextPage = hasNextPage
+        overlayContent.contentRevision = OverlayContent.allocateContentRevision()
+        overlayContent.sessionRevision &+= 1
         overlayContent.isClassicPaused = preRollSource?.isClassicPaused ?? false
         overlayContent.contentResetRevision &+= 1
 
@@ -119,6 +122,7 @@ class ExternalDisplayController {
         overlayContent.promptScript = promptScript
         overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
         overlayContent.totalCharCount = totalCharCount
+        overlayContent.contentRevision = OverlayContent.allocateContentRevision()
         if let talkingPointsDeck {
             overlayContent.talkingPointsDeck = talkingPointsDeck
             overlayContent.talkingPointsDeckRevision &+= 1
@@ -147,6 +151,7 @@ class ExternalDisplayController {
         overlayContent.isInlineEditing = false
         overlayContent.inlineEditContext = nil
         overlayContent.inlineEditError = nil
+        overlayContent.showSmartFitPopover = false
     }
 }
 
@@ -468,6 +473,10 @@ struct ExternalDisplayView: View {
                 content.isEffectivelyListening = isEffectivelyListening
             }
         }
+        .onChange(of: content.sessionRevision) { _, _ in
+            timerWordProgress = 0
+            isUserScrolling = false
+        }
         .onChange(of: content.currentPageIndex) { _, _ in
             timerWordProgress = 0
             isUserScrolling = false
@@ -764,6 +773,16 @@ struct ExternalDisplayView: View {
                                     : [],
                                 scrollPreservationRevision: content.inlineEditRevision,
                                 isScrollWheelEnabled: !isInlineEditingHere,
+                                promptScript: content.promptScript,
+                                contentRevision: content.contentRevision,
+                                lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                                horizontalMarginPercent: fitResult != nil ? 0 : settings.readingMarginPercent,
+                                baseHorizontalInset: fitResult.map { max(12, $0.innerMargin) } ?? defaultPad,
+                                minTextColumnWidth: fitResult != nil ? 120 : 260,
+                                eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
+                                emphasizedFont: settings.emphasizedFont(for: effectiveFont),
+                                emphasisColor: settings.resolvedEmphasisColor(isDarkSurface: true),
+                                isDarkSurface: true,
                                 showParagraphDividerDots: settings.showParagraphDividers,
                                 lineSpacingOverride: fitResult?.extraLineSpacing,
                                 paragraphSpacingOverride: fitResult?.paragraphSpacing,
@@ -775,7 +794,6 @@ struct ExternalDisplayView: View {
 
                             if let fitResult {
                                 scrollView
-                                    .padding(.horizontal, max(12, fitResult.innerMargin))
                                     .frame(
                                         width: fitResult.safeZoneRect.width,
                                         height: fitResult.safeZoneRect.height
@@ -785,7 +803,6 @@ struct ExternalDisplayView: View {
                                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
                             } else {
                                 scrollView
-                                    .padding(.horizontal, defaultPad)
                             }
 
                             if let fitResult, settings.smartTextFitShowGuide, !isPreRollActive {

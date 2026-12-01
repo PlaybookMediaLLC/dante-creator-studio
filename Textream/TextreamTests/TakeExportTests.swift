@@ -634,4 +634,282 @@ final class TakeExportTests: XCTestCase {
         let filesInCorrupt = try FileManager.default.contentsOfDirectory(atPath: corruptHistoryDir.path)
         XCTAssertTrue(filesInCorrupt.contains(where: { $0.hasPrefix("index.corrupt-") }))
     }
+
+    func testMultiPageChapterMarkersInlineHeadingsAndPremiereCSVSanitization() {
+        let page1 = PromptScript("# Hook\nWelcome back creators.\n# Deep Dive\nLet us explore chapters.")
+        let page2 = PromptScript("Final call to action today.")
+
+        var recorder = TakeTimelineRecorder(script: page1)
+        recorder.markStart(at: 100.0, chapterTitle: "Opening")
+        let p1Spoken = page1.words.filter { !$0.isAnnotation }
+        recorder.recordProgress(characterOffset: p1Spoken[2].characterRange.upperBound, at: 102.0)
+        // Cross inline "# Deep Dive" heading into spoken word "Let"
+        recorder.recordProgress(characterOffset: p1Spoken[6].characterRange.upperBound, at: 105.0)
+        // Switch to page 2 with explicit chapter title
+        recorder.switchPage(to: page2, pageIndex: 1, chapterTitle: "=SUM(A1) Outro", at: 108.0)
+        let p2Spoken = page2.words.filter { !$0.isAnnotation }
+        recorder.recordProgress(characterOffset: p2Spoken.last!.characterRange.upperBound, at: 111.0)
+
+        let record = recorder.makeRecord(at: 112.0, scriptTitle: "Multi-Page Take", targetWPM: 150)
+        let chapterLabels = record.markers.filter { $0.kind == .chapter }.map(\.label)
+        XCTAssertTrue(chapterLabels.contains("Opening"))
+        XCTAssertTrue(chapterLabels.contains("Deep Dive"))
+        XCTAssertTrue(chapterLabels.contains("=SUM(A1) Outro"))
+        XCTAssertFalse(record.markers.contains { $0.kind == .retake })
+
+        // FCPXML includes posterOffset="0s" on chapter-markers
+        let fcpxml = NLEMarkerExporter.exportFCPXML(from: record, frameRate: 30)
+        XCTAssertTrue(fcpxml.contains("posterOffset=\"0s\""))
+
+        // Premiere CSV neutralizes spreadsheet formula injection on leading '='
+        let csv = NLEMarkerExporter.exportPremiereCSV(from: record, frameRate: 30)
+        XCTAssertTrue(csv.contains("'=SUM(A1) Outro"))
+        XCTAssertFalse(csv.contains("\n=SUM(A1)"))
+
+        // Estimated record from DanteScript generates chapter markers from pageTitles + inline headings
+        let script = DanteScript(
+            title: "Estimated Script",
+            pages: ["Welcome to chapter one.", "Closing remarks here."],
+            targetWPM: 150,
+            pageTitles: ["Intro", "Outro"]
+        )
+        let estimated = TakeTranscriptRecord.estimatedRecord(from: script)
+        XCTAssertEqual(estimated.markers.filter { $0.kind == .chapter }.map(\.label), ["Intro", "Outro"])
+    }
+
+    func testInitialPageIndexRevisitAndCSVFormulaSanitization() {
+        let page0 = PromptScript("Intro page zero.")
+        let page1 = PromptScript("Second page start.")
+        var recorder = TakeTimelineRecorder(script: page1, initialPageIndex: 1)
+        recorder.markStart(at: 200.0, chapterTitle: "+cmd|' /C calc'!A0")
+        recorder.recordProgress(characterOffset: page1.characterCount, at: 202.0)
+
+        // Navigate back to page 0 then revisit page 1: page 1 must reuse its word base (0) with higher passIndex
+        recorder.switchPage(to: page0, pageIndex: 0, chapterTitle: "-2+3", at: 203.0)
+        recorder.recordProgress(characterOffset: page0.characterCount, at: 205.0)
+        recorder.switchPage(to: page1, pageIndex: 1, chapterTitle: "-3.5", at: 206.0)
+        recorder.recordProgress(characterOffset: page1.characterCount, at: 208.0)
+
+        let record = recorder.makeRecord(at: 209.0, scriptTitle: "Page1 Start", targetWPM: 150)
+        let cleanWords = record.resolvedWordTimings(cleanPassOnly: true)
+        XCTAssertEqual(cleanWords.count, 6) // 3 words on page1 + 3 words on page0, deduplicated cleanly
+
+        let csv = NLEMarkerExporter.exportPremiereCSV(from: record, frameRate: 30)
+        XCTAssertTrue(csv.contains("'+cmd|' /C calc'!A0"))
+        XCTAssertTrue(csv.contains("'-2+3"))
+        // Plain signed numeric literal "-3.5" remains unprefixed
+        XCTAssertTrue(csv.contains("\n-3.5,"))
+    }
+
+    @MainActor
+    func testInitialChapterLifecycleAcrossOBSArmingPreRollAndRebase() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteChapterLifecycleTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = TakeHistoryStore(persistence: TakeHistoryPersistence(baseDirectoryURL: tempDir))
+
+        let script = PromptScript("Hello world creators today.")
+        let firstWordEnd = script.words.first!.characterRange.upperBound
+        var fakeClock: TimeInterval = 10.0
+        let controller = TakeSessionController(script: script, targetWPM: 150, clock: { fakeClock })
+
+        // 1. awaitingOBSStart -> anchorToOBSStart preserves Page 1 chapterTitle at 0s without tripping hasMeaningfulContent on 0-word abort
+        controller.beginSession(
+            script: script,
+            pageIndex: 0,
+            chapterTitle: "Opening Hook",
+            scriptID: nil,
+            scriptTitle: "Chapter Test",
+            targetWPM: 150,
+            awaitingOBSStart: true
+        )
+        XCTAssertFalse(controller.hasMeaningfulContent)
+        controller.anchorToOBSStart(at: 100.0)
+        XCTAssertFalse(controller.hasMeaningfulContent)
+        XCTAssertNil(controller.finalizeAndPersist(at: 102.0, store: store))
+        let obsAnchoredRecord = controller.currentRecord(at: 102.0)
+        let obsChapter = obsAnchoredRecord.markers.first { $0.kind == .chapter }
+        XCTAssertEqual(obsChapter?.label, "Opening Hook")
+        XCTAssertEqual(obsChapter?.timestampSeconds, 0)
+
+        controller.recordProgress(characterOffset: firstWordEnd, at: 103.0)
+        XCTAssertTrue(controller.hasMeaningfulContent)
+        let obsFinalRecord = controller.currentRecord(at: 104.0)
+        XCTAssertEqual(obsFinalRecord.markers.filter { $0.kind == .chapter }.map(\.label), ["Opening Hook"])
+
+        // 2. awaitingOBSStart -> failOBSArming preserves Page 1 chapterTitle on first spoken word
+        fakeClock = 200.0
+        controller.beginSession(
+            script: script,
+            pageIndex: 0,
+            chapterTitle: "Fallback Intro",
+            scriptID: nil,
+            scriptTitle: "Fallback Test",
+            targetWPM: 150,
+            awaitingOBSStart: true
+        )
+        controller.failOBSArming(message: "OBS timed out")
+        XCTAssertFalse(controller.hasMeaningfulContent)
+        controller.recordProgress(characterOffset: firstWordEnd, at: 205.0)
+        let fallbackRecord = controller.currentRecord(at: 207.0)
+        XCTAssertEqual(fallbackRecord.markers.filter { $0.kind == .chapter }.map(\.label), ["Fallback Intro"])
+        XCTAssertEqual(fallbackRecord.markers.first { $0.kind == .chapter }?.timestampSeconds, 0)
+
+        // 3. awaitingPreRoll -> mid-pre-roll OBS anchor -> markLiveStart preserves Page 1 chapterTitle & OBS anchor
+        fakeClock = 300.0
+        controller.beginSession(
+            script: script,
+            pageIndex: 0,
+            chapterTitle: "Pre-Roll Hook",
+            scriptID: nil,
+            scriptTitle: "Pre-Roll Test",
+            targetWPM: 150,
+            awaitingPreRoll: true
+        )
+        controller.anchorToOBSStart(at: 301.5)
+        controller.markLiveStart()
+        XCTAssertTrue(controller.isOBSAnchored)
+        XCTAssertFalse(controller.hasMeaningfulContent)
+        let preRollRecord = controller.currentRecord(at: 303.0)
+        XCTAssertEqual(preRollRecord.markers.first { $0.kind == .chapter }?.label, "Pre-Roll Hook")
+        XCTAssertEqual(preRollRecord.markers.first { $0.kind == .chapter }?.timestampSeconds, 0)
+
+        // 4. Local titled launch keeps timelineRecorder and pacingEngine start-aligned on first spoken word
+        fakeClock = 400.0
+        controller.beginSession(
+            script: script,
+            pageIndex: 0,
+            chapterTitle: "Local Opening",
+            scriptID: nil,
+            scriptTitle: "Local Test",
+            targetWPM: 150
+        )
+        XCTAssertFalse(controller.hasMeaningfulContent)
+        controller.recordProgress(characterOffset: firstWordEnd, at: 410.0)
+        let localSummary = controller.currentSummary(at: 415.0)
+        let localRecord = controller.currentRecord(at: 415.0)
+        XCTAssertEqual(localSummary.durationSeconds, 5.0, accuracy: 0.01)
+        XCTAssertEqual(localRecord.durationSeconds, 5.0, accuracy: 0.01)
+        XCTAssertEqual(localRecord.markers.first { $0.kind == .chapter }?.label, "Local Opening")
+        XCTAssertEqual(localRecord.markers.first { $0.kind == .chapter }?.timestampSeconds, 0)
+
+        // 5. Forward & backward anchorStart rebases pin initial chapter at 0s without tripping hasMeaningfulContent
+        var recorder = TakeTimelineRecorder(script: script, initialPageIndex: 0, initialChapterTitle: "Pinned Intro")
+        recorder.anchorStart(at: 500.0, label: "OBS Record Start", isOBSAnchored: true)
+        XCTAssertFalse(recorder.hasMeaningfulContent)
+        // Backward rebase (shift > 0)
+        recorder.anchorStart(at: 498.0, label: "OBS Record Start", isOBSAnchored: true)
+        XCTAssertFalse(recorder.hasMeaningfulContent)
+        let afterBackward = recorder.makeRecord(at: 502.0, scriptTitle: "Rebase", targetWPM: 150)
+        let backwardChapter = afterBackward.markers.first { $0.kind == .chapter }
+        XCTAssertEqual(backwardChapter?.label, "Pinned Intro")
+        XCTAssertEqual(backwardChapter?.timestampSeconds, 0)
+        // Forward rebase (shift < 0) must NOT drop initial chapter
+        recorder.anchorStart(at: 501.0, label: "OBS Record Start", isOBSAnchored: true)
+        XCTAssertFalse(recorder.hasMeaningfulContent)
+        let afterForward = recorder.makeRecord(at: 503.0, scriptTitle: "Rebase", targetWPM: 150)
+        let forwardChapter = afterForward.markers.first { $0.kind == .chapter }
+        XCTAssertEqual(forwardChapter?.label, "Pinned Intro")
+        XCTAssertEqual(forwardChapter?.timestampSeconds, 0)
+
+        // 6. Inline `# Heading` at offset 0 does NOT trip hasMeaningfulContent on 0-word OBS-anchored progress
+        let headedScript = PromptScript("# Cold Open\nWelcome back everyone.")
+        var headedRecorder = TakeTimelineRecorder(script: headedScript)
+        headedRecorder.anchorStart(at: 600.0, label: "OBS Record Start", isOBSAnchored: true)
+        headedRecorder.recordProgress(characterOffset: 0, at: 601.0)
+        XCTAssertFalse(headedRecorder.hasMeaningfulContent)
+        let spokenWordEnd = headedScript.words.first(where: { !$0.isAnnotation })!.characterRange.upperBound
+        headedRecorder.recordProgress(characterOffset: spokenWordEnd, at: 602.0)
+        XCTAssertTrue(headedRecorder.hasMeaningfulContent)
+        let headedRecord = headedRecorder.makeRecord(at: 603.0, scriptTitle: "Headed", targetWPM: 150)
+        XCTAssertEqual(headedRecord.markers.filter { $0.kind == .chapter }.map(\.label), ["Cold Open"])
+
+        // 7. Switching page before speaking treats destination page as start (0-word abort stays non-meaningful,
+        //    multi-hop pre-speech flips never shadow frame 0 in EDL/FCPXML, and forward OBS rebase keeps P3 pinned at 0s)
+        let page2 = PromptScript("Second page content.")
+        let page3 = PromptScript("Third page closing lines.")
+        var switchBeforeSpeak = TakeTimelineRecorder(script: script, initialPageIndex: 0, initialChapterTitle: "Stale Page 1")
+        switchBeforeSpeak.switchToPage(index: 1, script: page2, chapterTitle: "Skipped Page 2", at: 700.0)
+        XCTAssertFalse(switchBeforeSpeak.hasMeaningfulContent)
+        switchBeforeSpeak.switchToPage(index: 2, script: page3, chapterTitle: "Actual Page 3", at: 701.0)
+        XCTAssertFalse(switchBeforeSpeak.hasMeaningfulContent)
+        switchBeforeSpeak.recordProgress(characterOffset: page3.characterCount, at: 702.0)
+        // Forward OBS rebase after speaking on P3 must keep "Actual Page 3" pinned at 0s
+        switchBeforeSpeak.anchorStart(at: 702.5, label: "OBS Record Start", isOBSAnchored: true)
+        let switchedRecord = switchBeforeSpeak.makeRecord(at: 704.0, scriptTitle: "Switched", targetWPM: 150)
+        XCTAssertEqual(switchedRecord.markers.filter { $0.kind == .chapter }.map(\.label), ["Actual Page 3"])
+        XCTAssertEqual(switchedRecord.markers.first { $0.kind == .chapter }?.timestampSeconds, 0)
+        let switchedEDL = NLEMarkerExporter.exportDaVinciEDL(from: switchedRecord, frameRate: 30)
+        XCTAssertTrue(switchedEDL.contains("|C:ResolveColorBlue |M:Actual Page 3 |D:1"))
+        XCTAssertFalse(switchedEDL.contains("Skipped Page 2"))
+
+        // 8. Forward rebase dropping a pre-OBS inline `# Heading` allows re-emitting it on re-read
+        var rebaseHeadingRecorder = TakeTimelineRecorder(script: headedScript)
+        rebaseHeadingRecorder.markStart(at: 800.0)
+        rebaseHeadingRecorder.recordProgress(characterOffset: spokenWordEnd, at: 801.0)
+        XCTAssertEqual(rebaseHeadingRecorder.makeRecord(at: 801.5, scriptTitle: "H", targetWPM: 150).markers.filter { $0.kind == .chapter }.count, 1)
+        // Forward rebase to 805.0 drops the 801.0 heading marker and clears its emitted offset
+        rebaseHeadingRecorder.anchorStart(at: 805.0, label: "OBS Record Start", isOBSAnchored: true)
+        rebaseHeadingRecorder.recordProgress(characterOffset: 0, at: 805.5, isRetake: true)
+        rebaseHeadingRecorder.recordProgress(characterOffset: spokenWordEnd, at: 806.0)
+        let reemittedRecord = rebaseHeadingRecorder.makeRecord(at: 807.0, scriptTitle: "H", targetWPM: 150)
+        XCTAssertEqual(reemittedRecord.markers.filter { $0.kind == .chapter }.map(\.label), ["Cold Open"])
+    }
+
+    @MainActor
+    func testEDLQuantizedFramePriorityAndExternalPageTitleIsolation() {
+        // 1. EDL & FCPXML quantized-frame collision: .chapter at 0.004s beats .goodTakeStart at 0.000s on frame 0 @ 30fps
+        let collidingRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "EDL Collision",
+            createdAt: Date(),
+            durationSeconds: 10,
+            targetWPM: 150,
+            wordTimings: [],
+            markers: [
+                TakeMarker(kind: .goodTakeStart, timestampSeconds: 0.0, label: "OBS Record Start", wordIndex: 0),
+                TakeMarker(kind: .chapter, timestampSeconds: 0.004, label: "Act One", wordIndex: 0)
+            ]
+        )
+        let edl = NLEMarkerExporter.exportDaVinciEDL(from: collidingRecord, frameRate: 30)
+        XCTAssertTrue(edl.contains("|C:ResolveColorBlue |M:Act One |D:1"))
+        XCTAssertFalse(edl.contains("OBS Record Start"))
+
+        let fcpxml = NLEMarkerExporter.exportFCPXML(from: collidingRecord, frameRate: 30)
+        XCTAssertTrue(fcpxml.contains("<chapter-marker start=\"0/30s\" duration=\"1/30s\" value=\"Act One\" posterOffset=\"0s\" note=\"Chapter\"/>"))
+        XCTAssertFalse(fcpxml.contains("<chapter-marker start=\"0/30s\" duration=\"1/30s\" value=\"OBS Record Start\""))
+
+        let nbspFormulaRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "CSV Whitespace",
+            createdAt: Date(),
+            durationSeconds: 5,
+            targetWPM: 150,
+            wordTimings: [],
+            markers: [
+                TakeMarker(kind: .manual, timestampSeconds: 1.0, label: "\u{00A0}=SUM(A1)", wordIndex: 0)
+            ]
+        )
+        let nbspCSV = NLEMarkerExporter.exportPremiereCSV(from: nbspFormulaRecord, frameRate: 30)
+        XCTAssertTrue(nbspCSV.contains("'\u{00A0}=SUM(A1),"))
+
+        // 2. External/ad-hoc launch clears overlayContent.pageTitles via updatePageInfo()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteServicePageTitleTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = TakeHistoryStore(persistence: TakeHistoryPersistence(baseDirectoryURL: tempDir))
+        let service = TextreamService(takeHistoryStore: store)
+        service.pages = ["Page one words", "Page two words"]
+        service.pageTitles = ["Intro", "Outro"]
+        service.launchedExternally = false
+        service.updatePageInfo()
+        XCTAssertEqual(service.overlayController.overlayContent.pageTitles, ["Intro", "Outro"])
+        XCTAssertEqual(service.overlayController.overlayContent.currentPageTitle, "Intro")
+
+        service.launchedExternally = true
+        service.updatePageInfo()
+        XCTAssertTrue(service.overlayController.overlayContent.pageTitles.isEmpty)
+        XCTAssertNil(service.overlayController.overlayContent.currentPageTitle)
+        XCTAssertEqual(service.overlayController.overlayContent.pageCount, 1)
+    }
 }
