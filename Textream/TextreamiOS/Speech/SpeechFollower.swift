@@ -60,6 +60,7 @@ final class SpeechFollower {
 
     @ObservationIgnored private var source = PromptScript("")
     @ObservationIgnored private var matcher = PromptMatcher(source: PromptScript(""), smartRetakeEnabled: true)
+    @ObservationIgnored private(set) var smartRetakeEnabled = true
     @ObservationIgnored private var mode: FollowMode = .classic
     @ObservationIgnored private var localeIdentifier = "en-US"
     @ObservationIgnored private var recognizer: SFSpeechRecognizer?
@@ -74,15 +75,42 @@ final class SpeechFollower {
     @ObservationIgnored private var spokenAnchorPrefix = ""
     @ObservationIgnored private var lastJumpAt = Date.distantPast
     @ObservationIgnored private var liveASRLease: SpeechResourceLease?
+    @ObservationIgnored private let audioRoutingCoordinator: AudioRoutingCoordinator
+    @ObservationIgnored nonisolated private let inputGate: AudioInputGate
+    @ObservationIgnored private let resourceArbiter: SpeechResourceArbiter
 
     @ObservationIgnored nonisolated private let requestLock = NSLock()
     @ObservationIgnored nonisolated(unsafe) private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored nonisolated(unsafe) private var activeFormatFingerprint: AudioFormatFingerprint?
 
-    func prepare(source: PromptScript, mode: FollowMode, localeIdentifier: String) async -> Bool {
+    init(audioRoutingCoordinator: AudioRoutingCoordinator = .shared) {
+        self.audioRoutingCoordinator = audioRoutingCoordinator
+        self.inputGate = audioRoutingCoordinator.inputGate
+        self.resourceArbiter = audioRoutingCoordinator.resourceArbiter
+    }
+
+    var hasActiveLiveASRLease: Bool {
+        liveASRLease != nil
+    }
+
+    static func makeIsolatedForTesting() -> (follower: SpeechFollower, coordinator: AudioRoutingCoordinator) {
+        let coordinator = AudioRoutingCoordinator(
+            inputGate: AudioInputGate(),
+            resourceArbiter: SpeechResourceArbiter()
+        )
+        return (SpeechFollower(audioRoutingCoordinator: coordinator), coordinator)
+    }
+
+    func prepare(
+        source: PromptScript,
+        mode: FollowMode,
+        localeIdentifier: String,
+        smartRetakeEnabled: Bool = true
+    ) async -> Bool {
         stop(resetProgress: true)
         self.source = source
-        self.matcher = PromptMatcher(source: source, smartRetakeEnabled: true)
+        self.smartRetakeEnabled = smartRetakeEnabled
+        self.matcher = PromptMatcher(source: source, smartRetakeEnabled: smartRetakeEnabled)
         self.mode = mode
         self.localeIdentifier = localeIdentifier
         recognizedCharacterCount = matcher.recognizedCharacterCount
@@ -104,11 +132,61 @@ final class SpeechFollower {
         return true
     }
 
-    func start() {
-        guard !source.text.isEmpty else { return }
-        if mode != .classic, !AudioRoutingCoordinator.shared.isMicCaptureAllowed {
+    func updateSource(
+        _ newSource: PromptScript,
+        preservingCharacterCount preserved: Int,
+        smartRetakeEnabled: Bool? = nil
+    ) {
+        let wasFollowing = shouldFollow
+        cleanupRecognition()
+        self.source = newSource
+        if let smartRetakeEnabled {
+            self.smartRetakeEnabled = smartRetakeEnabled
+        }
+        let clamped = max(0, min(preserved, newSource.characterCount))
+        self.matcher = PromptMatcher(source: newSource, smartRetakeEnabled: self.smartRetakeEnabled)
+        recognizedCharacterCount = matcher.jump(to: clamped)
+        lastMatchEvent = .unchanged
+        spokenAnchorPrefix = ""
+        lastSpokenText = ""
+        voiceActivityDetector.reset()
+        isSpeaking = false
+        lastJumpAt = Date.distantPast
+        if wasFollowing && !newSource.text.isEmpty {
+            switch mode {
+            case .classic:
+                isStarting = false
+                isListening = false
+            case .voiceActivated:
+                if audioRoutingCoordinator.isMicCaptureAllowed {
+                    acquireLiveASRLeaseIfNeeded()
+                    isStarting = false
+                    isListening = true
+                } else {
+                    isStarting = false
+                    isListening = false
+                    releaseLiveASRLease()
+                }
+            case .wordTracking:
+                beginRecognition()
+            }
+        } else {
             isStarting = false
             isListening = false
+            retryCount = 0
+            if newSource.text.isEmpty {
+                releaseLiveASRLease()
+            }
+        }
+    }
+
+    func start() {
+        guard !source.text.isEmpty else { return }
+        if mode != .classic, !audioRoutingCoordinator.isMicCaptureAllowed {
+            cleanupRecognition()
+            isStarting = false
+            isListening = false
+            releaseLiveASRLease()
             return
         }
         shouldFollow = true
@@ -141,18 +219,26 @@ final class SpeechFollower {
         releaseLiveASRLease()
     }
 
-    func resume() {
+    func resume(preservingOffset: Bool = false) {
         guard !source.text.isEmpty else { return }
-        if mode != .classic, !AudioRoutingCoordinator.shared.isMicCaptureAllowed {
+        if mode != .classic, !audioRoutingCoordinator.isMicCaptureAllowed {
+            cleanupRecognition()
+            isStarting = false
+            isListening = false
+            releaseLiveASRLease()
             return
         }
-        recognizedCharacterCount = matcher.restartFromCurrentProgress()
+        if preservingOffset {
+            recognizedCharacterCount = matcher.jump(to: recognizedCharacterCount)
+        } else {
+            recognizedCharacterCount = matcher.restartFromCurrentProgress()
+        }
         start()
     }
 
     private func acquireLiveASRLeaseIfNeeded() {
         guard liveASRLease == nil else { return }
-        liveASRLease = SpeechResourceArbiter.shared.acquireLease(
+        liveASRLease = resourceArbiter.acquireLease(
             priority: .liveASR,
             label: "ios-speech-follower"
         )
@@ -161,7 +247,7 @@ final class SpeechFollower {
     private func releaseLiveASRLease() {
         if let lease = liveASRLease {
             liveASRLease = nil
-            SpeechResourceArbiter.shared.releaseLease(lease)
+            resourceArbiter.releaseLease(lease)
         }
     }
 
@@ -182,7 +268,7 @@ final class SpeechFollower {
         let wasFollowing = shouldFollow
         cleanupRecognition()
         source = newSource
-        matcher = PromptMatcher(source: newSource, smartRetakeEnabled: true)
+        matcher = PromptMatcher(source: newSource, smartRetakeEnabled: smartRetakeEnabled)
         recognizedCharacterCount = matcher.recognizedCharacterCount
         lastMatchEvent = .unchanged
         spokenAnchorPrefix = ""
@@ -195,8 +281,15 @@ final class SpeechFollower {
                 isStarting = false
                 isListening = false
             case .voiceActivated:
-                isStarting = false
-                isListening = true
+                if audioRoutingCoordinator.isMicCaptureAllowed {
+                    acquireLiveASRLeaseIfNeeded()
+                    isStarting = false
+                    isListening = true
+                } else {
+                    isStarting = false
+                    isListening = false
+                    releaseLiveASRLease()
+                }
             case .wordTracking:
                 beginRecognition()
             }
@@ -204,15 +297,18 @@ final class SpeechFollower {
             isStarting = false
             isListening = false
             retryCount = 0
+            if newSource.text.isEmpty {
+                releaseLiveASRLease()
+            }
         }
     }
 
-    func jump(to characterOffset: Int) {
+    func jump(to characterOffset: Int, forceRestart: Bool = false) {
         let previous = recognizedCharacterCount
         recognizedCharacterCount = matcher.jump(to: characterOffset)
         let distance = abs(recognizedCharacterCount - previous)
         if mode == .wordTracking, shouldFollow {
-            if distance > 500 {
+            if forceRestart || distance > 500 {
                 beginRecognition()
             } else {
                 spokenAnchorPrefix = lastSpokenText
@@ -259,7 +355,7 @@ final class SpeechFollower {
     }
 
     nonisolated func consumeAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
-        guard AudioInputGate.shared.isOpen else { return }
+        guard inputGate.isOpen else { return }
         let incomingFingerprint = AudioFormatFingerprint.from(sampleBuffer: sampleBuffer)
         var shouldRestartForFormatChange = false
         requestLock.lock()
@@ -295,16 +391,28 @@ final class SpeechFollower {
     }
 
     private func beginRecognition() {
-        guard shouldFollow, mode == .wordTracking, !source.text.isEmpty else { return }
-        guard AudioRoutingCoordinator.shared.isMicCaptureAllowed else {
+        guard shouldFollow, mode == .wordTracking else { return }
+        guard !source.text.isEmpty else {
+            cleanupRecognition()
             isStarting = false
             isListening = false
+            releaseLiveASRLease()
             return
         }
+        guard audioRoutingCoordinator.isMicCaptureAllowed else {
+            cleanupRecognition()
+            isStarting = false
+            isListening = false
+            releaseLiveASRLease()
+            return
+        }
+        acquireLiveASRLeaseIfNeeded()
         cleanupRecognition()
         generation &+= 1
         let currentGeneration = generation
-        recognizedCharacterCount = matcher.restartFromCurrentProgress()
+        recognizedCharacterCount = smartRetakeEnabled
+            ? matcher.restartFromCurrentProgress()
+            : matcher.jump(to: recognizedCharacterCount)
         spokenAnchorPrefix = ""
         lastSpokenText = ""
         isStarting = true
@@ -348,7 +456,7 @@ final class SpeechFollower {
             let errorMessage = speechError?.localizedDescription
             Task { @MainActor [weak self] in
                 guard let self, self.generation == currentGeneration, self.shouldFollow else { return }
-                if let transcript, AudioInputGate.shared.isOpen {
+                if let transcript, self.inputGate.isOpen {
                     self.retryCount = 0
                     self.handleTranscript(transcript)
                 }
@@ -373,8 +481,8 @@ final class SpeechFollower {
     }
 
     private func handleTranscript(_ fullTranscript: String) {
-        guard Date().timeIntervalSince(lastJumpAt) > 0.3 else { return }
         lastSpokenText = fullTranscript
+        guard Date().timeIntervalSince(lastJumpAt) > 0.3 else { return }
         var transcript = fullTranscript
         if !spokenAnchorPrefix.isEmpty {
             let commonPrefixLength = zip(spokenAnchorPrefix, fullTranscript)

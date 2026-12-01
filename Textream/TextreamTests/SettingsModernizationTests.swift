@@ -107,6 +107,15 @@ final class SettingsModernizationTests: XCTestCase {
         let formatShortcutResults = SettingsSearchIndex.search("format teleprompter")
         XCTAssertTrue(formatShortcutResults.contains(where: { $0.id == "shortcuts.formatTeleprompter" }))
 
+        let talkingPointsResults = SettingsSearchIndex.search("talking points cue cards")
+        XCTAssertTrue(talkingPointsResults.contains(where: { $0.id == "teleprompter.displayMode" }))
+
+        let cardTimerResults = SettingsSearchIndex.search("card timer")
+        XCTAssertTrue(cardTimerResults.contains(where: { $0.id == "teleprompter.talkingPoints" }))
+
+        let inlineEditResults = SettingsSearchIndex.search("inline edit")
+        XCTAssertTrue(inlineEditResults.contains(where: { $0.id == "shortcuts.editInline" }))
+
         let rambleLLMResults = SettingsSearchIndex.search("ollama ramble local llm")
         XCTAssertTrue(rambleLLMResults.contains(where: { $0.id == "models.rambleLocalLLM" && $0.tab == .models }))
 
@@ -259,6 +268,10 @@ final class SettingsModernizationTests: XCTestCase {
         settings.speakabilityLinterEnabled = false
         settings.speakabilityMaxWordsPerSentence = 30
         settings.speakabilityIncludePronunciationHints = true
+        settings.displayMode = .talkingPoints
+        settings.talkingPointsDefaultCardSeconds = 45
+        settings.talkingPointsShowNextPreview = false
+        settings.talkingPointsAutoAdvanceOnVoice = false
         settings.rambleLocalLLMEnabled = true
         settings.rambleLocalLLMAllowLAN = true
         settings.rambleLocalLLMEndpoint = "http://192.168.1.44:11434/v1/chat/completions"
@@ -276,6 +289,10 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertFalse(reloadedBeforeReset.speakabilityLinterEnabled)
         XCTAssertEqual(reloadedBeforeReset.speakabilityMaxWordsPerSentence, 30)
         XCTAssertTrue(reloadedBeforeReset.speakabilityIncludePronunciationHints)
+        XCTAssertEqual(reloadedBeforeReset.displayMode, .talkingPoints)
+        XCTAssertEqual(reloadedBeforeReset.talkingPointsDefaultCardSeconds, 45)
+        XCTAssertFalse(reloadedBeforeReset.talkingPointsShowNextPreview)
+        XCTAssertFalse(reloadedBeforeReset.talkingPointsAutoAdvanceOnVoice)
         XCTAssertTrue(reloadedBeforeReset.rambleLocalLLMEnabled)
         XCTAssertTrue(reloadedBeforeReset.rambleLocalLLMAllowLAN)
         XCTAssertEqual(reloadedBeforeReset.rambleLocalLLMEndpoint, "http://192.168.1.44:11434/v1/chat/completions")
@@ -347,6 +364,10 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(settings.speakabilityLinterEnabled)
         XCTAssertEqual(settings.speakabilityMaxWordsPerSentence, SpeakabilityConfiguration.defaultMaxWordsPerSentence)
         XCTAssertFalse(settings.speakabilityIncludePronunciationHints)
+        XCTAssertEqual(settings.displayMode, .teleprompter)
+        XCTAssertEqual(settings.talkingPointsDefaultCardSeconds, 20)
+        XCTAssertTrue(settings.talkingPointsShowNextPreview)
+        XCTAssertTrue(settings.talkingPointsAutoAdvanceOnVoice)
         XCTAssertFalse(settings.rambleLocalLLMEnabled)
         XCTAssertFalse(settings.rambleLocalLLMAllowLAN)
         XCTAssertEqual(settings.rambleLocalLLMEndpoint, NotchSettings.defaultRambleLocalLLMEndpoint)

@@ -232,6 +232,18 @@ struct NotchPreviewContent: View {
         return settings.cueColorPreset.color
     }
 
+    private static let previewTalkingPointsDeck = TalkingPointsParser.parse(
+        """
+        ## Hook [0:20]
+        - Lead with the takeaway first [smile]
+          - Keep eye contact with the lens
+          - Pause before revealing the demo
+        - Show the three-step workflow [0:25]
+        """,
+        targetWPM: ScriptMetrics.defaultWPM,
+        defaultCardSeconds: 20
+    )
+
     var body: some View {
         GeometryReader { geo in
             let topPadding = menuBarHeight * (1 - offsetPhase) + 28 * offsetPhase
@@ -313,39 +325,53 @@ struct NotchPreviewContent: View {
                     }
                     .frame(height: topPadding)
 
-                    SpeechScrollView(
-                        words: Self.previewWords,
-                        highlightedCharCount: settings.listeningMode == .wordTracking
-                            ? Self.highlightedCount
-                            : Self.previewScript.characterCount,
-                        font: settings.font,
-                        highlightColor: previewHighlightColor,
-                        cueColor: previewCueColor,
-                        cueUnreadOpacity: settings.cueBrightness.unreadOpacity,
-                        cueReadOpacity: settings.cueBrightness.readOpacity,
-                        smoothScroll: settings.listeningMode != .wordTracking,
-                        smoothWordProgress: previewWordProgress,
-                        isListening: true,
-                        readingPosition: settings.readingPosition,
-                        readingPositionTransitionDuration: reduceMotion ? 0 : 0.28,
-                        paragraphBreakBeforeWordIndices: settings.showParagraphDividers
-                            ? Self.paragraphBreaks
-                            : [],
-                        promptScript: Self.previewScript,
-                        lineSpacingMultiplier: settings.lineSpacingMultiplier,
-                        horizontalMarginPercent: settings.readingMarginPercent,
-                        baseHorizontalInset: textHorizontalPadding,
-                        minTextColumnWidth: 160,
-                        eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
-                        emphasizedFont: settings.emphasizedFont,
-                        emphasisColor: settings.resolvedEmphasisColor(
-                            isDarkSurface: isDarkPreviewSurface,
-                            isTranslucentSurface: !isPinned && settings.floatingGlassEffect
-                        ),
-                        isDarkSurface: isDarkPreviewSurface
-                    )
-                    .id("\(readingPreviewLayoutIdentity)|\(previewCycle)")
-                    .padding(.top, textTopPadding)
+                    if settings.displayMode == .talkingPoints {
+                        TalkingPointsCardView(
+                            deck: Self.previewTalkingPointsDeck,
+                            activeCardIndex: 0,
+                            cardElapsedSeconds: 6,
+                            fontSize: settings.teleprompterFontSize,
+                            fontFamilyPreset: settings.fontFamilyPreset,
+                            textColor: previewHighlightColor,
+                            cueColor: previewCueColor,
+                            showNextPreview: settings.talkingPointsShowNextPreview,
+                            isInteractive: false
+                        )
+                    } else {
+                        SpeechScrollView(
+                            words: Self.previewWords,
+                            highlightedCharCount: settings.listeningMode == .wordTracking
+                                ? Self.highlightedCount
+                                : Self.previewScript.characterCount,
+                            font: settings.font,
+                            highlightColor: previewHighlightColor,
+                            cueColor: previewCueColor,
+                            cueUnreadOpacity: settings.cueBrightness.unreadOpacity,
+                            cueReadOpacity: settings.cueBrightness.readOpacity,
+                            smoothScroll: settings.listeningMode != .wordTracking,
+                            smoothWordProgress: previewWordProgress,
+                            isListening: true,
+                            readingPosition: settings.readingPosition,
+                            readingPositionTransitionDuration: reduceMotion ? 0 : 0.28,
+                            paragraphBreakBeforeWordIndices: settings.showParagraphDividers
+                                ? Self.paragraphBreaks
+                                : [],
+                            promptScript: Self.previewScript,
+                            lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                            horizontalMarginPercent: settings.readingMarginPercent,
+                            baseHorizontalInset: textHorizontalPadding,
+                            minTextColumnWidth: 160,
+                            eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
+                            emphasizedFont: settings.emphasizedFont,
+                            emphasisColor: settings.resolvedEmphasisColor(
+                                isDarkSurface: isDarkPreviewSurface,
+                                isTranslucentSurface: !isPinned && settings.floatingGlassEffect
+                            ),
+                            isDarkSurface: isDarkPreviewSurface
+                        )
+                        .id("\(readingPreviewLayoutIdentity)|\(previewCycle)")
+                        .padding(.top, textTopPadding)
+                    }
 
                     Color.clear
                         .frame(height: pinnedBottomChromeHeight)
@@ -430,6 +456,21 @@ enum SettingsModalSheet: Identifiable {
         case .modelManager:             return "modelManager"
         case .acknowledgements:         return "acknowledgements"
         }
+    }
+}
+
+private enum TalkingPointsDurationPreset: Int, CaseIterable, Identifiable, Hashable {
+    case s15 = 15
+    case s20 = 20
+    case s30 = 30
+    case s45 = 45
+    case s60 = 60
+
+    var id: Int { rawValue }
+    var label: String { "\(rawValue)s" }
+
+    static func nearest(to seconds: Int) -> Self {
+        Self.allCases.min { abs($0.rawValue - seconds) < abs($1.rawValue - seconds) } ?? .s20
     }
 }
 
@@ -1646,6 +1687,70 @@ struct SettingsView: View {
                 subtitle: SettingsTab.teleprompter.subtitle,
                 palette: palette
             )
+
+            SettingsSection(
+                title: "Display mode",
+                subtitle: "Choose continuous scrolling scripts or structured Talking Points cue cards with section timers.",
+                palette: palette
+            ) {
+                SettingsRow(
+                    title: "Prompt format",
+                    subtitle: settings.displayMode == .talkingPoints
+                        ? "Displays bullet cues one card at a time with per-card timers, sub-bullets, and clicker or Smart Follow advance."
+                        : "Scrolls your full script smoothly word-by-word beneath your camera lens.",
+                    icon: settings.displayMode.systemImage,
+                    iconColor: palette.accent,
+                    palette: palette
+                ) {
+                    SettingsSegmentedPill(
+                        options: PrompterDisplayMode.allCases,
+                        selection: $settings.displayMode,
+                        palette: palette,
+                        labelForOption: \.label
+                    )
+                }
+
+                if settings.displayMode == .talkingPoints {
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsRow(
+                        title: "Default card duration",
+                        subtitle: "Target time for cards without an explicit [0:30] or [45s] bracket tag.",
+                        icon: "timer",
+                        palette: palette
+                    ) {
+                        SettingsSegmentedPill(
+                            options: TalkingPointsDurationPreset.allCases,
+                            selection: Binding(
+                                get: { TalkingPointsDurationPreset.nearest(to: settings.talkingPointsDefaultCardSeconds) },
+                                set: { settings.talkingPointsDefaultCardSeconds = $0.rawValue }
+                            ),
+                            palette: palette,
+                            labelForOption: \.label
+                        )
+                    }
+
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsToggleRow(
+                        title: "Show upcoming card preview",
+                        subtitle: "Display a dimmed \"Up next\" peek below the current cue card when space allows.",
+                        icon: "rectangle.stack",
+                        isOn: $settings.talkingPointsShowNextPreview,
+                        palette: palette
+                    )
+
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsToggleRow(
+                        title: "Auto-advance cards on voice",
+                        subtitle: "Automatically step to the next card when Smart Follow completes the current card's talking points.",
+                        icon: "waveform",
+                        isOn: $settings.talkingPointsAutoAdvanceOnVoice,
+                        palette: palette
+                    )
+                }
+            }
 
             SettingsSection(title: "Overlay mode", palette: palette) {
                 SettingsRow(

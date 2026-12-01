@@ -2607,6 +2607,27 @@ nonisolated enum SpokenLineFormatter {
         var cursor = 0
         var cueIndex = 0
         var consecutiveNewlines = 0
+        var atLineStart = true
+
+        func isListPrefix(in chars: [Character], from index: Int) -> Bool {
+            guard index < chars.count else { return false }
+            let ch = chars[index]
+            if ch == "-" || ch == "*" || ch == "+" || ch == "•" {
+                let next = index + 1
+                return next < chars.count && (chars[next] == " " || chars[next] == "\t")
+            }
+            if ch.isASCII && ch.isNumber {
+                var j = index
+                while j < chars.count && chars[j].isASCII && chars[j].isNumber {
+                    j += 1
+                }
+                if j < chars.count && (chars[j] == "." || chars[j] == ")") {
+                    let afterDelim = j + 1
+                    return afterDelim < chars.count && (chars[afterDelim] == " " || chars[afterDelim] == "\t")
+                }
+            }
+            return false
+        }
 
         func emitPlainSegment(_ segment: String) {
             let normalizedCRLF = segment
@@ -2615,20 +2636,35 @@ nonisolated enum SpokenLineFormatter {
                 .replacingOccurrences(of: "\u{2028}", with: "\n")
                 .replacingOccurrences(of: "\u{2029}", with: "\n\n")
 
+            let chars = Array(normalizedCRLF)
             var pendingHorizontalSpaces = ""
-            for ch in normalizedCRLF {
+            var pendingLeadingIndent = ""
+
+            for idx in chars.indices {
+                let ch = chars[idx]
                 if ch == "\n" {
-                    // Drop trailing horizontal spaces before '\n'
+                    // Drop trailing horizontal spaces and blank-line-only indent before '\n'
                     pendingHorizontalSpaces.removeAll(keepingCapacity: true)
+                    pendingLeadingIndent.removeAll(keepingCapacity: true)
                     if consecutiveNewlines < 2 {
                         out.append("\n")
                         consecutiveNewlines += 1
                     }
+                    atLineStart = true
                 } else if ch == " " || ch == "\t" {
-                    if consecutiveNewlines == 0 {
+                    if atLineStart {
+                        pendingLeadingIndent.append(ch)
+                    } else if consecutiveNewlines == 0 {
                         pendingHorizontalSpaces.append(ch)
                     }
                 } else {
+                    if atLineStart {
+                        if !pendingLeadingIndent.isEmpty && isListPrefix(in: chars, from: idx) {
+                            out.append(pendingLeadingIndent)
+                        }
+                        pendingLeadingIndent.removeAll(keepingCapacity: true)
+                        atLineStart = false
+                    }
                     if !pendingHorizontalSpaces.isEmpty {
                         out.append(pendingHorizontalSpaces)
                         pendingHorizontalSpaces.removeAll(keepingCapacity: true)
@@ -2647,6 +2683,7 @@ nonisolated enum SpokenLineFormatter {
                 let cueStr = nsText.substring(with: cues[cueIndex])
                 out.append(cueStr)
                 consecutiveNewlines = 0
+                atLineStart = false
                 cursor += cues[cueIndex].length
                 cueIndex += 1
             } else {
@@ -2683,7 +2720,7 @@ nonisolated enum SpokenLineFormatter {
 
         for lineSub in lines {
             let line = String(lineSub)
-            if line.isEmpty || isATXHeadingLine(line) {
+            if line.isEmpty || isATXHeadingLine(line) || isMarkdownListItemLine(line) {
                 outputLines.append(line)
                 continue
             }
@@ -2867,7 +2904,7 @@ nonisolated enum SpokenLineFormatter {
 
         for lineSub in lines {
             let line = String(lineSub)
-            if line.isEmpty || isATXHeadingLine(line) {
+            if line.isEmpty || isATXHeadingLine(line) || isMarkdownListItemLine(line) {
                 outLines.append(line)
                 continue
             }
@@ -3620,6 +3657,31 @@ nonisolated enum SpokenLineFormatter {
             }
         }
         return titleEnd > titleStart
+    }
+
+    private static func isMarkdownListItemLine(_ line: String) -> Bool {
+        var idx = line.startIndex
+        let end = line.endIndex
+        while idx < end && (line[idx] == " " || line[idx] == "\t") {
+            idx = line.index(after: idx)
+        }
+        guard idx < end else { return false }
+        let ch = line[idx]
+        if ch == "-" || ch == "*" || ch == "+" || ch == "•" {
+            let next = line.index(after: idx)
+            return next < end && (line[next] == " " || line[next] == "\t")
+        }
+        if ch.isASCII && ch.isNumber {
+            var j = idx
+            while j < end && line[j].isASCII && line[j].isNumber {
+                j = line.index(after: j)
+            }
+            if j < end && (line[j] == "." || line[j] == ")") {
+                let afterDelim = line.index(after: j)
+                return afterDelim < end && (line[afterDelim] == " " || line[afterDelim] == "\t")
+            }
+        }
+        return false
     }
 
     private static func strippingTrailingClosers(_ s: String) -> String {

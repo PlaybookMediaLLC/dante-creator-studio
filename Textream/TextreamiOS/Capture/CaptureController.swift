@@ -152,14 +152,18 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
             let activeCapture = isRecording
             AudioRoutingCoordinator.shared.setCaptureRecordingActive(activeCapture)
             if activeCapture {
-                if recordingResourceLease == nil {
-                    recordingResourceLease = SpeechResourceArbiter.shared.acquireLease(
-                        priority: .recording,
-                        label: "ios-camera-recording"
-                    )
+                let needsLease = recordingLeaseLock.withLock { $0 == nil }
+                if needsLease,
+                   let acquired = SpeechResourceArbiter.shared.acquireLease(
+                       priority: .recording,
+                       label: "ios-camera-recording"
+                   ) {
+                    recordingLeaseLock.withLock { $0 = acquired }
                 }
-            } else if let lease = recordingResourceLease {
-                recordingResourceLease = nil
+            } else if let lease = recordingLeaseLock.withLock({ lease -> SpeechResourceLease? in
+                defer { lease = nil }
+                return lease
+            }) {
                 SpeechResourceArbiter.shared.releaseLease(lease)
             }
             let isTransitioningOrRecording = recordingState == .starting
@@ -215,6 +219,20 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         recordingState == .recording || recordingState == .stopping
     }
 
+    private enum CaptureOutputDestination: Equatable {
+        case photoLibrary
+        case stagedFile
+    }
+
+    private struct ActiveRecordingAttempt {
+        let url: URL
+        let destination: CaptureOutputDestination
+    }
+
+    private(set) var isPausedForReview = false
+    @ObservationIgnored var stagedTakeHandler: (@MainActor (URL, TimeInterval) -> Void)?
+    @ObservationIgnored var stagedTakeFailureHandler: (@MainActor (URL, String?) -> Void)?
+
     var isSaving: Bool { recordingState == .saving }
     var canRetrySave: Bool { failedRecordingURL != nil && recordingState == .idle }
 
@@ -267,13 +285,15 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
     @ObservationIgnored private var notificationTokens: [NSObjectProtocol] = []
     @ObservationIgnored private var configurationGeneration: UInt64 = 0
     @ObservationIgnored private var stopRequested = false
-    @ObservationIgnored private var recordingAttemptURL: URL?
+    @ObservationIgnored private var activeRecordingAttempt: ActiveRecordingAttempt?
+    @ObservationIgnored private var pausedForReviewGeneration: UInt64?
+    @ObservationIgnored private var pendingResumeAfterReviewOnActive = false
     @ObservationIgnored private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var audioToastDismissTask: Task<Void, Never>?
     @ObservationIgnored private var sessionNoticeDismissTask: Task<Void, Never>?
     @ObservationIgnored private let idleTimerCoordinator = PromptSessionIdleTimerCoordinator.shared
     @ObservationIgnored private let recordingIdleTimerOwner = UUID()
-    @ObservationIgnored private var recordingResourceLease: SpeechResourceLease?
+    @ObservationIgnored nonisolated private let recordingLeaseLock = OSAllocatedUnfairLock<SpeechResourceLease?>(initialState: nil)
 
     override init() {
         super.init()
@@ -284,6 +304,15 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
 
     deinit {
         focusSettlementBox.cancel()
+        if let lease = recordingLeaseLock.withLock({ lease -> SpeechResourceLease? in
+            defer { lease = nil }
+            return lease
+        }) {
+            SpeechResourceArbiter.shared.releaseLease(lease)
+            Task { @MainActor in
+                AudioRoutingCoordinator.shared.setCaptureRecordingActive(false)
+            }
+        }
         for token in notificationTokens { NotificationCenter.default.removeObserver(token) }
     }
 
@@ -325,6 +354,9 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         let generation = configurationGeneration
         isConfiguringFormat = false
         isSwitchingCamera = false
+        isPausedForReview = false
+        pausedForReviewGeneration = nil
+        pendingResumeAfterReviewOnActive = false
         errorMessage = nil
         lastSavedMessage = nil
         sessionNoticeMessage = nil
@@ -411,6 +443,9 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         configurationGeneration &+= 1
         isConfiguringFormat = false
         isSwitchingCamera = false
+        isPausedForReview = false
+        pausedForReviewGeneration = nil
+        pendingResumeAfterReviewOnActive = false
         focusSettlementBox.cancel()
         audioToastDismissTask?.cancel()
         audioToastDismissTask = nil
@@ -436,6 +471,79 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         }
     }
 
+    func pauseSessionForReview() {
+        guard recordingState == .idle, !isPausedForReview else { return }
+        let generation = configurationGeneration
+        pausedForReviewGeneration = generation
+        pendingResumeAfterReviewOnActive = false
+        isPausedForReview = true
+        isSessionRunning = false
+        speechFollower?.pause()
+
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if self.session.isRunning {
+                self.session.stopRunning()
+            }
+            let audioSession = AVAudioSession.sharedInstance()
+            try? audioSession.setCategory(.playback, mode: .moviePlayback)
+            try? audioSession.setActive(true)
+        }
+    }
+
+    func resumeSessionAfterReview() {
+        guard isPausedForReview else { return }
+        if UIApplication.shared.applicationState != .active {
+            pendingResumeAfterReviewOnActive = true
+            return
+        }
+        performResumeAfterReview()
+    }
+
+    func handleSceneDidBecomeActiveIfPendingReviewResume() {
+        guard pendingResumeAfterReviewOnActive, isPausedForReview else { return }
+        performResumeAfterReview()
+    }
+
+    private func performResumeAfterReview() {
+        guard isPausedForReview,
+              let expectedGeneration = pausedForReviewGeneration,
+              configurationGeneration == expectedGeneration else {
+            isPausedForReview = false
+            pausedForReviewGeneration = nil
+            pendingResumeAfterReviewOnActive = false
+            return
+        }
+        isPausedForReview = false
+        pausedForReviewGeneration = nil
+        pendingResumeAfterReviewOnActive = false
+
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            let audioSession = AVAudioSession.sharedInstance()
+            try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+            if !self.session.isRunning {
+                self.session.startRunning()
+            }
+            let running = self.session.isRunning
+            let audioSnapshot = self.isAudioSessionManagedOnSessionQueue
+                ? self.refreshAndApplyAudioInputRouteOnSessionQueue(
+                    preferredUID: self.preferredAudioInputUIDOnSessionQueue,
+                    isSessionSetup: true,
+                    isNewDeviceAvailable: false,
+                    emitToastIfChanged: false
+                )
+                : nil
+            Task { @MainActor [weak self] in
+                guard let self, self.configurationGeneration == expectedGeneration else { return }
+                self.isSessionRunning = running
+                if let audioSnapshot {
+                    self.applyAudioRouteSnapshot(audioSnapshot)
+                }
+            }
+        }
+    }
+
     func preparePhotosAccessForRecording() async -> Bool {
         let ready = await requestPhotosAddPermission()
         guard !Task.isCancelled else { return false }
@@ -445,7 +553,11 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
     }
 
     func switchCamera() {
-        guard recordingState == .idle, isCameraAvailable, !isSwitchingCamera, !isConfiguringFormat else { return }
+        guard recordingState == .idle,
+              isCameraAvailable,
+              !isSwitchingCamera,
+              !isConfiguringFormat,
+              !isPausedForReview else { return }
         isSwitchingCamera = true
         isConfiguringFormat = true
         let generation = configurationGeneration
@@ -522,7 +634,7 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
 
     @discardableResult
     func setResolution(_ resolution: CaptureResolution) -> Bool {
-        guard recordingState == .idle, isCameraAvailable, !isSwitchingCamera, !isConfiguringFormat else { return false }
+        guard recordingState == .idle, isCameraAvailable, !isSwitchingCamera, !isConfiguringFormat, !isPausedForReview else { return false }
         isConfiguringFormat = true
         let generation = configurationGeneration
         sessionQueue.async { [weak self] in
@@ -569,7 +681,7 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
 
     @discardableResult
     func setFrameRate(_ frameRate: CaptureFrameRate) -> Bool {
-        guard recordingState == .idle, isCameraAvailable, !isSwitchingCamera, !isConfiguringFormat else { return false }
+        guard recordingState == .idle, isCameraAvailable, !isSwitchingCamera, !isConfiguringFormat, !isPausedForReview else { return false }
         isConfiguringFormat = true
         let generation = configurationGeneration
         sessionQueue.async { [weak self] in
@@ -789,7 +901,7 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
 
     @discardableResult
     func selectAudioInput(uid: String?) -> Bool {
-        guard recordingState == .idle, isAudioAvailable, !isConfiguringFormat, !isSwitchingCamera else { return false }
+        guard recordingState == .idle, isAudioAvailable, !isConfiguringFormat, !isSwitchingCamera, !isPausedForReview else { return false }
         let generation = configurationGeneration
         sessionQueue.async { [weak self] in
             guard let self, !self.movieOutput.isRecording else { return }
@@ -850,6 +962,8 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
               isSessionRunning,
               !isSwitchingCamera,
               !isConfiguringFormat,
+              !isInterrupted,
+              !isPausedForReview,
               isPhotosAccessReady,
               recordingState == .idle,
               failedRecordingURL == nil else {
@@ -863,10 +977,46 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
             errorMessage = CaptureIssue.recordingUnavailable.localizedDescription + " \(error.localizedDescription)"
             return false
         }
+        return await beginMovieRecording(to: url, destination: .photoLibrary)
+    }
+
+    func startStagedTakeRecording(to destinationURL: URL) async -> Bool {
+        guard isCameraAvailable,
+              isAudioAvailable,
+              isSessionRunning,
+              !isSwitchingCamera,
+              !isConfiguringFormat,
+              !isInterrupted,
+              !isPausedForReview,
+              recordingState == .idle else {
+            errorMessage = CaptureIssue.recordingUnavailable.localizedDescription
+            return false
+        }
+        do {
+            var parentDir = destinationURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(
+                at: parentDir,
+                withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+            )
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? parentDir.setResourceValues(values)
+            if FileManager.default.fileExists(atPath: destinationURL.path) {
+                try? FileManager.default.removeItem(at: destinationURL)
+            }
+        } catch {
+            errorMessage = CaptureIssue.recordingUnavailable.localizedDescription + " \(error.localizedDescription)"
+            return false
+        }
+        return await beginMovieRecording(to: destinationURL, destination: .stagedFile)
+    }
+
+    private func beginMovieRecording(to url: URL, destination: CaptureOutputDestination) async -> Bool {
         errorMessage = nil
         lastSavedMessage = nil
         stopRequested = false
-        recordingAttemptURL = url
+        activeRecordingAttempt = ActiveRecordingAttempt(url: url, destination: destination)
         recordingState = .starting
 
         sessionQueue.async { [weak self, url] in
@@ -904,7 +1054,7 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
     func stopRecording() {
         guard recordingState == .starting || recordingState == .recording else { return }
         let wasStarting = recordingState == .starting
-        let attemptURL = recordingAttemptURL
+        let attemptURL = activeRecordingAttempt?.url
         stopRequested = true
         beginBackgroundTaskIfNeeded()
         recordingState = .stopping
@@ -1003,7 +1153,7 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
     ) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard self.recordingAttemptURL?.standardizedFileURL == fileURL.standardizedFileURL else {
+            guard self.activeRecordingAttempt?.url.standardizedFileURL == fileURL.standardizedFileURL else {
                 self.sessionQueue.async { [weak self] in
                     guard let self, self.movieOutput.isRecording else { return }
                     self.movieOutput.stopRecording()
@@ -1031,20 +1181,91 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         from connections: [AVCaptureConnection],
         error: Error?
     ) {
+        // Capture value-type metadata synchronously on the delegate queue before crossing actors.
         let nsError = error as NSError?
         let recordingSucceeded = error == nil
             || nsError?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
         let errorDescription = error?.localizedDescription
         let avErrorCode = (error as? AVError)?.code
+        let fallbackSeconds: TimeInterval = {
+            let d = output.recordedDuration
+            guard d.isNumeric, d.seconds.isFinite else { return 0 }
+            return max(0, d.seconds)
+        }()
+
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard self.recordingAttemptURL?.standardizedFileURL == outputFileURL.standardizedFileURL else {
+            guard let attempt = self.activeRecordingAttempt,
+                  attempt.url.standardizedFileURL == outputFileURL.standardizedFileURL else {
                 try? FileManager.default.removeItem(at: outputFileURL)
                 return
             }
-            self.recordingAttemptURL = nil
+            self.activeRecordingAttempt = nil
             self.stopElapsedTimer()
             self.stopRequested = false
+
+            if attempt.destination == .stagedFile {
+                if !recordingSucceeded {
+                    self.recordingState = .idle
+                    self.elapsedRecordingTime = 0
+                    let message = errorDescription ?? CaptureIssue.recordingUnavailable.localizedDescription
+                    self.errorMessage = CaptureIssue.saveFailed(message).localizedDescription
+                    try? FileManager.default.removeItem(at: outputFileURL)
+                    self.stagedTakeFailureHandler?(outputFileURL, message)
+                    self.endBackgroundTask()
+                    return
+                }
+
+                // Hold stopping + background task BEFORE any await so iOS cannot suspend mid-validation.
+                self.recordingState = .stopping
+                self.beginBackgroundTaskIfNeeded()
+
+                let fileExists = FileManager.default.fileExists(atPath: outputFileURL.path)
+                let fileSize = (try? FileManager.default.attributesOfItem(atPath: outputFileURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+                let asset = AVURLAsset(url: outputFileURL)
+                let loadedDuration = try? await asset.load(.duration)
+                let measuredSeconds: TimeInterval = {
+                    guard let loadedDuration, loadedDuration.isNumeric, loadedDuration.seconds.isFinite else { return 0 }
+                    return max(0, loadedDuration.seconds)
+                }()
+                let resolvedDuration = measuredSeconds > 0 ? measuredSeconds : fallbackSeconds
+
+                guard fileExists, fileSize > 0, resolvedDuration > 0 else {
+                    try? FileManager.default.removeItem(at: outputFileURL)
+                    let message = "Recorded take was empty."
+                    self.errorMessage = message
+                    self.recordingState = .idle
+                    self.elapsedRecordingTime = 0
+                    self.stagedTakeFailureHandler?(outputFileURL, message)
+                    self.endBackgroundTask()
+                    return
+                }
+
+                if let avErrorCode {
+                    switch avErrorCode {
+                    case .diskFull:
+                        self.showSessionNotice("Storage full — partial take saved.")
+                    case .sessionWasInterrupted:
+                        self.showSessionNotice("Recording interrupted — partial take saved.")
+                    default:
+                        if let errorDescription {
+                            self.showSessionNotice("Recording stopped early: \(errorDescription)")
+                        }
+                    }
+                }
+
+                try? FileManager.default.setAttributes(
+                    [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                    ofItemAtPath: outputFileURL.path
+                )
+
+                self.recordingState = .idle
+                self.elapsedRecordingTime = 0
+                self.stagedTakeHandler?(outputFileURL, resolvedDuration)
+                self.endBackgroundTask()
+                return
+            }
+
             if !recordingSucceeded, let errorDescription {
                 self.recordingState = .idle
                 self.errorMessage = CaptureIssue.saveFailed(errorDescription).localizedDescription
@@ -1073,12 +1294,17 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
     // MARK: - Session Configuration
 
     private func failRecordingStart(for url: URL, message: String) {
-        guard recordingAttemptURL?.standardizedFileURL == url.standardizedFileURL else { return }
-        recordingAttemptURL = nil
+        guard let attempt = activeRecordingAttempt,
+              attempt.url.standardizedFileURL == url.standardizedFileURL else { return }
+        activeRecordingAttempt = nil
         stopRequested = false
         recordingState = .idle
+        elapsedRecordingTime = 0
         errorMessage = message
         try? FileManager.default.removeItem(at: url)
+        if attempt.destination == .stagedFile {
+            stagedTakeFailureHandler?(url, message)
+        }
         endBackgroundTask()
     }
 
@@ -1086,14 +1312,14 @@ final class CaptureController: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, let self,
-                  self.recordingAttemptURL?.standardizedFileURL == url.standardizedFileURL,
+                  self.activeRecordingAttempt?.url.standardizedFileURL == url.standardizedFileURL,
                   self.recordingState == .stopping else { return }
             let outputIsRecording: Bool = await withCheckedContinuation { continuation in
                 self.sessionQueue.async { [weak self] in
                     continuation.resume(returning: self?.movieOutput.isRecording == true)
                 }
             }
-            guard self.recordingAttemptURL?.standardizedFileURL == url.standardizedFileURL,
+            guard self.activeRecordingAttempt?.url.standardizedFileURL == url.standardizedFileURL,
                   self.recordingState == .stopping else { return }
             if outputIsRecording {
                 self.sessionQueue.async { [weak self] in

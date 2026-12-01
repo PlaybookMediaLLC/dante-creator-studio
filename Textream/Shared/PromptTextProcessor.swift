@@ -383,6 +383,41 @@ enum PromptMarkupParser {
         return tokens
     }
 
+    /// Returns paired Character offsets `(openStart, closeStart)` for every balanced `**...**`
+    /// emphasis span in `rawText`, skipping ATX heading lines identically to `parse(_:)`.
+    nonisolated static func boldDelimiterCharRanges(in rawText: String) -> [(openStart: Int, closeStart: Int)] {
+        guard rawText.contains("**") else { return [] }
+        let rawChars = Array(rawText)
+        let lineSpans = splitRawLines(rawChars)
+        var results: [(openStart: Int, closeStart: Int)] = []
+        var paragraphLines: [RawLineSpan] = []
+
+        func flushParagraph() {
+            guard !paragraphLines.isEmpty else { return }
+            let start = paragraphLines.first!.contentStart
+            let end = paragraphLines.last!.contentEnd
+            paragraphLines.removeAll(keepingCapacity: true)
+            for match in findBoldMatches(in: rawChars, start: start, end: end) {
+                results.append((openStart: match.openStart, closeStart: match.closeStart))
+            }
+        }
+
+        for lineSpan in lineSpans {
+            let isBlank = (lineSpan.contentStart..<lineSpan.contentEnd).allSatisfy { rawChars[$0].isWhitespace }
+            if isBlank {
+                flushParagraph()
+                continue
+            }
+            if matchATXHeading(in: rawChars, span: lineSpan) != nil {
+                flushParagraph()
+                continue
+            }
+            paragraphLines.append(lineSpan)
+        }
+        flushParagraph()
+        return results
+    }
+
     // MARK: - Internal Scanning Helpers
 
     private nonisolated struct BoldMatch {
@@ -770,6 +805,10 @@ nonisolated struct PromptScript: Equatable, Sendable {
     let paragraphBreakWordIndices: Set<Int>
     let sentenceStartOffsets: [Int]
     let direction: PromptTextDirection
+
+    nonisolated static func splitWords(_ text: String) -> [String] {
+        PromptMarkupParser.splitWordsWithRanges(text).map(\.word)
+    }
 
     nonisolated static func == (lhs: PromptScript, rhs: PromptScript) -> Bool {
         lhs.rawText == rhs.rawText

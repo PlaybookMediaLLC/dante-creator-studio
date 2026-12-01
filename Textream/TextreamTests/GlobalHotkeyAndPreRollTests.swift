@@ -82,6 +82,22 @@ final class GlobalHotkeyAndPreRollTests: XCTestCase {
         XCTAssertNil(StudioKeyEventFilter.resolveAction(for: localEscInTextField, bindings: bindings))
     }
 
+    func testFilterKeepsEditCurrentLineLocalOnlyAndRespectsLocalControlFocus() {
+        let bindings = StudioControlBindings()
+
+        let globalEdit = StudioKeyEvent(keyCode: 14, modifierFlags: [], isGlobal: true)
+        XCTAssertNil(StudioKeyEventFilter.resolveAction(for: globalEdit, bindings: bindings))
+
+        let localEdit = StudioKeyEvent(keyCode: 14, modifierFlags: [], isGlobal: false, isLocalControlFocused: false)
+        XCTAssertEqual(StudioKeyEventFilter.resolveAction(for: localEdit, bindings: bindings), .editCurrentLine)
+
+        let localEditInTextField = StudioKeyEvent(keyCode: 14, modifierFlags: [], isGlobal: false, isLocalControlFocused: true)
+        XCTAssertNil(StudioKeyEventFilter.resolveAction(for: localEditInTextField, bindings: bindings))
+
+        let repeatEdit = StudioKeyEvent(keyCode: 14, modifierFlags: [], isARepeat: true, isGlobal: false, isLocalControlFocused: false)
+        XCTAssertNil(StudioKeyEventFilter.resolveAction(for: repeatEdit, bindings: bindings))
+    }
+
     func testFilterSuppressesTypingKeysInForegroundTextFieldsWhileKeepingFootPedalsLive() {
         let bindings = StudioControlBindings()
 

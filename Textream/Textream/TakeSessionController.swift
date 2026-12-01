@@ -217,6 +217,22 @@ final class TakeSessionController {
         timelineRecorder.updateLiveScript(script)
     }
 
+    func updateScript(
+        _ script: PromptScript,
+        preservingCharacterOffset offset: Int,
+        at timestamp: TimeInterval? = nil
+    ) {
+        let now = timestamp ?? clock()
+        let clamped = max(0, min(offset, script.characterCount))
+        pacingEngine.updateScript(script, preservingCharacterOffset: clamped, at: now)
+        timelineRecorder.updateScript(script, preservingCharacterOffset: clamped, at: now)
+        lastRecordedCharacterOffset = clamped
+        completedAt = nil
+        if timelineRecorder.hasMeaningfulContent {
+            hasUnpersistedMutations = true
+        }
+    }
+
     func addManualMarker(label: String, at timestamp: TimeInterval? = nil) {
         guard !isAwaitingOBSStart else { return }
         let now = timestamp ?? clock()

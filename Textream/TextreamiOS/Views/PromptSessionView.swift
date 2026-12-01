@@ -9,12 +9,20 @@ struct PromptSessionView: View {
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AccessibilityFocusState private var isCameraRigButtonFocused: Bool
+    private enum ActiveSessionSheet: String, Identifiable {
+        case savedRecordings
+        case inlineEdit
+        case multiTakeAssembly
+
+        var id: String { rawValue }
+    }
+
     @State private var controller: PromptSessionController
     @State private var displaySettings: PromptDisplaySettings
     @State private var coordinateBridge = CameraPreviewCoordinateBridge()
     @State private var isClosing = false
     @State private var isConfirmingDiscard = false
-    @State private var isShowingSavedRecordings = false
+    @State private var activeSheet: ActiveSessionSheet?
     @State private var isSavedRecordingPlaced = false
     @State private var closeControlMaxY: CGFloat = 0
     @State private var bottomControlOverlayHeight: CGFloat = 0
@@ -27,12 +35,14 @@ struct PromptSessionView: View {
     @State private var showsSessionControls = true
     @State private var isOuterDisplayAvailable = false
     @State private var showsRetakeBadge = false
+    @FocusState private var isStageFocused: Bool
     @AccessibilityFocusState private var isPreRollFocused: Bool
     @State private var lastAnnouncementTime: TimeInterval = 0
     @AppStorage("ios.showsScriptOnOuterDisplay") private var showsScriptOnOuterDisplay = true
     private let onScrollSpeedChanged: (Double) -> Void
     private let onDisplaySettingsChanged: (PromptDisplaySettings) -> Void
     private let onCaptureSettingsChanged: (CaptureRigSettings) -> Void
+    private let onPagesDidUpdate: ([String], UUID?) -> Void
     #if DEBUG
     private let usesCameraRigPreviewFixture: Bool
     #endif
@@ -47,11 +57,13 @@ struct PromptSessionView: View {
         configuration: PromptSessionConfiguration,
         onScrollSpeedChanged: @escaping (Double) -> Void = { _ in },
         onDisplaySettingsChanged: @escaping (PromptDisplaySettings) -> Void = { _ in },
-        onCaptureSettingsChanged: @escaping (CaptureRigSettings) -> Void = { _ in }
+        onCaptureSettingsChanged: @escaping (CaptureRigSettings) -> Void = { _ in },
+        onPagesDidUpdate: @escaping ([String], UUID?) -> Void = { _, _ in }
     ) {
         self.onScrollSpeedChanged = onScrollSpeedChanged
         self.onDisplaySettingsChanged = onDisplaySettingsChanged
         self.onCaptureSettingsChanged = onCaptureSettingsChanged
+        self.onPagesDidUpdate = onPagesDidUpdate
         #if DEBUG
         self.usesCameraRigPreviewFixture = false
         #endif
@@ -69,6 +81,7 @@ struct PromptSessionView: View {
         self.onScrollSpeedChanged = { _ in }
         self.onDisplaySettingsChanged = { _ in }
         self.onCaptureSettingsChanged = { _ in }
+        self.onPagesDidUpdate = { _, _ in }
         self.usesCameraRigPreviewFixture = usesCameraRigPreviewFixture
         let sessionController = PromptSessionController(configuration: configuration)
         if usesCameraRigPreviewFixture {
@@ -112,7 +125,7 @@ struct PromptSessionView: View {
             let isTabletStage = min(stageSize.width, stageSize.height) >= 600
             let fitBounds = SmartTextFitReadabilityBounds.ios(isTablet: isTabletStage)
             let baseFontPt = responsiveFontSize(isLandscape: stageSize.width > stageSize.height)
-            let smartFitResult: SmartTextFitResult? = displaySettings.smartTextFit.isEnabled
+            let smartFitResult: SmartTextFitResult? = (!controller.isTalkingPoints && displaySettings.smartTextFit.isEnabled)
                 ? SmartTextFitCache.resolve(
                     script: controller.prompt.text,
                     baseFontSize: baseFontPt,
@@ -183,6 +196,19 @@ struct PromptSessionView: View {
             let stageTextOpacity: Double = controller.isPreRollActive ? 0.28 : (isFocusModeActive ? 0.22 : 1.0)
 
             ZStack {
+                // Dedicated hidden 1x1 keyboard focus sink (never on the root stage container).
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .focusable()
+                    .focusEffectDisabled()
+                    .focused($isStageFocused)
+                    .onKeyPress { press in
+                        guard activeSheet == nil, !isShowingAnySettingsPanel else { return .ignored }
+                        return handleStageKeyPress(press)
+                    }
+
                 ZStack {
                     stageBackground
                         .accessibilityHidden(isShowingAnySettingsPanel)
@@ -209,116 +235,144 @@ struct PromptSessionView: View {
                         .zIndex(0.25)
                     }
 
-                    // Focus band sits behind the text in exact unflipped screen-space coordinates.
-                    if displaySettings.eyeLineIndicatorStyle.showsBand {
-                        EyeLineGuideOverlay(
-                            style: displaySettings.eyeLineIndicatorStyle,
-                            anchorY: guideAnchorY,
-                            lineHeight: activePromptFont.lineHeight,
-                            leadingInset: combinedLeadingInset,
-                            trailingInset: combinedTrailingInset,
-                            accentColor: controller.configuration.textColor.color,
-                            isDarkSurface: true,
-                            rendersBar: true,
-                            rendersArrows: false
+                    if controller.isTalkingPoints {
+                        TalkingPointsSessionView(
+                            deck: controller.talkingPointsDeck,
+                            activeCardIndex: controller.activeCardIndex,
+                            elapsedSeconds: controller.cardElapsedSeconds,
+                            fontFamily: controller.configuration.fontFamily,
+                            fontSize: displaySettings.fontSize,
+                            textColor: controller.configuration.textColor.color,
+                            cueColor: controller.configuration.cueColor.color,
+                            mirrorEnabled: isMirrorActive,
+                            mirrorAxis: displaySettings.mirrorAxis,
+                            topOverlayClearance: fullBleedTopClearance,
+                            bottomOverlayClearance: foldLayout == nil ? bottomControlOverlayHeight : 0,
+                            allowsInteractiveNavigation: !controller.isPreRollActive
+                                && !controller.isLaunchingRecording
+                                && !isFocusModeActive
+                                && !controller.isMultiTakeActive,
+                            onPreviousCard: { controller.rewindCard() },
+                            onNextCard: { controller.advanceCard() }
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .ignoresSafeArea()
                         .opacity(stageTextOpacity)
-                        .zIndex(0.35)
-                    }
-
-                    PromptTextView(
-                        prompt: controller.prompt,
-                        highlightedCharacterCount: controller.effectiveCharacterCount,
-                        font: activePromptFont,
-                        textColor: controller.configuration.textColor.uiColor,
-                        cueColor: controller.configuration.cueColor.uiColor,
-                        cueUnreadOpacity: controller.configuration.cueBrightness.unreadOpacity,
-                        cueReadOpacity: controller.configuration.cueBrightness.readOpacity,
-                        wordTracking: controller.configuration.followMode == .wordTracking,
-                        continuousWordProgress: controller.continuousWordProgress,
-                        allowsHorizontalSpeedAdjustment: controller.canAdjustScrollSpeed && !controller.isPreRollActive,
-                        readingPosition: displaySettings.readingPosition,
-                        topOverlayClearance: textTopClearance,
-                        // Controls on the far side of a fold never cover the text.
-                        bottomOverlayClearance: textBottomClearance,
-                        horizontalTextInsets: UIEdgeInsets(
-                            top: 0,
-                            left: textLeftInset,
-                            bottom: 0,
-                            right: textRightInset
-                        ),
-                        lineSpacingOverride: smartFitResult?.extraLineSpacing,
-                        paragraphSpacingOverride: smartFitResult?.paragraphSpacing,
-                        centerText: smartFitResult != nil && displaySettings.smartTextFit.centerTextInSafeZone,
-                        onWordTap: controller.jump,
-                        onManualScrollBegan: controller.beginManualScroll,
-                        onManualScrollEnded: controller.finishManualScroll,
-                        onSpeedAdjustmentBegan: controller.beginScrollSpeedAdjustment,
-                        onSpeedAdjustmentChanged: { translation, width in
-                            controller.updateScrollSpeedAdjustment(
-                                horizontalTranslation: PromptMirrorPresentation.deviceHorizontalTranslation(
-                                    from: translation,
-                                    isActive: isMirrorActive,
-                                    axis: displaySettings.mirrorAxis
-                                ),
-                                viewWidth: width
+                        .allowsHitTesting(!controller.isPreRollActive && !controller.isLaunchingRecording && !isFocusModeActive)
+                        .accessibilityHidden(isShowingAnySettingsPanel || controller.isPreRollActive || isFocusModeActive)
+                        .zIndex(0.5)
+                    } else {
+                        // Focus band sits behind the text in exact unflipped screen-space coordinates.
+                        if displaySettings.eyeLineIndicatorStyle.showsBand {
+                            EyeLineGuideOverlay(
+                                style: displaySettings.eyeLineIndicatorStyle,
+                                anchorY: guideAnchorY,
+                                lineHeight: activePromptFont.lineHeight,
+                                leadingInset: combinedLeadingInset,
+                                trailingInset: combinedTrailingInset,
+                                accentColor: controller.configuration.textColor.color,
+                                isDarkSurface: true,
+                                rendersBar: true,
+                                rendersArrows: false
                             )
-                        },
-                        onSpeedAdjustmentEnded: finishScrollSpeedAdjustment,
-                        emphasizedFont: controller.configuration.fontFamily.emphasizedUIFont(
-                            size: effectiveFontPt
-                        ),
-                        emphasisColor: controller.configuration.resolvedEmphasisUIColor,
-                        isDyslexiaFont: controller.configuration.fontFamily == .dyslexia,
-                        lineSpacingMultiplier: displaySettings.lineSpacingMultiplier,
-                        allowsCameraFocusGestures: canInteractWithCameraFocus && !isFocusModeActive,
-                        onCameraFocusWindowTap: handleCameraFocusWindowTap,
-                        onCameraFocusLockWindowLongPress: handleCameraFocusLockWindowLongPress
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea()
-                    .opacity(stageTextOpacity)
-                    .allowsHitTesting(!controller.isPreRollActive && !controller.isLaunchingRecording && !isFocusModeActive)
-                    .scaleEffect(
-                        x: isMirrorActive ? displaySettings.mirrorAxis.scaleX : 1,
-                        y: isMirrorActive ? displaySettings.mirrorAxis.scaleY : 1
-                    )
-                    .mask {
-                        if let zone = displaySafeZoneResult?.safeZoneRect {
-                            ZStack(alignment: .topLeading) {
-                                Color.clear
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .frame(width: zone.width, height: zone.height)
-                                    .offset(x: safeLeading + zone.minX, y: safeTop + zone.minY)
-                            }
-                        } else {
-                            verticalFade
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .ignoresSafeArea()
+                            .opacity(stageTextOpacity)
+                            .zIndex(0.35)
                         }
-                    }
-                    .animation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.2), value: smartFitResult)
-                    .accessibilityHidden(isShowingAnySettingsPanel || controller.isPreRollActive || isFocusModeActive)
-                    .accessibilityIdentifier("promptText")
-                    .zIndex(0.5)
 
-                    // Side arrows sit crisp and unmasked above the text column margins.
-                    if displaySettings.eyeLineIndicatorStyle.showsArrows {
-                        EyeLineGuideOverlay(
-                            style: displaySettings.eyeLineIndicatorStyle,
-                            anchorY: guideAnchorY,
-                            lineHeight: activePromptFont.lineHeight,
-                            leadingInset: combinedLeadingInset,
-                            trailingInset: combinedTrailingInset,
-                            accentColor: controller.configuration.textColor.color,
-                            isDarkSurface: true,
-                            rendersBar: false,
-                            rendersArrows: true
+                        PromptTextView(
+                            prompt: controller.prompt,
+                            highlightedCharacterCount: controller.effectiveCharacterCount,
+                            font: activePromptFont,
+                            textColor: controller.configuration.textColor.uiColor,
+                            cueColor: controller.configuration.cueColor.uiColor,
+                            cueUnreadOpacity: controller.configuration.cueBrightness.unreadOpacity,
+                            cueReadOpacity: controller.configuration.cueBrightness.readOpacity,
+                            wordTracking: controller.configuration.followMode == .wordTracking,
+                            continuousWordProgress: controller.continuousWordProgress,
+                            allowsHorizontalSpeedAdjustment: controller.canAdjustScrollSpeed && !controller.isPreRollActive,
+                            readingPosition: displaySettings.readingPosition,
+                            topOverlayClearance: textTopClearance,
+                            // Controls on the far side of a fold never cover the text.
+                            bottomOverlayClearance: textBottomClearance,
+                            horizontalTextInsets: UIEdgeInsets(
+                                top: 0,
+                                left: textLeftInset,
+                                bottom: 0,
+                                right: textRightInset
+                            ),
+                            lineSpacingOverride: smartFitResult?.extraLineSpacing,
+                            paragraphSpacingOverride: smartFitResult?.paragraphSpacing,
+                            centerText: smartFitResult != nil && displaySettings.smartTextFit.centerTextInSafeZone,
+                            onWordTap: controller.jump,
+                            onManualScrollBegan: controller.beginManualScroll,
+                            onManualScrollEnded: controller.finishManualScroll,
+                            onSpeedAdjustmentBegan: controller.beginScrollSpeedAdjustment,
+                            onSpeedAdjustmentChanged: { translation, width in
+                                controller.updateScrollSpeedAdjustment(
+                                    horizontalTranslation: PromptMirrorPresentation.deviceHorizontalTranslation(
+                                        from: translation,
+                                        isActive: isMirrorActive,
+                                        axis: displaySettings.mirrorAxis
+                                    ),
+                                    viewWidth: width
+                                )
+                            },
+                            onSpeedAdjustmentEnded: finishScrollSpeedAdjustment,
+                            emphasizedFont: controller.configuration.fontFamily.emphasizedUIFont(
+                                size: effectiveFontPt
+                            ),
+                            emphasisColor: controller.configuration.resolvedEmphasisUIColor,
+                            isDyslexiaFont: controller.configuration.fontFamily == .dyslexia,
+                            lineSpacingMultiplier: displaySettings.lineSpacingMultiplier,
+                            allowsCameraFocusGestures: canInteractWithCameraFocus && !isFocusModeActive,
+                            onCameraFocusWindowTap: handleCameraFocusWindowTap,
+                            onCameraFocusLockWindowLongPress: handleCameraFocusLockWindowLongPress
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .ignoresSafeArea()
                         .opacity(stageTextOpacity)
-                        .zIndex(0.75)
+                        .allowsHitTesting(!controller.isPreRollActive && !controller.isLaunchingRecording && !isFocusModeActive)
+                        .scaleEffect(
+                            x: isMirrorActive ? displaySettings.mirrorAxis.scaleX : 1,
+                            y: isMirrorActive ? displaySettings.mirrorAxis.scaleY : 1
+                        )
+                        .mask {
+                            if let zone = displaySafeZoneResult?.safeZoneRect {
+                                ZStack(alignment: .topLeading) {
+                                    Color.clear
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .frame(width: zone.width, height: zone.height)
+                                        .offset(x: safeLeading + zone.minX, y: safeTop + zone.minY)
+                                }
+                            } else {
+                                verticalFade
+                            }
+                        }
+                        .animation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.2), value: smartFitResult)
+                        .accessibilityHidden(isShowingAnySettingsPanel || controller.isPreRollActive || isFocusModeActive)
+                        .accessibilityIdentifier("promptText")
+                        .zIndex(0.5)
+
+                        // Side arrows sit crisp and unmasked above the text column margins.
+                        if displaySettings.eyeLineIndicatorStyle.showsArrows {
+                            EyeLineGuideOverlay(
+                                style: displaySettings.eyeLineIndicatorStyle,
+                                anchorY: guideAnchorY,
+                                lineHeight: activePromptFont.lineHeight,
+                                leadingInset: combinedLeadingInset,
+                                trailingInset: combinedTrailingInset,
+                                accentColor: controller.configuration.textColor.color,
+                                isDarkSurface: true,
+                                rendersBar: false,
+                                rendersArrows: true
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .ignoresSafeArea()
+                            .opacity(stageTextOpacity)
+                            .zIndex(0.75)
+                        }
                     }
 
                     if isFocusModeActive {
@@ -351,7 +405,7 @@ struct PromptSessionView: View {
                             .zIndex(1.8)
                     }
 
-                    if let displaySafeZoneResult, displaySettings.smartTextFit.showViewingGuide, !controller.isPreRollActive {
+                    if let displaySafeZoneResult, displaySettings.smartTextFit.showViewingGuide, !controller.isPreRollActive, !controller.isTalkingPoints {
                         CameraSafeZoneGuideOverlay(
                             result: displaySafeZoneResult,
                             preset: displaySettings.smartTextFit.lensPreset,
@@ -692,7 +746,14 @@ struct PromptSessionView: View {
         }
         .onAppear {
             isPromptSessionVisible = true
+            controller.onPagesDidUpdate = onPagesDidUpdate
+            controller.onRequestOpenInlineEdit = {
+                openInlineEditSheet()
+            }
             updateIdleTimer(for: scenePhase)
+            if activeSheet == nil && !isShowingAnySettingsPanel {
+                isStageFocused = true
+            }
         }
         .task {
             #if DEBUG
@@ -702,7 +763,9 @@ struct PromptSessionView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             updateIdleTimer(for: phase)
-            if phase != .active {
+            if phase == .active {
+                controller.handleSceneDidBecomeActive()
+            } else {
                 isCameraFocusTouchMode = false
                 finishScrollSpeedAdjustment()
                 controller.handleSceneBecameInactive()
@@ -713,8 +776,9 @@ struct PromptSessionView: View {
             isCameraFocusTouchMode = false
             isShowingMirrorSettings = false
             isShowingCameraRigSettings = false
+            isStageFocused = false
             isShowingSmartFitPanel = false
-            if !isShowingSavedRecordings {
+            if activeSheet == nil {
                 isPromptSessionVisible = false
                 PromptSessionIdleTimerCoordinator.shared.release(owner: idleTimerOwner)
                 controller.shutdown()
@@ -732,8 +796,54 @@ struct PromptSessionView: View {
         } message: {
             Text("This permanently deletes the recording that has not been saved to Photos.")
         }
-        .sheet(isPresented: $isShowingSavedRecordings) {
-            SavedRecordingsGallery(store: controller.captureController.savedRecordingsStore)
+        .sheet(
+            item: $activeSheet,
+            onDismiss: {
+                if controller.isInlineEditing {
+                    controller.cancelInlineEdit()
+                }
+                if controller.isReviewingMultiTake {
+                    controller.endMultiTakeReview()
+                }
+                if activeSheet == nil && !isShowingAnySettingsPanel {
+                    isStageFocused = true
+                }
+            }
+        ) { sheet in
+            switch sheet {
+            case .savedRecordings:
+                SavedRecordingsGallery(store: controller.captureController.savedRecordingsStore)
+            case .inlineEdit:
+                if let editContext = controller.inlineEditContext {
+                    InlineScriptEditSheet(
+                        context: editContext,
+                        errorMessage: controller.inlineEditError,
+                        showsResumeAction: controller.configuration.sessionMode == .read,
+                        onSavePaused: { edited in
+                            if controller.commitInlineEdit(editedText: edited, resumeAfterSave: false) {
+                                activeSheet = nil
+                            }
+                        },
+                        onSaveAndResume: { edited in
+                            if controller.commitInlineEdit(editedText: edited, resumeAfterSave: true) {
+                                activeSheet = nil
+                            }
+                        },
+                        onCancel: {
+                            controller.cancelInlineEdit()
+                            activeSheet = nil
+                        }
+                    )
+                }
+            case .multiTakeAssembly:
+                MultiTakeAssemblySheet(
+                    controller: controller,
+                    recordingsStore: controller.captureController.savedRecordingsStore,
+                    onDismissComplete: {
+                        controller.endMultiTakeReview()
+                    }
+                )
+            }
         }
         .onChange(of: controller.captureController.lastSavedRecording?.assetIdentifier) { _, identifier in
             guard let identifier else {
@@ -1319,6 +1429,11 @@ struct PromptSessionView: View {
                 isShowingCameraRigSettings = false
                 isShowingSmartFitPanel = false
                 isShowingMirrorSettings.toggle()
+                if isShowingMirrorSettings {
+                    isStageFocused = false
+                } else if activeSheet == nil {
+                    isStageFocused = true
+                }
             }
         } label: {
             Image(systemName: "arrow.left.and.right")
@@ -1394,6 +1509,56 @@ struct PromptSessionView: View {
         #endif
     }
 
+    private func multiTakeSceneStrip(session: MultiTakeSession) -> some View {
+        let locked = !controller.canSwitchScene
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(session.scenes) { scene in
+                    let isSelected = scene.index == controller.activeSceneIndex
+                    let takeCount = session.takes(for: scene.id).count
+                    Button {
+                        controller.selectScene(at: scene.index)
+                    } label: {
+                        HStack(spacing: 5) {
+                            if takeCount > 0 {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.green)
+                            }
+                            Text("S\(scene.index + 1)")
+                                .font(.caption.weight(.bold).monospacedDigit())
+                            if takeCount > 0 {
+                                Text("×\(takeCount)")
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+                        }
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.78))
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(
+                            isSelected ? Color.accentColor : Color.black.opacity(0.46),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(isSelected ? Color.white.opacity(0.35) : Color.white.opacity(0.16), lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(locked)
+                    .opacity(locked && !isSelected ? 0.45 : 1)
+                    .accessibilityLabel("Scene \(scene.index + 1), \(takeCount) recorded takes")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityIdentifier("multiTakeScenePill_\(scene.index)")
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+        .frame(maxWidth: 500)
+    }
+
     private var displaySettingsButton: some View {
         Button {
             withAnimation(accessibilityReduceMotion ? nil : .snappy) {
@@ -1438,7 +1603,9 @@ struct PromptSessionView: View {
                 zoomQuickPills(axis: .horizontal)
             }
 
-            if controller.pageCount > 1 {
+            if controller.isMultiTakeActive, let session = controller.multiTakeSession {
+                multiTakeSceneStrip(session: session)
+            } else if !controller.isTalkingPoints && controller.pageCount > 1 {
                 HStack(spacing: 8) {
                     Button {
                         controller.goToPreviousPage()
@@ -1486,7 +1653,7 @@ struct PromptSessionView: View {
                 .frame(maxWidth: isLandscape ? 500 : .infinity)
             }
 
-            if controller.isFinished && controller.hasNextPage {
+            if !controller.isMultiTakeActive && !controller.isTalkingPoints && controller.isFinished && controller.hasNextPage {
                 Button {
                     controller.goToNextPage()
                 } label: {
@@ -1505,7 +1672,7 @@ struct PromptSessionView: View {
                 .accessibilityIdentifier("sessionNextChapterCTA")
             }
 
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
                 if controller.configuration.audioAnalysisEnabled {
                     AudioMeter(follower: controller.speechFollower)
                         .frame(width: 82, height: 18)
@@ -1519,6 +1686,23 @@ struct PromptSessionView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 34, alignment: .trailing)
 
+                if controller.canEditInline {
+                    Button {
+                        openInlineEditSheet()
+                    } label: {
+                        Image(systemName: "pencil.line")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 28, height: 28)
+                            .background(.white.opacity(0.14), in: Circle())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(controller.isTalkingPoints ? "Edit current card" : "Edit current line")
+                    .accessibilityIdentifier("inlineQuickEditButton")
+                }
+
                 if controller.configuration.sessionMode == .record,
                    controller.effectiveCharacterCount > 0,
                    !controller.captureController.isRecording,
@@ -1529,8 +1713,10 @@ struct PromptSessionView: View {
                         Image(systemName: "backward.end.fill")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.85))
-                            .frame(width: 26, height: 26)
+                            .frame(width: 28, height: 28)
                             .background(.white.opacity(0.12), in: Circle())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Restart script from top")
@@ -1543,17 +1729,19 @@ struct PromptSessionView: View {
                     Image(systemName: "arrow.counterclockwise")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.85))
-                        .frame(width: 26, height: 26)
+                        .frame(width: 28, height: 28)
                         .background(.white.opacity(0.12), in: Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isPreRollOrLaunching)
                 .opacity(isPreRollOrLaunching ? 0.4 : 1)
-                .accessibilityLabel("Rewind sentence")
+                .accessibilityLabel(controller.isTalkingPoints ? "Restart card or go back" : "Rewind sentence")
                 .accessibilityIdentifier("rewindSentenceButton")
             }
-            .padding(.horizontal, 15)
-            .frame(height: 38)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
             .glassEffect(.regular.tint(.black.opacity(0.2)), in: .capsule)
             .frame(maxWidth: isLandscape ? 500 : .infinity)
             .frame(maxWidth: .infinity)
@@ -1584,7 +1772,7 @@ struct PromptSessionView: View {
             }
 
             if controller.configuration.sessionMode == .record {
-                if controller.captureController.canRetrySave {
+                if !controller.isMultiTakeActive && controller.captureController.canRetrySave {
                     GlassEffectContainer(spacing: 10) {
                         HStack(spacing: 10) {
                             Button("Retry Save") {
@@ -1665,6 +1853,64 @@ struct PromptSessionView: View {
         .frame(maxWidth: .infinity)
     }
 
+    private func openInlineEditSheet() {
+        guard controller.canEditInline else { return }
+        isCameraFocusTouchMode = false
+        isShowingMirrorSettings = false
+        isShowingCameraRigSettings = false
+        isStageFocused = false
+        if controller.beginInlineEdit() != nil {
+            activeSheet = .inlineEdit
+        } else {
+            isStageFocused = true
+        }
+    }
+
+    private func openMultiTakeAssemblySheet() {
+        guard controller.isMultiTakeActive,
+              controller.captureController.recordingState == .idle,
+              !isPreRollOrLaunching else { return }
+        isCameraFocusTouchMode = false
+        isShowingMirrorSettings = false
+        isShowingCameraRigSettings = false
+        isStageFocused = false
+        controller.beginMultiTakeReview()
+        activeSheet = .multiTakeAssembly
+    }
+
+    private func handleStageKeyPress(_ press: KeyPress) -> KeyPress.Result {
+        switch press.key {
+        case .space:
+            controller.handleHardwareAction(.togglePause)
+            return .handled
+        case .leftArrow:
+            controller.handleHardwareAction(.rewindSentence)
+            return .handled
+        case .rightArrow:
+            controller.handleHardwareAction(.nextPage)
+            return .handled
+        case .upArrow:
+            controller.handleHardwareAction(.speedUp)
+            return .handled
+        case .downArrow:
+            controller.handleHardwareAction(.speedDown)
+            return .handled
+        default:
+            let chars = press.characters.lowercased()
+            let cleanModifiers = press.modifiers.intersection([.command, .option, .control, .shift])
+            if chars == "e", cleanModifiers.isEmpty || cleanModifiers == .command {
+                if controller.canEditInline {
+                    openInlineEditSheet()
+                    return .handled
+                }
+            } else if chars == "m", cleanModifiers.isEmpty {
+                controller.handleHardwareAction(.dropMarker)
+                return .handled
+            }
+            return .ignored
+        }
+    }
+
     private func handleCameraFocusWindowTap(_ windowPoint: CGPoint) {
         guard let devicePoint = coordinateBridge.devicePoint(forWindowPoint: windowPoint) else { return }
         controller.focusAndExpose(atDevicePoint: devicePoint, lock: false)
@@ -1683,6 +1929,7 @@ struct PromptSessionView: View {
             isShowingMirrorSettings = false
             isShowingSmartFitPanel = false
             isShowingCameraRigSettings = true
+            isStageFocused = false
         }
     }
 
@@ -1691,6 +1938,9 @@ struct PromptSessionView: View {
             isShowingMirrorSettings = false
             isShowingCameraRigSettings = false
             isShowingSmartFitPanel = false
+        }
+        if activeSheet == nil {
+            isStageFocused = true
         }
         if restoreCameraRigFocus {
             Task { @MainActor in
@@ -1701,6 +1951,7 @@ struct PromptSessionView: View {
     }
 
     private func announceVoiceOver(_ message: String) {
+        guard !controller.captureController.isRecording && !controller.isLaunchingRecording else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastAnnouncementTime >= 0.4 else { return }
         lastAnnouncementTime = now
@@ -1720,8 +1971,13 @@ struct PromptSessionView: View {
             let canSwitchCamera = controller.canSwitchCamera
 
             ZStack {
-                savedRecordingsButton(dropOffset: sideOffset)
-                    .offset(x: -sideOffset)
+                if controller.isMultiTakeActive, let session = controller.multiTakeSession {
+                    multiTakeAssembleButton(session: session)
+                        .offset(x: -sideOffset)
+                } else {
+                    savedRecordingsButton(dropOffset: sideOffset)
+                        .offset(x: -sideOffset)
+                }
 
                 RecordButton(
                     recordingState: controller.captureController.recordingState,
@@ -1755,6 +2011,30 @@ struct PromptSessionView: View {
         .frame(maxWidth: .infinity)
     }
 
+    private func multiTakeAssembleButton(session: MultiTakeSession) -> some View {
+        let recordedCount = session.completedSceneCount
+        let isDisabled = controller.captureController.recordingState != .idle || isPreRollOrLaunching || recordedCount == 0
+        return Button {
+            openMultiTakeAssemblySheet()
+        } label: {
+            RecordSideControlSurface {
+                VStack(spacing: 2) {
+                    Image(systemName: "film.stack")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text("\(recordedCount)/\(session.scenes.count)")
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .foregroundStyle(recordedCount > 0 ? Color.accentColor : .white.opacity(0.65))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.45 : 1)
+        .accessibilityLabel("Assemble and export \(recordedCount) of \(session.scenes.count) recorded scenes")
+        .accessibilityIdentifier("multiTakeAssembleButton")
+    }
+
     @ViewBuilder
     private func savedRecordingsButton(dropOffset: CGFloat) -> some View {
         let isGalleryDisabled = controller.captureController.recordingState != .idle || isPreRollOrLaunching
@@ -1763,7 +2043,8 @@ struct PromptSessionView: View {
                savedRecording.assetIdentifier
            ) {
             Button {
-                isShowingSavedRecordings = true
+                isStageFocused = false
+                activeSheet = .savedRecordings
             } label: {
                 SavedRecordingThumbnail(image: savedRecording.thumbnail)
             }
@@ -1782,7 +2063,8 @@ struct PromptSessionView: View {
             .accessibilityIdentifier("savedRecordingsButton")
         } else if controller.captureController.savedRecordingsStore.hasRememberedRecordings {
             Button {
-                isShowingSavedRecordings = true
+                isStageFocused = false
+                activeSheet = .savedRecordings
             } label: {
                 SavedRecordingsLibraryIcon()
             }

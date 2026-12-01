@@ -339,6 +339,24 @@ enum SettingsSearchIndex {
 
         // Teleprompter
         SettingsSearchItem(
+            id: "teleprompter.displayMode",
+            tab: .teleprompter,
+            section: "Display mode",
+            title: "Teleprompter & Talking Points Mode",
+            subtitle: "Switch between continuous Teleprompter scrolling and structured Talking Points cue cards with per-card timers.",
+            keywords: ["talking points", "bullets", "cue cards", "outline", "markdown", "display mode", "section timer", "cards"],
+            icon: "rectangle.stack"
+        ),
+        SettingsSearchItem(
+            id: "teleprompter.talkingPoints",
+            tab: .teleprompter,
+            section: "Display mode",
+            title: "Talking Points Timers & Auto-Advance",
+            subtitle: "Configure default card timer duration, upcoming card preview, and Smart Follow voice advance.",
+            keywords: ["talking points", "card timer", "default duration", "up next", "voice advance", "bullets", "cue"],
+            icon: "timer"
+        ),
+        SettingsSearchItem(
             id: "teleprompter.mode",
             tab: .teleprompter,
             section: "Overlay mode",
@@ -724,6 +742,15 @@ enum SettingsSearchIndex {
             subtitle: "One-click spoken-line formatter that breaks long breath traps while preserving [stage cues] and Undo.",
             keywords: ["format", "teleprompter", "spoken", "shortcut", "cmd+shift+f", "speakability", "breath", "undo"],
             icon: "wand.and.stars"
+        ),
+        SettingsSearchItem(
+            id: "shortcuts.editInline",
+            tab: .shortcuts,
+            section: "Live session controls",
+            title: "Mid-Take Quick Edit Shortcut",
+            subtitle: "Press E or ⌘E while running to pause, fix wording inline, and resume from the exact current offset.",
+            keywords: ["inline edit", "quick edit", "mid-take", "edit current line", "fix wording", "pause", "e", "shortcut"],
+            icon: "pencil.line"
         ),
 
         // About & Reset

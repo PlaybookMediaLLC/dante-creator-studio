@@ -36,8 +36,31 @@ jobs:
         with:
           go-version: '1.25'
 
+      - name: Detect Xcode version
+        id: xcode
+        run: |
+          XCODE_INFO="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_INFO"
+          XCODE_KEY="$(printf '%s' "$XCODE_INFO" | tr '\n' '-' | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+          echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM CLI artifacts (speech-tracking)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/spm-cli-cache
+            benchmarks/speech-tracking/.build/artifacts
+            benchmarks/speech-tracking/.build/workspace-state.json
+          key: spm-cli-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('benchmarks/speech-tracking/Package.swift', 'Textream/Vendor/TranscribeCpp/Package.swift') }}
+
+      - name: Run benchmark runner unit tests
+        working-directory: benchmarks/speech-tracking
+        run: go vet run.go run_test.go && go test -v -race run.go run_test.go
+
       - name: Run benchmark gate
         working-directory: benchmarks/speech-tracking
+        env:
+          SPM_CACHE_PATH: ${{ runner.temp }}/spm-cli-cache
         run: go run run.go -check
 
       - name: Upload results

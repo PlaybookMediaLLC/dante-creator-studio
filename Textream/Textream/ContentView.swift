@@ -2766,42 +2766,74 @@ struct ContentView: View {
             }
 
             // WPM / Read-time metrics popover (adapts cleanly down to 840px window width)
+            let talkingPointsDeck: TalkingPointsDeck? = settings.displayMode == .talkingPoints
+                ? TalkingPointsParser.parse(
+                    service.currentPageText,
+                    targetWPM: activeMetrics.targetWPM,
+                    defaultCardSeconds: settings.talkingPointsDefaultCardSeconds
+                )
+                : nil
             Button {
                 showTakesHistory = false
                 showSpeakabilityPopover = false
                 showWPMPopover.toggle()
             } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
+                if let deck = talkingPointsDeck {
+                    let cardWord = deck.cards.count == 1 ? "card" : "cards"
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(deck.cards.count) \(cardWord) · ~\(deck.formattedTotalDuration)")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize()
+                        Text("\(deck.cards.count) \(cardWord)")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            Text(activeMetrics.summaryLabel)
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(palette.textSecondary)
+                                .fixedSize()
+                            Text("· \(activeMetrics.targetWPM) WPM")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(palette.textTertiary)
+                                .fixedSize()
+                        }
                         Text(activeMetrics.summaryLabel)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .fixedSize()
-                        Text("· \(activeMetrics.targetWPM) WPM")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(palette.textTertiary)
+                        Text(activeMetrics.formattedDuration)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
                             .fixedSize()
                     }
-                    Text(activeMetrics.summaryLabel)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize()
-                    Text(activeMetrics.formattedDuration)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Speaking pace and read time")
-            .accessibilityValue("\(activeMetrics.summaryLabel), \(activeMetrics.targetWPM) words per minute")
+            .accessibilityLabel(talkingPointsDeck != nil ? "Talking Points card count and pace" : "Speaking pace and read time")
+            .accessibilityValue(
+                talkingPointsDeck.map {
+                    "\($0.cards.count) \($0.cards.count == 1 ? "card" : "cards"), estimated \($0.formattedTotalDuration), \(activeMetrics.targetWPM) words per minute"
+                } ?? "\(activeMetrics.summaryLabel), \(activeMetrics.targetWPM) words per minute"
+            )
             .popover(isPresented: $showWPMPopover, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -2855,11 +2887,82 @@ struct ContentView: View {
     }
 
     private var editorFooterBar: some View {
-        HStack(spacing: 8) {
-            // Left adaptive studio helper (expands on wide windows, collapses cleanly to ⌘K at 840px)
+        HStack(spacing: 6) {
+            // Adaptive Teleprompter / Cue Cards mode pill (collapses cleanly to icon-only at 840pt)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 2) {
+                    ForEach(PrompterDisplayMode.allCases) { mode in
+                        let selected = settings.displayMode == mode
+                        Button {
+                            settings.displayMode = mode
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: mode.systemImage)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text(mode == .teleprompter ? "Prompter" : "Cue Cards")
+                                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .foregroundStyle(selected ? palette.textPrimary : palette.textTertiary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                selected ? palette.activeTabBackground : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(mode.label)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(2)
+                .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+
+                HStack(spacing: 2) {
+                    ForEach(PrompterDisplayMode.allCases) { mode in
+                        let selected = settings.displayMode == mode
+                        Button {
+                            settings.displayMode = mode
+                        } label: {
+                            Image(systemName: mode.systemImage)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(selected ? palette.textPrimary : palette.textTertiary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    selected ? palette.activeTabBackground : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(mode.label)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(2)
+                .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .layoutPriority(1)
+            .help("Switch between continuous Teleprompter and Talking Points cue cards")
+
+            // Left adaptive studio helper (expands on wide windows, collapses cleanly at 840px)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
-                    Text("Use [cues], **bold**, # chapters · Drop .md/.docx/.rtf/.txt/.pptx/.key")
+                    Text(
+                        settings.displayMode == .talkingPoints
+                            ? "Use - bullets, ## sections, and [0:30] timers"
+                            : "Use [cues], **bold**, # chapters · Drop .md/.docx/.rtf/.txt/.pptx/.key"
+                    )
                         .font(.system(size: 11))
                         .foregroundStyle(palette.textTertiary)
                         .lineLimit(1)
@@ -2883,7 +2986,11 @@ struct ContentView: View {
                 }
 
                 HStack(spacing: 10) {
-                    Text("[cues], **bold**, # chapters")
+                    Text(
+                        settings.displayMode == .talkingPoints
+                            ? "- bullets, ## sections, [0:30]"
+                            : "[cues], **bold**, # chapters"
+                    )
                         .font(.system(size: 11))
                         .foregroundStyle(palette.textTertiary)
                         .lineLimit(1)
@@ -2907,7 +3014,10 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .help("Quick Composer (⌘K)")
                 .accessibilityLabel("Quick Composer")
+
+                EmptyView()
             }
+            .layoutPriority(-1)
 
             // Live Speakability score pill + single popover anchor (hidden when disabled or empty)
             if settings.speakabilityLinterEnabled && speakabilityReport.metrics.spokenWordCount > 0 {
@@ -2956,6 +3066,7 @@ struct ContentView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .layoutPriority(1)
                 .accessibilityLabel("Speakability score")
                 .accessibilityValue(
                     issueCount == 0
@@ -2997,7 +3108,8 @@ struct ContentView: View {
                 }
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
+                .layoutPriority(-2)
 
             // Voice-first Ramble to Teleprompter button (⇧⌘R)
             Button {
@@ -3018,6 +3130,10 @@ struct ContentView: View {
                         .foregroundStyle(palette.accentText)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
+
+                    Image(systemName: "waveform.badge.mic")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.accentText)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
@@ -3060,8 +3176,12 @@ struct ContentView: View {
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
+
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.accent)
                 }
-                .padding(.horizontal, 9)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(
@@ -3338,7 +3458,7 @@ struct ContentView: View {
                 .accessibilityHidden(true)
             }
 
-            // Dictate button
+            // Dictate button (compact fallback keeps 840pt window unclipped even while recording)
             Button {
                 if isRecording {
                     stopRecording(followFinalText: true)
@@ -3346,20 +3466,40 @@ struct ContentView: View {
                     startRecording()
                 }
             } label: {
-                HStack(spacing: 5) {
-                    if dictation.isStarting || dictation.isFinalizing {
-                        ProgressView()
-                            .controlSize(.mini)
-                    } else {
-                        Image(systemName: isRecording ? "stop.circle.fill" : "mic")
-                            .font(.system(size: 11, weight: .semibold))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        if dictation.isStarting || dictation.isFinalizing {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: isRecording ? "stop.circle.fill" : "mic")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
+                        }
+                        Text(dictation.isFinalizing ? "Finishing…" : (isRecording ? "Stop Dictation" : "Dictate"))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    Text(dictation.isFinalizing ? "Finishing…" : (isRecording ? "Stop Dictation" : "Dictate"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+
+                    HStack(spacing: 4) {
+                        if dictation.isStarting || dictation.isFinalizing {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: isRecording ? "stop.circle.fill" : "mic")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
+                        }
+                        if isRecording {
+                            Text("Stop")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.statusDanger)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
@@ -3373,7 +3513,9 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
+            .layoutPriority(1)
             .disabled(isRunning || dictation.isFinalizing)
+            .accessibilityLabel(dictation.isFinalizing ? "Finishing Dictation" : (isRecording ? "Stop Dictation" : "Dictate"))
             .help("Dictate with " + settings.speechEngine.label + ". Moving the cursor finishes the current phrase.")
             .opacity(isRunning ? 0.45 : 1)
 
@@ -3385,19 +3527,30 @@ struct ContentView: View {
                     run()
                 }
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"))
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start + OBS" : "Start Prompter"))
-                        .font(.system(size: 11, weight: .semibold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    if !isRunning {
-                        Text("⌘↩")
-                            .font(.system(size: 9, weight: .medium, design: .monospaced))
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        Image(systemName: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"))
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start + OBS" : "Start Prompter"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        if !isRunning {
+                            Text("⌘↩")
+                                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+
+                    HStack(spacing: 5) {
+                        Image(systemName: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"))
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(isRunning ? "Stop" : (isOBSTwoWayArmed ? "Start + OBS" : "Start"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                 }
@@ -3410,6 +3563,7 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
+            .layoutPriority(2)
             .disabled((!isRunning && !hasAnyContent) || isRecording)
             .opacity((!hasAnyContent && !isRunning) || isRecording ? 0.45 : 1)
             .accessibilityLabel(

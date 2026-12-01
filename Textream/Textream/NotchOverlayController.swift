@@ -61,6 +61,7 @@ class OverlayContent {
     var hasNextPage: Bool = false
     var targetWPM: Int = ScriptMetrics.defaultWPM
     var scriptTitle: String = ""
+    var rawText: String = ""
 
     // Page picker & chapter titles
     var pageCount: Int = 1
@@ -85,6 +86,21 @@ class OverlayContent {
     var lastMarkerLabel: String = "Studio Marker"
     var isClassicPaused: Bool = false
     var takeRestartRevision: Int = 0
+    /// Incremented ONLY on fresh session show, page switch, or full restart (never on inline edit).
+    var contentResetRevision: Int = 0
+
+    // Mid-take inline edit state
+    var isInlineEditing: Bool = false
+    var inlineEditContext: PromptInlineEditContext? = nil
+    var inlineEditError: String? = nil
+    var inlineEditRevision: Int = 0
+    var inlineEditTargetCharOffset: Int = 0
+
+    // Talking Points / Cue Cards state
+    var talkingPointsDeck: TalkingPointsDeck? = nil
+    var talkingPointsDeckRevision: Int = 0
+    var activeCardIndex: Int = 0
+    var cardElapsedSeconds: Int = 0
 
     private static var nextContentRevision: Int = 0
 
@@ -103,6 +119,7 @@ class OverlayContent {
     }
 
     func applyScriptText(_ text: String, hasNextPage: Bool? = nil) {
+        rawText = text
         let built = PromptScript(text)
         promptScript = built
         words = built.words.map(\.text)
@@ -131,6 +148,14 @@ class OverlayContent {
         livePaceWPM = 0
         livePaceDeltaSeconds = 0
         liveElapsedSeconds = 0
+        isInlineEditing = false
+        inlineEditContext = nil
+        inlineEditError = nil
+        inlineEditTargetCharOffset = 0
+        talkingPointsDeck = nil
+        activeCardIndex = 0
+        cardElapsedSeconds = 0
+        contentResetRevision &+= 1
         isAccessibilityBannerDismissed = bannerDismissedForLaunch
     }
 }
@@ -159,6 +184,7 @@ class NotchOverlayController: NSObject {
     private var frameTracker: NotchFrameTracker?
     nonisolated(unsafe) private var mouseTrackingTimer: AnyCancellable?
     nonisolated(unsafe) private var cursorTrackingTimer: AnyCancellable?
+    nonisolated(unsafe) private var talkingPointsTimer: AnyCancellable?
     private var currentScreenID: UInt32 = 0
     private var stopButtonPanel: NSPanel?
     nonisolated(unsafe) private var keepAwakeActivity: NSObjectProtocol?
@@ -166,6 +192,10 @@ class NotchOverlayController: NSObject {
     nonisolated(unsafe) private var pendingDismissWorkItem: DispatchWorkItem?
     private var dismissGeneration: UInt64 = 0
     private var hasDismissedAccessibilityBannerForLaunch = false
+    private var previousFrontmostApp: NSRunningApplication?
+    private var preInlineEditPanelFrame: NSRect?
+    private var preInlineEditMovableByBackground: Bool?
+    private var preInlineEditIgnoresMouseEvents: Bool?
 
     var isDismissingSession: Bool { isDismissing }
 
@@ -173,6 +203,7 @@ class NotchOverlayController: NSObject {
         pendingDismissWorkItem?.cancel()
         mouseTrackingTimer?.cancel()
         cursorTrackingTimer?.cancel()
+        talkingPointsTimer?.cancel()
         if let keepAwakeActivity {
             ProcessInfo.processInfo.endActivity(keepAwakeActivity)
         }
@@ -181,7 +212,12 @@ class NotchOverlayController: NSObject {
     @MainActor
     private func resolveKeyMonitor() -> StudioKeyMonitor {
         if let keyMonitor { return keyMonitor }
-        let created = StudioKeyMonitor()
+        let created = StudioKeyMonitor(
+            isLocalControlFocused: { [weak self] in
+                (self?.overlayContent.isInlineEditing ?? false)
+                    || StudioKeyMonitor.defaultIsLocalControlFocused()
+            }
+        )
         keyMonitor = created
         return created
     }
@@ -317,15 +353,21 @@ class NotchOverlayController: NSObject {
         overlayContent.resetForNewSession(
             bannerDismissedForLaunch: hasDismissedAccessibilityBannerForLaunch
         )
-        overlayContent.applyScriptText(text, hasNextPage: hasNextPage)
-        let promptScript = overlayContent.promptScript
         let clampedWPM = ScriptMetrics.clampedWPM(targetWPM)
         let resolvedTitle = scriptTitle ?? TextreamService.shared.activeScriptTitle
+        overlayContent.rawText = text
+        overlayContent.hasNextPage = hasNextPage
         overlayContent.targetWPM = clampedWPM
         overlayContent.currentPageIndex = pageIndex
         overlayContent.sessionRevision &+= 1
         overlayContent.scriptTitle = resolvedTitle
         overlayContent.liveEffectiveCharCount = 0
+
+        let (_, promptScript, recognitionText) = populateDisplayContent(
+            rawText: text,
+            targetWPM: clampedWPM,
+            startAtLastCard: false
+        )
 
         let preRollDuration: PreRollCountdownDuration
         #if BENCHMARK
@@ -390,6 +432,7 @@ class NotchOverlayController: NSObject {
 
         installKeyMonitor()
         updateKeepAwakeActivity(enabled: settings.keepScreenAwake)
+        updateTalkingPointsTimerLifecycle()
 
         benchLog("overlay.show", ["mode": settings.overlayMode.rawValue, "words": overlayContent.words.count])
         benchAttachProbe(to: panel, label: "overlay") { [weak speechRecognizer] in
@@ -397,7 +440,7 @@ class NotchOverlayController: NSObject {
         }
 
         overlayContent.isEffectivelyListening = !awaitingOBSStart && settings.listeningMode == .classic && !preRollDuration.isEnabled
-        pendingTakeText = text
+        pendingTakeText = recognitionText
         if awaitingOBSStart {
             // Hold recognition while waiting for OBS_WEBSOCKET_OUTPUT_STARTED.
             return
@@ -437,6 +480,43 @@ class NotchOverlayController: NSObject {
         }
     }
 
+    /// Populates `overlayContent` for either Teleprompter or Talking Points mode.
+    /// Parses `TalkingPointsDeck` lazily ONLY when `displayMode == .talkingPoints` (zero cost on Teleprompter benchmarks).
+    @discardableResult
+    private func populateDisplayContent(
+        rawText: String,
+        targetWPM: Int,
+        startAtLastCard: Bool
+    ) -> (words: [String], promptScript: PromptScript, recognitionText: String) {
+        let settings = NotchSettings.shared
+        overlayContent.rawText = rawText
+        if settings.displayMode == .talkingPoints {
+            let deck = TalkingPointsParser.parse(
+                rawText,
+                targetWPM: targetWPM,
+                defaultCardSeconds: settings.talkingPointsDefaultCardSeconds
+            )
+            let spokenPrompt = deck.spokenPromptScript
+            let displayWords = spokenPrompt.words.map(\.text)
+            overlayContent.talkingPointsDeck = deck
+            overlayContent.talkingPointsDeckRevision &+= 1
+            overlayContent.activeCardIndex = startAtLastCard ? max(0, deck.cards.count - 1) : 0
+            overlayContent.cardElapsedSeconds = 0
+            overlayContent.words = displayWords
+            overlayContent.promptScript = spokenPrompt
+            overlayContent.paragraphBreakBeforeWordIndices = []
+            overlayContent.totalCharCount = spokenPrompt.characterCount
+            overlayContent.contentRevision = OverlayContent.allocateContentRevision()
+            return (displayWords, spokenPrompt, spokenPrompt.text)
+        } else {
+            overlayContent.talkingPointsDeck = nil
+            overlayContent.activeCardIndex = 0
+            overlayContent.cardElapsedSeconds = 0
+            overlayContent.applyScriptText(rawText)
+            return (overlayContent.words, overlayContent.promptScript, rawText)
+        }
+    }
+
     private func beginActiveTake() {
         guard !isDismissing, !speechRecognizer.shouldDismiss, panel != nil, !takeSession.isAwaitingOBSStart else {
             pendingTakeText = nil
@@ -469,11 +549,14 @@ class NotchOverlayController: NSObject {
         }
 
         pendingTakeText = nil
+        let recognitionText = NotchSettings.shared.displayMode == .talkingPoints
+            ? (overlayContent.talkingPointsDeck?.spokenPromptScript.text ?? activePromptText)
+            : activePromptText
         if NotchSettings.shared.listeningMode != .classic,
-           !activePromptText.isEmpty,
+           !recognitionText.isEmpty,
            !speechRecognizer.isListening,
            !speechRecognizer.isStarting {
-            speechRecognizer.start(with: activePromptText)
+            speechRecognizer.start(with: recognitionText)
         }
     }
 
@@ -494,8 +577,12 @@ class NotchOverlayController: NSObject {
         text: String,
         pageIndex: Int,
         chapterTitle: String? = nil,
-        hasNextPage: Bool
+        hasNextPage: Bool,
+        startAtLastCard: Bool = false
     ) {
+        if overlayContent.isInlineEditing {
+            exitInlineEdit(reactivatePreviousApp: false)
+        }
         cancelPreRoll()
         activePromptText = text
 
@@ -505,23 +592,37 @@ class NotchOverlayController: NSObject {
         speechRecognizer.shouldAdvancePage = false
         speechRecognizer.lastSpokenText = ""
 
-        overlayContent.applyScriptText(text, hasNextPage: hasNextPage)
+        let (_, promptScript, recognitionText) = populateDisplayContent(
+            rawText: text,
+            targetWPM: overlayContent.targetWPM,
+            startAtLastCard: startAtLastCard
+        )
+        overlayContent.hasNextPage = hasNextPage
         overlayContent.currentPageIndex = pageIndex
         overlayContent.showPagePicker = false
         overlayContent.showSmartFitPopover = false
         overlayContent.jumpToPageIndex = nil
+        overlayContent.contentResetRevision &+= 1
 
         takeSession.switchToPage(
             index: pageIndex,
-            script: overlayContent.promptScript,
+            script: promptScript,
             chapterTitle: chapterTitle ?? overlayContent.currentPageTitle,
             at: ProcessInfo.processInfo.systemUptime
         )
 
         let settings = NotchSettings.shared
         if !takeSession.isAwaitingOBSStart && settings.listeningMode != .classic {
-            speechRecognizer.start(with: text)
+            speechRecognizer.start(with: recognitionText)
+            if settings.displayMode == .talkingPoints,
+               startAtLastCard,
+               let deck = overlayContent.talkingPointsDeck,
+               deck.cards.indices.contains(overlayContent.activeCardIndex) {
+                let targetOffset = deck.cards[overlayContent.activeCardIndex].promptCharacterRange.lowerBound
+                speechRecognizer.jumpTo(charOffset: targetOffset, forceTaskRestart: false)
+            }
         }
+        updateTalkingPointsTimerLifecycle()
     }
 
     /// Finalizes the active take and notifies `onSessionEnding` without tearing down the panel
@@ -540,6 +641,9 @@ class NotchOverlayController: NSObject {
         anchorTimestamp: TimeInterval? = nil,
         obsAnchored: Bool = false
     ) {
+        if overlayContent.isInlineEditing {
+            exitInlineEdit(reactivatePreviousApp: false)
+        }
         dismissGeneration &+= 1
         pendingDismissWorkItem?.cancel()
         pendingDismissWorkItem = nil
@@ -567,8 +671,12 @@ class NotchOverlayController: NSObject {
         speechRecognizer.shouldDismiss = false
         speechRecognizer.shouldAdvancePage = false
 
-        overlayContent.applyScriptText(text, hasNextPage: hasNextPage)
-        let promptScript = overlayContent.promptScript
+        let (_, promptScript, recognitionText) = populateDisplayContent(
+            rawText: text,
+            targetWPM: overlayContent.targetWPM,
+            startAtLastCard: false
+        )
+        overlayContent.hasNextPage = hasNextPage
         overlayContent.showPagePicker = false
         overlayContent.showSmartFitPopover = false
         overlayContent.jumpToPageIndex = nil
@@ -579,6 +687,7 @@ class NotchOverlayController: NSObject {
         overlayContent.isClassicPaused = false
         overlayContent.isEffectivelyListening = settings.listeningMode == .classic
         overlayContent.takeRestartRevision &+= 1
+        overlayContent.contentResetRevision &+= 1
 
         takeSession.beginSession(
             script: promptScript,
@@ -592,7 +701,428 @@ class NotchOverlayController: NSObject {
         )
 
         if settings.listeningMode != .classic {
-            speechRecognizer.start(with: text)
+            speechRecognizer.start(with: recognitionText)
+        }
+        updateTalkingPointsTimerLifecycle()
+    }
+
+    /// Synchronizes an active overlay session when `NotchSettings.shared.displayMode` or
+    /// `talkingPointsDefaultCardSeconds` toggles mid-session.
+    func applyDisplayModeChange(_ newMode: PrompterDisplayMode) {
+        guard isShowing, !isDismissing else { return }
+        if overlayContent.isInlineEditing {
+            exitInlineEdit(reactivatePreviousApp: false)
+        }
+        let raw = overlayContent.rawText.isEmpty ? activePromptText : overlayContent.rawText
+        guard !raw.isEmpty else { return }
+
+        let oldPromptOffset: Int
+        if NotchSettings.shared.listeningMode == .wordTracking {
+            oldPromptOffset = speechRecognizer.recognizedCharCount
+        } else {
+            oldPromptOffset = PromptInlineEditor.promptOffset(
+                fromDisplayOffset: overlayContent.liveEffectiveCharCount,
+                inDisplayWords: overlayContent.words,
+                prompt: overlayContent.promptScript
+            )
+        }
+
+        let (_, promptScript, recognitionText) = populateDisplayContent(
+            rawText: raw,
+            targetWPM: overlayContent.targetWPM,
+            startAtLastCard: false
+        )
+
+        let mappedOffset: Int
+        if newMode == .talkingPoints, let deck = overlayContent.talkingPointsDeck, !deck.cards.isEmpty {
+            let clampedCard = max(0, min(overlayContent.activeCardIndex, deck.cards.count - 1))
+            overlayContent.activeCardIndex = clampedCard
+            mappedOffset = deck.cards[clampedCard].promptCharacterRange.lowerBound
+        } else {
+            mappedOffset = max(0, min(oldPromptOffset, promptScript.characterCount))
+        }
+
+        overlayContent.inlineEditTargetCharOffset = mappedOffset
+        overlayContent.inlineEditRevision &+= 1
+
+        takeSession.updateScript(promptScript, preservingCharacterOffset: mappedOffset)
+        if NotchSettings.shared.listeningMode != .classic {
+            speechRecognizer.updateText(recognitionText, preservingCharCount: mappedOffset)
+            if speechRecognizer.isListening {
+                speechRecognizer.jumpTo(charOffset: mappedOffset, forceTaskRestart: true)
+            }
+        }
+        updateTalkingPointsTimerLifecycle()
+    }
+
+    // MARK: - Talking Points Central Timer & Navigation
+
+    private func updateTalkingPointsTimerLifecycle() {
+        let shouldRun = isShowing
+            && !isDismissing
+            && NotchSettings.shared.displayMode == .talkingPoints
+        if shouldRun {
+            guard talkingPointsTimer == nil else { return }
+            talkingPointsTimer = Timer.publish(every: 1.0, on: .main, in: .common)
+                .autoconnect()
+                .sink { [weak self] _ in
+                    self?.tickTalkingPointsCardTimer()
+                }
+        } else {
+            talkingPointsTimer?.cancel()
+            talkingPointsTimer = nil
+        }
+    }
+
+    private func tickTalkingPointsCardTimer() {
+        guard isShowing,
+              !isDismissing,
+              NotchSettings.shared.displayMode == .talkingPoints,
+              !takeSession.isAwaitingOBSStart,
+              !overlayContent.isPreRollActive,
+              !overlayContent.isInlineEditing,
+              let deck = overlayContent.talkingPointsDeck,
+              !deck.cards.isEmpty else { return }
+
+        let isRunning: Bool = {
+            switch NotchSettings.shared.listeningMode {
+            case .classic:
+                return !overlayContent.isClassicPaused
+            case .wordTracking, .silencePaused:
+                return speechRecognizer.isListening
+            }
+        }()
+        guard isRunning else { return }
+        overlayContent.cardElapsedSeconds += 1
+    }
+
+    func checkTalkingPointsVoiceAdvance() {
+        guard isShowing,
+              !isDismissing,
+              NotchSettings.shared.displayMode == .talkingPoints,
+              NotchSettings.shared.talkingPointsAutoAdvanceOnVoice,
+              NotchSettings.shared.listeningMode == .wordTracking,
+              !takeSession.isAwaitingOBSStart,
+              !overlayContent.isPreRollActive,
+              !overlayContent.isInlineEditing,
+              let deck = overlayContent.talkingPointsDeck,
+              !deck.cards.isEmpty else { return }
+
+        let nextIdx = deck.nextCardIndex(
+            from: overlayContent.activeCardIndex,
+            recognizedCharacterCount: speechRecognizer.recognizedCharCount
+        )
+        if nextIdx != overlayContent.activeCardIndex {
+            overlayContent.activeCardIndex = nextIdx
+            overlayContent.cardElapsedSeconds = 0
+        }
+    }
+
+    func advanceTalkingPointCard() {
+        guard isShowing,
+              !isDismissing,
+              !takeSession.isAwaitingOBSStart,
+              !overlayContent.isPreRollActive,
+              !overlayContent.isInlineEditing else { return }
+        guard let deck = overlayContent.talkingPointsDeck, !deck.cards.isEmpty else {
+            TextreamService.shared.advanceToNextPage()
+            return
+        }
+        if overlayContent.activeCardIndex + 1 < deck.cards.count {
+            let nextIdx = overlayContent.activeCardIndex + 1
+            overlayContent.activeCardIndex = nextIdx
+            overlayContent.cardElapsedSeconds = 0
+            let targetOffset = deck.cards[nextIdx].promptCharacterRange.lowerBound
+            if NotchSettings.shared.listeningMode != .classic {
+                speechRecognizer.jumpTo(charOffset: targetOffset, forceTaskRestart: true)
+            }
+        } else if overlayContent.hasNextPage {
+            TextreamService.shared.advanceToNextPage()
+        }
+    }
+
+    func rewindTalkingPointCard() {
+        guard isShowing,
+              !isDismissing,
+              !takeSession.isAwaitingOBSStart,
+              !overlayContent.isPreRollActive,
+              !overlayContent.isInlineEditing else { return }
+        guard let deck = overlayContent.talkingPointsDeck, !deck.cards.isEmpty else {
+            TextreamService.shared.goToPreviousPage()
+            return
+        }
+        if overlayContent.activeCardIndex > 0 {
+            let prevIdx = overlayContent.activeCardIndex - 1
+            overlayContent.activeCardIndex = prevIdx
+            overlayContent.cardElapsedSeconds = 0
+            let targetOffset = deck.cards[prevIdx].promptCharacterRange.lowerBound
+            if NotchSettings.shared.listeningMode != .classic {
+                speechRecognizer.jumpTo(charOffset: targetOffset, forceTaskRestart: true)
+            }
+        } else {
+            TextreamService.shared.goToPreviousPage(startAtLastCard: true)
+        }
+    }
+
+    // MARK: - Mid-Take Inline Edit Lifecycle
+
+    func beginInlineEdit() {
+        guard isShowing,
+              !isDismissing,
+              !takeSession.isAwaitingOBSStart,
+              !overlayContent.isPreRollActive,
+              !overlayContent.isInlineEditing,
+              !TextreamService.shared.isDirectorReading else { return }
+
+        let raw = overlayContent.rawText.isEmpty ? activePromptText : overlayContent.rawText
+        guard !raw.isEmpty else { return }
+
+        // Pause first if currently running
+        triggerPause()
+
+        let settings = NotchSettings.shared
+        let scope: InlineEditScope
+        let currentPromptOffset: Int
+
+        if settings.displayMode == .talkingPoints, let deck = overlayContent.talkingPointsDeck, !deck.cards.isEmpty {
+            let cardIdx = max(0, min(overlayContent.activeCardIndex, deck.cards.count - 1))
+            scope = .talkingPointCard(index: cardIdx)
+            currentPromptOffset = deck.cards[cardIdx].promptCharacterRange.lowerBound
+        } else {
+            scope = .sentence
+            if settings.listeningMode == .wordTracking {
+                currentPromptOffset = speechRecognizer.recognizedCharCount
+            } else {
+                currentPromptOffset = PromptInlineEditor.promptOffset(
+                    fromDisplayOffset: overlayContent.liveEffectiveCharCount,
+                    inDisplayWords: overlayContent.words,
+                    prompt: overlayContent.promptScript
+                )
+            }
+        }
+
+        guard let context = PromptInlineEditor.extractContext(
+            from: raw,
+            at: currentPromptOffset,
+            scope: scope,
+            talkingPointsDeck: overlayContent.talkingPointsDeck
+        ) else { return }
+
+        overlayContent.showPagePicker = false
+        overlayContent.showSmartFitPopover = false
+        overlayContent.inlineEditError = nil
+        overlayContent.inlineEditContext = context
+        overlayContent.isInlineEditing = true
+
+        // Capture previously active external app before activating Dante for text input.
+        previousFrontmostApp = NSWorkspace.shared.frontmostApplication
+
+        // Pause mouse/cursor screen tracking so the editor never teleports while typing.
+        stopMouseTracking()
+        stopCursorTracking()
+
+        if let panel {
+            if settings.overlayMode == .floating {
+                preInlineEditMovableByBackground = panel.isMovableByWindowBackground
+                preInlineEditIgnoresMouseEvents = panel.ignoresMouseEvents
+                panel.isMovableByWindowBackground = false
+                panel.ignoresMouseEvents = false
+            }
+
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+
+            if settings.overlayMode == .floating {
+                // Floating header is 29pt + 190pt editor = 219pt minimum height.
+                let minEditorPanelHeight: CGFloat = 219
+                if panel.frame.height < minEditorPanelHeight {
+                    preInlineEditPanelFrame = panel.frame
+                    let delta = minEditorPanelHeight - panel.frame.height
+                    var expanded = panel.frame
+                    expanded.origin.y -= delta
+                    expanded.size.height = minEditorPanelHeight
+                    if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+                        expanded.origin.y = max(visible.minY + 4, min(expanded.origin.y, visible.maxY - expanded.size.height))
+                    }
+                    panel.setFrame(expanded, display: true, animate: false)
+                }
+            } else if settings.overlayMode == .pinned {
+                if let frameTracker {
+                    let expandedHeight = frameTracker.menuBarHeight + max(settings.textAreaHeight, 190)
+                    frameTracker.visibleHeight = expandedHeight
+                }
+            }
+        }
+    }
+
+    func commitInlineEdit(_ editedSegment: String, resumeAfterSave: Bool) {
+        guard overlayContent.isInlineEditing,
+              let context = overlayContent.inlineEditContext else { return }
+
+        let raw = overlayContent.rawText.isEmpty ? activePromptText : overlayContent.rawText
+        let result: PromptInlineEditResult
+        do {
+            result = try PromptInlineEditor.apply(
+                editedSegment: editedSegment,
+                to: raw,
+                context: context
+            )
+        } catch PromptInlineEditError.emptyScriptNotAllowed {
+            overlayContent.inlineEditError = "Script cannot be empty. Enter text or cancel."
+            return
+        } catch {
+            overlayContent.inlineEditError = "Unable to apply edit."
+            return
+        }
+
+        let settings = NotchSettings.shared
+        let now = ProcessInfo.processInfo.systemUptime
+        activePromptText = result.updatedRawText
+        overlayContent.rawText = result.updatedRawText
+
+        let finalPromptScript: PromptScript
+        let finalPreservedOffset: Int
+        let finalDisplayWords: [String]
+        let finalParagraphBreaks: Set<Int>
+        let finalTotalChars: Int
+        let recognitionText: String
+
+        if settings.displayMode == .talkingPoints {
+            let oldCount = overlayContent.talkingPointsDeck?.cards.count ?? 0
+            let newDeck = TalkingPointsParser.parse(
+                result.updatedRawText,
+                targetWPM: overlayContent.targetWPM,
+                defaultCardSeconds: settings.talkingPointsDefaultCardSeconds
+            )
+            let clampedCard = max(0, min(overlayContent.activeCardIndex, max(0, newDeck.cards.count - 1)))
+            if newDeck.cards.count < oldCount && clampedCard != overlayContent.activeCardIndex {
+                overlayContent.cardElapsedSeconds = 0
+            }
+            overlayContent.activeCardIndex = clampedCard
+            overlayContent.talkingPointsDeck = newDeck
+            overlayContent.talkingPointsDeckRevision &+= 1
+            finalPromptScript = newDeck.spokenPromptScript
+            finalPreservedOffset = newDeck.cards.indices.contains(clampedCard)
+                ? newDeck.cards[clampedCard].promptCharacterRange.lowerBound
+                : 0
+            finalDisplayWords = finalPromptScript.words.map(\.text)
+            finalParagraphBreaks = []
+            finalTotalChars = finalPromptScript.characterCount
+            recognitionText = finalPromptScript.text
+        } else {
+            finalPromptScript = result.updatedPromptScript
+            finalPreservedOffset = result.preservedPromptOffset
+            finalDisplayWords = finalPromptScript.words.map(\.text)
+            finalParagraphBreaks = paragraphBreakWordIndices(in: result.updatedRawText, script: finalPromptScript)
+            finalTotalChars = finalPromptScript.characterCount
+            recognitionText = result.updatedRawText
+        }
+
+        overlayContent.words = finalDisplayWords
+        overlayContent.promptScript = finalPromptScript
+        overlayContent.paragraphBreakBeforeWordIndices = finalParagraphBreaks
+        overlayContent.totalCharCount = finalTotalChars
+        overlayContent.contentRevision = OverlayContent.allocateContentRevision()
+        overlayContent.inlineEditTargetCharOffset = finalPreservedOffset
+        overlayContent.inlineEditError = nil
+
+        // Update speech recognizer & take analytics in-place without resetting timers or recording false retakes.
+        if settings.listeningMode != .classic {
+            speechRecognizer.updateText(recognitionText, preservingCharCount: finalPreservedOffset)
+        }
+        takeSession.updateScript(
+            finalPromptScript,
+            preservingCharacterOffset: finalPreservedOffset,
+            at: now
+        )
+
+        // Increment revision AFTER words/promptScript/targetOffset are all updated.
+        overlayContent.inlineEditRevision &+= 1
+
+        // Persist & propagate to ExternalDisplay, BrowserServer, DirectorServer, and ScriptLibraryStore.
+        let preservedWordProgress = PromptInlineEditor.displayWordProgress(
+            forPromptOffset: finalPreservedOffset,
+            inDisplayWords: finalDisplayWords,
+            prompt: finalPromptScript
+        )
+        TextreamService.shared.persistAndPropagateInlineEdit(
+            updatedRawText: result.updatedRawText,
+            displayWords: finalDisplayWords,
+            promptScript: finalPromptScript,
+            paragraphBreakBeforeWordIndices: finalParagraphBreaks,
+            totalCharCount: finalTotalChars,
+            talkingPointsDeck: overlayContent.talkingPointsDeck,
+            preservedPromptOffset: finalPreservedOffset,
+            preservedWordProgress: preservedWordProgress
+        )
+
+        exitInlineEdit(reactivatePreviousApp: true)
+
+        if resumeAfterSave {
+            triggerResume()
+        }
+    }
+
+    func cancelInlineEdit() {
+        guard overlayContent.isInlineEditing else { return }
+        // Cancel ALWAYS keeps the prompter paused so the creator is never ambushed.
+        exitInlineEdit(reactivatePreviousApp: true)
+    }
+
+    private func exitInlineEdit(reactivatePreviousApp: Bool) {
+        let wasEditing = overlayContent.isInlineEditing
+        overlayContent.isInlineEditing = false
+        overlayContent.inlineEditContext = nil
+        overlayContent.inlineEditError = nil
+
+        let settings = NotchSettings.shared
+        if let panel {
+            if settings.overlayMode == .floating {
+                if let movable = preInlineEditMovableByBackground {
+                    panel.isMovableByWindowBackground = movable
+                }
+                if let ignores = preInlineEditIgnoresMouseEvents {
+                    panel.ignoresMouseEvents = ignores
+                }
+                if let savedFrame = preInlineEditPanelFrame {
+                    var restored = panel.frame
+                    let heightDelta = restored.size.height - savedFrame.size.height
+                    restored.size.height = savedFrame.size.height
+                    restored.origin.y += heightDelta
+                    if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+                        restored.origin.y = max(visible.minY + 4, min(restored.origin.y, visible.maxY - restored.size.height))
+                    }
+                    panel.setFrame(restored, display: true, animate: true)
+                }
+            } else if settings.overlayMode == .pinned, let frameTracker {
+                frameTracker.visibleHeight = frameTracker.menuBarHeight + settings.textAreaHeight
+            }
+        }
+        preInlineEditPanelFrame = nil
+        preInlineEditMovableByBackground = nil
+        preInlineEditIgnoresMouseEvents = nil
+
+        if wasEditing && isShowing && !isDismissing {
+            if settings.overlayMode == .pinned && settings.notchDisplayMode == .followMouse {
+                startMouseTracking()
+            } else if settings.overlayMode == .floating && settings.followCursorWhenUndocked {
+                startCursorTracking()
+            }
+        }
+
+        let appToRestore = previousFrontmostApp
+        previousFrontmostApp = nil
+        if reactivatePreviousApp,
+           let appToRestore,
+           !appToRestore.isTerminated {
+            if appToRestore.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                appToRestore.activate()
+            } else if let panel, panel.isKeyWindow {
+                panel.resignKey()
+                if let mainWindow = NSApp.windows.first(where: { $0.isVisible && !($0 is PrompterPanel) && $0.canBecomeKey }) {
+                    mainWindow.makeKey()
+                }
+            }
         }
     }
 
@@ -701,7 +1231,15 @@ class NotchOverlayController: NSObject {
             onSkipPreRoll: { [weak self] in self?.skipPreRoll() },
             onDismiss: { [weak self] in self?.dismiss() },
             onRequestAccessibilityAccess: { [weak self] in self?.requestAccessibilityFromOverlay() },
-            onDismissAccessibilityBanner: { [weak self] in self?.dismissAccessibilityBanner() }
+            onDismissAccessibilityBanner: { [weak self] in self?.dismissAccessibilityBanner() },
+            onRequestInlineEdit: { [weak self] in self?.beginInlineEdit() },
+            onSaveInlineEditPaused: { [weak self] text in self?.commitInlineEdit(text, resumeAfterSave: false) },
+            onSaveInlineEditAndResume: { [weak self] text in self?.commitInlineEdit(text, resumeAfterSave: true) },
+            onCancelInlineEdit: { [weak self] in self?.cancelInlineEdit() },
+            onPreviousCard: { [weak self] in self?.rewindTalkingPointCard() },
+            onNextCard: { [weak self] in self?.advanceTalkingPointCard() },
+            onRewindAction: { [weak self] in self?.triggerRewindSentence() },
+            onTogglePause: { [weak self] in self?.triggerTogglePause() }
         )
         .preferredColorScheme(.dark)
         let contentView = NSHostingView(rootView: overlayView)
@@ -760,7 +1298,15 @@ class NotchOverlayController: NSObject {
             onSkipPreRoll: { [weak self] in self?.skipPreRoll() },
             onDismiss: { [weak self] in self?.dismiss() },
             onRequestAccessibilityAccess: { [weak self] in self?.requestAccessibilityFromOverlay() },
-            onDismissAccessibilityBanner: { [weak self] in self?.dismissAccessibilityBanner() }
+            onDismissAccessibilityBanner: { [weak self] in self?.dismissAccessibilityBanner() },
+            onRequestInlineEdit: { [weak self] in self?.beginInlineEdit() },
+            onSaveInlineEditPaused: { [weak self] text in self?.commitInlineEdit(text, resumeAfterSave: false) },
+            onSaveInlineEditAndResume: { [weak self] text in self?.commitInlineEdit(text, resumeAfterSave: true) },
+            onCancelInlineEdit: { [weak self] in self?.cancelInlineEdit() },
+            onPreviousCard: { [weak self] in self?.rewindTalkingPointCard() },
+            onNextCard: { [weak self] in self?.advanceTalkingPointCard() },
+            onRewindAction: { [weak self] in self?.triggerRewindSentence() },
+            onTogglePause: { [weak self] in self?.triggerTogglePause() }
         )
         .preferredColorScheme(settings.appAppearance.colorScheme)
         let contentView = NSHostingView(rootView: floatingView)
@@ -799,7 +1345,14 @@ class NotchOverlayController: NSObject {
             takeSession: takeSession,
             takeHistoryStore: takeHistoryStore,
             onSkipPreRoll: { [weak self] in self?.skipPreRoll() },
-            onDismiss: { [weak self] in self?.dismiss() }
+            onDismiss: { [weak self] in self?.dismiss() },
+            onRequestInlineEdit: { [weak self] in self?.beginInlineEdit() },
+            onSaveInlineEditPaused: { [weak self] text in self?.commitInlineEdit(text, resumeAfterSave: false) },
+            onSaveInlineEditAndResume: { [weak self] text in self?.commitInlineEdit(text, resumeAfterSave: true) },
+            onCancelInlineEdit: { [weak self] in self?.cancelInlineEdit() },
+            onPreviousCard: { [weak self] in self?.rewindTalkingPointCard() },
+            onNextCard: { [weak self] in self?.advanceTalkingPointCard() },
+            onTogglePause: { [weak self] in self?.triggerTogglePause() }
         )
         .preferredColorScheme(.dark)
         let contentView = NSHostingView(rootView: fullscreenView)
@@ -841,7 +1394,15 @@ class NotchOverlayController: NSObject {
             onSkipPreRoll: { [weak self] in self?.skipPreRoll() },
             onDismiss: { [weak self] in self?.dismiss() },
             onRequestAccessibilityAccess: { [weak self] in self?.requestAccessibilityFromOverlay() },
-            onDismissAccessibilityBanner: { [weak self] in self?.dismissAccessibilityBanner() }
+            onDismissAccessibilityBanner: { [weak self] in self?.dismissAccessibilityBanner() },
+            onRequestInlineEdit: { [weak self] in self?.beginInlineEdit() },
+            onSaveInlineEditPaused: { [weak self] text in self?.commitInlineEdit(text, resumeAfterSave: false) },
+            onSaveInlineEditAndResume: { [weak self] text in self?.commitInlineEdit(text, resumeAfterSave: true) },
+            onCancelInlineEdit: { [weak self] in self?.cancelInlineEdit() },
+            onPreviousCard: { [weak self] in self?.rewindTalkingPointCard() },
+            onNextCard: { [weak self] in self?.advanceTalkingPointCard() },
+            onRewindAction: { [weak self] in self?.triggerRewindSentence() },
+            onTogglePause: { [weak self] in self?.triggerTogglePause() }
         )
         .preferredColorScheme(settings.appAppearance.colorScheme)
         let contentView = NSHostingView(rootView: floatingView)
@@ -901,8 +1462,13 @@ class NotchOverlayController: NSObject {
 
     func dismiss(obsOutputFilename: String? = nil) {
         guard !isDismissing else { return }
+        if overlayContent.isInlineEditing {
+            exitInlineEdit(reactivatePreviousApp: false)
+        }
         isDismissing = true
         overlayContent.isClassicPaused = true
+        talkingPointsTimer?.cancel()
+        talkingPointsTimer = nil
         overlayContent.showSmartFitPopover = false
 
         // Synchronously stop pre-roll, global/local key monitors, and speech capture
@@ -936,6 +1502,8 @@ class NotchOverlayController: NSObject {
             self.pendingDismissWorkItem = nil
             self.stopMouseTracking()
             self.stopCursorTracking()
+            self.talkingPointsTimer?.cancel()
+            self.talkingPointsTimer = nil
             self.removeStopButton()
             self.removeKeyMonitor()
             self.cancellables.removeAll()
@@ -953,7 +1521,21 @@ class NotchOverlayController: NSObject {
     }
 
     func triggerRewindSentence() {
-        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isPreRollActive else { return }
+        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isPreRollActive, !overlayContent.isInlineEditing else { return }
+        if NotchSettings.shared.displayMode == .talkingPoints {
+            if overlayContent.cardElapsedSeconds > 3 {
+                overlayContent.cardElapsedSeconds = 0
+                if let deck = overlayContent.talkingPointsDeck,
+                   deck.cards.indices.contains(overlayContent.activeCardIndex),
+                   NotchSettings.shared.listeningMode != .classic {
+                    let targetOffset = deck.cards[overlayContent.activeCardIndex].promptCharacterRange.lowerBound
+                    speechRecognizer.jumpTo(charOffset: targetOffset, forceTaskRestart: true)
+                }
+            } else {
+                rewindTalkingPointCard()
+            }
+            return
+        }
         if NotchSettings.shared.listeningMode == .wordTracking {
             speechRecognizer.rewindSentence()
         } else {
@@ -962,7 +1544,7 @@ class NotchOverlayController: NSObject {
     }
 
     func triggerTogglePause() {
-        guard !isDismissing, !takeSession.isAwaitingOBSStart else { return }
+        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isInlineEditing else { return }
         if overlayContent.isPreRollActive {
             skipPreRoll()
             return
@@ -977,7 +1559,7 @@ class NotchOverlayController: NSObject {
     }
 
     func triggerPause() {
-        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isPreRollActive else { return }
+        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isPreRollActive, !overlayContent.isInlineEditing else { return }
         if NotchSettings.shared.listeningMode == .classic {
             overlayContent.isClassicPaused = true
         } else if speechRecognizer.isListening || speechRecognizer.isStarting {
@@ -986,7 +1568,7 @@ class NotchOverlayController: NSObject {
     }
 
     func triggerResume() {
-        guard !isDismissing, !takeSession.isAwaitingOBSStart else { return }
+        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isInlineEditing else { return }
         if overlayContent.isPreRollActive {
             skipPreRoll()
             return
@@ -999,13 +1581,13 @@ class NotchOverlayController: NSObject {
     }
 
     func triggerAdjustSpeed(delta: Double) {
-        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isPreRollActive else { return }
+        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isPreRollActive, !overlayContent.isInlineEditing else { return }
         let next = min(8.0, max(0.5, (NotchSettings.shared.scrollSpeed + delta) * 2.0) / 2.0)
         NotchSettings.shared.scrollSpeed = (next * 2).rounded() / 2
     }
 
     func triggerDropMarker(label: String = "Studio Marker") {
-        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isPreRollActive else { return }
+        guard !isDismissing, !takeSession.isAwaitingOBSStart, !overlayContent.isPreRollActive, !overlayContent.isInlineEditing else { return }
         overlayContent.lastMarkerLabel = label
         overlayContent.manualMarkerRevision &+= 1
     }
@@ -1015,13 +1597,19 @@ class NotchOverlayController: NSObject {
         if takeSession.isAwaitingOBSStart && action != .stop {
             return
         }
+        if overlayContent.isInlineEditing {
+            if action == .stop {
+                cancelInlineEdit()
+            }
+            return
+        }
         if overlayContent.isPreRollActive {
             switch action {
             case .togglePause:
                 skipPreRoll()
             case .stop:
                 dismiss()
-            case .rewindSentence, .nextPage, .previousPage, .speedUp, .speedDown, .dropMarker:
+            case .rewindSentence, .nextPage, .previousPage, .speedUp, .speedDown, .dropMarker, .editCurrentLine:
                 break
             }
             return
@@ -1033,15 +1621,25 @@ class NotchOverlayController: NSObject {
         case .rewindSentence:
             triggerRewindSentence()
         case .nextPage:
-            TextreamService.shared.advanceToNextPage()
+            if NotchSettings.shared.displayMode == .talkingPoints {
+                advanceTalkingPointCard()
+            } else {
+                TextreamService.shared.advanceToNextPage()
+            }
         case .previousPage:
-            TextreamService.shared.goToPreviousPage()
+            if NotchSettings.shared.displayMode == .talkingPoints {
+                rewindTalkingPointCard()
+            } else {
+                TextreamService.shared.goToPreviousPage()
+            }
         case .speedUp:
             triggerAdjustSpeed(delta: 0.5)
         case .speedDown:
             triggerAdjustSpeed(delta: -0.5)
         case .dropMarker:
             triggerDropMarker()
+        case .editCurrentLine:
+            beginInlineEdit()
         case .stop:
             if overlayContent.showSmartFitPopover {
                 overlayContent.showSmartFitPopover = false
@@ -1078,11 +1676,16 @@ class NotchOverlayController: NSObject {
     }
 
     private func forceClose(releaseLocalModel: Bool = true) {
+        if overlayContent.isInlineEditing {
+            exitInlineEdit(reactivatePreviousApp: false)
+        }
         dismissGeneration &+= 1
         pendingDismissWorkItem?.cancel()
         pendingDismissWorkItem = nil
         overlayContent.showSmartFitPopover = false
         cancelPreRoll()
+        talkingPointsTimer?.cancel()
+        talkingPointsTimer = nil
         MainActor.assumeIsolated {
             AccessibilityPermissionMonitor.shared.stopPolling()
         }
@@ -1118,16 +1721,19 @@ class NotchOverlayController: NSObject {
     }
 
     private func observeDismiss() {
-        // Single timer polls all conditions instead of two separate timers
+        // Single timer polls all conditions instead of separate timers
         Timer.publish(every: 0.1, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
                 guard let self else { return }
 
+                // Talking Points Smart Follow voice auto-advance
+                self.checkTalkingPointsVoiceAdvance()
+
                 // Check for page advance
                 if self.speechRecognizer.shouldAdvancePage {
                     self.speechRecognizer.shouldAdvancePage = false
-                    if !self.takeSession.isAwaitingOBSStart {
+                    if !self.takeSession.isAwaitingOBSStart, !self.overlayContent.isInlineEditing {
                         self.onNextPage?()
                     }
                 }
@@ -1135,7 +1741,7 @@ class NotchOverlayController: NSObject {
                 // Check for page jump from page picker
                 if let targetIndex = self.overlayContent.jumpToPageIndex {
                     self.overlayContent.jumpToPageIndex = nil
-                    if !self.takeSession.isAwaitingOBSStart {
+                    if !self.takeSession.isAwaitingOBSStart, !self.overlayContent.isInlineEditing {
                         TextreamService.shared.jumpToPage(index: targetIndex)
                     }
                 }
@@ -1178,25 +1784,28 @@ class NotchOverlayController: NSObject {
         panel != nil && !isDismissing
     }
 
-    // MARK: - Floating Stop Button
+    // MARK: - Floating Stop & Edit Pill (Follow-Cursor Mode)
 
     private func showStopButton(on screen: NSScreen) {
         guard stopButtonPanel == nil else { return }
 
-        let buttonSize: CGFloat = 36
+        let pillWidth: CGFloat = 78
+        let pillHeight: CGFloat = 36
         let margin: CGFloat = 8
         let screenFrame = screen.frame
         let visibleFrame = screen.visibleFrame
         let menuBarBottom = visibleFrame.maxY
-        let x = screenFrame.midX - buttonSize / 2
-        let y = menuBarBottom - buttonSize - margin
+        let x = screenFrame.midX - pillWidth / 2
+        let y = menuBarBottom - pillHeight - margin
 
-        let stopView = NSHostingView(rootView: StopButtonView { [weak self] in
-            self?.dismiss()
-        })
+        let stopView = NSHostingView(rootView: StopButtonView(
+            content: overlayContent,
+            onEditInline: { [weak self] in self?.beginInlineEdit() },
+            onStop: { [weak self] in self?.dismiss() }
+        ))
 
         let panel = PrompterPanel(
-            contentRect: NSRect(x: x, y: y, width: buttonSize, height: buttonSize),
+            contentRect: NSRect(x: x, y: y, width: pillWidth, height: pillHeight),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -1226,31 +1835,62 @@ class NotchOverlayController: NSObject {
     }
 }
 
-// MARK: - Floating Stop Button View
+// MARK: - Floating Stop & Edit Pill View
 
 struct StopButtonView: View {
+    var content: OverlayContent? = nil
+    var onEditInline: (() -> Void)? = nil
     let onStop: () -> Void
 
     private let palette = DantePalette(colorScheme: .dark)
 
+    private var editDisabled: Bool {
+        guard let content else { return false }
+        return content.isPreRollActive || content.isInlineEditing
+    }
+
     var body: some View {
-        Button(action: onStop) {
-            Image(systemName: "stop.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(palette.statusDanger)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
-                )
+        HStack(spacing: 6) {
+            if let onEditInline {
+                Button(action: onEditInline) {
+                    Image(systemName: "pencil.line")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(palette.surface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(editDisabled)
+                .opacity(editDisabled ? 0.35 : 1)
+                .accessibilityLabel("Edit current line")
+                .help("Edit current line (E / ⌘E)")
+            }
+
+            Button(action: onStop) {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(palette.statusDanger)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop prompter")
+            .help("Stop prompter (Esc)")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Stop prompter")
-        .help("Stop prompter (Esc)")
     }
 }
 
@@ -1939,6 +2579,14 @@ struct NotchOverlayView: View {
     var onDismiss: (() -> Void)? = nil
     var onRequestAccessibilityAccess: (() -> Void)? = nil
     var onDismissAccessibilityBanner: (() -> Void)? = nil
+    var onRequestInlineEdit: (() -> Void)? = nil
+    var onSaveInlineEditPaused: ((String) -> Void)? = nil
+    var onSaveInlineEditAndResume: ((String) -> Void)? = nil
+    var onCancelInlineEdit: (() -> Void)? = nil
+    var onPreviousCard: (() -> Void)? = nil
+    var onNextCard: (() -> Void)? = nil
+    var onRewindAction: (() -> Void)? = nil
+    var onTogglePause: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let palette = DantePalette(colorScheme: .dark)
@@ -1946,6 +2594,7 @@ struct NotchOverlayView: View {
     private var words: [String] { content.words }
     private var totalCharCount: Int { content.totalCharCount }
     private var hasNextPage: Bool { content.hasNextPage }
+    private var isTalkingPoints: Bool { NotchSettings.shared.displayMode == .talkingPoints }
 
     // Animation state - 0.0 = notch size, 1.0 = full size
     @State private var expansion: CGFloat
@@ -1962,7 +2611,9 @@ struct NotchOverlayView: View {
     @State private var autoDismissTask: Task<Void, Never>? = nil
     @State private var isHoveringDoneSummary: Bool = false
     @State private var lastHandledRestartRevision: Int = 0
+    @State private var lastHandledInlineEditRevision: Int = 0
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
+    @State private var suppressedTelemetryOffset: Int? = nil
     @State private var showRetakeBadge: Bool = false
     @State private var prompterViewportSize: CGSize = CGSize(width: 316, height: 110)
 
@@ -1986,7 +2637,15 @@ struct NotchOverlayView: View {
         onSkipPreRoll: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil,
         onRequestAccessibilityAccess: (() -> Void)? = nil,
-        onDismissAccessibilityBanner: (() -> Void)? = nil
+        onDismissAccessibilityBanner: (() -> Void)? = nil,
+        onRequestInlineEdit: (() -> Void)? = nil,
+        onSaveInlineEditPaused: ((String) -> Void)? = nil,
+        onSaveInlineEditAndResume: ((String) -> Void)? = nil,
+        onCancelInlineEdit: (() -> Void)? = nil,
+        onPreviousCard: (() -> Void)? = nil,
+        onNextCard: (() -> Void)? = nil,
+        onRewindAction: (() -> Void)? = nil,
+        onTogglePause: (() -> Void)? = nil
     ) {
         self.content = content
         self.speechRecognizer = speechRecognizer
@@ -1999,6 +2658,14 @@ struct NotchOverlayView: View {
         self.onDismiss = onDismiss
         self.onRequestAccessibilityAccess = onRequestAccessibilityAccess
         self.onDismissAccessibilityBanner = onDismissAccessibilityBanner
+        self.onRequestInlineEdit = onRequestInlineEdit
+        self.onSaveInlineEditPaused = onSaveInlineEditPaused
+        self.onSaveInlineEditAndResume = onSaveInlineEditAndResume
+        self.onCancelInlineEdit = onCancelInlineEdit
+        self.onPreviousCard = onPreviousCard
+        self.onNextCard = onNextCard
+        self.onRewindAction = onRewindAction
+        self.onTogglePause = onTogglePause
         _expansion = State(initialValue: startExpanded ? 1 : 0)
         _contentVisible = State(initialValue: startExpanded)
     }
@@ -2044,8 +2711,24 @@ struct NotchOverlayView: View {
         }
     }
 
+    private var effectivePromptCharOffset: Int {
+        if listeningMode == .wordTracking {
+            return speechRecognizer.recognizedCharCount
+        }
+        return PromptInlineEditor.promptOffset(
+            fromDisplayOffset: effectiveCharCount,
+            inDisplayWords: words,
+            prompt: content.promptScript
+        )
+    }
+
     var isDone: Bool {
-        totalCharCount > 0 && effectiveCharCount >= totalCharCount
+        guard !isTalkingPoints, !content.isInlineEditing else { return false }
+        return totalCharCount > 0 && effectiveCharCount >= totalCharCount
+    }
+
+    private var effectiveTextAreaHeight: CGFloat {
+        max(NotchSettings.shared.textAreaHeight, content.isInlineEditing ? 190 : 0)
     }
 
     // Interpolated values based on expansion
@@ -2057,9 +2740,18 @@ struct NotchOverlayView: View {
         8 + (18 - 8) * expansion
     }
 
-    var body: some View {
+    private var classicScrollLoopActive: Bool {
+        listeningMode != .wordTracking
+            && !isTalkingPoints
+            && !takeSession.isAwaitingOBSStart
+            && !content.isClassicPaused
+            && !content.isPreRollActive
+            && !content.isInlineEditing
+    }
+
+    private var notchStageView: some View {
         GeometryReader { geo in
-            let targetHeight = menuBarHeight + NotchSettings.shared.textAreaHeight
+            let targetHeight = menuBarHeight + effectiveTextAreaHeight
             let currentHeight = notchHeight + (targetHeight - notchHeight) * expansion
             let currentWidth = notchWidth + (geo.size.width - notchWidth) * expansion
 
@@ -2071,12 +2763,28 @@ struct NotchOverlayView: View {
                     VStack(spacing: 0) {
                         notchTopEarBar
 
-                        if content.showPagePicker {
-                            pagePickerView
-                        } else if isDone && (listeningMode == .wordTracking || hasNextPage) {
-                            doneView
-                        } else {
-                            prompterView
+                        ZStack {
+                            if content.showPagePicker {
+                                pagePickerView
+                            } else if isDone && (listeningMode == .wordTracking || hasNextPage) {
+                                doneView
+                            } else {
+                                prompterView
+                                    .opacity(content.isInlineEditing ? 0 : 1)
+                                    .allowsHitTesting(!content.isInlineEditing)
+                                    .accessibilityHidden(content.isInlineEditing)
+                            }
+
+                            if content.isInlineEditing, let editContext = content.inlineEditContext {
+                                StudioInlineEditOverlay(
+                                    context: editContext,
+                                    errorMessage: content.inlineEditError,
+                                    compact: true,
+                                    onSavePaused: { onSaveInlineEditPaused?($0) },
+                                    onSaveAndResume: { onSaveInlineEditAndResume?($0) },
+                                    onCancel: { onCancelInlineEdit?() }
+                                )
+                            }
                         }
                     }
                     .padding(.horizontal, topInset)
@@ -2088,13 +2796,14 @@ struct NotchOverlayView: View {
             .frame(width: currentWidth, height: currentHeight, alignment: .top)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
-        .onChange(of: NotchSettings.shared.textAreaHeight) { _, newHeight in
+        .onChange(of: effectiveTextAreaHeight) { _, newHeight in
             frameTracker.visibleHeight = menuBarHeight + newHeight
         }
         .onChange(of: NotchSettings.shared.notchWidth) { _, newWidth in
             frameTracker.visibleWidth = newWidth
         }
         .onAppear {
+            lastHandledInlineEditRevision = content.inlineEditRevision
             content.liveEffectiveCharCount = effectiveCharCount
             content.isEffectivelyListening = isEffectivelyListening
             guard !startExpanded else { return }
@@ -2154,103 +2863,141 @@ struct NotchOverlayView: View {
                 cancelAutoDismiss()
             }
         }
-        // Classic and voice-activated scrolling tick every 50 ms, only while they
-        // can move: word tracking, pre-roll, and pause do not spin a 20 Hz timer
-        // (benchmarks/PLAN.md #5). Advances by the real elapsed time.
-        .task(id: listeningMode != .wordTracking && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive) {
-            guard listeningMode != .wordTracking && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive else { return }
-            var last = ContinuousClock.now
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(50))
-                let now = ContinuousClock.now
-                let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
-                last = now
-                guard !isDone, !isUserScrolling, !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isClassicPaused else { continue }
-                let speed = NotchSettings.shared.scrollSpeed // words per second
-                switch listeningMode {
-                case .classic:
-                    timerWordProgress += speed * dt
-                case .silencePaused:
-                    if speechRecognizer.isListening && speechRecognizer.isSpeaking {
+        .onChange(of: content.isInlineEditing) { _, editing in
+            if editing {
+                cancelCountdown()
+                cancelAutoDismiss()
+            }
+        }
+    }
+
+    private var notchPlaybackLifecycleView: some View {
+        notchStageView
+            // Classic and voice-activated scrolling tick every 50 ms, only while they
+            // can move: word tracking, Talking Points, pre-roll, inline edit, and pause do not spin a 20 Hz timer.
+            .task(id: classicScrollLoopActive) {
+                guard classicScrollLoopActive else { return }
+                var last = ContinuousClock.now
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    let now = ContinuousClock.now
+                    let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
+                    last = now
+                    guard !isDone, !isUserScrolling, classicScrollLoopActive else { continue }
+                    let speed = NotchSettings.shared.scrollSpeed // words per second
+                    switch listeningMode {
+                    case .classic:
                         timerWordProgress += speed * dt
-                    }
-                case .wordTracking:
-                    break
-                }
-            }
-        }
-        .onChange(of: content.sessionRevision) { _, _ in
-            timerWordProgress = 0
-            isUserScrolling = false
-        }
-        .onChange(of: content.currentPageIndex) { _, _ in
-            timerWordProgress = 0
-            isUserScrolling = false
-            cancelCountdown()
-            cancelAutoDismiss()
-        }
-        .onChange(of: content.takeRestartRevision) { _, newRevision in
-            cancelAutoDismiss()
-            cancelCountdown()
-            lastHandledRestartRevision = newRevision
-            suppressNextZeroOffsetTelemetry = true
-            timerWordProgress = 0
-            content.isClassicPaused = false
-            isUserScrolling = false
-            showRetakeBadge = false
-            content.livePaceWPM = 0
-            content.livePaceDeltaSeconds = 0
-            content.liveElapsedSeconds = 0
-            content.liveEffectiveCharCount = 0
-            content.isEffectivelyListening = isEffectivelyListening
-        }
-        .onChange(of: isEffectivelyListening) { _, listening in
-            content.isEffectivelyListening = listening
-        }
-        .onChange(of: effectiveCharCount) { _, newOffset in
-            content.liveEffectiveCharCount = newOffset
-            if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
-                suppressNextZeroOffsetTelemetry = false
-                return
-            }
-            if newOffset > 0 {
-                suppressNextZeroOffsetTelemetry = false
-            }
-            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
-            takeSession.recordProgress(
-                characterOffset: newOffset,
-                at: ProcessInfo.processInfo.systemUptime,
-                isRetake: false,
-                overlayContent: content
-            )
-        }
-        .onChange(of: content.manualMarkerRevision) { _, _ in
-            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
-            takeSession.addManualMarker(
-                label: content.lastMarkerLabel,
-                at: ProcessInfo.processInfo.systemUptime
-            )
-        }
-        .onDisappear {
-            cancelCountdown()
-            cancelAutoDismiss()
-        }
-        .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
-            performSentenceRewind()
-        }
-        .onChange(of: speechRecognizer.retakeBannerRevision) { _, revision in
-            guard revision > 0 else { return }
-            withAnimation(.easeOut(duration: 0.16)) {
-                showRetakeBadge = true
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                if speechRecognizer.retakeBannerRevision == revision {
-                    withAnimation(.easeIn(duration: 0.2)) {
-                        showRetakeBadge = false
+                    case .silencePaused:
+                        if speechRecognizer.isListening && speechRecognizer.isSpeaking {
+                            timerWordProgress += speed * dt
+                        }
+                    case .wordTracking:
+                        break
                     }
                 }
             }
-        }
+            .onChange(of: content.contentResetRevision) { _, _ in
+                timerWordProgress = 0
+                isUserScrolling = false
+                cancelCountdown()
+                cancelAutoDismiss()
+            }
+            .onChange(of: content.currentPageIndex) { _, _ in
+                timerWordProgress = 0
+                isUserScrolling = false
+                cancelCountdown()
+                cancelAutoDismiss()
+            }
+            .onChange(of: content.takeRestartRevision) { _, newRevision in
+                cancelAutoDismiss()
+                cancelCountdown()
+                lastHandledRestartRevision = newRevision
+                suppressNextZeroOffsetTelemetry = true
+                timerWordProgress = 0
+                content.isClassicPaused = false
+                isUserScrolling = false
+                showRetakeBadge = false
+                content.livePaceWPM = 0
+                content.livePaceDeltaSeconds = 0
+                content.liveElapsedSeconds = 0
+                content.liveEffectiveCharCount = 0
+                content.isEffectivelyListening = isEffectivelyListening
+            }
+            .onChange(of: isEffectivelyListening) { _, listening in
+                content.isEffectivelyListening = listening
+            }
+    }
+
+    var body: some View {
+        notchPlaybackLifecycleView
+            // Register inlineEditRevision BEFORE effectiveCharCount so post-edit offset adjustments never log false retakes.
+            .onChange(of: content.inlineEditRevision) { _, newRevision in
+                lastHandledInlineEditRevision = newRevision
+                let targetPromptOffset = content.inlineEditTargetCharOffset
+                if listeningMode != .wordTracking {
+                    timerWordProgress = PromptInlineEditor.displayWordProgress(
+                        forPromptOffset: targetPromptOffset,
+                        inDisplayWords: words,
+                        prompt: content.promptScript
+                    )
+                }
+                let postEditOffset = effectiveCharCount
+                suppressedTelemetryOffset = postEditOffset
+                content.liveEffectiveCharCount = postEditOffset
+                content.isEffectivelyListening = isEffectivelyListening
+            }
+            .onChange(of: effectiveCharCount) { _, newOffset in
+                content.liveEffectiveCharCount = newOffset
+                if content.inlineEditRevision != lastHandledInlineEditRevision {
+                    return
+                }
+                if let suppressed = suppressedTelemetryOffset {
+                    suppressedTelemetryOffset = nil
+                    if newOffset == suppressed { return }
+                }
+                if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
+                    suppressNextZeroOffsetTelemetry = false
+                    return
+                }
+                if newOffset > 0 {
+                    suppressNextZeroOffsetTelemetry = false
+                }
+                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
+                takeSession.recordProgress(
+                    characterOffset: effectivePromptCharOffset,
+                    at: ProcessInfo.processInfo.systemUptime,
+                    isRetake: false,
+                    overlayContent: content
+                )
+            }
+            .onChange(of: content.manualMarkerRevision) { _, _ in
+                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
+                takeSession.addManualMarker(
+                    label: content.lastMarkerLabel,
+                    at: ProcessInfo.processInfo.systemUptime
+                )
+            }
+            .onDisappear {
+                cancelCountdown()
+                cancelAutoDismiss()
+            }
+            .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
+                performSentenceRewind()
+            }
+            .onChange(of: speechRecognizer.retakeBannerRevision) { _, revision in
+                guard revision > 0 else { return }
+                withAnimation(.easeOut(duration: 0.16)) {
+                    showRetakeBadge = true
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                    if speechRecognizer.retakeBannerRevision == revision {
+                        withAnimation(.easeIn(duration: 0.2)) {
+                            showRetakeBadge = false
+                        }
+                    }
+                }
+            }
     }
 
     private func requestDismiss() {
@@ -2273,6 +3020,8 @@ struct NotchOverlayView: View {
             }
             guard !Task.isCancelled,
                   content.takeRestartRevision == restartRev,
+                  !content.isInlineEditing,
+                  !isTalkingPoints,
                   isDone,
                   !hasNextPage else { return }
             requestDismiss()
@@ -2285,12 +3034,16 @@ struct NotchOverlayView: View {
     }
 
     private func performSentenceRewind() {
-        guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
+        guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing, !isTalkingPoints else { return }
         if listeningMode == .wordTracking {
             speechRecognizer.rewindSentence()
         } else {
-            let targetOffset = content.promptScript.previousSentenceStartOffset(before: effectiveCharCount)
-            timerWordProgress = wordProgressForCharOffset(targetOffset)
+            let targetOffset = content.promptScript.previousSentenceStartOffset(before: effectivePromptCharOffset)
+            timerWordProgress = PromptInlineEditor.displayWordProgress(
+                forPromptOffset: targetOffset,
+                inDisplayWords: words,
+                prompt: content.promptScript
+            )
             speechRecognizer.retakeCount += 1
             speechRecognizer.retakeBannerRevision &+= 1
         }
@@ -2371,7 +3124,7 @@ struct NotchOverlayView: View {
                     color: palette.textSecondary,
                     anchorDate: takeSession.timerAnchorDate,
                     isHolding: takeSession.isAwaitingOBSStart,
-                    isRunning: !content.isPreRollActive
+                    isRunning: !content.isPreRollActive && !content.isInlineEditing
                 )
                 .id(content.takeRestartRevision)
                 .padding(.trailing, outerPadding)
@@ -2381,7 +3134,7 @@ struct NotchOverlayView: View {
     }
 
     private var isEffectivelyListening: Bool {
-        guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return false }
+        guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return false }
         switch listeningMode {
         case .wordTracking, .silencePaused:
             return speechRecognizer.isListening
@@ -2393,8 +3146,17 @@ struct NotchOverlayView: View {
     private var showsAccessibilityBanner: Bool {
         !takeSession.isAwaitingOBSStart
             && !content.isPreRollActive
+            && !content.isInlineEditing
             && content.hotkeyMonitorStatus.needsUserAction
             && !content.isAccessibilityBannerDismissed
+    }
+
+    private var canShowPausedEditButton: Bool {
+        onRequestInlineEdit != nil
+            && !takeSession.isAwaitingOBSStart
+            && !content.isPreRollActive
+            && !content.isInlineEditing
+            && !isEffectivelyListening
     }
 
     private var prompterView: some View {
@@ -2402,7 +3164,7 @@ struct NotchOverlayView: View {
         return VStack(spacing: 0) {
             GeometryReader { geo in
                 let textHeight = geo.size.height
-                let fitResult: SmartTextFitResult? = settings.smartTextFitEnabled
+                let fitResult: SmartTextFitResult? = (!isTalkingPoints && settings.smartTextFitEnabled)
                     ? SmartTextFitCache.resolve(
                         words: words,
                         paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
@@ -2417,90 +3179,110 @@ struct NotchOverlayView: View {
                 } ?? settings.font
 
                 ZStack(alignment: textHeight < 56 ? .bottomTrailing : .bottom) {
-                    ZStack(alignment: .topLeading) {
-                        let scrollView = SpeechScrollView(
-                            words: words,
-                            highlightedCharCount: effectiveCharCount,
-                            font: resolvedFont,
-                            highlightColor: settings.fontColorPreset.color,
+                    if isTalkingPoints, let deck = content.talkingPointsDeck {
+                        TalkingPointsCardView(
+                            deck: deck,
+                            activeCardIndex: content.activeCardIndex,
+                            cardElapsedSeconds: content.cardElapsedSeconds,
+                            fontSize: settings.teleprompterFontSize,
+                            fontFamilyPreset: settings.fontFamilyPreset,
+                            textColor: settings.fontColorPreset.color,
                             cueColor: settings.cueColorPreset.color,
-                            cueUnreadOpacity: settings.cueBrightness.unreadOpacity,
-                            cueReadOpacity: settings.cueBrightness.readOpacity,
-                            onWordTap: { charOffset in
-                                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
-                                if listeningMode == .wordTracking {
-                                    speechRecognizer.jumpTo(charOffset: charOffset)
-                                } else {
-                                    timerWordProgress = wordProgressForCharOffset(charOffset)
-                                }
-                            },
-                            onManualScroll: { scrolling, newProgress in
-                                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
-                                isUserScrolling = scrolling
-                                if !scrolling {
-                                    timerWordProgress = max(0, min(Double(words.count), newProgress))
-                                }
-                            },
-                            smoothScroll: listeningMode != .wordTracking,
-                            smoothWordProgress: timerWordProgress,
-                            isListening: isEffectivelyListening,
-                            readingPosition: settings.readingPosition,
-                            paragraphBreakBeforeWordIndices: (settings.showParagraphDividers || fitResult != nil)
-                                ? content.paragraphBreakBeforeWordIndices
-                                : [],
-                            promptScript: content.promptScript,
-                            contentRevision: content.contentRevision,
-                            lineSpacingMultiplier: settings.lineSpacingMultiplier,
-                            horizontalMarginPercent: fitResult != nil ? 0 : settings.readingMarginPercent,
-                            baseHorizontalInset: fitResult.map { max(6, $0.innerMargin) } ?? 12,
-                            minTextColumnWidth: fitResult != nil ? 120 : 180,
-                            eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
-                            emphasizedFont: settings.emphasizedFont(for: resolvedFont),
-                            emphasisColor: settings.resolvedEmphasisColor(isDarkSurface: true),
-                            isDarkSurface: true,
-                            showParagraphDividerDots: settings.showParagraphDividers,
-                            lineSpacingOverride: fitResult?.extraLineSpacing,
-                            paragraphSpacingOverride: fitResult?.paragraphSpacing,
-                            centeredLines: fitResult != nil && settings.smartTextFitCenterText
+                            showNextPreview: settings.talkingPointsShowNextPreview,
+                            isInteractive: !takeSession.isAwaitingOBSStart && !content.isPreRollActive,
+                            onPreviousCard: onPreviousCard,
+                            onNextCard: onNextCard
                         )
-                        .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
                         .opacity(content.isPreRollActive ? 0.28 : 1.0)
                         .allowsHitTesting(!content.isPreRollActive)
-
-                        if let fitResult {
-                            scrollView
-                                .frame(
-                                    width: fitResult.safeZoneRect.width,
-                                    height: fitResult.safeZoneRect.height
-                                )
-                                .clipped()
-                                .offset(x: fitResult.safeZoneRect.minX, y: fitResult.safeZoneRect.minY)
-                                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
-                        } else {
-                            scrollView
-                                .padding(.top, 6)
-                        }
-
-                        if let fitResult, settings.smartTextFitShowGuide, !content.isPreRollActive {
-                            CameraSafeZoneGuideOverlay(
-                                result: fitResult,
-                                preset: settings.smartTextFitLensPreset,
-                                accentColor: palette.accent,
-                                compact: true
+                    } else {
+                        ZStack(alignment: .topLeading) {
+                            let scrollView = SpeechScrollView(
+                                words: words,
+                                highlightedCharCount: effectiveCharCount,
+                                font: resolvedFont,
+                                highlightColor: settings.fontColorPreset.color,
+                                cueColor: settings.cueColorPreset.color,
+                                cueUnreadOpacity: settings.cueBrightness.unreadOpacity,
+                                cueReadOpacity: settings.cueBrightness.readOpacity,
+                                onWordTap: { charOffset in
+                                    guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
+                                    if listeningMode == .wordTracking {
+                                        speechRecognizer.jumpTo(charOffset: charOffset)
+                                    } else {
+                                        timerWordProgress = wordProgressForCharOffset(charOffset)
+                                    }
+                                },
+                                onManualScroll: { scrolling, newProgress in
+                                    guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
+                                    isUserScrolling = scrolling
+                                    if !scrolling {
+                                        timerWordProgress = max(0, min(Double(words.count), newProgress))
+                                    }
+                                },
+                                smoothScroll: listeningMode != .wordTracking,
+                                smoothWordProgress: timerWordProgress,
+                                isListening: isEffectivelyListening,
+                                readingPosition: settings.readingPosition,
+                                paragraphBreakBeforeWordIndices: (settings.showParagraphDividers || fitResult != nil)
+                                    ? content.paragraphBreakBeforeWordIndices
+                                    : [],
+                                scrollPreservationRevision: content.inlineEditRevision,
+                                isScrollWheelEnabled: !content.isInlineEditing,
+                                promptScript: content.promptScript,
+                                contentRevision: content.contentRevision,
+                                lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                                horizontalMarginPercent: fitResult != nil ? 0 : settings.readingMarginPercent,
+                                baseHorizontalInset: fitResult.map { max(6, $0.innerMargin) } ?? 12,
+                                minTextColumnWidth: fitResult != nil ? 120 : 180,
+                                eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
+                                emphasizedFont: settings.emphasizedFont(for: resolvedFont),
+                                emphasisColor: settings.resolvedEmphasisColor(isDarkSurface: true),
+                                isDarkSurface: true,
+                                showParagraphDividerDots: settings.showParagraphDividers,
+                                lineSpacingOverride: fitResult?.extraLineSpacing,
+                                paragraphSpacingOverride: fitResult?.paragraphSpacing,
+                                centeredLines: fitResult != nil && settings.smartTextFitCenterText
                             )
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .mask {
-                        VStack(spacing: 0) {
-                            Color.white
-                            if settings.eyeLineIndicatorStyle == .off {
-                                LinearGradient(
-                                    colors: [.white, .clear],
-                                    startPoint: .top,
-                                    endPoint: .bottom
+                            .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
+                            .opacity(content.isPreRollActive ? 0.28 : 1.0)
+                            .allowsHitTesting(!content.isPreRollActive && !content.isInlineEditing)
+
+                            if let fitResult {
+                                scrollView
+                                    .frame(
+                                        width: fitResult.safeZoneRect.width,
+                                        height: fitResult.safeZoneRect.height
+                                    )
+                                    .clipped()
+                                    .offset(x: fitResult.safeZoneRect.minX, y: fitResult.safeZoneRect.minY)
+                                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
+                            } else {
+                                scrollView
+                                    .padding(.top, 6)
+                            }
+
+                            if let fitResult, settings.smartTextFitShowGuide, !content.isPreRollActive {
+                                CameraSafeZoneGuideOverlay(
+                                    result: fitResult,
+                                    preset: settings.smartTextFitLensPreset,
+                                    accentColor: palette.accent,
+                                    compact: true
                                 )
-                                .frame(height: compactControlFadeHeight)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .mask {
+                            VStack(spacing: 0) {
+                                Color.white
+                                if settings.eyeLineIndicatorStyle == .off {
+                                    LinearGradient(
+                                        colors: [.white, .clear],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                    .frame(height: compactControlFadeHeight)
+                                }
                             }
                         }
                     }
@@ -2546,6 +3328,13 @@ struct NotchOverlayView: View {
     private var notchBottomControlDock: some View {
         let notchWidth = NotchSettings.shared.notchWidth
         let isNarrow = notchWidth < 360
+        let showingEdit = canShowPausedEditButton
+        let waveformWidth: CGFloat = showingEdit ? 44 : (isNarrow ? 56 : 88)
+        let waveformBars: Int = showingEdit ? 10 : (isNarrow ? 12 : 18)
+        let dockProgress: Double = isTalkingPoints
+            ? Double(content.activeCardIndex + 1) / Double(max(1, content.talkingPointsDeck?.cards.count ?? 1))
+            : (totalCharCount > 0 ? Double(effectiveCharCount) / Double(totalCharCount) : 0)
+
         return VStack(spacing: 0) {
             Rectangle()
                 .fill(palette.borderSubtle)
@@ -2556,18 +3345,17 @@ struct NotchOverlayView: View {
                 if !takeSession.isAwaitingOBSStart {
                     AudioWaveformProgressView(
                         levels: speechRecognizer.audioLevels,
-                        progress: totalCharCount > 0
-                            ? Double(effectiveCharCount) / Double(totalCharCount)
-                            : 0,
+                        progress: dockProgress,
                         activeColor: palette.accent,
                         inactiveColor: Color.white.opacity(0.16),
-                        maxBars: isNarrow ? 12 : 18
+                        maxBars: waveformBars
                     )
-                    .frame(width: isNarrow ? 56 : 88, height: 24, alignment: .leading)
+                    .frame(width: waveformWidth, height: 24, alignment: .leading)
                 }
 
                 if NotchSettings.shared.showPacingCoach,
                    notchWidth >= 380,
+                   !(showingEdit && isNarrow),
                    !takeSession.isAwaitingOBSStart,
                    let snapshot = takeSession.paceSnapshot,
                    snapshot.rollingWPM > 0 {
@@ -2576,7 +3364,7 @@ struct NotchOverlayView: View {
 
                 notchStatusReadout
 
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     notchControlButtons
                 }
             }
@@ -2708,32 +3496,38 @@ struct NotchOverlayView: View {
         let armingLocked = takeSession.isAwaitingOBSStart
         let controlsLocked = armingLocked || content.isPreRollActive
 
-        Button {
-            content.showSmartFitPopover.toggle()
-        } label: {
-            StudioOverlayIconButton(
-                systemImage: "viewfinder",
-                isActive: NotchSettings.shared.smartTextFitEnabled || content.showSmartFitPopover,
-                palette: palette
-            )
-        }
-        .buttonStyle(.plain)
-        .help("Smart Text Fit")
-        .accessibilityLabel("Smart Text Fit")
-        .popover(isPresented: $content.showSmartFitPopover, arrowEdge: .bottom) {
-            SmartTextFitPopoverView(
-                settings: NotchSettings.shared,
-                words: words,
-                paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
-                baseFontSize: NotchSettings.shared.teleprompterFontSize,
-                viewportSize: prompterViewportSize,
-                bounds: .macOverlay,
-                palette: palette
-            )
+        if !isTalkingPoints {
+            Button {
+                content.showSmartFitPopover.toggle()
+            } label: {
+                StudioOverlayIconButton(
+                    systemImage: "viewfinder",
+                    isActive: NotchSettings.shared.smartTextFitEnabled || content.showSmartFitPopover,
+                    palette: palette
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Smart Text Fit")
+            .accessibilityLabel("Smart Text Fit")
+            .popover(isPresented: $content.showSmartFitPopover, arrowEdge: .bottom) {
+                SmartTextFitPopoverView(
+                    settings: NotchSettings.shared,
+                    words: words,
+                    paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
+                    baseFontSize: NotchSettings.shared.teleprompterFontSize,
+                    viewportSize: prompterViewportSize,
+                    bounds: .macOverlay,
+                    palette: palette
+                )
+            }
         }
 
         Button {
-            performSentenceRewind()
+            if let onRewindAction {
+                onRewindAction()
+            } else {
+                performSentenceRewind()
+            }
         } label: {
             StudioOverlayIconButton(
                 systemImage: "arrow.counterclockwise",
@@ -2744,10 +3538,25 @@ struct NotchOverlayView: View {
         .buttonStyle(.plain)
         .disabled(controlsLocked)
         .opacity(controlsLocked ? 0.35 : 1)
-        .accessibilityLabel("Rewind sentence")
-        .help("Rewind sentence (←)")
+        .accessibilityLabel(isTalkingPoints ? "Restart card or go back" : "Rewind sentence")
+        .help(isTalkingPoints ? "Restart card / Previous card (←)" : "Rewind sentence (←)")
 
-        if content.pageCount > 1 {
+        if isTalkingPoints, (content.talkingPointsDeck?.cards.count ?? 0) > 1 || content.pageCount > 1 {
+            Button {
+                onNextCard?()
+            } label: {
+                StudioOverlayIconButton(
+                    systemImage: "forward.fill",
+                    isActive: false,
+                    palette: palette
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(controlsLocked)
+            .opacity(controlsLocked ? 0.35 : 1)
+            .accessibilityLabel("Next card")
+            .help("Next card (→)")
+        } else if content.pageCount > 1 {
             if hasNextPage {
                 Button {
                     speechRecognizer.shouldAdvancePage = true
@@ -2793,6 +3602,21 @@ struct NotchOverlayView: View {
             }
         }
 
+        if canShowPausedEditButton {
+            Button {
+                onRequestInlineEdit?()
+            } label: {
+                StudioOverlayIconButton(
+                    systemImage: "pencil.line",
+                    isActive: false,
+                    palette: palette
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isTalkingPoints ? "Edit current card" : "Edit current line")
+            .help(isTalkingPoints ? "Edit current card (E / ⌘E)" : "Edit current line (E / ⌘E)")
+        }
+
         if content.isPreRollActive {
             Button {
                 onSkipPreRoll?()
@@ -2808,7 +3632,11 @@ struct NotchOverlayView: View {
             .help("Start now (Space)")
         } else if listeningMode == .classic {
             Button {
-                content.isClassicPaused.toggle()
+                if let onTogglePause {
+                    onTogglePause()
+                } else {
+                    content.isClassicPaused.toggle()
+                }
             } label: {
                 StudioOverlayIconButton(
                     systemImage: content.isClassicPaused ? "play.fill" : "pause.fill",
@@ -2822,7 +3650,9 @@ struct NotchOverlayView: View {
             .accessibilityLabel(content.isClassicPaused ? "Resume scrolling" : "Pause scrolling")
         } else {
             Button {
-                if speechRecognizer.isListening || speechRecognizer.isStarting {
+                if let onTogglePause {
+                    onTogglePause()
+                } else if speechRecognizer.isListening || speechRecognizer.isStarting {
                     speechRecognizer.stop()
                 } else {
                     speechRecognizer.resume()
@@ -3041,6 +3871,14 @@ struct FloatingOverlayView: View {
     var onDismiss: (() -> Void)? = nil
     var onRequestAccessibilityAccess: (() -> Void)? = nil
     var onDismissAccessibilityBanner: (() -> Void)? = nil
+    var onRequestInlineEdit: (() -> Void)? = nil
+    var onSaveInlineEditPaused: ((String) -> Void)? = nil
+    var onSaveInlineEditAndResume: ((String) -> Void)? = nil
+    var onCancelInlineEdit: (() -> Void)? = nil
+    var onPreviousCard: (() -> Void)? = nil
+    var onNextCard: (() -> Void)? = nil
+    var onRewindAction: (() -> Void)? = nil
+    var onTogglePause: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -3049,6 +3887,7 @@ struct FloatingOverlayView: View {
     private var words: [String] { content.words }
     private var totalCharCount: Int { content.totalCharCount }
     private var hasNextPage: Bool { content.hasNextPage }
+    private var isTalkingPoints: Bool { NotchSettings.shared.displayMode == .talkingPoints }
 
     @State private var appeared: Bool
 
@@ -3058,7 +3897,9 @@ struct FloatingOverlayView: View {
     @State private var autoDismissTask: Task<Void, Never>? = nil
     @State private var isHoveringDoneSummary: Bool = false
     @State private var lastHandledRestartRevision: Int = 0
+    @State private var lastHandledInlineEditRevision: Int = 0
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
+    @State private var suppressedTelemetryOffset: Int? = nil
 
     // Timer-based scroll for classic & silence-paused modes
     @State private var timerWordProgress: Double = 0
@@ -3077,7 +3918,15 @@ struct FloatingOverlayView: View {
         onSkipPreRoll: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil,
         onRequestAccessibilityAccess: (() -> Void)? = nil,
-        onDismissAccessibilityBanner: (() -> Void)? = nil
+        onDismissAccessibilityBanner: (() -> Void)? = nil,
+        onRequestInlineEdit: (() -> Void)? = nil,
+        onSaveInlineEditPaused: ((String) -> Void)? = nil,
+        onSaveInlineEditAndResume: ((String) -> Void)? = nil,
+        onCancelInlineEdit: (() -> Void)? = nil,
+        onPreviousCard: (() -> Void)? = nil,
+        onNextCard: (() -> Void)? = nil,
+        onRewindAction: (() -> Void)? = nil,
+        onTogglePause: (() -> Void)? = nil
     ) {
         self.content = content
         self.speechRecognizer = speechRecognizer
@@ -3090,6 +3939,14 @@ struct FloatingOverlayView: View {
         self.onDismiss = onDismiss
         self.onRequestAccessibilityAccess = onRequestAccessibilityAccess
         self.onDismissAccessibilityBanner = onDismissAccessibilityBanner
+        self.onRequestInlineEdit = onRequestInlineEdit
+        self.onSaveInlineEditPaused = onSaveInlineEditPaused
+        self.onSaveInlineEditAndResume = onSaveInlineEditAndResume
+        self.onCancelInlineEdit = onCancelInlineEdit
+        self.onPreviousCard = onPreviousCard
+        self.onNextCard = onNextCard
+        self.onRewindAction = onRewindAction
+        self.onTogglePause = onTogglePause
         _appeared = State(initialValue: startExpanded)
     }
 
@@ -3150,12 +4007,24 @@ struct FloatingOverlayView: View {
         }
     }
 
+    private var effectivePromptCharOffset: Int {
+        if listeningMode == .wordTracking {
+            return speechRecognizer.recognizedCharCount
+        }
+        return PromptInlineEditor.promptOffset(
+            fromDisplayOffset: effectiveCharCount,
+            inDisplayWords: words,
+            prompt: content.promptScript
+        )
+    }
+
     var isDone: Bool {
-        totalCharCount > 0 && effectiveCharCount >= totalCharCount
+        guard !isTalkingPoints, !content.isInlineEditing else { return false }
+        return totalCharCount > 0 && effectiveCharCount >= totalCharCount
     }
 
     private var isEffectivelyListening: Bool {
-        guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return false }
+        guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return false }
         switch listeningMode {
         case .wordTracking, .silencePaused:
             return speechRecognizer.isListening
@@ -3168,20 +4037,55 @@ struct FloatingOverlayView: View {
         !followingCursor
             && !takeSession.isAwaitingOBSStart
             && !content.isPreRollActive
+            && !content.isInlineEditing
             && content.hotkeyMonitorStatus.needsUserAction
             && !content.isAccessibilityBannerDismissed
     }
 
-    var body: some View {
+    private var canShowPausedEditButton: Bool {
+        !followingCursor
+            && onRequestInlineEdit != nil
+            && !takeSession.isAwaitingOBSStart
+            && !content.isPreRollActive
+            && !content.isInlineEditing
+            && !isEffectivelyListening
+    }
+
+    private var classicScrollLoopActive: Bool {
+        listeningMode != .wordTracking
+            && !isTalkingPoints
+            && !takeSession.isAwaitingOBSStart
+            && !content.isClassicPaused
+            && !content.isPreRollActive
+            && !content.isInlineEditing
+    }
+
+    private var floatingStageView: some View {
         VStack(spacing: 0) {
             floatingHeaderBar
 
-            if content.showPagePicker {
-                floatingPagePickerView
-            } else if isDone && (listeningMode == .wordTracking || hasNextPage) {
-                floatingDoneView
-            } else {
-                floatingPrompterView
+            ZStack {
+                if content.showPagePicker {
+                    floatingPagePickerView
+                } else if isDone && (listeningMode == .wordTracking || hasNextPage) {
+                    floatingDoneView
+                } else {
+                    floatingPrompterView
+                        .opacity(content.isInlineEditing ? 0 : 1)
+                        .allowsHitTesting(!content.isInlineEditing)
+                        .accessibilityHidden(content.isInlineEditing)
+                }
+
+                if content.isInlineEditing, let editContext = content.inlineEditContext {
+                    StudioInlineEditOverlay(
+                        context: editContext,
+                        errorMessage: content.inlineEditError,
+                        compact: true,
+                        onSavePaused: { onSaveInlineEditPaused?($0) },
+                        onSaveAndResume: { onSaveInlineEditAndResume?($0) },
+                        onCancel: { onCancelInlineEdit?() }
+                    )
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -3194,6 +4098,7 @@ struct FloatingOverlayView: View {
         .opacity(appeared ? 1 : 0)
         .scaleEffect(appeared ? 1 : 0.94)
         .onAppear {
+            lastHandledInlineEditRevision = content.inlineEditRevision
             content.liveEffectiveCharCount = effectiveCharCount
             content.isEffectivelyListening = isEffectivelyListening
             guard !startExpanded else { return }
@@ -3234,103 +4139,141 @@ struct FloatingOverlayView: View {
                 cancelAutoDismiss()
             }
         }
-        // Classic and voice-activated scrolling tick every 50 ms, only while they
-        // can move: word tracking, pre-roll, and pause do not spin a 20 Hz timer
-        // (benchmarks/PLAN.md #5). Advances by the real elapsed time.
-        .task(id: listeningMode != .wordTracking && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive) {
-            guard listeningMode != .wordTracking && !takeSession.isAwaitingOBSStart && !content.isClassicPaused && !content.isPreRollActive else { return }
-            var last = ContinuousClock.now
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(50))
-                let now = ContinuousClock.now
-                let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
-                last = now
-                guard !isDone, !isUserScrolling, !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isClassicPaused else { continue }
-                let speed = NotchSettings.shared.scrollSpeed // words per second
-                switch listeningMode {
-                case .classic:
-                    timerWordProgress += speed * dt
-                case .silencePaused:
-                    if speechRecognizer.isListening && speechRecognizer.isSpeaking {
+        .onChange(of: content.isInlineEditing) { _, editing in
+            if editing {
+                cancelCountdown()
+                cancelAutoDismiss()
+            }
+        }
+    }
+
+    private var floatingPlaybackLifecycleView: some View {
+        floatingStageView
+            // Classic and voice-activated scrolling tick every 50 ms, only while they
+            // can move: word tracking, Talking Points, pre-roll, inline edit, and pause do not spin a 20 Hz timer.
+            .task(id: classicScrollLoopActive) {
+                guard classicScrollLoopActive else { return }
+                var last = ContinuousClock.now
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    let now = ContinuousClock.now
+                    let dt = Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds)
+                    last = now
+                    guard !isDone, !isUserScrolling, classicScrollLoopActive else { continue }
+                    let speed = NotchSettings.shared.scrollSpeed // words per second
+                    switch listeningMode {
+                    case .classic:
                         timerWordProgress += speed * dt
-                    }
-                case .wordTracking:
-                    break
-                }
-            }
-        }
-        .onChange(of: content.sessionRevision) { _, _ in
-            timerWordProgress = 0
-            isUserScrolling = false
-        }
-        .onChange(of: content.currentPageIndex) { _, _ in
-            timerWordProgress = 0
-            isUserScrolling = false
-            cancelCountdown()
-            cancelAutoDismiss()
-        }
-        .onChange(of: content.takeRestartRevision) { _, newRevision in
-            cancelAutoDismiss()
-            cancelCountdown()
-            lastHandledRestartRevision = newRevision
-            suppressNextZeroOffsetTelemetry = true
-            timerWordProgress = 0
-            content.isClassicPaused = false
-            isUserScrolling = false
-            showRetakeBadge = false
-            content.livePaceWPM = 0
-            content.livePaceDeltaSeconds = 0
-            content.liveElapsedSeconds = 0
-            content.liveEffectiveCharCount = 0
-            content.isEffectivelyListening = isEffectivelyListening
-        }
-        .onChange(of: isEffectivelyListening) { _, listening in
-            content.isEffectivelyListening = listening
-        }
-        .onChange(of: effectiveCharCount) { _, newOffset in
-            content.liveEffectiveCharCount = newOffset
-            if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
-                suppressNextZeroOffsetTelemetry = false
-                return
-            }
-            if newOffset > 0 {
-                suppressNextZeroOffsetTelemetry = false
-            }
-            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
-            takeSession.recordProgress(
-                characterOffset: newOffset,
-                at: ProcessInfo.processInfo.systemUptime,
-                isRetake: false,
-                overlayContent: content
-            )
-        }
-        .onChange(of: content.manualMarkerRevision) { _, _ in
-            guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
-            takeSession.addManualMarker(
-                label: content.lastMarkerLabel,
-                at: ProcessInfo.processInfo.systemUptime
-            )
-        }
-        .onDisappear {
-            cancelCountdown()
-            cancelAutoDismiss()
-        }
-        .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
-            performSentenceRewind()
-        }
-        .onChange(of: speechRecognizer.retakeBannerRevision) { _, revision in
-            guard revision > 0 else { return }
-            withAnimation(.easeOut(duration: 0.16)) {
-                showRetakeBadge = true
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                if speechRecognizer.retakeBannerRevision == revision {
-                    withAnimation(.easeIn(duration: 0.2)) {
-                        showRetakeBadge = false
+                    case .silencePaused:
+                        if speechRecognizer.isListening && speechRecognizer.isSpeaking {
+                            timerWordProgress += speed * dt
+                        }
+                    case .wordTracking:
+                        break
                     }
                 }
             }
-        }
+            .onChange(of: content.contentResetRevision) { _, _ in
+                timerWordProgress = 0
+                isUserScrolling = false
+                cancelCountdown()
+                cancelAutoDismiss()
+            }
+            .onChange(of: content.currentPageIndex) { _, _ in
+                timerWordProgress = 0
+                isUserScrolling = false
+                cancelCountdown()
+                cancelAutoDismiss()
+            }
+            .onChange(of: content.takeRestartRevision) { _, newRevision in
+                cancelAutoDismiss()
+                cancelCountdown()
+                lastHandledRestartRevision = newRevision
+                suppressNextZeroOffsetTelemetry = true
+                timerWordProgress = 0
+                content.isClassicPaused = false
+                isUserScrolling = false
+                showRetakeBadge = false
+                content.livePaceWPM = 0
+                content.livePaceDeltaSeconds = 0
+                content.liveElapsedSeconds = 0
+                content.liveEffectiveCharCount = 0
+                content.isEffectivelyListening = isEffectivelyListening
+            }
+            .onChange(of: isEffectivelyListening) { _, listening in
+                content.isEffectivelyListening = listening
+            }
+    }
+
+    var body: some View {
+        floatingPlaybackLifecycleView
+            // Register inlineEditRevision BEFORE effectiveCharCount so post-edit offset adjustments never log false retakes.
+            .onChange(of: content.inlineEditRevision) { _, newRevision in
+                lastHandledInlineEditRevision = newRevision
+                let targetPromptOffset = content.inlineEditTargetCharOffset
+                if listeningMode != .wordTracking {
+                    timerWordProgress = PromptInlineEditor.displayWordProgress(
+                        forPromptOffset: targetPromptOffset,
+                        inDisplayWords: words,
+                        prompt: content.promptScript
+                    )
+                }
+                let postEditOffset = effectiveCharCount
+                suppressedTelemetryOffset = postEditOffset
+                content.liveEffectiveCharCount = postEditOffset
+                content.isEffectivelyListening = isEffectivelyListening
+            }
+            .onChange(of: effectiveCharCount) { _, newOffset in
+                content.liveEffectiveCharCount = newOffset
+                if content.inlineEditRevision != lastHandledInlineEditRevision {
+                    return
+                }
+                if let suppressed = suppressedTelemetryOffset {
+                    suppressedTelemetryOffset = nil
+                    if newOffset == suppressed { return }
+                }
+                if newOffset == 0 && (suppressNextZeroOffsetTelemetry || content.takeRestartRevision != lastHandledRestartRevision) {
+                    suppressNextZeroOffsetTelemetry = false
+                    return
+                }
+                if newOffset > 0 {
+                    suppressNextZeroOffsetTelemetry = false
+                }
+                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
+                takeSession.recordProgress(
+                    characterOffset: effectivePromptCharOffset,
+                    at: ProcessInfo.processInfo.systemUptime,
+                    isRetake: false,
+                    overlayContent: content
+                )
+            }
+            .onChange(of: content.manualMarkerRevision) { _, _ in
+                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
+                takeSession.addManualMarker(
+                    label: content.lastMarkerLabel,
+                    at: ProcessInfo.processInfo.systemUptime
+                )
+            }
+            .onDisappear {
+                cancelCountdown()
+                cancelAutoDismiss()
+            }
+            .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
+                performSentenceRewind()
+            }
+            .onChange(of: speechRecognizer.retakeBannerRevision) { _, revision in
+                guard revision > 0 else { return }
+                withAnimation(.easeOut(duration: 0.16)) {
+                    showRetakeBadge = true
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                    if speechRecognizer.retakeBannerRevision == revision {
+                        withAnimation(.easeIn(duration: 0.2)) {
+                            showRetakeBadge = false
+                        }
+                    }
+                }
+            }
     }
 
     private func requestDismiss() {
@@ -3353,6 +4296,8 @@ struct FloatingOverlayView: View {
             }
             guard !Task.isCancelled,
                   content.takeRestartRevision == restartRev,
+                  !content.isInlineEditing,
+                  !isTalkingPoints,
                   isDone,
                   !hasNextPage else { return }
             requestDismiss()
@@ -3365,12 +4310,16 @@ struct FloatingOverlayView: View {
     }
 
     private func performSentenceRewind() {
-        guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
+        guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing, !isTalkingPoints else { return }
         if listeningMode == .wordTracking {
             speechRecognizer.rewindSentence()
         } else {
-            let targetOffset = content.promptScript.previousSentenceStartOffset(before: effectiveCharCount)
-            timerWordProgress = wordProgressForCharOffset(targetOffset)
+            let targetOffset = content.promptScript.previousSentenceStartOffset(before: effectivePromptCharOffset)
+            timerWordProgress = PromptInlineEditor.displayWordProgress(
+                forPromptOffset: targetOffset,
+                inDisplayWords: words,
+                prompt: content.promptScript
+            )
             speechRecognizer.retakeCount += 1
             speechRecognizer.retakeBannerRevision &+= 1
         }
@@ -3471,7 +4420,7 @@ struct FloatingOverlayView: View {
                         color: palette.textSecondary,
                         anchorDate: takeSession.timerAnchorDate,
                         isHolding: takeSession.isAwaitingOBSStart,
-                        isRunning: !content.isPreRollActive
+                        isRunning: !content.isPreRollActive && !content.isInlineEditing
                     )
                     .id(content.takeRestartRevision)
                 }
@@ -3491,7 +4440,7 @@ struct FloatingOverlayView: View {
         return VStack(spacing: 0) {
             GeometryReader { geo in
                 let textHeight = geo.size.height
-                let fitResult: SmartTextFitResult? = settings.smartTextFitEnabled
+                let fitResult: SmartTextFitResult? = (!isTalkingPoints && settings.smartTextFitEnabled)
                     ? SmartTextFitCache.resolve(
                         words: words,
                         paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
@@ -3506,83 +4455,103 @@ struct FloatingOverlayView: View {
                 } ?? settings.font
 
                 ZStack(alignment: textHeight < 56 ? .bottomTrailing : .bottom) {
-                    ZStack(alignment: .topLeading) {
-                        let scrollView = SpeechScrollView(
-                            words: words,
-                            highlightedCharCount: effectiveCharCount,
-                            font: resolvedFont,
-                            highlightColor: adaptiveHighlightColor,
+                    if isTalkingPoints, let deck = content.talkingPointsDeck {
+                        TalkingPointsCardView(
+                            deck: deck,
+                            activeCardIndex: content.activeCardIndex,
+                            cardElapsedSeconds: content.cardElapsedSeconds,
+                            fontSize: settings.teleprompterFontSize,
+                            fontFamilyPreset: settings.fontFamilyPreset,
+                            textColor: adaptiveHighlightColor,
                             cueColor: adaptiveCueColor,
-                            cueUnreadOpacity: settings.cueBrightness.unreadOpacity,
-                            cueReadOpacity: settings.cueBrightness.readOpacity,
-                            onWordTap: { charOffset in
-                                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
-                                if listeningMode == .wordTracking {
-                                    speechRecognizer.jumpTo(charOffset: charOffset)
-                                } else {
-                                    timerWordProgress = wordProgressForCharOffset(charOffset)
-                                }
-                            },
-                            onManualScroll: { scrolling, newProgress in
-                                guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
-                                isUserScrolling = scrolling
-                                if !scrolling {
-                                    timerWordProgress = max(0, min(Double(words.count), newProgress))
-                                }
-                            },
-                            smoothScroll: listeningMode != .wordTracking,
-                            smoothWordProgress: timerWordProgress,
-                            isListening: isEffectivelyListening,
-                            readingPosition: settings.readingPosition,
-                            paragraphBreakBeforeWordIndices: (settings.showParagraphDividers || fitResult != nil)
-                                ? content.paragraphBreakBeforeWordIndices
-                                : [],
-                            promptScript: content.promptScript,
-                            contentRevision: content.contentRevision,
-                            lineSpacingMultiplier: settings.lineSpacingMultiplier,
-                            horizontalMarginPercent: fitResult != nil ? 0 : settings.readingMarginPercent,
-                            baseHorizontalInset: fitResult.map { max(8, $0.innerMargin) } ?? 16,
-                            minTextColumnWidth: fitResult != nil ? 120 : 180,
-                            eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
-                            emphasizedFont: settings.emphasizedFont(for: resolvedFont),
-                            emphasisColor: settings.resolvedEmphasisColor(
-                                isDarkSurface: palette.isDark,
-                                isTranslucentSurface: settings.floatingGlassEffect
-                            ),
-                            isDarkSurface: palette.isDark,
-                            showParagraphDividerDots: settings.showParagraphDividers,
-                            lineSpacingOverride: fitResult?.extraLineSpacing,
-                            paragraphSpacingOverride: fitResult?.paragraphSpacing,
-                            centeredLines: fitResult != nil && settings.smartTextFitCenterText
+                            showNextPreview: settings.talkingPointsShowNextPreview,
+                            isInteractive: !followingCursor && !takeSession.isAwaitingOBSStart && !content.isPreRollActive,
+                            onPreviousCard: onPreviousCard,
+                            onNextCard: onNextCard
                         )
-                        .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
                         .opacity(content.isPreRollActive ? 0.28 : 1.0)
-                        .allowsHitTesting(!content.isPreRollActive)
-
-                        if let fitResult {
-                            scrollView
-                                .frame(
-                                    width: fitResult.safeZoneRect.width,
-                                    height: fitResult.safeZoneRect.height
-                                )
-                                .clipped()
-                                .offset(x: fitResult.safeZoneRect.minX, y: fitResult.safeZoneRect.minY)
-                                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
-                        } else {
-                            scrollView
-                                .padding(.top, 10)
-                        }
-
-                        if let fitResult, settings.smartTextFitShowGuide, !content.isPreRollActive {
-                            CameraSafeZoneGuideOverlay(
-                                result: fitResult,
-                                preset: settings.smartTextFitLensPreset,
-                                accentColor: palette.accent,
-                                compact: true
+                        .allowsHitTesting(!content.isPreRollActive && !followingCursor)
+                    } else {
+                        ZStack(alignment: .topLeading) {
+                            let scrollView = SpeechScrollView(
+                                words: words,
+                                highlightedCharCount: effectiveCharCount,
+                                font: resolvedFont,
+                                highlightColor: adaptiveHighlightColor,
+                                cueColor: adaptiveCueColor,
+                                cueUnreadOpacity: settings.cueBrightness.unreadOpacity,
+                                cueReadOpacity: settings.cueBrightness.readOpacity,
+                                onWordTap: { charOffset in
+                                    guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
+                                    if listeningMode == .wordTracking {
+                                        speechRecognizer.jumpTo(charOffset: charOffset)
+                                    } else {
+                                        timerWordProgress = wordProgressForCharOffset(charOffset)
+                                    }
+                                },
+                                onManualScroll: { scrolling, newProgress in
+                                    guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing else { return }
+                                    isUserScrolling = scrolling
+                                    if !scrolling {
+                                        timerWordProgress = max(0, min(Double(words.count), newProgress))
+                                    }
+                                },
+                                smoothScroll: listeningMode != .wordTracking,
+                                smoothWordProgress: timerWordProgress,
+                                isListening: isEffectivelyListening,
+                                readingPosition: settings.readingPosition,
+                                paragraphBreakBeforeWordIndices: (settings.showParagraphDividers || fitResult != nil)
+                                    ? content.paragraphBreakBeforeWordIndices
+                                    : [],
+                                scrollPreservationRevision: content.inlineEditRevision,
+                                isScrollWheelEnabled: !content.isInlineEditing,
+                                promptScript: content.promptScript,
+                                contentRevision: content.contentRevision,
+                                lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                                horizontalMarginPercent: fitResult != nil ? 0 : settings.readingMarginPercent,
+                                baseHorizontalInset: fitResult.map { max(8, $0.innerMargin) } ?? 16,
+                                minTextColumnWidth: fitResult != nil ? 120 : 180,
+                                eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
+                                emphasizedFont: settings.emphasizedFont(for: resolvedFont),
+                                emphasisColor: settings.resolvedEmphasisColor(
+                                    isDarkSurface: palette.isDark,
+                                    isTranslucentSurface: settings.floatingGlassEffect
+                                ),
+                                isDarkSurface: palette.isDark,
+                                showParagraphDividerDots: settings.showParagraphDividers,
+                                lineSpacingOverride: fitResult?.extraLineSpacing,
+                                paragraphSpacingOverride: fitResult?.paragraphSpacing,
+                                centeredLines: fitResult != nil && settings.smartTextFitCenterText
                             )
+                            .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
+                            .opacity(content.isPreRollActive ? 0.28 : 1.0)
+                            .allowsHitTesting(!content.isPreRollActive && !content.isInlineEditing)
+
+                            if let fitResult {
+                                scrollView
+                                    .frame(
+                                        width: fitResult.safeZoneRect.width,
+                                        height: fitResult.safeZoneRect.height
+                                    )
+                                    .clipped()
+                                    .offset(x: fitResult.safeZoneRect.minX, y: fitResult.safeZoneRect.minY)
+                                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
+                            } else {
+                                scrollView
+                                    .padding(.top, 10)
+                            }
+
+                            if let fitResult, settings.smartTextFitShowGuide, !content.isPreRollActive {
+                                CameraSafeZoneGuideOverlay(
+                                    result: fitResult,
+                                    preset: settings.smartTextFitLensPreset,
+                                    accentColor: palette.accent,
+                                    compact: true
+                                )
+                            }
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
                     if content.isPreRollActive {
                         StudioPreRollOverlayView(
@@ -3622,6 +4591,13 @@ struct FloatingOverlayView: View {
 
     private var floatingBottomControlDock: some View {
         let isNarrow = NotchSettings.shared.notchWidth < 380
+        let showingEdit = canShowPausedEditButton
+        let waveformWidth: CGFloat = (showingEdit && isNarrow) ? 64 : (isNarrow ? 80 : 128)
+        let waveformBars: Int = (showingEdit && isNarrow) ? 14 : (isNarrow ? 16 : 26)
+        let dockProgress: Double = isTalkingPoints
+            ? Double(content.activeCardIndex + 1) / Double(max(1, content.talkingPointsDeck?.cards.count ?? 1))
+            : (totalCharCount > 0 ? Double(effectiveCharCount) / Double(totalCharCount) : 0)
+
         return VStack(spacing: 0) {
             Rectangle()
                 .fill(palette.borderSubtle)
@@ -3631,14 +4607,12 @@ struct FloatingOverlayView: View {
                 if !takeSession.isAwaitingOBSStart {
                     AudioWaveformProgressView(
                         levels: speechRecognizer.audioLevels,
-                        progress: totalCharCount > 0
-                            ? Double(effectiveCharCount) / Double(totalCharCount)
-                            : 0,
+                        progress: dockProgress,
                         activeColor: palette.accent,
                         inactiveColor: palette.borderStrong,
-                        maxBars: isNarrow ? 16 : 26
+                        maxBars: waveformBars
                     )
-                    .frame(width: isNarrow ? 80 : 128, height: 24, alignment: .leading)
+                    .frame(width: waveformWidth, height: 24, alignment: .leading)
                 }
 
                 floatingStatusReadout
@@ -3738,36 +4712,42 @@ struct FloatingOverlayView: View {
     @ViewBuilder
     private var floatingControlButtons: some View {
         let armingLocked = takeSession.isAwaitingOBSStart
-        let controlsLocked = armingLocked || content.isPreRollActive
+        let controlsLocked = armingLocked || content.isPreRollActive || content.isInlineEditing
 
         if !followingCursor {
-            Button {
-                content.showSmartFitPopover.toggle()
-            } label: {
-                StudioOverlayIconButton(
-                    systemImage: "viewfinder",
-                    isActive: NotchSettings.shared.smartTextFitEnabled || content.showSmartFitPopover,
-                    palette: palette,
-                    surfaceOverride: palette.elevatedSurface
-                )
-            }
-            .buttonStyle(.plain)
-            .help("Smart Text Fit")
-            .accessibilityLabel("Smart Text Fit")
-            .popover(isPresented: $content.showSmartFitPopover, arrowEdge: .bottom) {
-                SmartTextFitPopoverView(
-                    settings: NotchSettings.shared,
-                    words: words,
-                    paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
-                    baseFontSize: NotchSettings.shared.teleprompterFontSize,
-                    viewportSize: prompterViewportSize,
-                    bounds: .macOverlay,
-                    palette: palette
-                )
+            if !isTalkingPoints {
+                Button {
+                    content.showSmartFitPopover.toggle()
+                } label: {
+                    StudioOverlayIconButton(
+                        systemImage: "viewfinder",
+                        isActive: NotchSettings.shared.smartTextFitEnabled || content.showSmartFitPopover,
+                        palette: palette,
+                        surfaceOverride: palette.elevatedSurface
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Smart Text Fit")
+                .accessibilityLabel("Smart Text Fit")
+                .popover(isPresented: $content.showSmartFitPopover, arrowEdge: .bottom) {
+                    SmartTextFitPopoverView(
+                        settings: NotchSettings.shared,
+                        words: words,
+                        paragraphBreakIndices: content.paragraphBreakBeforeWordIndices,
+                        baseFontSize: NotchSettings.shared.teleprompterFontSize,
+                        viewportSize: prompterViewportSize,
+                        bounds: .macOverlay,
+                        palette: palette
+                    )
+                }
             }
 
             Button {
-                performSentenceRewind()
+                if let onRewindAction {
+                    onRewindAction()
+                } else {
+                    performSentenceRewind()
+                }
             } label: {
                 StudioOverlayIconButton(
                     systemImage: "arrow.counterclockwise",
@@ -3779,14 +4759,14 @@ struct FloatingOverlayView: View {
             .buttonStyle(.plain)
             .disabled(controlsLocked)
             .opacity(controlsLocked ? 0.35 : 1)
-            .accessibilityLabel("Rewind sentence")
-            .help("Rewind sentence (←)")
+            .accessibilityLabel(isTalkingPoints ? "Restart card or go back" : "Rewind sentence")
+            .help(isTalkingPoints ? "Restart card / Previous card (←)" : "Rewind sentence (←)")
         }
 
-        if !followingCursor && content.pageCount > 1 {
-            if hasNextPage {
+        if !followingCursor {
+            if isTalkingPoints, (content.talkingPointsDeck?.cards.count ?? 0) > 1 || content.pageCount > 1 {
                 Button {
-                    speechRecognizer.shouldAdvancePage = true
+                    onNextCard?()
                 } label: {
                     StudioOverlayIconButton(
                         systemImage: "forward.fill",
@@ -3798,37 +4778,71 @@ struct FloatingOverlayView: View {
                 .buttonStyle(.plain)
                 .disabled(controlsLocked)
                 .opacity(controlsLocked ? 0.35 : 1)
-                .accessibilityLabel("Next page")
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.5)
-                        .onEnded { _ in
-                            guard !controlsLocked else { return }
-                            content.showPagePicker = true
-                        }
-                )
-            } else {
-                Button {
-                    content.jumpToPageIndex = 0
-                } label: {
-                    StudioOverlayIconButton(
-                        systemImage: "backward.end.fill",
-                        isActive: false,
-                        palette: palette,
-                        surfaceOverride: palette.elevatedSurface
+                .accessibilityLabel("Next card")
+                .help("Next card (→)")
+            } else if content.pageCount > 1 {
+                if hasNextPage {
+                    Button {
+                        speechRecognizer.shouldAdvancePage = true
+                    } label: {
+                        StudioOverlayIconButton(
+                            systemImage: "forward.fill",
+                            isActive: false,
+                            palette: palette,
+                            surfaceOverride: palette.elevatedSurface
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(controlsLocked)
+                    .opacity(controlsLocked ? 0.35 : 1)
+                    .accessibilityLabel("Next page")
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: 0.5)
+                            .onEnded { _ in
+                                guard !controlsLocked else { return }
+                                content.showPagePicker = true
+                            }
+                    )
+                } else {
+                    Button {
+                        content.jumpToPageIndex = 0
+                    } label: {
+                        StudioOverlayIconButton(
+                            systemImage: "backward.end.fill",
+                            isActive: false,
+                            palette: palette,
+                            surfaceOverride: palette.elevatedSurface
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(controlsLocked)
+                    .opacity(controlsLocked ? 0.35 : 1)
+                    .accessibilityLabel("Return to first page")
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: 0.5)
+                            .onEnded { _ in
+                                guard !controlsLocked else { return }
+                                content.showPagePicker = true
+                            }
                     )
                 }
-                .buttonStyle(.plain)
-                .disabled(controlsLocked)
-                .opacity(controlsLocked ? 0.35 : 1)
-                .accessibilityLabel("Return to first page")
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.5)
-                        .onEnded { _ in
-                            guard !controlsLocked else { return }
-                            content.showPagePicker = true
-                        }
+            }
+        }
+
+        if canShowPausedEditButton {
+            Button {
+                onRequestInlineEdit?()
+            } label: {
+                StudioOverlayIconButton(
+                    systemImage: "pencil.line",
+                    isActive: false,
+                    palette: palette,
+                    surfaceOverride: palette.elevatedSurface
                 )
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isTalkingPoints ? "Edit current card" : "Edit current line")
+            .help(isTalkingPoints ? "Edit current card (E / ⌘E)" : "Edit current line (E / ⌘E)")
         }
 
         if !followingCursor {
@@ -3848,7 +4862,11 @@ struct FloatingOverlayView: View {
                 .accessibilityLabel("Start now")
             } else if listeningMode == .classic {
                 Button {
-                    content.isClassicPaused.toggle()
+                    if let onTogglePause {
+                        onTogglePause()
+                    } else {
+                        content.isClassicPaused.toggle()
+                    }
                 } label: {
                     StudioOverlayIconButton(
                         systemImage: content.isClassicPaused ? "play.fill" : "pause.fill",
@@ -3863,7 +4881,9 @@ struct FloatingOverlayView: View {
                 .accessibilityLabel(content.isClassicPaused ? "Resume scrolling" : "Pause scrolling")
             } else {
                 Button {
-                    if speechRecognizer.isListening || speechRecognizer.isStarting {
+                    if let onTogglePause {
+                        onTogglePause()
+                    } else if speechRecognizer.isListening || speechRecognizer.isStarting {
                         speechRecognizer.stop()
                     } else {
                         speechRecognizer.resume()

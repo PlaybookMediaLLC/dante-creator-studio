@@ -112,8 +112,9 @@ enum StudioKeyEventFilter {
             return nil
         }
 
-        // Keep Esc (.stop) local-only so closing popups or fullscreen Keynote never kills a live take.
-        if event.isGlobal && action == .stop {
+        // Keep Esc (.stop) and E (.editCurrentLine) local-only so typing or closing popups in
+        // other apps never interrupts a live take and triggers 0 AX IPC queries.
+        if event.isGlobal && (action == .stop || action == .editCurrentLine) {
             return nil
         }
 
@@ -634,7 +635,7 @@ final class StudioKeyMonitor {
         actionHandler?(candidateAction)
     }
 
-    private static func defaultIsLocalControlFocused() -> Bool {
+    static func defaultIsLocalControlFocused() -> Bool {
         if NSApp.modalWindow != nil {
             return true
         }

@@ -847,4 +847,41 @@ final class SpeakabilityTests: XCTestCase {
         timeline.isStale = true
         XCTAssertNil(timeline.activeHighlightRange(atSample: 1_000))
     }
+
+    func testSpokenLineFormatterPreservesTalkingPointsOutlineAndSubBullets() {
+        let outline = """
+        ## Hook [0:45]
+        - Open with the core studio pain point, and explain clearly how creators stay locked onto the camera lens while delivering a long complex point without losing momentum [0:25]
+          - Show the single-line pause edit flow cleanly without dropping frame
+          - Keep sub-bullet hierarchy intact after running one-click format
+        - Walk through Talking Points cue cards
+          - Verify section timer badge stays attached to the card
+        1. Close with a clear creator call to action that spans well beyond twenty-two spoken words, because numbered outline items should also stay intact on a single line during formatting
+          - Remind viewers where the template link lives
+        """
+
+        let beforeDeck = TalkingPointsParser.parse(pages: [outline], targetWPM: 150, defaultCardSeconds: 20)
+        XCTAssertTrue(beforeDeck.hasStructuredBullets)
+        XCTAssertEqual(beforeDeck.cards.count, 3)
+        XCTAssertEqual(beforeDeck.cards[0].subBullets.count, 2)
+        XCTAssertEqual(beforeDeck.cards[1].subBullets.count, 1)
+        XCTAssertEqual(beforeDeck.cards[2].subBullets.count, 1)
+        XCTAssertEqual(beforeDeck.cards[0].explicitDurationSeconds, 25)
+        XCTAssertEqual(beforeDeck.cards[0].targetDurationSeconds, 25)
+        XCTAssertEqual(beforeDeck.totalTargetSeconds, 45, accuracy: 2)
+
+        let formatted = SpokenLineFormatter.format(outline)
+        let afterDeck = TalkingPointsParser.parse(
+            pages: [formatted.replacementText],
+            targetWPM: 150,
+            defaultCardSeconds: 20
+        )
+        XCTAssertEqual(afterDeck.cards.count, beforeDeck.cards.count)
+        XCTAssertEqual(afterDeck.cards[0].subBullets, beforeDeck.cards[0].subBullets)
+        XCTAssertEqual(afterDeck.cards[1].subBullets, beforeDeck.cards[1].subBullets)
+        XCTAssertEqual(afterDeck.cards[2].subBullets, beforeDeck.cards[2].subBullets)
+        XCTAssertEqual(afterDeck.cards[0].targetDurationSeconds, beforeDeck.cards[0].targetDurationSeconds)
+        XCTAssertEqual(afterDeck.totalTargetSeconds, beforeDeck.totalTargetSeconds)
+        XCTAssertFalse(SpokenLineFormatter.format(formatted.replacementText).didChange)
+    }
 }

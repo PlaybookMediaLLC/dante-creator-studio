@@ -44,6 +44,23 @@ class TextreamService: NSObject, ObservableObject {
     var onRequestImportURLs: (([URL]) -> Void)?
     private var activeAdHocText: String? = nil
     private var savedDirectorListeningMode: ListeningMode? = nil
+    private var savedDirectorDisplayMode: PrompterDisplayMode? = nil
+
+    var isDirectorReading: Bool { directorIsReading }
+
+    var canEditCurrentLineInline: Bool {
+        isPrompterActive
+            && overlayController.isActiveSession
+            && !directorIsReading
+            && !overlayController.takeSession.isAwaitingOBSStart
+            && !overlayController.overlayContent.isPreRollActive
+            && !overlayController.overlayContent.isInlineEditing
+    }
+
+    func requestInlineEditFromMenu() {
+        guard canEditCurrentLineInline else { return }
+        overlayController.beginInlineEdit()
+    }
 
     internal init(
         takeHistoryStore: TakeHistoryStore? = nil,
@@ -316,9 +333,10 @@ class TextreamService: NSObject, ObservableObject {
         )
         updatePageInfo()
 
+        // Mirror exact display words/counts from overlayContent (including Talking Points spoken script)
         let promptScript = overlayController.overlayContent.promptScript
         let words = overlayController.overlayContent.words
-        let totalCharCount = promptScript.characterCount
+        let totalCharCount = overlayController.overlayContent.totalCharCount
         let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
         externalDisplayController.show(
@@ -331,6 +349,7 @@ class TextreamService: NSObject, ObservableObject {
             takeSession: overlayController.takeSession,
             preRollSource: overlayController.overlayContent
         )
+        externalDisplayController.overlayContent.promptScript = overlayController.overlayContent.promptScript
 
         if browserServer.isRunning {
             browserServer.showContent(
@@ -357,6 +376,102 @@ class TextreamService: NSObject, ObservableObject {
         }
     }
 
+    func handleDisplayModeDidChange(_ newMode: PrompterDisplayMode) {
+        guard !directorIsReading, overlayController.isActiveSession else { return }
+        overlayController.applyDisplayModeChange(newMode)
+
+        let words = overlayController.overlayContent.words
+        let totalCharCount = overlayController.overlayContent.totalCharCount
+        let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
+        let promptScript = overlayController.overlayContent.promptScript
+        let currentPromptOffset = overlayController.overlayContent.inlineEditTargetCharOffset
+
+        externalDisplayController.applyInlineEdit(
+            words: words,
+            promptScript: promptScript,
+            paragraphBreakBeforeWordIndices: paragraphBreaks,
+            totalCharCount: totalCharCount,
+            talkingPointsDeck: overlayController.overlayContent.talkingPointsDeck,
+            targetPromptOffset: currentPromptOffset
+        )
+
+        let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
+        if browserServer.isRunning {
+            let preservedProgress = PromptInlineEditor.displayWordProgress(
+                forPromptOffset: currentPromptOffset,
+                inDisplayWords: words,
+                prompt: promptScript
+            )
+            browserServer.updateContentPreservingProgress(
+                words: words,
+                totalCharCount: totalCharCount,
+                paragraphBreakBeforeWordIndices: paragraphBreaks,
+                hasNextPage: overlayController.overlayContent.hasNextPage,
+                wordProgress: preservedProgress,
+                emphasizedWordIndices: emphasizedIndices
+            )
+        }
+        if directorServer.isRunning {
+            directorServer.updateContent(
+                words: words,
+                totalCharCount: totalCharCount,
+                rawText: newMode == .teleprompter ? overlayController.overlayContent.rawText : nil
+            )
+        }
+    }
+
+    func persistAndPropagateInlineEdit(
+        updatedRawText: String,
+        displayWords: [String],
+        promptScript: PromptScript,
+        paragraphBreakBeforeWordIndices: Set<Int>,
+        totalCharCount: Int,
+        talkingPointsDeck: TalkingPointsDeck?,
+        preservedPromptOffset: Int,
+        preservedWordProgress: Double
+    ) {
+        if launchedExternally || activeAdHocText != nil {
+            activeAdHocText = updatedRawText
+        } else if pages.indices.contains(currentPageIndex) {
+            pages[currentPageIndex] = updatedRawText
+            if currentFileURL == nil,
+               let scriptID = activeScriptID,
+               ScriptLibraryStore.shared.activeScript?.id == scriptID {
+                ScriptLibraryStore.shared.updateActivePages(pages)
+                savedPages = pages
+            }
+            updatePageInfo()
+        }
+
+        externalDisplayController.applyInlineEdit(
+            words: displayWords,
+            promptScript: promptScript,
+            paragraphBreakBeforeWordIndices: paragraphBreakBeforeWordIndices,
+            totalCharCount: totalCharCount,
+            talkingPointsDeck: talkingPointsDeck,
+            targetPromptOffset: preservedPromptOffset
+        )
+
+        let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
+        if browserServer.isRunning {
+            browserServer.updateContentPreservingProgress(
+                words: displayWords,
+                totalCharCount: totalCharCount,
+                paragraphBreakBeforeWordIndices: paragraphBreakBeforeWordIndices,
+                hasNextPage: overlayController.overlayContent.hasNextPage,
+                wordProgress: preservedWordProgress,
+                emphasizedWordIndices: emphasizedIndices
+            )
+        }
+        if directorServer.isRunning {
+            directorServer.updateContent(
+                words: displayWords,
+                totalCharCount: totalCharCount,
+                rawText: updatedRawText
+            )
+        }
+    }
+
     func readCurrentPage(bypassPreRoll: Bool = false) {
         _ = launchCurrentPage(
             anchorTimestamp: nil,
@@ -371,7 +486,8 @@ class TextreamService: NSObject, ObservableObject {
               !directorIsReading,
               activeAdHocText == nil,
               !overlayController.takeSession.isAwaitingOBSStart,
-              !overlayController.overlayContent.isPreRollActive else { return }
+              !overlayController.overlayContent.isPreRollActive,
+              !overlayController.overlayContent.isInlineEditing else { return }
         // Skip empty pages
         var nextIndex = currentPageIndex + 1
         while nextIndex < pages.count {
@@ -383,12 +499,13 @@ class TextreamService: NSObject, ObservableObject {
         jumpToPage(index: nextIndex)
     }
 
-    func goToPreviousPage() {
+    func goToPreviousPage(startAtLastCard: Bool = false) {
         guard !launchedExternally,
               !directorIsReading,
               activeAdHocText == nil,
               !overlayController.takeSession.isAwaitingOBSStart,
-              !overlayController.overlayContent.isPreRollActive else { return }
+              !overlayController.overlayContent.isPreRollActive,
+              !overlayController.overlayContent.isInlineEditing else { return }
         var prevIndex = currentPageIndex - 1
         while prevIndex >= 0 {
             let text = pages[prevIndex].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -396,17 +513,18 @@ class TextreamService: NSObject, ObservableObject {
             prevIndex -= 1
         }
         guard prevIndex >= 0 else { return }
-        jumpToPage(index: prevIndex)
+        jumpToPage(index: prevIndex, startAtLastCard: startAtLastCard)
     }
 
-    func jumpToPage(index: Int) {
+    func jumpToPage(index: Int, startAtLastCard: Bool = false) {
         guard !launchedExternally,
               !directorIsReading,
               activeAdHocText == nil,
               !overlayController.takeSession.isAwaitingOBSStart,
               overlayController.isShowing,
               !overlayController.isDismissingSession,
-              !overlayController.overlayContent.isPreRollActive else { return }
+              !overlayController.overlayContent.isPreRollActive,
+              !overlayController.overlayContent.isInlineEditing else { return }
         guard index >= 0 && index < pages.count else { return }
         let text = pages[index].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -425,21 +543,29 @@ class TextreamService: NSObject, ObservableObject {
 
         // Update page index & titles before switching content so chapter markers & UI see the new page
         updatePageInfo()
+        // Update content in-place without recreating the panel
         overlayController.updateContent(
             text: trimmed,
             pageIndex: index,
             chapterTitle: titleForPage(at: index),
-            hasNextPage: hasNextPage
+            hasNextPage: hasNextPage,
+            startAtLastCard: startAtLastCard
         )
 
-        // Also update external display content in-place
+        // Also update external display content in-place using overlayContent's display words
         let promptScript = overlayController.overlayContent.promptScript
         let words = overlayController.overlayContent.words
+        let totalCharCount = overlayController.overlayContent.totalCharCount
         let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
-        let totalCharCount = promptScript.characterCount
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
 
-        externalDisplayController.overlayContent.applyScriptText(trimmed, hasNextPage: hasNextPage)
+        externalDisplayController.overlayContent.words = words
+        externalDisplayController.overlayContent.promptScript = promptScript
+        externalDisplayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreaks
+        externalDisplayController.overlayContent.totalCharCount = totalCharCount
+        externalDisplayController.overlayContent.hasNextPage = hasNextPage
+        externalDisplayController.overlayContent.contentRevision = OverlayContent.allocateContentRevision()
+        externalDisplayController.overlayContent.contentResetRevision &+= 1
 
         if browserServer.isRunning {
             browserServer.updateContent(
@@ -463,7 +589,9 @@ class TextreamService: NSObject, ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let self,
                       self.overlayController.isActiveSession,
-                      !self.overlayController.takeSession.isAwaitingOBSStart else { return }
+                      !self.overlayController.takeSession.isAwaitingOBSStart,
+                      !self.overlayController.overlayContent.isInlineEditing,
+                      !self.overlayController.overlayContent.isPreRollActive else { return }
                 let recognizer = self.overlayController.speechRecognizer
                 guard !recognizer.isListening, !recognizer.isStarting else { return }
                 recognizer.resume()
@@ -805,6 +933,10 @@ class TextreamService: NSObject, ObservableObject {
             NotchSettings.shared.listeningMode = saved
             savedDirectorListeningMode = nil
         }
+        if let savedDisplay = savedDirectorDisplayMode {
+            NotchSettings.shared.displayMode = savedDisplay
+            savedDirectorDisplayMode = nil
+        }
     }
 
     func updateDirectorServer() {
@@ -835,6 +967,14 @@ class TextreamService: NSObject, ObservableObject {
 
     @MainActor
     func startLibraryScript(id: UUID, pageIndex: Int? = nil) -> StudioRemoteCommandResult {
+        if overlayController.overlayContent.isInlineEditing {
+            return StudioRemoteCommandResult(
+                action: .startScript,
+                ok: false,
+                error: "Finish editing the current line on Mac first.",
+                activeScriptID: activeScriptID
+            )
+        }
         if overlayController.takeSession.isAwaitingOBSStart {
             return StudioRemoteCommandResult(
                 action: .startScript,
@@ -910,6 +1050,14 @@ class TextreamService: NSObject, ObservableObject {
 
     @MainActor
     func restartActiveTake() -> StudioRemoteCommandResult {
+        if overlayController.overlayContent.isInlineEditing {
+            return StudioRemoteCommandResult(
+                action: .restartTake,
+                ok: false,
+                error: "Finish editing the current line on Mac first.",
+                activeScriptID: activeScriptID
+            )
+        }
         if overlayController.takeSession.isAwaitingOBSStart {
             return StudioRemoteCommandResult(
                 action: .restartTake,
@@ -991,7 +1139,7 @@ class TextreamService: NSObject, ObservableObject {
 
             let promptScript = overlayController.overlayContent.promptScript
             let words = overlayController.overlayContent.words
-            let totalCharCount = promptScript.characterCount
+            let totalCharCount = overlayController.overlayContent.totalCharCount
             let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
             let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
 
@@ -1134,28 +1282,44 @@ class TextreamService: NSObject, ObservableObject {
             }
         }
         directorServer.onToggleListening = { [weak self] in
-            self?.overlayController.triggerTogglePause()
+            guard let self, !self.overlayController.overlayContent.isInlineEditing else { return }
+            self.overlayController.triggerTogglePause()
         }
         directorServer.onPause = { [weak self] in
-            self?.overlayController.triggerPause()
+            guard let self, !self.overlayController.overlayContent.isInlineEditing else { return }
+            self.overlayController.triggerPause()
         }
         directorServer.onResume = { [weak self] in
-            self?.overlayController.triggerResume()
+            guard let self, !self.overlayController.overlayContent.isInlineEditing else { return }
+            self.overlayController.triggerResume()
         }
         directorServer.onRewindSentence = { [weak self] in
-            self?.overlayController.triggerRewindSentence()
+            guard let self, !self.overlayController.overlayContent.isInlineEditing else { return }
+            self.overlayController.triggerRewindSentence()
         }
         directorServer.onNextPage = { [weak self] in
-            self?.advanceToNextPage()
+            guard let self, !self.overlayController.overlayContent.isInlineEditing else { return }
+            if NotchSettings.shared.displayMode == .talkingPoints {
+                self.overlayController.advanceTalkingPointCard()
+            } else {
+                self.advanceToNextPage()
+            }
         }
         directorServer.onPreviousPage = { [weak self] in
-            self?.goToPreviousPage()
+            guard let self, !self.overlayController.overlayContent.isInlineEditing else { return }
+            if NotchSettings.shared.displayMode == .talkingPoints {
+                self.overlayController.rewindTalkingPointCard()
+            } else {
+                self.goToPreviousPage()
+            }
         }
         directorServer.onAdjustSpeed = { [weak self] delta in
-            self?.overlayController.triggerAdjustSpeed(delta: delta)
+            guard let self, !self.overlayController.overlayContent.isInlineEditing else { return }
+            self.overlayController.triggerAdjustSpeed(delta: delta)
         }
         directorServer.onDropMarker = { [weak self] label in
-            self?.overlayController.triggerDropMarker(label: label ?? "Studio Marker")
+            guard let self, !self.overlayController.overlayContent.isInlineEditing else { return }
+            self.overlayController.triggerDropMarker(label: label ?? "Studio Marker")
         }
         directorServer.onSpeakProducerCue = { cueText in
             Task { @MainActor in
@@ -1234,21 +1398,28 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func setTextFromDirector(_ text: String) {
-        // Never allow an incoming Director command to abort an active local / OBS-synced studio take.
-        guard !overlayController.isActiveSession || directorIsReading else { return }
+        // Never allow an incoming Director command to abort an active local / OBS-synced studio take or inline edit.
+        guard (!overlayController.isActiveSession || directorIsReading),
+              !overlayController.overlayContent.isInlineEditing else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         DictationManager.stopAllActive()
         onBeforeRemoteScriptLaunch?()
 
-        // Force word tracking mode for director without clobbering the user's open script, activeScriptID,
-        // or original listeningMode across consecutive Director setText commands.
+        // Force word tracking + teleprompter mode for director without clobbering the user's open script,
+        // activeScriptID, or original modes across consecutive Director setText commands.
         activeAdHocText = trimmed
         if savedDirectorListeningMode == nil {
             savedDirectorListeningMode = NotchSettings.shared.listeningMode
         }
+        if savedDirectorDisplayMode == nil {
+            savedDirectorDisplayMode = NotchSettings.shared.displayMode
+        }
         NotchSettings.shared.listeningMode = .wordTracking
+        if NotchSettings.shared.displayMode != .teleprompter {
+            NotchSettings.shared.displayMode = .teleprompter
+        }
 
         directorIsReading = true
         isPrompterActive = true
@@ -1286,7 +1457,7 @@ class TextreamService: NSObject, ObservableObject {
         // Feed director server with speech recognizer & rawText
         let promptScript = overlayController.overlayContent.promptScript
         let words = overlayController.overlayContent.words
-        let totalCharCount = promptScript.characterCount
+        let totalCharCount = overlayController.overlayContent.totalCharCount
         let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
 
@@ -1309,6 +1480,7 @@ class TextreamService: NSObject, ObservableObject {
             takeSession: overlayController.takeSession,
             preRollSource: overlayController.overlayContent
         )
+        externalDisplayController.overlayContent.promptScript = overlayController.overlayContent.promptScript
         if browserServer.isRunning {
             browserServer.showContent(
                 speechRecognizer: overlayController.speechRecognizer,
@@ -1326,7 +1498,7 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func updateTextFromDirector(_ text: String, readCharCount: Int) {
-        guard directorIsReading else { return }
+        guard directorIsReading, !overlayController.overlayContent.isInlineEditing else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -1342,7 +1514,6 @@ class TextreamService: NSObject, ObservableObject {
         let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
         let totalCharCount = promptScript.characterCount
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
-        overlayController.takeSession.updateLiveScript(promptScript)
 
         // Normalize identically to Web Director JS before converting incoming UTF-16 raw offset to plain prompt offset
         let normalizedRaw = DirectorServer.normalizeDirectorRawText(trimmed)
@@ -1353,6 +1524,12 @@ class TextreamService: NSObject, ObservableObject {
         let preservedCharCount = min(
             totalCharCount,
             min(recognizedCharCount, max(0, plainReadOffset))
+        )
+
+        overlayController.takeSession.updateScript(
+            promptScript,
+            preservingCharacterOffset: preservedCharCount,
+            at: ProcessInfo.processInfo.systemUptime
         )
 
         // Update the speech recognizer with new full text once active take has begun
@@ -1371,6 +1548,7 @@ class TextreamService: NSObject, ObservableObject {
                 hasNextPage: false,
                 emphasizedWordIndices: emphasizedIndices
             )
+            browserServer.invalidateScriptPayload()
         }
     }
 

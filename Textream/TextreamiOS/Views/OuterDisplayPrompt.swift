@@ -64,7 +64,7 @@ struct OuterDisplayPromptView: View {
 
             GeometryReader { geo in
                 let baseFontPt = settings.fontSize.pointSize
-                let fitResult: SmartTextFitResult? = settings.smartTextFit.isEnabled
+                let fitResult: SmartTextFitResult? = (!controller.isTalkingPoints && settings.smartTextFit.isEnabled)
                     ? SmartTextFitCache.resolve(
                         script: controller.prompt.text,
                         baseFontSize: baseFontPt,
@@ -98,84 +98,91 @@ struct OuterDisplayPromptView: View {
                 )
 
                 ZStack {
-                    if settings.eyeLineIndicatorStyle.showsBand {
-                        EyeLineGuideOverlay(
-                            style: settings.eyeLineIndicatorStyle,
-                            anchorY: anchorY,
-                            lineHeight: promptFont.lineHeight,
-                            leadingInset: leadingInset,
-                            trailingInset: trailingInset,
-                            accentColor: configuration.textColor.color,
-                            isDarkSurface: true,
-                            rendersBar: true,
-                            rendersArrows: false
+                    if controller.isTalkingPoints {
+                        OuterDisplayTalkingPointsView(
+                            controller: controller,
+                            settings: settings
+                        )
+                    } else {
+                        if settings.eyeLineIndicatorStyle.showsBand {
+                            EyeLineGuideOverlay(
+                                style: settings.eyeLineIndicatorStyle,
+                                anchorY: anchorY,
+                                lineHeight: promptFont.lineHeight,
+                                leadingInset: leadingInset,
+                                trailingInset: trailingInset,
+                                accentColor: configuration.textColor.color,
+                                isDarkSurface: true,
+                                rendersBar: true,
+                                rendersArrows: false
+                            )
+                            .opacity(controller.isPreRollActive ? 0.25 : 1)
+                        }
+
+                        PromptTextView(
+                            prompt: controller.prompt,
+                            highlightedCharacterCount: controller.effectiveCharacterCount,
+                            font: promptFont,
+                            textColor: configuration.textColor.uiColor,
+                            cueColor: configuration.cueColor.uiColor,
+                            cueUnreadOpacity: configuration.cueBrightness.unreadOpacity,
+                            cueReadOpacity: configuration.cueBrightness.readOpacity,
+                            wordTracking: configuration.followMode == .wordTracking,
+                            continuousWordProgress: controller.continuousWordProgress,
+                            allowsHorizontalSpeedAdjustment: false,
+                            readingPosition: settings.readingPosition,
+                            topOverlayClearance: topClearance,
+                            bottomOverlayClearance: bottomClearance,
+                            horizontalTextInsets: UIEdgeInsets(
+                                top: 0,
+                                left: leadingInset,
+                                bottom: 0,
+                                right: trailingInset
+                            ),
+                            lineSpacingOverride: fitResult?.extraLineSpacing,
+                            paragraphSpacingOverride: fitResult?.paragraphSpacing,
+                            centerText: fitResult != nil && settings.smartTextFit.centerTextInSafeZone,
+                            onWordTap: { _ in },
+                            onManualScrollBegan: {},
+                            onManualScrollEnded: { _ in },
+                            onSpeedAdjustmentBegan: {},
+                            onSpeedAdjustmentChanged: { _, _ in },
+                            onSpeedAdjustmentEnded: {},
+                            emphasizedFont: configuration.fontFamily.emphasizedUIFont(size: activeFontPt),
+                            emphasisColor: configuration.resolvedEmphasisUIColor,
+                            isDyslexiaFont: configuration.fontFamily == .dyslexia,
+                            lineSpacingMultiplier: settings.lineSpacingMultiplier
                         )
                         .opacity(controller.isPreRollActive ? 0.25 : 1)
-                    }
+                        .mask {
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: .white, location: 0.06),
+                                    .init(color: .white, location: 0.9),
+                                    .init(color: .clear, location: 1)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("outerDisplayPromptText")
 
-                    PromptTextView(
-                        prompt: controller.prompt,
-                        highlightedCharacterCount: controller.effectiveCharacterCount,
-                        font: promptFont,
-                        textColor: configuration.textColor.uiColor,
-                        cueColor: configuration.cueColor.uiColor,
-                        cueUnreadOpacity: configuration.cueBrightness.unreadOpacity,
-                        cueReadOpacity: configuration.cueBrightness.readOpacity,
-                        wordTracking: configuration.followMode == .wordTracking,
-                        continuousWordProgress: controller.continuousWordProgress,
-                        allowsHorizontalSpeedAdjustment: false,
-                        readingPosition: settings.readingPosition,
-                        topOverlayClearance: topClearance,
-                        bottomOverlayClearance: bottomClearance,
-                        horizontalTextInsets: UIEdgeInsets(
-                            top: 0,
-                            left: leadingInset,
-                            bottom: 0,
-                            right: trailingInset
-                        ),
-                        lineSpacingOverride: fitResult?.extraLineSpacing,
-                        paragraphSpacingOverride: fitResult?.paragraphSpacing,
-                        centerText: fitResult != nil && settings.smartTextFit.centerTextInSafeZone,
-                        onWordTap: { _ in },
-                        onManualScrollBegan: {},
-                        onManualScrollEnded: { _ in },
-                        onSpeedAdjustmentBegan: {},
-                        onSpeedAdjustmentChanged: { _, _ in },
-                        onSpeedAdjustmentEnded: {},
-                        emphasizedFont: configuration.fontFamily.emphasizedUIFont(size: activeFontPt),
-                        emphasisColor: configuration.resolvedEmphasisUIColor,
-                        isDyslexiaFont: configuration.fontFamily == .dyslexia,
-                        lineSpacingMultiplier: settings.lineSpacingMultiplier
-                    )
-                    .opacity(controller.isPreRollActive ? 0.25 : 1)
-                    .mask {
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .white, location: 0.06),
-                                .init(color: .white, location: 0.9),
-                                .init(color: .clear, location: 1)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    }
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("outerDisplayPromptText")
-
-                    if settings.eyeLineIndicatorStyle.showsArrows {
-                        EyeLineGuideOverlay(
-                            style: settings.eyeLineIndicatorStyle,
-                            anchorY: anchorY,
-                            lineHeight: promptFont.lineHeight,
-                            leadingInset: leadingInset,
-                            trailingInset: trailingInset,
-                            accentColor: configuration.textColor.color,
-                            isDarkSurface: true,
-                            rendersBar: false,
-                            rendersArrows: true
-                        )
-                        .opacity(controller.isPreRollActive ? 0.25 : 1)
+                        if settings.eyeLineIndicatorStyle.showsArrows {
+                            EyeLineGuideOverlay(
+                                style: settings.eyeLineIndicatorStyle,
+                                anchorY: anchorY,
+                                lineHeight: promptFont.lineHeight,
+                                leadingInset: leadingInset,
+                                trailingInset: trailingInset,
+                                accentColor: configuration.textColor.color,
+                                isDarkSurface: true,
+                                rendersBar: false,
+                                rendersArrows: true
+                            )
+                            .opacity(controller.isPreRollActive ? 0.25 : 1)
+                        }
                     }
 
                     if controller.isPreRollActive {
