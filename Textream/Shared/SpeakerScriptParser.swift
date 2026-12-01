@@ -69,19 +69,19 @@ nonisolated struct PreparedQuestionItem: Identifiable, Equatable, Codable, Senda
 
 nonisolated enum SpeakerScriptParser {
     /// Standard uppercase speaker role prefix at raw line start (`HOST:`, `GUEST:`, `CO-HOST:`, `INTERVIEWER:`, etc.).
-    private static let lineStartRoleRegex = try! NSRegularExpression(
+    private static let lineStartRoleRegex = try? NSRegularExpression(
         pattern: "^[ \\t]*([A-Z][A-Z0-9 _-]{1,23})[ \\t]*:[ \\t]*(.*)$",
         options: []
     )
 
     /// User-authored Audio Description bracket cue (`[AD: ...]` for `#105`).
-    private static let audioDescriptionRegex = try! NSRegularExpression(
+    private static let audioDescriptionRegex = try? NSRegularExpression(
         pattern: "\\[\\s*AD\\s*:\\s*([^\\]]+)\\]",
         options: [.caseInsensitive]
     )
 
     /// Matches a line whose ENTIRE trimmed content is a single `[AD: ...]` cue.
-    private static let standaloneADLineRegex = try! NSRegularExpression(
+    private static let standaloneADLineRegex = try? NSRegularExpression(
         pattern: "^\\[\\s*AD\\s*:\\s*([^\\]]+)\\]$",
         options: [.caseInsensitive]
     )
@@ -117,7 +117,7 @@ nonisolated enum SpeakerScriptParser {
 
                 // Standalone `[AD: ...]` line ONLY (never dropping spoken text on mixed lines)
                 let nsTrimmed = trimmedLine as NSString
-                if let adMatch = standaloneADLineRegex.firstMatch(
+                if let adMatch = standaloneADLineRegex?.firstMatch(
                     in: trimmedLine,
                     options: [],
                     range: NSRange(location: 0, length: nsTrimmed.length)
@@ -139,7 +139,7 @@ nonisolated enum SpeakerScriptParser {
 
                 let nsLine = rawLine as NSString
                 let fullRange = NSRange(location: 0, length: nsLine.length)
-                if let match = lineStartRoleRegex.firstMatch(in: rawLine, options: [], range: fullRange),
+                if let match = lineStartRoleRegex?.firstMatch(in: rawLine, options: [], range: fullRange),
                    match.numberOfRanges >= 3 {
                     let candidateRole = normalizeRoleName(nsLine.substring(with: match.range(at: 1)))
                     let bodyText = nsLine.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -192,11 +192,11 @@ nonisolated enum SpeakerScriptParser {
     /// Extracts user-authored `[AD: ...]` Audio Description strings (`#105`).
     static func extractAudioDescriptionSegments(from rawText: String) -> [String] {
         let ns = rawText as NSString
-        let matches = audioDescriptionRegex.matches(
+        let matches = audioDescriptionRegex?.matches(
             in: rawText,
             options: [],
             range: NSRange(location: 0, length: ns.length)
-        )
+        ) ?? []
         return matches.compactMap { m -> String? in
             guard m.numberOfRanges >= 2 else { return nil }
             let text = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -212,7 +212,7 @@ nonisolated enum SpeakerScriptParser {
 }
 
 nonisolated enum PreparedQuestionImporter {
-    private static let markdownPrefixRegex = try! NSRegularExpression(
+    private static let markdownPrefixRegex = try? NSRegularExpression(
         pattern: "^[ \\t]*(?:[-*+]\\s+|\\d+[.)]\\s+|#{1,6}\\s+|Q\\d*[:.)]\\s*)",
         options: [.caseInsensitive]
     )
@@ -257,7 +257,7 @@ nonisolated enum PreparedQuestionImporter {
             var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
             let nsLine = line as NSString
-            if let m = markdownPrefixRegex.firstMatch(in: line, options: [], range: NSRange(location: 0, length: nsLine.length)) {
+            if let m = markdownPrefixRegex?.firstMatch(in: line, options: [], range: NSRange(location: 0, length: nsLine.length)) {
                 line = nsLine.substring(from: NSMaxRange(m.range)).trimmingCharacters(in: .whitespacesAndNewlines)
             }
             guard !line.isEmpty else { continue }

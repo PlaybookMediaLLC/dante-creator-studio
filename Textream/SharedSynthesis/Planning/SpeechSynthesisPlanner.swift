@@ -82,11 +82,11 @@ nonisolated enum SpeechSynthesisPlanner {
     static let maxMarkupInputBytes = 256_000
     static let maxMarkupNestingDepth = 16
 
-    private static let versionRegex = try! NSRegularExpression(
+    private static let versionRegex = try? NSRegularExpression(
         pattern: "(?<![\\p{L}\\p{N}_])v(\\d+(?:\\.\\d+)+)(?![\\p{L}\\p{N}_])",
         options: [.caseInsensitive]
     )
-    private static let xmlTagRegex = try! NSRegularExpression(
+    private static let xmlTagRegex = try? NSRegularExpression(
         pattern: "<(/?)([A-Za-z][A-Za-z0-9:_-]*)(?:\\s[^<>]*)?(/?)>",
         options: []
     )
@@ -190,7 +190,7 @@ nonisolated enum SpeechSynthesisPlanner {
         }
 
         let ns = rawText as NSString
-        let matches = xmlTagRegex.matches(in: rawText, options: [], range: NSRange(location: 0, length: ns.length))
+        let matches = xmlTagRegex?.matches(in: rawText, options: [], range: NSRange(location: 0, length: ns.length)) ?? []
         guard !matches.isEmpty else {
             return rawText
         }
@@ -458,7 +458,7 @@ nonisolated enum SpeechSynthesisPlanner {
 
         // Semantic version strings like `v1.9.4` -> `version 1 point 9 point 4`
         let ns = result as NSString
-        let matches = versionRegex.matches(in: result, options: [], range: NSRange(location: 0, length: ns.length))
+        let matches = versionRegex?.matches(in: result, options: [], range: NSRange(location: 0, length: ns.length)) ?? []
         if !matches.isEmpty {
             var mutable = result
             for match in matches.reversed() {
