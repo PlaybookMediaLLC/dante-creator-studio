@@ -668,7 +668,6 @@ struct ContentView: View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .startPrompter)) { _ in
                 guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
-                tableRead.stop()
                 isTextFocused = false
                 run()
             }
@@ -3089,20 +3088,21 @@ struct ContentView: View {
                 && !isRunning
                 && !isRecording
             let isTableReadActive = tableRead.isPlaying || tableRead.isSynthesizing
+            let canStopOrStartTableRead = isTableReadActive || (canTriggerAudioTools && hasAnyContent)
             let toggleTableReadAction: () -> Void = {
+                if isTableReadActive {
+                    tableRead.stop()
+                    return
+                }
                 guard canTriggerAudioTools && hasAnyContent else { return }
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
-                if isTableReadActive {
-                    tableRead.stop()
-                } else {
-                    tableRead.localeIdentifier = effectiveSpeechLocaleIdentifier
-                    tableRead.startTableRead(
-                        scriptID: library.selectedScriptID,
-                        pages: service.pages,
-                        dictionary: pronunciationDictionary
-                    )
-                }
+                tableRead.localeIdentifier = effectiveSpeechLocaleIdentifier
+                tableRead.startTableRead(
+                    scriptID: library.selectedScriptID,
+                    pages: service.pages,
+                    dictionary: pronunciationDictionary
+                )
             }
             let openPronunciationsAction: () -> Void = {
                 guard canTriggerAudioTools else { return }
@@ -3149,9 +3149,8 @@ struct ContentView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut("l", modifiers: [.command, .option])
-                    .disabled(!canTriggerAudioTools || !hasAnyContent)
-                    .opacity((canTriggerAudioTools && hasAnyContent) ? 1 : 0.45)
+                    .disabled(!canStopOrStartTableRead)
+                    .opacity(canStopOrStartTableRead ? 1 : 0.45)
                     .help("Table Read with synchronized word highlighting (⌥⌘L)")
 
                     // Pronunciations quick-fix (⇧⌘P)
@@ -3175,7 +3174,6 @@ struct ContentView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut("p", modifiers: [.command, .shift])
                     .disabled(!canTriggerAudioTools)
                     .opacity(canTriggerAudioTools ? 1 : 0.45)
                     .help("Pronunciation Dictionary & Speakability quick-fix (⇧⌘P)")
@@ -3201,7 +3199,6 @@ struct ContentView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut("r", modifiers: [.command, .option])
                     .disabled(!canTriggerAudioTools)
                     .opacity(canTriggerAudioTools ? 1 : 0.45)
                     .help("Open Rehearsal Studio (⌥⌘R)")
@@ -3227,7 +3224,6 @@ struct ContentView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut("v", modifiers: [.command, .option])
                     .disabled(!canTriggerAudioTools || !hasAnyContent)
                     .opacity((canTriggerAudioTools && hasAnyContent) ? 1 : 0.45)
                     .help("Open Voiceover Studio & Production Export (⌥⌘V)")
@@ -3254,8 +3250,8 @@ struct ContentView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .disabled(!canTriggerAudioTools || !hasAnyContent)
-                    .opacity((canTriggerAudioTools && hasAnyContent) ? 1 : 0.45)
+                    .disabled(!canStopOrStartTableRead)
+                    .opacity(canStopOrStartTableRead ? 1 : 0.45)
                     .help("Table Read with synchronized word highlighting (⌥⌘L)")
 
                     Menu {
@@ -3295,7 +3291,7 @@ struct ContentView: View {
                         systemImage: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2",
                         action: toggleTableReadAction
                     )
-                    .disabled(!hasAnyContent)
+                    .disabled(!canStopOrStartTableRead)
                     Divider()
                     Button("Rehearsal Studio (⌥⌘R)", systemImage: "person.wave.2", action: openRehearsalAction)
                     Button("Voiceover Studio (⌥⌘V)", systemImage: "waveform.badge.plus", action: openVoiceoverAction)
@@ -3315,10 +3311,31 @@ struct ContentView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize(horizontal: true, vertical: false)
-                .disabled(!canTriggerAudioTools)
-                .opacity(canTriggerAudioTools ? 1 : 0.45)
+                .disabled(!canTriggerAudioTools && !isTableReadActive)
+                .opacity((canTriggerAudioTools || isTableReadActive) ? 1 : 0.45)
                 .accessibilityLabel("Audio and Studio Tools")
                 .help("Table Read, Rehearsal Studio, Voiceover Studio, and Pronunciations")
+            }
+            .background {
+                // Keep all 4 Audio/Studio keyboard shortcuts registered at every window width (840pt, 1080pt, wide).
+                ZStack {
+                    Button("", action: toggleTableReadAction)
+                        .keyboardShortcut("l", modifiers: [.command, .option])
+                        .disabled(!canStopOrStartTableRead)
+                    Button("", action: openPronunciationsAction)
+                        .keyboardShortcut("p", modifiers: [.command, .shift])
+                        .disabled(!canTriggerAudioTools)
+                    Button("", action: openRehearsalAction)
+                        .keyboardShortcut("r", modifiers: [.command, .option])
+                        .disabled(!canTriggerAudioTools)
+                    Button("", action: openVoiceoverAction)
+                        .keyboardShortcut("v", modifiers: [.command, .option])
+                        .disabled(!canTriggerAudioTools || !hasAnyContent)
+                }
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
 
             // Dictate button

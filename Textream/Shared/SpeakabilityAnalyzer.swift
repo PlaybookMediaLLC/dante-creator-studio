@@ -3655,8 +3655,8 @@ nonisolated enum SpokenLineFormatter {
 
 // MARK: - Pillar 06 Pronunciation & OOV Audit API
 
-nonisolated extension SpeakabilityAnalyzer {
-    private static let knownCommonAcronyms: Set<String> = [
+extension SpeakabilityAnalyzer {
+    private nonisolated static let knownCommonAcronyms: Set<String> = [
         "AI", "API", "APP", "CPU", "CSS", "DIY", "DNS", "FAQ", "FPS", "GPU",
         "HD", "HTML", "HTTP", "HTTPS", "ID", "IO", "IP", "JSON", "LAN", "LED",
         "MAC", "MB", "MP3", "MP4", "OS", "PC", "PDF", "PRO", "RAM", "RGB",
@@ -3664,16 +3664,16 @@ nonisolated extension SpeakabilityAnalyzer {
         "VPN", "WAV", "WIFI", "XML",
     ]
 
-    private static let ambiguousAbbreviations: Set<String> = [
+    private nonisolated static let ambiguousAbbreviations: Set<String> = [
         "dr.", "st.", "mr.", "mrs.", "ms.", "vs.", "etc.", "e.g.", "i.e.", "approx.",
     ]
 
-    private static let auditTrimCharacterSet = CharacterSet(charactersIn: "\"'“”‘’(),;:!?")
-    private static let auditPeriodCharacterSet = CharacterSet(charactersIn: ".")
-    private static let auditSentenceClosers: Set<Character> = ["\"", "'", "”", "’", ")", "]", "»", "*"]
+    private nonisolated static let auditTrimCharacterSet = CharacterSet(charactersIn: "\"'“”‘’(),;:!?")
+    private nonisolated static let auditPeriodCharacterSet = CharacterSet(charactersIn: ".")
+    private nonisolated static let auditSentenceClosers: Set<Character> = ["\"", "'", "”", "’", ")", "]", "»", "*"]
 
     /// Runs a deterministic, zero-inference pronunciation/OOV speakability audit in `< 5 ms` even on 5,000+ word scripts.
-    static func analyze(
+    nonisolated static func analyze(
         rawText: String,
         dictionary: PronunciationDictionary = PronunciationDictionary(),
         scriptID: UUID? = nil,
@@ -3791,7 +3791,7 @@ nonisolated extension SpeakabilityAnalyzer {
         )
     }
 
-    private static func isLikelyUnknownAcronymOrTechToken(_ token: String) -> Bool {
+    private nonisolated static func isLikelyUnknownAcronymOrTechToken(_ token: String) -> Bool {
         let lettersOnly = token.filter(\.isLetter)
         if lettersOnly.count >= 2, lettersOnly.count <= 8,
            token.allSatisfy({ $0.isUppercase || $0.isNumber || $0 == "-" || $0 == "+" }),
@@ -3813,13 +3813,13 @@ nonisolated extension SpeakabilityAnalyzer {
         return hasInternalUpper
     }
 
-    private static func isDenseNumericOrSymbolToken(_ token: String) -> Bool {
+    private nonisolated static func isDenseNumericOrSymbolToken(_ token: String) -> Bool {
         let digits = token.filter(\.isNumber).count
         let symbols = token.filter { !$0.isLetter && !$0.isNumber }.count
         return (digits >= 2 && symbols >= 2) || (digits >= 1 && token.contains("/"))
     }
 
-    private static func endsSentenceToken(_ token: String) -> Bool {
+    private nonisolated static func endsSentenceToken(_ token: String) -> Bool {
         var t = token
         while let last = t.last, auditSentenceClosers.contains(last) { t.removeLast() }
         guard let last = t.last else { return false }

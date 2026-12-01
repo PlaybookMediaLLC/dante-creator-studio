@@ -516,7 +516,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            clearPlaybackTemporaryHighlight(on: textView)
+            clearPlaybackTemporaryHighlight(on: textView, fullStorage: true)
             guard !textView.hasMarkedText() else {
                 needsHighlightingAfterMarkedText = true
                 return
@@ -591,13 +591,31 @@ struct HighlightingTextEditor: NSViewRepresentable {
             layoutManager.addTemporaryAttributes(attrs, forCharacterRange: range)
         }
 
-        func clearPlaybackTemporaryHighlight(on textView: NSTextView) {
+        func clearPlaybackTemporaryHighlight(on textView: NSTextView, fullStorage: Bool = false) {
             guard let prev = appliedPlaybackRange else { return }
             appliedPlaybackRange = nil
             guard let layoutManager = textView.layoutManager,
                   let textStorage = textView.textStorage else { return }
             let storageLen = textStorage.length
-            guard storageLen > 0, let clamped = Self.clampedRange(prev, length: storageLen) else { return }
+            guard storageLen > 0 else { return }
+            if fullStorage {
+                // AppKit's NSLayoutManager.processEditing shifts existing temporary attribute runs
+                // BEFORE textDidChange fires, so pre-edit `appliedPlaybackRange` may no longer overlap
+                // the shifted temporary highlight run. Clear the full storage range cleanly.
+                let fullRange = NSRange(location: 0, length: storageLen)
+                layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
+                if !textView.hasMarkedText() {
+                    layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: fullRange)
+                    layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: fullRange)
+                    lastDiagnosticsSignature = nil
+                }
+                if let bumpRange = lastAppliedBumpRange, Self.isValidRange(bumpRange, length: storageLen) {
+                    let bumpColor = Self.bumpBackgroundColor(colorScheme: lastColorScheme ?? .dark)
+                    layoutManager.addTemporaryAttribute(.backgroundColor, value: bumpColor, forCharacterRange: bumpRange)
+                }
+                return
+            }
+            guard let clamped = Self.clampedRange(prev, length: storageLen) else { return }
             layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: clamped)
             if !textView.hasMarkedText() {
                 layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: clamped)
@@ -1071,6 +1089,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
             let tint = Self.hoverBackgroundColor(colorScheme: lastColorScheme ?? .dark)
             layoutManager.addTemporaryAttribute(.backgroundColor, value: tint, forCharacterRange: primary.utf16Range)
             hoveredDiagnosticRange = primary.utf16Range
+            if let playbackRange = appliedPlaybackRange {
+                paintPlaybackTemporaryAttributes(on: layoutManager, range: playbackRange, textView: textView)
+            }
         }
 
         func tooltipText(atCharacterIndex charIndex: Int, in textView: SpeakabilityTextView) -> String {
@@ -1110,6 +1131,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 return
             }
 
+            clearPlaybackTemporaryHighlight(on: textView)
             textView.window?.makeFirstResponder(textView)
             textView.breakUndoCoalescing()
             editorUndoManager.beginUndoGrouping()

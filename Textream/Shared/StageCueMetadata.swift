@@ -178,7 +178,7 @@ nonisolated enum StageCueParser {
 
     /// Fast strictly-O(N) UTF-16 range scanner for editor highlighting & underline stripping.
     /// Honors `\[` / `\]` escapes and nested `[cue [inner]]` spans without running regex duration classification.
-    nonisolated static func cueUTF16Ranges(in rawText: String) -> [NSRange] {
+    static func cueUTF16Ranges(in rawText: String) -> [NSRange] {
         guard rawText.contains("[") && rawText.contains("]") else { return [] }
         let bytes = Array(rawText.utf8)
         let n = bytes.count

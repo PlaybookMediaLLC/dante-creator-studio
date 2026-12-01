@@ -276,6 +276,8 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 textView.textStorage.endEditing()
                 isApplyingHighlighting = false
                 hasActiveDiagnosticUnderlines = false
+                lastAppliedDiagnostics = []
+                lastAppliedSourceLength = nil
             }
             applyHighlighting(
                 to: textView,
@@ -617,13 +619,14 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             let storageLen = textView.textStorage.length
 
             let sanitizedRange: NSRange?
-            if let range, SpeakabilityUTF16Range.isValid(range, withinUTF16Length: storageLen) {
+            if let range, range.length > 0, SpeakabilityUTF16Range.isValid(range, withinUTF16Length: storageLen) {
                 sanitizedRange = range
             } else {
                 sanitizedRange = nil
             }
 
-            let layoutSignature = "\(Int(textView.bounds.width.rounded()))|\(lastStyleSignature)|\(increaseContrast)"
+            let styleRaw = textView.traitCollection.userInterfaceStyle.rawValue
+            let layoutSignature = "\(Int(textView.bounds.width.rounded()))|\(lastStyleSignature)|\(increaseContrast)|\(styleRaw)"
             if sanitizedRange == appliedPlaybackRange && layoutSignature == lastPlaybackLayoutSignature {
                 return
             }
@@ -656,12 +659,17 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 }
             }
 
+            let resolvedBorderColor = playbackAccent
+                .resolvedColor(with: textView.traitCollection)
+                .withAlphaComponent(increaseContrast ? 0.85 : 0.55)
+                .cgColor
+
             for rect in rects {
                 let highlight = UIView(frame: rect.insetBy(dx: -2, dy: -1))
                 highlight.backgroundColor = playbackAccent.withAlphaComponent(increaseContrast ? 0.28 : 0.20)
                 highlight.layer.cornerRadius = 5
                 highlight.layer.borderWidth = increaseContrast ? 1.5 : 1.0
-                highlight.layer.borderColor = playbackAccent.withAlphaComponent(increaseContrast ? 0.85 : 0.55).cgColor
+                highlight.layer.borderColor = resolvedBorderColor
                 highlight.isUserInteractionEnabled = false
                 highlight.isAccessibilityElement = false
 
