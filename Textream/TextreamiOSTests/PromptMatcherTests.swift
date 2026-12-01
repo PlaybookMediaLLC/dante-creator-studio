@@ -128,4 +128,34 @@ struct PromptMatcherTests {
         #expect(read < laterCopy)
         #expect(reread < laterCopy)
     }
+
+    @Test
+    func editDistanceHandlesASCIICRLFUnicodeAndDecomposedAccents() {
+        #expect(PromptMatcher.editDistance("", "") == 0)
+        #expect(PromptMatcher.editDistance("", "abc") == 3)
+        #expect(PromptMatcher.editDistance("kitten", "sitting") == 3)
+        #expect(PromptMatcher.editDistance("a\r\nb", "a\nb") == 1)
+        #expect(PromptMatcher.editDistance("caf\u{00E9}", "cafe\u{0301}") == 0)
+        #expect(PromptMatcher.editDistance("今天录制", "今天播报") == 2)
+    }
+
+    @Test
+    func mergedWordPairsDegenerateScriptsAndCopyIsolationWorkCleanly() {
+        let pairScript = PromptScript("We need to pick a back log item before shipping today.")
+        var pairMatcher = PromptMatcher(source: pairScript)
+        let reached = speak("we need topic a backlog item", into: &pairMatcher)
+        #expect(reached > 20)
+
+        var emptyMatcher = PromptMatcher(source: PromptScript("[pause]"))
+        #expect(emptyMatcher.match(transcript: "hello") == 0)
+
+        var singleMatcher = PromptMatcher(source: PromptScript("Creators"))
+        #expect(singleMatcher.match(transcript: "creators") == singleMatcher.source.characterCount)
+
+        var original = PromptMatcher(source: pairScript)
+        var copy = original
+        _ = speak("we need topic a backlog item before shipping today", into: &copy)
+        #expect(original.recognizedCharacterCount == 0)
+        #expect(copy.recognizedCharacterCount > 0)
+    }
 }

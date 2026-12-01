@@ -58,14 +58,14 @@ struct PromptMatcher {
     private var similarityCache: [String: [Double]] = [:]
     private var pairMatchCache: [String: [(column: Int, merged: Double)]] = [:]
     /// Reusable Smith–Waterman DP rows sized `tokens.count + 1` to avoid per-partial allocations.
-    private var dpPrevScores: [Double]
-    private var dpPrevMatches: [Int]
-    private var dpPrevGains: [Double]
-    private var dpPrevRuns: [Int]
-    private var dpScores: [Double]
-    private var dpMatches: [Int]
-    private var dpGains: [Double]
-    private var dpRuns: [Int]
+    private struct DPCell {
+        var score: Double = 0
+        var matches: Int = 0
+        var gain: Double = 0
+        var run: Int = 0
+    }
+    private var dpPrev: [DPCell]
+    private var dpCur: [DPCell]
     private var dpMerged: [Double]
     /// Newest spoken words from before the current transcript began. Recognizers restart
     /// sessions, and on-device recognition also drops its transcript mid-session after a
@@ -122,7 +122,8 @@ struct PromptMatcher {
         self.tokens = tokens
         self.tokenVocabIDs = tokenVocabIDs
         self.vocabulary = vocabulary
-        self.vocabularyCounts = vocabulary.map(\.count)
+        let vocabularyCounts = vocabulary.map(\.count)
+        self.vocabularyCounts = vocabularyCounts
         let weights = vocabulary.map { Self.weight($0) }
         self.vocabularyWeights = weights
 
@@ -136,7 +137,12 @@ struct PromptMatcher {
             for index in 1..<tokens.count {
                 let prevID = tokenVocabIDs[index - 1]
                 let curID = tokenVocabIDs[index]
+                // Pair matching requires spokenCount >= 4 and shorter >= 4 (or exact match on >= 4),
+                // so pairs shorter than 4 characters (e.g. 2-char CJK pairs) can never match.
+                guard vocabularyCounts[prevID] + vocabularyCounts[curID] >= 4 else { continue }
                 let text = vocabulary[prevID] + vocabulary[curID]
+                let textCount = text.count
+                guard textCount >= 4 else { continue }
                 pairWeights[index] = weights[prevID] + weights[curID]
                 let pid: Int
                 if let existing = pairTextIDs[text] {
@@ -145,7 +151,7 @@ struct PromptMatcher {
                     pid = pairVocabulary.count
                     pairTextIDs[text] = pid
                     pairVocabulary.append(text)
-                    pairVocabCounts.append(text.count)
+                    pairVocabCounts.append(textCount)
                     pairColumnsByTextID.append([])
                     if let first = text.first {
                         pairVocabIndicesByFirst[first, default: []].append(pid)
@@ -161,17 +167,9 @@ struct PromptMatcher {
         self.pairWeights = pairWeights
 
         let dpSize = tokens.count + 1
-        let zeroDoubles = [Double](repeating: 0, count: dpSize)
-        let zeroInts = [Int](repeating: 0, count: dpSize)
-        self.dpPrevScores = zeroDoubles
-        self.dpPrevMatches = zeroInts
-        self.dpPrevGains = zeroDoubles
-        self.dpPrevRuns = zeroInts
-        self.dpScores = zeroDoubles
-        self.dpMatches = zeroInts
-        self.dpGains = zeroDoubles
-        self.dpRuns = zeroInts
-        self.dpMerged = zeroDoubles
+        self.dpPrev = [DPCell](repeating: DPCell(), count: dpSize)
+        self.dpCur = [DPCell](repeating: DPCell(), count: dpSize)
+        self.dpMerged = [Double](repeating: 0, count: dpSize)
 
         let start = SpeechTextAlignment.advancePastAnnotations(
             in: source.text,
@@ -372,142 +370,113 @@ struct PromptMatcher {
         var bestAdjusted = -Double.infinity
         var ends: [(position: Int, score: Double)] = []
 
-        dpPrevScores.withUnsafeMutableBufferPointer { prevScoresBuf in
-            dpPrevMatches.withUnsafeMutableBufferPointer { prevMatchesBuf in
-                dpPrevGains.withUnsafeMutableBufferPointer { prevGainsBuf in
-                    dpPrevRuns.withUnsafeMutableBufferPointer { prevRunsBuf in
-                        dpScores.withUnsafeMutableBufferPointer { scoresBuf in
-                            dpMatches.withUnsafeMutableBufferPointer { matchesBuf in
-                                dpGains.withUnsafeMutableBufferPointer { gainsBuf in
-                                    dpRuns.withUnsafeMutableBufferPointer { runsBuf in
-                                        dpMerged.withUnsafeMutableBufferPointer { mergedBuf in
-                                            tokenVocabIDs.withUnsafeBufferPointer { vidBuf in
-                                                vocabWeights.withUnsafeBufferPointer { weightBuf in
-                                                    var prevS = prevScoresBuf.baseAddress!
-                                                    var prevM = prevMatchesBuf.baseAddress!
-                                                    var prevG = prevGainsBuf.baseAddress!
-                                                    var prevR = prevRunsBuf.baseAddress!
-                                                    var curS = scoresBuf.baseAddress!
-                                                    var curM = matchesBuf.baseAddress!
-                                                    var curG = gainsBuf.baseAddress!
-                                                    var curR = runsBuf.baseAddress!
-                                                    let mergedPtr = mergedBuf.baseAddress!
-                                                    let vidPtr = vidBuf.baseAddress!
-                                                    let wPtr = weightBuf.baseAddress!
+        dpPrev.withUnsafeMutableBufferPointer { prevBuf in
+            dpCur.withUnsafeMutableBufferPointer { curBuf in
+                dpMerged.withUnsafeMutableBufferPointer { mergedBuf in
+                    tokenVocabIDs.withUnsafeBufferPointer { vidBuf in
+                        vocabWeights.withUnsafeBufferPointer { weightBuf in
+                            var prev = prevBuf.baseAddress!
+                            var cur = curBuf.baseAddress!
+                            let mergedPtr = mergedBuf.baseAddress!
+                            let vidPtr = vidBuf.baseAddress!
+                            let wPtr = weightBuf.baseAddress!
+                            let zeroCell = DPCell()
 
-                                                    prevS.assign(repeating: 0, count: dpCount)
-                                                    prevM.assign(repeating: 0, count: dpCount)
-                                                    prevG.assign(repeating: 0, count: dpCount)
-                                                    prevR.assign(repeating: 0, count: dpCount)
+                            prev.assign(repeating: zeroCell, count: dpCount)
 
-                                                    for row in 1...tail.count {
-                                                        let pairHits = rowPairMatches[row - 1]
-                                                        let hasPairMatches = !pairHits.isEmpty
-                                                        if hasPairMatches {
-                                                            for hit in pairHits {
-                                                                mergedPtr[hit.column] = hit.merged
-                                                            }
-                                                        }
+                            for row in 1...tail.count {
+                                let pairHits = rowPairMatches[row - 1]
+                                let hasPairMatches = !pairHits.isEmpty
+                                if hasPairMatches {
+                                    for hit in pairHits {
+                                        mergedPtr[hit.column] = hit.merged
+                                    }
+                                }
+                                defer {
+                                    if hasPairMatches {
+                                        for hit in pairHits {
+                                            mergedPtr[hit.column] = 0
+                                        }
+                                    }
+                                }
 
-                                                        rows[row - 1].withUnsafeBufferPointer { simBuf in
-                                                            let simPtr = simBuf.baseAddress!
-                                                            curS[0] = 0
-                                                            curM[0] = 0
-                                                            curG[0] = 0
-                                                            curR[0] = 0
-                                                            var prevDiagScore = 0.0
-                                                            var leftScore = 0.0
+                                rows[row - 1].withUnsafeBufferPointer { simBuf in
+                                    let simPtr = simBuf.baseAddress!
+                                    cur[0] = zeroCell
+                                    var prevDiag = zeroCell
+                                    var leftCell = zeroCell
 
-                                                            for column in 1...n {
-                                                                let prevUpScore = prevS[column]
-                                                                let vid = vidPtr[column - 1]
-                                                                let s = simPtr[vid]
-                                                                let merged = hasPairMatches ? mergedPtr[column] : 0.0
+                                    for column in 1...n {
+                                        let prevUp = prev[column]
+                                        let vid = vidPtr[column - 1]
+                                        let s = simPtr[vid]
+                                        let merged = hasPairMatches ? mergedPtr[column] : 0.0
 
-                                                                if s == 0 && merged == 0 && prevDiagScore == 0 && prevUpScore == 0 && leftScore == 0 {
-                                                                    curS[column] = 0
-                                                                    curM[column] = 0
-                                                                    curG[column] = 0
-                                                                    curR[column] = 0
-                                                                    prevDiagScore = 0
-                                                                    continue
-                                                                }
+                                        if s == 0 && merged == 0 && prevDiag.score == 0 && prevUp.score == 0 && leftCell.score == 0 {
+                                            cur[column] = zeroCell
+                                            prevDiag = zeroCell
+                                            continue
+                                        }
 
-                                                                let isAhead = column > currentPosition
-                                                                let step = s > 0 ? s : -mismatchPenalty
-                                                                let diagonal = prevDiagScore + step
-                                                                var score = 0.0
-                                                                var matched = 0
-                                                                var gain = 0.0
-                                                                var run = 0
-                                                                if diagonal > score {
-                                                                    score = diagonal
-                                                                    matched = prevM[column - 1] + (s > 0 ? 1 : 0)
-                                                                    gain = prevG[column - 1] + (isAhead && s > 0 ? s : 0)
-                                                                    run = ((prevR[column - 1] << 1) | (s > 0 ? 1 : 0)) & 0b111
-                                                                }
-                                                                // One spoken word for two script words ("topic" for "to pick").
-                                                                let viaMerge = (merged > 0 && column >= 2) ? prevS[column - 2] + merged : -Double.infinity
-                                                                if viaMerge > score {
-                                                                    score = viaMerge
-                                                                    matched = prevM[column - 2] + 2
-                                                                    gain = prevG[column - 2] + (isAhead ? merged : 0)
-                                                                    run = ((prevR[column - 2] << 2) | 0b11) & 0b111
-                                                                }
-                                                                let skipSpoken = prevUpScore - spokenGapPenalty
-                                                                if skipSpoken > score {
-                                                                    score = skipSpoken
-                                                                    matched = prevM[column]
-                                                                    gain = prevG[column]
-                                                                    run = prevR[column]
-                                                                }
-                                                                let skipScript = leftScore - scriptGapPenalty
-                                                                if skipScript > score {
-                                                                    score = skipScript
-                                                                    matched = curM[column - 1]
-                                                                    gain = curG[column - 1]
-                                                                    run = 0
-                                                                }
-                                                                curS[column] = score
-                                                                curM[column] = matched
-                                                                curG[column] = gain
-                                                                curR[column] = run
-                                                                prevDiagScore = prevUpScore
-                                                                leftScore = score
+                                        let isAhead = column > currentPosition
+                                        let step = s > 0 ? s : -mismatchPenalty
+                                        let diagonal = prevDiag.score + step
+                                        var score = 0.0
+                                        var matched = 0
+                                        var gain = 0.0
+                                        var run = 0
+                                        if diagonal > score {
+                                            score = diagonal
+                                            matched = prevDiag.matches + (s > 0 ? 1 : 0)
+                                            gain = prevDiag.gain + (isAhead && s > 0 ? s : 0)
+                                            run = ((prevDiag.run << 1) | (s > 0 ? 1 : 0)) & 0b111
+                                        }
+                                        // One spoken word for two script words ("topic" for "to pick").
+                                        let viaMerge = (merged > 0 && column >= 2) ? prev[column - 2].score + merged : -Double.infinity
+                                        if viaMerge > score {
+                                            let prevTwo = prev[column - 2]
+                                            score = viaMerge
+                                            matched = prevTwo.matches + 2
+                                            gain = prevTwo.gain + (isAhead ? merged : 0)
+                                            run = ((prevTwo.run << 2) | 0b11) & 0b111
+                                        }
+                                        let skipSpoken = prevUp.score - spokenGapPenalty
+                                        if skipSpoken > score {
+                                            score = skipSpoken
+                                            matched = prevUp.matches
+                                            gain = prevUp.gain
+                                            run = prevUp.run
+                                        }
+                                        let skipScript = leftCell.score - scriptGapPenalty
+                                        if skipScript > score {
+                                            score = skipScript
+                                            matched = leftCell.matches
+                                            gain = leftCell.gain
+                                            run = 0
+                                        }
+                                        let cell = DPCell(score: score, matches: matched, gain: gain, run: run)
+                                        cur[column] = cell
+                                        prevDiag = prevUp
+                                        leftCell = cell
 
-                                                                // A function word only says where the reader is when it continues real
-                                                                // matches: 2 of the last 3 script steps. Otherwise an ad-lib's stray "the"
-                                                                // could pull the highlight ahead ("…surprised [how quickly] the").
-                                                                if row >= firstEndRow, (s > 0 && score == diagonal) || score == viaMerge {
-                                                                    let endWeight = wPtr[vid]
-                                                                    if endWeight >= 1 || run.nonzeroBitCount >= 2 || column - 1 == currentPosition {
-                                                                        ends.append((column, score))
-                                                                        let adjusted = score - Self.locationPenalty(forStep: column - currentPosition)
-                                                                        if adjusted > bestAdjusted {
-                                                                            bestAdjusted = adjusted
-                                                                            best = Candidate(position: column, score: score, gain: gain, matches: matched)
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-
-                                                        if hasPairMatches {
-                                                            for hit in pairHits {
-                                                                mergedPtr[hit.column] = 0
-                                                            }
-                                                        }
-
-                                                        swap(&curS, &prevS)
-                                                        swap(&curM, &prevM)
-                                                        swap(&curG, &prevG)
-                                                        swap(&curR, &prevR)
-                                                    }
+                                        // A function word only says where the reader is when it continues real
+                                        // matches: 2 of the last 3 script steps. Otherwise an ad-lib's stray "the"
+                                        // could pull the highlight ahead ("…surprised [how quickly] the").
+                                        if row >= firstEndRow, (s > 0 && score == diagonal) || score == viaMerge {
+                                            let endWeight = wPtr[vid]
+                                            if endWeight >= 1 || run.nonzeroBitCount >= 2 || column - 1 == currentPosition {
+                                                ends.append((column, score))
+                                                let adjusted = score - Self.locationPenalty(forStep: column - currentPosition)
+                                                if adjusted > bestAdjusted {
+                                                    bestAdjusted = adjusted
+                                                    best = Candidate(position: column, score: score, gain: gain, matches: matched)
                                                 }
                                             }
                                         }
                                     }
                                 }
+
+                                swap(&cur, &prev)
                             }
                         }
                     }
@@ -720,60 +689,67 @@ struct PromptMatcher {
 
     private static func boundedEditDistance(_ first: String, _ second: String, maxDistance: Int) -> Int {
         if isSimpleASCII(first), isSimpleASCII(second) {
-            return boundedEditDistanceElements(Array(first.utf8), Array(second.utf8), maxDistance: maxDistance)
-        }
-        return boundedEditDistanceElements(Array(first), Array(second), maxDistance: maxDistance)
-    }
-
-    private static func boundedEditDistanceElements<Element: Equatable>(
-        _ first: [Element],
-        _ second: [Element],
-        maxDistance: Int
-    ) -> Int {
-        let firstCount = first.count
-        let secondCount = second.count
-        guard firstCount > 0 else { return secondCount }
-        guard secondCount > 0 else { return firstCount }
-        if abs(firstCount - secondCount) > maxDistance { return maxDistance + 1 }
-        var row = Array(0...secondCount)
-        return first.withUnsafeBufferPointer { aBuf in
-            second.withUnsafeBufferPointer { bBuf in
-                row.withUnsafeMutableBufferPointer { rBuf in
-                    let a = aBuf.baseAddress!
-                    let b = bBuf.baseAddress!
-                    let r = rBuf.baseAddress!
-                    for firstIndex in 1...firstCount {
-                        let aElem = a[firstIndex - 1]
-                        var previous = r[0]
-                        r[0] = firstIndex
-                        var rowMin = firstIndex
-                        for secondIndex in 1...secondCount {
-                            let temporary = r[secondIndex]
-                            let cell: Int
-                            if aElem == b[secondIndex - 1] {
-                                cell = previous
-                            } else {
-                                let m = previous < temporary ? previous : temporary
-                                let left = r[secondIndex - 1]
-                                cell = (m < left ? m : left) + 1
-                            }
-                            r[secondIndex] = cell
-                            if cell < rowMin { rowMin = cell }
-                            previous = temporary
-                        }
-                        if rowMin > maxDistance { return maxDistance + 1 }
-                    }
-                    return r[secondCount]
+            if let fastResult = first.utf8.withContiguousStorageIfAvailable({ aBuf in
+                second.utf8.withContiguousStorageIfAvailable { bBuf in
+                    boundedEditDistanceBuffers(aBuf, bBuf, maxDistance: maxDistance)
                 }
+            }), let distance = fastResult {
+                return distance
+            }
+            return Array(first.utf8).withUnsafeBufferPointer { aBuf in
+                Array(second.utf8).withUnsafeBufferPointer { bBuf in
+                    boundedEditDistanceBuffers(aBuf, bBuf, maxDistance: maxDistance)
+                }
+            }
+        }
+        return Array(first).withUnsafeBufferPointer { aBuf in
+            Array(second).withUnsafeBufferPointer { bBuf in
+                boundedEditDistanceBuffers(aBuf, bBuf, maxDistance: maxDistance)
             }
         }
     }
 
-    static func editDistance(_ first: String, _ second: String) -> Int {
-        let maxPossible = max(first.utf8.count, second.utf8.count)
-        if isSimpleASCII(first), isSimpleASCII(second) {
-            return boundedEditDistanceElements(Array(first.utf8), Array(second.utf8), maxDistance: maxPossible)
+    private static func boundedEditDistanceBuffers<Element: Equatable>(
+        _ aBuf: UnsafeBufferPointer<Element>,
+        _ bBuf: UnsafeBufferPointer<Element>,
+        maxDistance: Int
+    ) -> Int {
+        let firstCount = aBuf.count
+        let secondCount = bBuf.count
+        guard firstCount > 0 else { return secondCount }
+        guard secondCount > 0 else { return firstCount }
+        if abs(firstCount - secondCount) > maxDistance { return maxDistance + 1 }
+        var row = Array(0...secondCount)
+        return row.withUnsafeMutableBufferPointer { rBuf in
+            let a = aBuf.baseAddress!
+            let b = bBuf.baseAddress!
+            let r = rBuf.baseAddress!
+            for firstIndex in 1...firstCount {
+                let aElem = a[firstIndex - 1]
+                var previous = r[0]
+                r[0] = firstIndex
+                var rowMin = firstIndex
+                for secondIndex in 1...secondCount {
+                    let temporary = r[secondIndex]
+                    let cell: Int
+                    if aElem == b[secondIndex - 1] {
+                        cell = previous
+                    } else {
+                        let m = previous < temporary ? previous : temporary
+                        let left = r[secondIndex - 1]
+                        cell = (m < left ? m : left) + 1
+                    }
+                    r[secondIndex] = cell
+                    if cell < rowMin { rowMin = cell }
+                    previous = temporary
+                }
+                if rowMin > maxDistance { return maxDistance + 1 }
+            }
+            return r[secondCount]
         }
-        return boundedEditDistanceElements(Array(first), Array(second), maxDistance: maxPossible)
+    }
+
+    static func editDistance(_ first: String, _ second: String) -> Int {
+        boundedEditDistance(first, second, maxDistance: max(first.utf8.count, second.utf8.count))
     }
 }
