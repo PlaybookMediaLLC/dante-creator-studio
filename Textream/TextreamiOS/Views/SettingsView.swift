@@ -603,6 +603,19 @@ struct SettingsView: View {
                     Text("Smart Follow uses Apple Speech Recognition to recover naturally when you pause, ad-lib, skip, or re-read lines. Classic mode works without microphone or speech access.")
                 }
 
+                Section {
+                    NavigationLink {
+                        SpeechSynthesisSettingsView()
+                    } label: {
+                        Label("Speech Synthesis & Voices", systemImage: "waveform.and.person.filled")
+                    }
+                    .accessibilityIdentifier("settingsSpeechSynthesisLink")
+                } header: {
+                    Text("On-Device Speech Synthesis")
+                } footer: {
+                    Text("Manage verified offline Kokoro voice packs, Apple System Speech fallback, and live cue isolation.")
+                }
+
                 Section("About") {
                     VStack(spacing: 12) {
                         Image("DanteLogo")

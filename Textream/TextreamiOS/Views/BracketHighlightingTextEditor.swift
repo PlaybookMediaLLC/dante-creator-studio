@@ -12,6 +12,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
     @Binding var text: String
     @Binding var isFocused: Bool
+    var playbackHighlightRange: NSRange? = nil
     let accessibilityLabel: String
     let accessibilityIdentifier: String
 
@@ -113,6 +114,8 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         private var lastReportedHasSelection: Bool?
         private var lastReportedSelectionRange: NSRange?
         private var fallbackUndoSnapshot: FallbackUndoSnapshot?
+        private var appliedPlaybackRange: NSRange?
+        private var playbackOverlayViews: [UIView] = []
 
         init(parent: BracketHighlightingTextEditor) {
             self.parent = parent
@@ -198,6 +201,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 lastStyleSignature = styleSignature
             }
 
+            applyPlaybackTemporaryHighlight(to: textView, range: parent.playbackHighlightRange)
             updateFocus(of: textView)
 
             // Handle one-shot Format for Teleprompter asynchronously outside updateUIView.
@@ -231,6 +235,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             guard !isApplyingHighlighting else { return }
             fallbackUndoSnapshot = nil
+            appliedPlaybackRange = nil
             let newText = textView.text ?? ""
             if parent.text != newText {
                 parent.text = newText
@@ -568,6 +573,65 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             return CGPoint(x: offset.x, y: clampedY)
         }
 
+        /// Renders non-mutating Table-Read playback highlight overlays on UIKit using `selectionRects(for:)`
+        /// without touching `textStorage` or `selectedRange` (IME- and VoiceOver-safe, `#96`).
+        private func applyPlaybackTemporaryHighlight(to textView: UITextView, range: NSRange?) {
+            let storageLen = textView.textStorage.length
+
+            let sanitizedRange: NSRange?
+            if let range, range.location >= 0, range.length > 0, range.location + range.length <= storageLen {
+                sanitizedRange = range
+            } else {
+                sanitizedRange = nil
+            }
+
+            if sanitizedRange == appliedPlaybackRange {
+                return
+            }
+
+            for overlay in playbackOverlayViews {
+                overlay.removeFromSuperview()
+            }
+            playbackOverlayViews.removeAll()
+            appliedPlaybackRange = nil
+
+            guard let activeRange = sanitizedRange,
+                  let startPos = textView.position(from: textView.beginningOfDocument, offset: activeRange.location),
+                  let endPos = textView.position(from: startPos, offset: activeRange.length),
+                  let textRange = textView.textRange(from: startPos, to: endPos) else {
+                return
+            }
+
+            let rects = textView.selectionRects(for: textRange)
+                .map(\.rect)
+                .filter { $0.width > 0 && $0.height > 0 }
+
+            for rect in rects {
+                let highlight = UIView(frame: rect.insetBy(dx: -2, dy: -1))
+                highlight.backgroundColor = UIColor.tintColor.withAlphaComponent(0.22)
+                highlight.layer.cornerRadius = 4
+                highlight.isUserInteractionEnabled = false
+                highlight.isAccessibilityElement = false
+
+                let underline = UIView(frame: CGRect(x: 0, y: highlight.bounds.height - 2, width: highlight.bounds.width, height: 2))
+                underline.backgroundColor = UIColor.tintColor
+                underline.autoresizingMask = [.flexibleWidth, .flexibleTopMargin]
+                highlight.addSubview(underline)
+
+                textView.insertSubview(highlight, at: 0)
+                playbackOverlayViews.append(highlight)
+            }
+            appliedPlaybackRange = activeRange
+
+            if UIAccessibility.isReduceMotionEnabled {
+                UIView.performWithoutAnimation {
+                    textView.scrollRangeToVisible(activeRange)
+                }
+            } else {
+                textView.scrollRangeToVisible(activeRange)
+            }
+        }
+
         private func updateFocus(of textView: UITextView) {
             if parent.isFocused {
                 guard !textView.isFirstResponder else { return }
@@ -640,9 +704,13 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 textView.traitCollection.accessibilityContrast == .high
                 || lastSwiftUIIncreaseContrast
 
+            let direction = PromptTextDirection.inferred(from: textStorage.string)
+            let paragraphStyle = NSMutableParagraphStyle()
+            paragraphStyle.baseWritingDirection = (direction == .rightToLeft) ? .rightToLeft : .leftToRight
             let defaultAttributes: [NSAttributedString.Key: Any] = [
                 .font: font,
-                .foregroundColor: UIColor.label
+                .foregroundColor: UIColor.label,
+                .paragraphStyle: paragraphStyle
             ]
 
             let totalLength = textStorage.length
@@ -657,6 +725,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             let appliedUnderlines = BracketCueTextStyling.apply(
                 to: textStorage,
                 font: font,
+                paragraphStyle: paragraphStyle,
                 diagnostics: fullDocument ? parent.speakabilityDiagnostics : [],
                 sourceUTF16Length: fullDocument ? parent.speakabilitySourceUTF16Length : nil,
                 highlightsEnabled: fullDocument && parent.speakabilityHighlightsEnabled,
@@ -681,15 +750,19 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 }
 
 enum BracketCueTextStyling {
-    /// Strictly O(N) UTF-16 stage-cue range scanner shared with `SpeakabilityAnalyzer`.
     static func ranges(in text: String) -> [NSRange] {
-        SpeakabilityAnalyzer.nonEmptyBracketCueRanges(in: text)
+        StageCueParser.parse(text).map(\.rawUTF16Range)
     }
 
-    static func apply(to text: NSMutableAttributedString, font: UIFont) {
+    static func apply(
+        to text: NSMutableAttributedString,
+        font: UIFont,
+        paragraphStyle: NSParagraphStyle? = nil
+    ) {
         _ = apply(
             to: text,
             font: font,
+            paragraphStyle: paragraphStyle,
             diagnostics: [],
             sourceUTF16Length: nil,
             highlightsEnabled: false,
@@ -701,19 +774,20 @@ enum BracketCueTextStyling {
     static func apply(
         to text: NSMutableAttributedString,
         font: UIFont,
+        paragraphStyle: NSParagraphStyle? = nil,
         diagnostics: [SpeakabilityDiagnostic],
         sourceUTF16Length: Int?,
         highlightsEnabled: Bool,
         increaseContrast: Bool,
         targetRange: NSRange? = nil
     ) -> Bool {
-        let defaultAttributes: [NSAttributedString.Key: Any] = [
+        var defaultAttributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: UIColor.label
         ]
-        let italicFont = font.fontDescriptor.withSymbolicTraits(.traitItalic)
-            .map { UIFont(descriptor: $0, size: font.pointSize) }
-            ?? font
+        if let paragraphStyle {
+            defaultAttributes[.paragraphStyle] = paragraphStyle
+        }
         let baseAlreadyBold = font.fontDescriptor.symbolicTraits.contains(.traitBold)
         let boldFont: UIFont
         if baseAlreadyBold {
@@ -727,17 +801,21 @@ enum BracketCueTextStyling {
             ofSize: font.pointSize + 2,
             weight: baseAlreadyBold ? .heavy : .semibold
         )
+        // Non-italic high-contrast pill tint compatible with OpenDyslexic3-Regular.ttf (#97)
         let cueForeground: UIColor = increaseContrast
             ? UIColor.label.withAlphaComponent(0.86)
             : UIColor.secondaryLabel
         let cueBackground: UIColor = increaseContrast
-            ? UIColor.secondaryLabel.withAlphaComponent(0.14)
-            : UIColor.secondaryLabel.withAlphaComponent(0.08)
-        let cueAttributes: [NSAttributedString.Key: Any] = [
-            .font: italicFont,
+            ? UIColor.secondaryLabel.withAlphaComponent(0.16)
+            : UIColor.secondaryLabel.withAlphaComponent(0.12)
+        var cueAttributes: [NSAttributedString.Key: Any] = [
+            .font: font,
             .foregroundColor: cueForeground,
             .backgroundColor: cueBackground
         ]
+        if let paragraphStyle {
+            cueAttributes[.paragraphStyle] = paragraphStyle
+        }
         let delimiterColor: UIColor = increaseContrast ? UIColor.secondaryLabel : UIColor.tertiaryLabel
         let delimiterAttributes: [NSAttributedString.Key: Any] = [
             .foregroundColor: delimiterColor

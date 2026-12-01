@@ -5,6 +5,7 @@
 //  Created by Fatih Kadir Akın on 8.02.2026.
 //
 
+import DanteSynthesisKit
 import SwiftUI
 import OSLog
 import TranscribeCpp
@@ -89,6 +90,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         TextreamService.shared.updateOBSConnection()
         benchLog("launch.step", ["name": "obsWebSocket"])
 
+        // Install Pillar 06 (#94 / #101a) memory/thermal watchdogs & audio route observers
+        SpeechResourceArbiter.shared.installSystemWatchdogs()
+        AudioRoutingCoordinator.shared.installSystemObservers()
+        AudioRoutingCoordinator.shared.livePrivateCuesOptIn = NotchSettings.shared.allowDirectorSpokenCues
+        AudioRoutingCoordinator.shared.screenCaptureDisclosureAccepted = NotchSettings.shared.screenCaptureCueDisclosureAccepted
+        AudioRoutingCoordinator.shared.usbLoopbackVerified = NotchSettings.shared.usbLoopbackVerified
+        AudioRoutingCoordinator.shared.selectedSecondaryCueDeviceUID = NotchSettings.shared.selectedSecondaryCueDeviceUID.isEmpty
+            ? nil
+            : NotchSettings.shared.selectedSecondaryCueDeviceUID
+        _ = RecordingCueScheduler.shared
+
         configureCloudKitPushSyncIfEligible()
 
         // Set window delegate to intercept close, disable tabs, and make titlebar seamless
@@ -106,6 +118,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         #if BENCHMARK
         Bench.didFinishLaunchingEnded()
         #endif
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        AudioRoutingCoordinator.shared.handleAppSceneInactiveOrBackgrounded()
     }
 
     private func configureCloudKitPushSyncIfEligible() {
@@ -243,7 +259,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 NSApp.activate(ignoringOtherApps: true)
             } else if url.isFileURL && ScriptImportFormat.isSupported(url: url) {
                 importURLs.append(url)
-            } else {
+            } else if TextreamService.allowedVisualReadText(from: url) != nil {
                 let wasExternal = TextreamService.shared.launchedExternally
                 if TextreamService.shared.handleURL(url), !wasExternal {
                     NSApp.setActivationPolicy(.accessory)

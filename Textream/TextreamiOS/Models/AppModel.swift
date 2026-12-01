@@ -80,6 +80,8 @@ final class AppModel {
     private(set) var lastLANSyncError: String?
     var selectedScriptID: UUID
     private(set) var selectedPageIndex: Int = 0
+    /// Read-only alias for `selectedPageIndex` so Table Read and multi-page callers share one source of truth (`#96`).
+    var currentPageIndex: Int { selectedPageIndex }
     var selectedFolderFilter: ScriptFolderFilter = .all
     var selectedTagFilter: String? = nil
 
@@ -230,6 +232,9 @@ final class AppModel {
     var isShowingOnboarding = false
     var isShowingQuickComposer = false
     var isShowingStudioRemote = false
+    var isShowingRehearsalStudio = false
+    var isShowingPronunciationEditor = false
+    var isShowingVoiceoverStudio = false
     var isShowingRambleSheet = false
 
     init(
@@ -398,7 +403,6 @@ final class AppModel {
     }
 
     var normalizedScript: PromptScript { PromptScript(script) }
-
     var canStart: Bool {
         if let active = activeScript {
             return active.pages.contains { !PromptScript($0).text.isEmpty }
@@ -412,6 +416,10 @@ final class AppModel {
 
     var activePages: [String] {
         activeScript?.pages ?? [script]
+    }
+
+    var activePageCount: Int {
+        max(1, activePages.count)
     }
 
     var activePageTitles: [String] {
@@ -801,7 +809,7 @@ final class AppModel {
             let clamped = max(0, min(selectedPageIndex, max(0, active.pages.count - 1)))
             selectedPageIndex = clamped
             defaults.set(clamped, forKey: Key.selectedPageIndex)
-            let nextText = active.pages[clamped]
+            let nextText = active.pages.isEmpty ? "" : active.pages[clamped]
             if script != nextText {
                 isSynchronizingLibrary = true
                 script = nextText
@@ -936,10 +944,9 @@ final class AppModel {
 
     @discardableResult
     func createScriptFromTemplate(_ preset: CreatorPreset) -> DanteScript {
-        let combinedText = preset.starterPages.joined(separator: "\n\n")
         let newEntry = DanteScript(
             title: "\(preset.name) Script",
-            pages: [combinedText],
+            pages: preset.starterPages.isEmpty ? [""] : preset.starterPages,
             presetID: preset.id,
             targetWPM: preset.targetWPM,
             folderID: activeFolderFilterID
@@ -986,9 +993,9 @@ final class AppModel {
         isSynchronizingLibrary = false
     }
 
-    func addPage() {
+    func addPage(text: String = "") {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
-        allScripts[idx].pages.append("")
+        allScripts[idx].pages.append(text)
         if !allScripts[idx].pageTitles.isEmpty {
             while allScripts[idx].pageTitles.count < allScripts[idx].pages.count {
                 allScripts[idx].pageTitles.append("")
@@ -1000,7 +1007,7 @@ final class AppModel {
         selectedPageIndex = newIndex
         defaults.set(newIndex, forKey: Key.selectedPageIndex)
         isSynchronizingLibrary = true
-        script = ""
+        script = text
         isSynchronizingLibrary = false
         persistLibrary()
     }
@@ -1073,7 +1080,9 @@ final class AppModel {
             isPinned: false,
             folderID: validFolder,
             tags: existing.tags,
-            pageTitles: existing.pageTitles
+            pageTitles: existing.pageTitles,
+            localeIdentifier: existing.localeIdentifier,
+            speakerVoiceAssignments: existing.speakerVoiceAssignments
         )
         allScripts.insert(copy, at: 0)
         refreshVisibleScripts()
@@ -1088,6 +1097,7 @@ final class AppModel {
         let now = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts[idx].deletedAt = now
         allScripts[idx].updatedAt = now
+        _ = RehearsalSessionStore().deleteSessions(forScriptID: scriptID)
         refreshVisibleScripts()
         if selectedScriptID == scriptID, let first = scripts.first {
             selectScript(first)
@@ -1098,6 +1108,23 @@ final class AppModel {
     func setActiveTargetWPM(_ wpm: Int) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
         allScripts[idx].targetWPM = ScriptMetrics.clampedWPM(wpm)
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        refreshVisibleScripts()
+        persistLibrary()
+    }
+
+    /// Strict `#103` locale precedence: `script.localeIdentifier ?? globalSpeechLocale`.
+    var effectiveSpeechLocaleIdentifier: String {
+        LocalizedNarrationCoordinator.effectiveLocale(
+            scriptLocaleIdentifier: activeScript?.localeIdentifier,
+            globalSpeechLocale: speechLocaleIdentifier
+        )
+    }
+
+    /// Sets the active script's locale without mutating the creator's global default (`#103`).
+    func setActiveLocaleIdentifier(_ localeIdentifier: String?) {
+        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
+        allScripts[idx].localeIdentifier = localeIdentifier
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         refreshVisibleScripts()
         persistLibrary()
@@ -1123,14 +1150,15 @@ final class AppModel {
             pageTitles: document.pageTitles
         )
     }
-
     private func syncScriptTextToActiveLibraryEntry(_ newText: String) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
         if allScripts[idx].pages.isEmpty {
             allScripts[idx].pages = [""]
         }
         let clampedPage = max(0, min(selectedPageIndex, allScripts[idx].pages.count - 1))
+        selectedPageIndex = clampedPage
         guard allScripts[idx].pages[clampedPage] != newText else { return }
+        // Preserve all other pages synced from multi-page macOS scripts.
         allScripts[idx].pages[clampedPage] = newText
         if let fid = allScripts[idx].folderID, !validFolderIDs.contains(fid) {
             allScripts[idx].folderID = nil
@@ -1276,7 +1304,7 @@ final class AppModel {
             cueColor: cueColor,
             cueBrightness: cueBrightness,
             overlayOpacity: overlayOpacity,
-            speechLocaleIdentifier: speechLocaleIdentifier,
+            speechLocaleIdentifier: effectiveSpeechLocaleIdentifier,
             targetWPM: activeTargetWPM,
             scriptTitle: activeScript?.displayTitle ?? "Untitled Take",
             pages: pages,

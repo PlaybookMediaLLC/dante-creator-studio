@@ -1,6 +1,6 @@
 # Pillar 05 — Distribution, Hardware Partnerships, Cross-Platform Expansion & Monetization
 
-[← Pillar 04: Audience Retention Feedback Loop](./04-audience-retention-feedback-loop.md) · [Deep Wiki Index](./README.md)
+[← Pillar 04: Audience Retention Feedback Loop](./04-audience-retention-feedback-loop.md) · [Deep Wiki Index](./README.md) · [Next: Pillar 06 — Speech Synthesis & Delivery Intelligence →](./06-speech-synthesis-and-delivery-intelligence.md)
 
 ---
 

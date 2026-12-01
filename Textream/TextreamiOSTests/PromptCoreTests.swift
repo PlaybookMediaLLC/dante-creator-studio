@@ -876,10 +876,10 @@ struct PromptCoreTests {
                     as? UIColor
             )
 
-            #expect(cueFont.fontDescriptor.symbolicTraits.contains(.traitItalic))
+            #expect(!cueFont.fontDescriptor.symbolicTraits.contains(.traitItalic))
             #expect(abs(cueFont.pointSize - font.pointSize) < 0.001)
             #expect(colorsMatch(foreground, .secondaryLabel))
-            #expect(colorsMatch(background, .secondaryLabel.withAlphaComponent(0.08)))
+            #expect(colorsMatch(background, .secondaryLabel.withAlphaComponent(0.12)))
         }
 
         let normalFont = try #require(

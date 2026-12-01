@@ -1,4 +1,5 @@
 import CloudKit
+import DanteSynthesisKit
 import Foundation
 import SwiftUI
 import UIKit
@@ -88,6 +89,9 @@ struct TextreamiOSApp: App {
         let initialModel = AppModel()
         _model = State(initialValue: initialModel)
         IOSAppDelegate.bind(model: initialModel)
+        SpeechResourceArbiter.shared.installSystemWatchdogs()
+        AudioRoutingCoordinator.shared.installSystemObservers()
+        _ = RecordingCueScheduler.shared
     }
 
     var body: some Scene {
@@ -126,6 +130,11 @@ struct TextreamiOSApp: App {
                 model.handleSceneDidEnterBackground()
             default:
                 break
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .inactive || newPhase == .background {
+                AudioRoutingCoordinator.shared.handleAppSceneInactiveOrBackgrounded()
             }
         }
     }

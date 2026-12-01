@@ -772,4 +772,9 @@ final class StudioRemoteClient: LANScriptSyncBridge {
             return false
         }
     }
+
+    func sendProducerCue(_ rawText: String) {
+        guard let sanitized = StudioProducerCueSanitizer.sanitize(rawText) else { return }
+        sendCommand(StudioRemoteCommand(action: .speakProducerCue, text: sanitized))
+    }
 }

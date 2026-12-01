@@ -504,6 +504,7 @@ final class ScriptLibraryStore {
         title: String? = nil,
         targetWPM: Int? = nil,
         presetID: CreatorPresetID?? = nil,
+        localeIdentifier: String?? = nil,
         folderID: UUID?? = nil,
         tags: [String]? = nil
     ) {
@@ -523,6 +524,9 @@ final class ScriptLibraryStore {
         }
         if let presetID {
             allScripts[idx].presetID = presetID
+        }
+        if let localeIdentifier {
+            allScripts[idx].localeIdentifier = localeIdentifier
         }
         if let folderID {
             if let target = folderID, validFolderIDs.contains(target) {
@@ -605,7 +609,9 @@ final class ScriptLibraryStore {
             isPinned: false,
             folderID: validFolder,
             tags: existing.tags,
-            pageTitles: existing.pageTitles
+            pageTitles: existing.pageTitles,
+            localeIdentifier: existing.localeIdentifier,
+            speakerVoiceAssignments: existing.speakerVoiceAssignments
         )
         allScripts.insert(copy, at: 0)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)

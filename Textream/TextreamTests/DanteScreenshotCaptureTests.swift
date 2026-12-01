@@ -233,6 +233,7 @@ final class DanteScreenshotCaptureTests: XCTestCase {
                 ("macos-settings-appearance-\(item.suffix).png", .appearance),
                 ("macos-settings-teleprompter-\(item.suffix).png", .teleprompter),
                 ("macos-settings-guidance-\(item.suffix).png", .guidance),
+                ("macos-settings-speech-synthesis-\(item.suffix).png", .speechSynthesis),
                 ("macos-studio-integrations-\(item.suffix).png", .director),
                 ("macos-settings-obs-\(item.suffix).png", .obs),
                 ("macos-settings-about-\(item.suffix).png", .about)

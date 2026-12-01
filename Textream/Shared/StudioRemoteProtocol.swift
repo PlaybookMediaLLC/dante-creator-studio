@@ -42,6 +42,96 @@ nonisolated enum StudioRemoteAction: String, Codable, CaseIterable, Sendable {
     case startScript
     case restartTake
     case syncScripts
+    case speakProducerCue
+}
+
+/// Sanitizes untrusted producer cue strings received over authenticated LAN WebSocket frames
+/// before speaking or displaying (`#101a`).
+///
+/// Enforces:
+/// - Strict 200 UTF-8 byte cap and 120 character speaking cap.
+/// - Strips ASCII/Unicode control characters (excluding normal space).
+/// - Strips Unicode bidirectional override/isolate characters (`U+202A–U+202E`, `U+2066–U+2069`, `U+200E`, `U+200F`, `U+061C`).
+/// - Strips XML/SSML angle-bracket tags (`<...>`) and bracketed cue tags (`[...]`) to prevent markup injection.
+/// - Collapses repeated whitespace and returns `nil` if empty after sanitization.
+nonisolated enum StudioProducerCueSanitizer {
+    static let maxPayloadUTF8Bytes = 200
+    static let maxSpokenCharacters = 120
+
+    private static let forbiddenBidiScalars: Set<UInt32> = [
+        0x061C, // Arabic Letter Mark
+        0x200E, // Left-To-Right Mark
+        0x200F, // Right-To-Left Mark
+        0x202A, // LRE
+        0x202B, // RLE
+        0x202C, // PDF
+        0x202D, // LRO
+        0x202E, // RLO
+        0x2066, // LRI
+        0x2067, // RLI
+        0x2068, // FSI
+        0x2069, // PDI
+    ]
+
+    static func sanitize(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        guard raw.utf8.count <= maxPayloadUTF8Bytes else { return nil }
+
+        // Strip `<...>` XML/SSML tags and `[...]` cue directives deterministically
+        var stripped = ""
+        stripped.reserveCapacity(raw.count)
+        var angleDepth = 0
+        var bracketDepth = 0
+
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if forbiddenBidiScalars.contains(v) {
+                continue
+            }
+            if scalar == "<" {
+                angleDepth += 1
+                continue
+            }
+            if scalar == ">" {
+                if angleDepth > 0 { angleDepth -= 1 }
+                continue
+            }
+            if scalar == "[" {
+                bracketDepth += 1
+                continue
+            }
+            if scalar == "]" {
+                if bracketDepth > 0 { bracketDepth -= 1 }
+                continue
+            }
+            if angleDepth > 0 || bracketDepth > 0 {
+                continue
+            }
+
+            let cat = scalar.properties.generalCategory
+            if cat == .control || cat == .format || cat == .privateUse || cat == .surrogate || cat == .unassigned {
+                if scalar == "\n" || scalar == "\r" || scalar == "\t" {
+                    stripped.append(" ")
+                }
+                continue
+            }
+            if CharacterSet.illegalCharacters.contains(scalar) {
+                continue
+            }
+            stripped.unicodeScalars.append(scalar)
+        }
+
+        let collapsed = stripped
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !collapsed.isEmpty else { return nil }
+        if collapsed.count > maxSpokenCharacters {
+            return String(collapsed.prefix(maxSpokenCharacters)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return collapsed
+    }
 }
 
 /// Wire command sent from Web Director or native iOS Studio Remote to macOS.
@@ -469,6 +559,9 @@ nonisolated enum StudioRemoteValidationError: Error, LocalizedError, Equatable, 
 }
 
 nonisolated enum StudioRemotePayloadValidator {
+    static let maxLocaleIdentifierBytes = 64
+    static let maxSpeakerVoiceAssignments = 64
+
     static func validateSyncScripts(
         _ scripts: [DanteScript],
         now: Date = Date()
@@ -489,12 +582,31 @@ nonisolated enum StudioRemotePayloadValidator {
             guard script.pages.count <= StudioBonjour.maxPagesPerScript else {
                 return .failure(.tooManyPages(limit: StudioBonjour.maxPagesPerScript))
             }
+            let localeBytes = script.localeIdentifier?.utf8.count ?? 0
+            guard localeBytes <= maxLocaleIdentifierBytes else {
+                return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+            }
+            var assignmentsBytes = 0
+            if let assignments = script.speakerVoiceAssignments {
+                guard assignments.count <= maxSpeakerVoiceAssignments else {
+                    return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+                }
+                for (role, assignment) in assignments {
+                    assignmentsBytes += role.utf8.count
+                    switch assignment {
+                    case .humanRole:
+                        assignmentsBytes += 8
+                    case .syntheticStockVoice(let voiceID, let displayName):
+                        assignmentsBytes += voiceID.utf8.count + displayName.utf8.count
+                    }
+                }
+            }
             let pagesBytes = script.pages.reduce(0) { $0 + $1.utf8.count }
             let normalizedTags = DanteScript.normalizedTags(script.tags)
             let boundedPageTitles = Array(script.pageTitles.prefix(StudioBonjour.maxPagesPerScript))
             let tagsBytes = normalizedTags.reduce(0) { $0 + $1.utf8.count }
             let pageTitlesBytes = boundedPageTitles.reduce(0) { $0 + $1.utf8.count }
-            let scriptBytes = titleBytes + pagesBytes + tagsBytes + pageTitlesBytes
+            let scriptBytes = titleBytes + pagesBytes + tagsBytes + pageTitlesBytes + localeBytes + assignmentsBytes
             guard scriptBytes <= StudioBonjour.maxSingleScriptBytes else {
                 return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
             }
@@ -519,7 +631,9 @@ nonisolated enum StudioRemotePayloadValidator {
                     deletedAt: clampedDeleted,
                     folderID: script.folderID,
                     tags: normalizedTags,
-                    pageTitles: boundedPageTitles
+                    pageTitles: boundedPageTitles,
+                    localeIdentifier: script.localeIdentifier,
+                    speakerVoiceAssignments: script.speakerVoiceAssignments
                 )
             )
         }

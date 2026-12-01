@@ -34,14 +34,22 @@ nonisolated struct ScriptMetrics: Equatable, Sendable {
     nonisolated static func measure(text: String, wordsPerMinute: Int = defaultWPM) -> ScriptMetrics {
         let safeWPM = clampedWPM(wordsPerMinute)
         let prompt = PromptScript(text)
-        let spokenCount = prompt.words.reduce(0) { partial, word in
-            partial + (word.isAnnotation ? 0 : 1)
+        var spokenCount = 0
+        var effectiveWordEquivalents = 0.0
+        for word in prompt.words where !word.isAnnotation {
+            spokenCount += 1
+            if word.text.count == 1, word.text.unicodeScalars.first?.isPromptCJK == true {
+                // CJK speech averages ~300 characters/min (~0.5 word-equivalents at 150 WPM) (#99)
+                effectiveWordEquivalents += 0.5
+            } else {
+                effectiveWordEquivalents += 1.0
+            }
         }
         let seconds: Int
         if spokenCount == 0 {
             seconds = 0
         } else {
-            seconds = max(1, Int((Double(spokenCount) / Double(safeWPM) * 60.0).rounded()))
+            seconds = max(1, Int((effectiveWordEquivalents / Double(safeWPM) * 60.0).rounded()))
         }
         return ScriptMetrics(
             spokenWordCount: spokenCount,
@@ -269,6 +277,8 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     var folderID: UUID?
     var tags: [String]
     var pageTitles: [String]
+    var localeIdentifier: String?
+    var speakerVoiceAssignments: [String: SpeakerVoiceAssignment]?
 
     nonisolated static let maxTagsCount = 20
     nonisolated static let maxTagLength = 40
@@ -286,7 +296,9 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         deletedAt: Date? = nil,
         folderID: UUID? = nil,
         tags: [String] = [],
-        pageTitles: [String] = []
+        pageTitles: [String] = [],
+        localeIdentifier: String? = nil,
+        speakerVoiceAssignments: [String: SpeakerVoiceAssignment]? = nil
     ) {
         self.id = id
         self.title = title
@@ -300,12 +312,15 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         self.folderID = folderID
         self.tags = Self.normalizedTags(tags)
         self.pageTitles = pageTitles
+        self.localeIdentifier = localeIdentifier
+        self.speakerVoiceAssignments = speakerVoiceAssignments
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, pages, presetID, targetWPM, isPinned
         case createdAt, updatedAt, deletedAt
         case folderID, tags, pageTitles
+        case localeIdentifier, speakerVoiceAssignments
     }
 
     nonisolated init(from decoder: Decoder) throws {
@@ -324,6 +339,8 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         let folderID = try? container.decodeIfPresent(UUID.self, forKey: .folderID)
         let tags = (try? container.decodeIfPresent([String].self, forKey: .tags)) ?? []
         let pageTitles = (try? container.decodeIfPresent([String].self, forKey: .pageTitles)) ?? []
+        let localeIdentifier = try? container.decodeIfPresent(String.self, forKey: .localeIdentifier)
+        let speakerVoiceAssignments = try? container.decodeIfPresent([String: SpeakerVoiceAssignment].self, forKey: .speakerVoiceAssignments)
 
         self.init(
             id: id,
@@ -337,7 +354,9 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             deletedAt: deletedAt,
             folderID: folderID,
             tags: tags,
-            pageTitles: pageTitles
+            pageTitles: pageTitles,
+            localeIdentifier: localeIdentifier,
+            speakerVoiceAssignments: speakerVoiceAssignments
         )
     }
 
@@ -387,7 +406,9 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
               isPinned == other.isPinned,
               folderID == other.folderID,
               tags == other.tags,
-              pageTitles == other.pageTitles else {
+              pageTitles == other.pageTitles,
+              localeIdentifier == other.localeIdentifier,
+              speakerVoiceAssignments == other.speakerVoiceAssignments else {
             return false
         }
         let tol = Self.syncDateToleranceSeconds
@@ -413,13 +434,24 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         return max(now, minimumNext)
     }
 
-    /// Canonical tie-breaker key ensuring `DanteScript.merge(local: a, remote: b)` is
-    /// strictly commutative when both sides share an identical `syncTimestamp` and deletion state.
-    private nonisolated var canonicalTieBreakerKey: String {
+    /// Canonical tie-breaker and content-digest key ensuring `DanteScript.merge(local: a, remote: b)`
+    /// and `SyncedScriptFingerprint` stay strictly deterministic and in parity across all synced fields.
+    nonisolated var canonicalTieBreakerKey: String {
         let joinedPages = pages.joined(separator: "\u{1F}")
         let joinedTags = tags.joined(separator: "\u{1F}")
         let joinedTitles = pageTitles.joined(separator: "\u{1F}")
-        return "\(title)\u{1E}\(joinedPages)\u{1E}\(targetWPM)\u{1E}\(isPinned ? "1" : "0")\u{1E}\(presetID?.rawValue ?? "")\u{1E}\(folderID?.uuidString ?? "")\u{1E}\(joinedTags)\u{1E}\(joinedTitles)"
+        let assignmentsKey: String = (speakerVoiceAssignments ?? [:])
+            .sorted(by: { $0.key < $1.key })
+            .map { role, assignment in
+                switch assignment {
+                case .humanRole:
+                    return "\(role)=human"
+                case .syntheticStockVoice(let voiceID, let displayName):
+                    return "\(role)=synth:\(voiceID):\(displayName)"
+                }
+            }
+            .joined(separator: "\u{1F}")
+        return "\(title)\u{1E}\(joinedPages)\u{1E}\(targetWPM)\u{1E}\(isPinned ? "1" : "0")\u{1E}\(presetID?.rawValue ?? "")\u{1E}\(folderID?.uuidString ?? "")\u{1E}\(joinedTags)\u{1E}\(joinedTitles)\u{1E}\(localeIdentifier ?? "")\u{1E}\(assignmentsKey)"
     }
 
     /// Deterministically and commutatively merges local and remote script snapshots using LWW

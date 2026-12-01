@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import DanteSynthesisKit
 import Foundation
 import Observation
 import OSLog
@@ -421,7 +422,8 @@ final class AppUpdateController: NSObject {
             isTeleprompterShowing: service.overlayController.isShowing,
             isDirectorReading: service.directorIsReading,
             isSpeechRecognizerActive: recognizer.isListening || recognizer.isStarting,
-            hasActiveModelDownload: ModelDownloadManager.shared.hasActiveDownload,
+            hasActiveModelDownload: ModelDownloadManager.shared.hasActiveDownload
+                || SynthesisModelManager.shared.hasActiveDownload,
             hasUnsavedChanges: service.hasUnsavedChanges,
             launchedExternally: service.launchedExternally
         )

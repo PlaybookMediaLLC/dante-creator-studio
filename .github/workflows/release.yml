@@ -85,8 +85,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Test release signing, SPM resolution, appcast & bundle compliance gates
-        run: python3 -B -m unittest tests/test_release_signing.py tests/test_spm_resolution.py tests/test_appcast_generator.py tests/test_bundle_compliance.py -v
+      - name: Test release signing, SPM resolution, appcast, catalog sync & bundle compliance gates
+        run: python3 -B -m unittest tests/test_release_signing.py tests/test_spm_resolution.py tests/test_appcast_generator.py tests/test_bundle_compliance.py tests/test_synthesis_catalog_sync.py -v
 
       - name: Configure required Developer ID signing & Apple notarization
         env:
@@ -239,6 +239,7 @@ jobs:
             --require-privacy-reason NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
             --require-privacy-reason NSPrivacyAccessedAPICategorySystemBootTime:35F9.1 \
             --require-privacy-reason NSPrivacyAccessedAPICategoryDiskSpace:E174.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryDiskSpace:85F4.1 \
             --require-privacy-reason NSPrivacyAccessedAPICategoryFileTimestamp:C617.1
 
       - name: Build universal macOS app & DMG
@@ -435,6 +436,8 @@ jobs:
             --entitlements Textream/TextreamiOS/TextreamiOS.entitlements \
             --require-privacy-reason NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
             --require-privacy-reason NSPrivacyAccessedAPICategorySystemBootTime:35F9.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryDiskSpace:E174.1 \
+            --require-privacy-reason NSPrivacyAccessedAPICategoryDiskSpace:85F4.1 \
             --require-privacy-reason NSPrivacyAccessedAPICategoryFileTimestamp:C617.1
 
       - name: Stage iOS release artifacts

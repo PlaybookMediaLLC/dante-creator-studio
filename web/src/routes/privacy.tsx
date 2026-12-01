@@ -77,7 +77,46 @@ export function PrivacyPage() {
             </li>
           </ul>
 
-          <h2>3. Camera &amp; Photos Library (iPhone &amp; iPad, coming soon)</h2>
+          <h2>3. On-Device Speech Synthesis &amp; Rehearsal Data (macOS, iPhone &amp; iPad)</h2>
+          <p>
+            Dante supports optional 100% on-device neural speech synthesis
+            (FluidAudio Kokoro Core ML) alongside built-in Apple System Speech
+            fallback for table-read playback, rehearsal practice, and local
+            voiceover creation:
+          </p>
+          <ul>
+            <li>
+              <strong>Curated stock voices only:</strong> Dante ships curated
+              Apache-2.0 stock voices only and never performs voice cloning or
+              uploads your script text or audio to external synthesis servers.
+            </li>
+            <li>
+              <strong>Pinned on-demand model downloads:</strong> Optional Kokoro
+              Core ML model packs are downloaded on demand over HTTPS from
+              pinned public Hugging Face commits, verified via SHA-256, stored
+              inside <code>Application Support/Dante for Creators/SynthesisModels/</code>,
+              excluded from automatic system and device backups, and run strictly
+              offline once installed.
+            </li>
+            <li>
+              <strong>Local-only rehearsal &amp; delivery profiles:</strong>{' '}
+              Rehearsal sessions, generated audio caches, and delivery profiles
+              remain strictly on your device (never mixed into published video
+              exports) and can be cleared separately or purged completely at any
+              time via{' '}
+              <strong>
+                Settings → Speech Synthesis → Delete All Speech Synthesis &amp; Rehearsal Data
+              </strong>.
+            </li>
+            <li>
+              <strong>Isolated spoken producer cues:</strong> Optional private
+              spoken producer cues over Director Mode are disabled by default,
+              require a 6-digit pairing PIN and isolated wired headphone output,
+              and never leave your local network.
+            </li>
+          </ul>
+
+          <h2>4. Camera &amp; Photos Library (iPhone &amp; iPad, coming soon)</h2>
           <p>
             The iPhone and iPad app is not on the App Store yet. When it ships,
             Dante on iPhone and iPad requests Camera, Microphone, and Photos
@@ -89,7 +128,7 @@ export function PrivacyPage() {
             library to {SITE.company}.
           </p>
 
-          <h2>4. Local-Network Modes (Remote Connection, Director Mode &amp; OBS)</h2>
+          <h2>5. Local-Network Modes (Remote Connection, Director Mode &amp; OBS)</h2>
           <p>
             Remote Connection, Director Mode, and OBS WebSocket v5 operate
             strictly over your local area network (Wi-Fi / localhost) without
@@ -99,7 +138,7 @@ export function PrivacyPage() {
             networks.
           </p>
 
-          <h2>5. Background Hotkeys, Clickers &amp; Foot Pedals (macOS)</h2>
+          <h2>6. Background Hotkeys, Clickers &amp; Foot Pedals (macOS)</h2>
           <p>
             To keep presenter clickers, USB/Bluetooth foot pedals (
             <code>F13</code>–<code>F19</code>), and studio hotkeys responsive
@@ -133,7 +172,7 @@ export function PrivacyPage() {
             </li>
           </ul>
 
-          <h2>6. Software Updates (Direct macOS Builds)</h2>
+          <h2>7. Software Updates (Direct macOS Builds)</h2>
           <p>
             Dante for Mac is distributed as a direct download (it is not on the
             Mac App Store). Direct-download builds periodically check{' '}
@@ -149,7 +188,7 @@ export function PrivacyPage() {
             <strong>Settings → About &amp; Reset → Software updates</strong>.
           </p>
 
-          <h2>7. Contact</h2>
+          <h2>8. Contact</h2>
           <p>
             Questions about privacy or data handling? Email{' '}
             <a href={`mailto:${SITE.supportEmail}`}>{SITE.supportEmail}</a>.

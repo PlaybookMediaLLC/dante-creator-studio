@@ -101,6 +101,17 @@ struct CreatorFeaturesTests {
         #expect(entries[1].licenseType.contains("SIL Open Font License"))
     }
 
+    @Test
+    func openSourceLicenseCatalogIncludesSpeechSynthesisWhenEnabled() {
+        let entries = OpenSourceLicenseCatalog.entries(
+            includeLocalSpeechModels: false,
+            includeSpeechSynthesis: true,
+            synthesisLicenseText: "Kokoro-82M Apache 2.0 Notice"
+        )
+        #expect(entries.map(\.id) == ["textream", "opendyslexic", "fluidaudio-kokoro"])
+        #expect(entries[2].fullText.contains("Kokoro-82M Apache 2.0 Notice"))
+    }
+
     @MainActor
     @Test
     func appModelPersistsAppearanceAndCreatesTemplateScripts() {
