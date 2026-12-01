@@ -10,55 +10,184 @@ import Speech
 import AVFoundation
 import AppKit
 
+enum DictationOfflineSpeechStatus: Equatable {
+    case localModelReady(filename: String, displayName: String)
+    case appleOnDeviceReady(locale: String)
+    case localModelMissing(filename: String, appleOnDeviceFallbackLocale: String?)
+    case appleOnDeviceUnavailable(locale: String, installedLocalModelFilename: String?)
+
+    var isOfflineReady: Bool {
+        switch self {
+        case .localModelReady, .appleOnDeviceReady:
+            return true
+        case .localModelMissing(_, let fallback):
+            return fallback != nil
+        case .appleOnDeviceUnavailable(_, let installed):
+            return installed != nil
+        }
+    }
+
+    var badgeLabel: String {
+        switch self {
+        case .localModelReady(_, let displayName):
+            return "On-Device · \(displayName)"
+        case .appleOnDeviceReady:
+            return "Apple On-Device"
+        case .localModelMissing(_, let fallback) where fallback != nil:
+            return "Apple On-Device"
+        case .appleOnDeviceUnavailable(_, let installed) where installed != nil:
+            return "On-Device Local Model"
+        case .localModelMissing, .appleOnDeviceUnavailable:
+            return "Offline Speech Unavailable"
+        }
+    }
+}
+
 @Observable
 class DictationManager {
+    private static let activeInstances = NSHashTable<DictationManager>.weakObjects()
+
+    static func stopAllActive() {
+        for instance in activeInstances.allObjects {
+            instance.stop()
+        }
+    }
+
+    static func offlineSpeechStatus(for settings: NotchSettings) -> DictationOfflineSpeechStatus {
+        let locale = settings.speechLocale
+        let appleSupportsOnDevice = SFSpeechRecognizer(locale: Locale(identifier: locale))?.supportsOnDeviceRecognition ?? false
+
+        let selectedFilename = settings.localModelFilename
+        let selectedURL = selectedFilename.isEmpty
+            ? nil
+            : LocalSpeechModelStore.modelsDirectory.appendingPathComponent(selectedFilename)
+        let selectedExists = selectedURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+
+        if settings.speechEngine == .local {
+            if selectedExists {
+                let displayName = SpeechModelCatalog.models
+                    .first(where: { model in model.files.contains(where: { $0.filename == selectedFilename }) })?
+                    .name ?? selectedFilename
+                return .localModelReady(filename: selectedFilename, displayName: displayName)
+            }
+            return .localModelMissing(
+                filename: selectedFilename,
+                appleOnDeviceFallbackLocale: appleSupportsOnDevice ? locale : nil
+            )
+        }
+
+        if appleSupportsOnDevice {
+            return .appleOnDeviceReady(locale: locale)
+        }
+
+        return .appleOnDeviceUnavailable(
+            locale: locale,
+            installedLocalModelFilename: selectedExists ? selectedFilename : nil
+        )
+    }
+
     var isRecording: Bool = false
     var isStarting: Bool = false
     var isFinalizing: Bool = false
     var audioLevels: [CGFloat] = Array(repeating: 0, count: 40)
     var error: String?
     var permissionSettingsURL: URL?
+    var isOnDeviceRecognitionUnavailable: Bool = false
 
     /// Called on the main thread with the full transcript for this recording.
     var onTextUpdate: ((String) -> Void)?
 
     private var transcript = DictationTranscript()
-    private var appleSession: AppleDictationSession?
-    private var audioEngine = AVAudioEngine()
-    private var configurationChangeObserver: Any?
+    @ObservationIgnored nonisolated(unsafe) private var appleSession: AppleDictationSession?
+    @ObservationIgnored nonisolated(unsafe) private var audioEngine = AVAudioEngine()
+    @ObservationIgnored nonisolated(unsafe) private var configurationChangeObserver: Any?
     private var suppressConfigChange: Bool = false
-    private var pendingRestart: DispatchWorkItem?
-    private var requestLock = NSLock()
+    @ObservationIgnored nonisolated(unsafe) private var pendingRestart: DispatchWorkItem?
+    @ObservationIgnored nonisolated private let requestLock = NSLock()
     private var shouldRecord: Bool = false
     private var retryCount: Int = 0
     private let maxRetries: Int = 10
+    private var requireOnDeviceRecognition: Bool = false
+    private var restartPolicy = RecognitionRestartPolicy()
+    @ObservationIgnored nonisolated(unsafe) private var rolloverBackstopTimer: Timer?
 
     // Both the editor and Guidance use the selected engine.
     private var engine: SpeechEngine = .apple
     private var localEngineInfo: LocalSpeechEngineInfo?
-    private var localModelOwnership: Int?
-    private var currentLocalEngineIsActive = false
-    private var localEngineSessionID: Int?
+    @ObservationIgnored nonisolated(unsafe) private var localModelOwnership: Int?
+    @ObservationIgnored nonisolated(unsafe) private var currentLocalEngineIsActive = false
+    @ObservationIgnored nonisolated(unsafe) private var localEngineSessionID: Int?
     private var finalizationCompletion: (() -> Void)?
-    private var localAudioConverter: AVAudioConverter?
-    private var localConverterInputFormat: AVAudioFormat?
-    private var localConverterOutputFormat: AVAudioFormat?
+    private var keepLocalModelAfterFinalization: Bool = false
+    @ObservationIgnored nonisolated(unsafe) private var localAudioConverter: AVAudioConverter?
+    @ObservationIgnored nonisolated(unsafe) private var localConverterInputFormat: AVAudioFormat?
+    @ObservationIgnored nonisolated(unsafe) private var localConverterOutputFormat: AVAudioFormat?
 
-    private var finalizationTimeout: DispatchWorkItem?
+    @ObservationIgnored nonisolated(unsafe) private var finalizationTimeout: DispatchWorkItem?
     private var sessionGeneration: Int = 0
 
-    func start(engine: SpeechEngine) {
+    init() {
+        Self.activeInstances.add(self)
+    }
+
+    deinit {
+        pendingRestart?.cancel()
+        finalizationTimeout?.cancel()
+        rolloverBackstopTimer?.invalidate()
+        if let observer = configurationChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+
+        requestLock.lock()
+        let activeApple = appleSession
+        appleSession = nil
+        currentLocalEngineIsActive = false
+        let activeLocalSessionID = localEngineSessionID
+        localEngineSessionID = nil
+        let ownership = localModelOwnership
+        localModelOwnership = nil
+        localAudioConverter = nil
+        localConverterInputFormat = nil
+        localConverterOutputFormat = nil
+        requestLock.unlock()
+
+        if let activeApple {
+            Task { @MainActor in
+                activeApple.cancel()
+            }
+        }
+        if let activeLocalSessionID {
+            LocalSpeechEngine.shared.cancel(sessionID: activeLocalSessionID)
+        }
+        if let ownership {
+            LocalSpeechEngine.shared.unloadModel(ownedBy: ownership)
+        }
+    }
+
+    func start(engine: SpeechEngine, requireOnDevice: Bool = false) {
         guard !isRecording, !isStarting, !isFinalizing else { return }
+        Self.activeInstances.add(self)
         cleanup()
-        releaseLocalModel()
+        if engine != .local {
+            releaseLocalModel()
+        }
         self.engine = engine
-        localEngineInfo = nil
+        self.requireOnDeviceRecognition = requireOnDevice
+        if engine != .local {
+            localEngineInfo = nil
+        }
         transcript = DictationTranscript()
         audioLevels = Array(repeating: 0, count: 40)
         sessionGeneration &+= 1
         retryCount = 0
         error = nil
         permissionSettingsURL = nil
+        isOnDeviceRecognitionUnavailable = false
+        keepLocalModelAfterFinalization = false
         shouldRecord = true
         isStarting = true
         isFinalizing = false
@@ -66,27 +195,38 @@ class DictationManager {
     }
 
     func stop() {
+        stopInternal(releaseModel: true)
+    }
+
+    private func stopInternal(releaseModel: Bool) {
         finalizationTimeout?.cancel()
         finalizationTimeout = nil
         finalizationCompletion = nil
+        keepLocalModelAfterFinalization = false
         shouldRecord = false
         sessionGeneration &+= 1
         isRecording = false
         isStarting = false
         cleanup()
         isFinalizing = false
-        releaseLocalModel()
+        if releaseModel {
+            releaseLocalModel()
+        }
     }
 
     /// Stop the microphone immediately, but keep callbacks alive until queued speech is finalized.
-    func stopAndFinalize(completion: @escaping () -> Void) {
+    func stopAndFinalize(
+        keepLocalModelLoaded: Bool = false,
+        completion: @escaping () -> Void
+    ) {
         if isFinalizing {
             let previous = finalizationCompletion
+            keepLocalModelAfterFinalization = keepLocalModelAfterFinalization && keepLocalModelLoaded
             finalizationCompletion = { previous?(); completion() }
             return
         }
         guard isRecording else {
-            stop()
+            stopInternal(releaseModel: !keepLocalModelLoaded)
             completion()
             return
         }
@@ -94,13 +234,21 @@ class DictationManager {
         isRecording = false
         isStarting = false
         isFinalizing = true
+        keepLocalModelAfterFinalization = keepLocalModelLoaded
         finalizationCompletion = completion
         stopAudioCapture()
 
-        if let appleSession {
-            appleSession.finish { [weak self] in self?.completeFinalization() }
-        } else if let engineSessionID = localEngineSessionID {
+        requestLock.lock()
+        let activeApple = appleSession
+        let engineSessionID = localEngineSessionID
+        if engineSessionID != nil {
             currentLocalEngineIsActive = false
+        }
+        requestLock.unlock()
+
+        if let activeApple {
+            activeApple.finish { [weak self] in self?.completeFinalization() }
+        } else if let engineSessionID {
             LocalSpeechEngine.shared.stop(sessionID: engineSessionID)
             let generation = sessionGeneration
             let deadline = DispatchWorkItem { [weak self] in
@@ -117,7 +265,8 @@ class DictationManager {
 
     private func completeFinalization() {
         let completion = finalizationCompletion
-        stop()
+        let keepModel = keepLocalModelAfterFinalization
+        stopInternal(releaseModel: !keepModel)
         completion?()
     }
 
@@ -231,14 +380,19 @@ class DictationManager {
 
     private func cleanup() {
         stopAudioCapture()
-        appleSession?.cancel()
+        requestLock.lock()
+        let activeApple = appleSession
         appleSession = nil
+        requestLock.unlock()
+        activeApple?.cancel()
         stopLocalEngineSession()
     }
 
     private func stopAudioCapture() {
         pendingRestart?.cancel()
         pendingRestart = nil
+        rolloverBackstopTimer?.invalidate()
+        rolloverBackstopTimer = nil
         if let observer = configurationChangeObserver {
             NotificationCenter.default.removeObserver(observer)
             configurationChangeObserver = nil
@@ -247,6 +401,21 @@ class DictationManager {
             audioEngine.stop()
         }
         audioEngine.inputNode.removeTap(onBus: 0)
+    }
+
+    private func resetAppleRolloverWindow(for generation: Int) {
+        restartPolicy.sessionStarted(at: ProcessInfo.processInfo.systemUptime)
+        rolloverBackstopTimer?.invalidate()
+        rolloverBackstopTimer = Timer.scheduledTimer(withTimeInterval: 58.0, repeats: false) { [weak self] _ in
+            guard let self,
+                  self.shouldRecord,
+                  self.isRecording,
+                  self.sessionGeneration == generation else { return }
+            self.requestLock.lock()
+            let activeApple = self.appleSession
+            self.requestLock.unlock()
+            activeApple?.rollover()
+        }
     }
 
     private func beginRecognition() {
@@ -293,8 +462,24 @@ class DictationManager {
                 fail("Speech recognition isn't supported for the selected language.")
                 return
             }
-            let session = AppleDictationSession(recognizer: recognizer)
-            session.onSegment = { [weak self] in self?.transcript.beginSegment() }
+            if requireOnDeviceRecognition && !recognizer.supportsOnDeviceRecognition {
+                isOnDeviceRecognitionUnavailable = true
+                fail(
+                    "On-device Apple Speech isn't downloaded for \"\(NotchSettings.shared.speechLocale)\". Download a Local Speech Model in Settings → Speech Models or switch to an on-device locale."
+                )
+                return
+            }
+            let session = AppleDictationSession(
+                recognizer: recognizer,
+                requiresOnDeviceRecognition: requireOnDeviceRecognition
+            )
+            session.onSegment = { [weak self] in
+                guard let self else { return }
+                self.transcript.beginSegment()
+                if self.shouldRecord && self.sessionGeneration == expectedSessionGeneration {
+                    self.resetAppleRolloverWindow(for: expectedSessionGeneration)
+                }
+            }
             session.onText = { [weak self] text, audioRange in
                 guard let self else { return }
                 self.transcript.updateApple(text, audioRange: audioRange)
@@ -304,7 +489,9 @@ class DictationManager {
                 guard let self else { return }
                 if self.isFinalizing { self.error = message } else { self.fail(message) }
             }
+            requestLock.lock()
             appleSession = session
+            requestLock.unlock()
         }
 
         let inputNode = audioEngine.inputNode
@@ -357,15 +544,34 @@ class DictationManager {
             let frameLength = Int(buffer.frameLength)
             var sum: Float = 0
             for i in 0..<frameLength {
-                sum += channelData[i] * channelData[i]
+                let sample = channelData[i]
+                if sample.isFinite {
+                    sum += sample * sample
+                }
             }
             let rms = sqrt(sum / Float(max(frameLength, 1)))
             let level = CGFloat(min(rms * 5, 1.0))
 
             DispatchQueue.main.async {
-                self?.audioLevels.append(level)
-                if (self?.audioLevels.count ?? 0) > 40 {
-                    self?.audioLevels.removeFirst()
+                guard let self,
+                      self.shouldRecord,
+                      self.isRecording,
+                      self.sessionGeneration == expectedSessionGeneration else { return }
+                var nextLevels = self.audioLevels
+                nextLevels.append(level)
+                if nextLevels.count > 40 {
+                    nextLevels.removeFirst(nextLevels.count - 40)
+                }
+                self.audioLevels = nextLevels
+
+                if !usesLocalEngine {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if self.restartPolicy.shouldRestart(level: level, at: now) {
+                        self.requestLock.lock()
+                        let activeApple = self.appleSession
+                        self.requestLock.unlock()
+                        activeApple?.rollover()
+                    }
                 }
             }
         }
@@ -375,7 +581,11 @@ class DictationManager {
             transcript.beginSegment()
             startLocalEngineSession()
         } else {
-            appleSession?.start()
+            requestLock.lock()
+            let activeApple = appleSession
+            requestLock.unlock()
+            activeApple?.start()
+            resetAppleRolloverWindow(for: expectedSessionGeneration)
         }
         guard shouldRecord else { return }
 
@@ -421,9 +631,8 @@ class DictationManager {
 
         let generation = sessionGeneration
         let localEngine = LocalSpeechEngine.shared
-        currentLocalEngineIsActive = true
 
-        localEngineSessionID = localEngine.start(
+        let startedSessionID = localEngine.start(
             language: Self.localLanguageHint(
                 for: info,
                 preferredLocale: NotchSettings.shared.speechLocale
@@ -461,6 +670,11 @@ class DictationManager {
                 )
             }
         )
+
+        requestLock.lock()
+        localEngineSessionID = startedSessionID
+        currentLocalEngineIsActive = true
+        requestLock.unlock()
     }
 
     private func localEngineDidFinish(
@@ -478,25 +692,32 @@ class DictationManager {
     }
 
     private func stopLocalEngineSession() {
-        guard currentLocalEngineIsActive || isFinalizing else { return }
+        requestLock.lock()
+        let wasActive = currentLocalEngineIsActive || isFinalizing || localEngineSessionID != nil
         currentLocalEngineIsActive = false
-
-        if let engineSessionID = localEngineSessionID {
-            LocalSpeechEngine.shared.cancel(sessionID: engineSessionID)
-        }
+        let engineSessionID = localEngineSessionID
         localEngineSessionID = nil
-        finalizationCompletion = nil
-
         localAudioConverter = nil
         localConverterInputFormat = nil
         localConverterOutputFormat = nil
+        requestLock.unlock()
+
+        guard wasActive else { return }
+        if let engineSessionID {
+            LocalSpeechEngine.shared.cancel(sessionID: engineSessionID)
+        }
+        finalizationCompletion = nil
     }
 
     private func releaseLocalModel() {
-        guard let ownership = localModelOwnership else { return }
+        requestLock.lock()
+        let ownership = localModelOwnership
         localModelOwnership = nil
+        requestLock.unlock()
         localEngineInfo = nil
-        LocalSpeechEngine.shared.unloadModel(ownedBy: ownership)
+        if let ownership {
+            LocalSpeechEngine.shared.unloadModel(ownedBy: ownership)
+        }
     }
 
     /// Converts the selected microphone's hardware format to the 16 kHz mono

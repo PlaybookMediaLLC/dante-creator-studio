@@ -654,7 +654,7 @@ enum PromptMarkupParser {
 
 // MARK: - Text Direction
 
-enum PromptTextDirection: Equatable, Sendable {
+nonisolated enum PromptTextDirection: Equatable, Sendable {
     case leftToRight
     case rightToLeft
 
@@ -711,7 +711,7 @@ private extension Unicode.Scalar {
 
 // MARK: - PromptWord & PromptScript (Single Source of Truth)
 
-struct PromptWord: Identifiable, Equatable, Sendable {
+nonisolated struct PromptWord: Identifiable, Equatable, Sendable {
     let id: Int
     let text: String
     let characterRange: Range<Int>
@@ -742,7 +742,7 @@ struct PromptWord: Identifiable, Equatable, Sendable {
     }
 }
 
-struct PromptScript: Equatable, Sendable {
+nonisolated struct PromptScript: Equatable, Sendable {
     let rawText: String
     let text: String
     let words: [PromptWord]

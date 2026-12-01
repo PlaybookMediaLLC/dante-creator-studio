@@ -166,7 +166,13 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                     max(0, utf16Length - min(previousSelection.location, utf16Length))
                 )
             )
-            textView.setContentOffset(previousOffset, animated: false)
+            textView.layoutIfNeeded()
+            let maxOffsetY = max(
+                -textView.adjustedContentInset.top,
+                textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom
+            )
+            let clampedY = min(max(previousOffset.y, -textView.adjustedContentInset.top), maxOffsetY)
+            textView.setContentOffset(CGPoint(x: previousOffset.x, y: clampedY), animated: false)
         }
 
         private func applyHighlighting(to textView: UITextView, font: UIFont) {

@@ -14,7 +14,7 @@ nonisolated enum CreatorPresetID: String, CaseIterable, Codable, Identifiable, H
     var id: String { rawValue }
 }
 
-struct CreatorPreset: Identifiable, Hashable, Sendable {
+nonisolated struct CreatorPreset: Identifiable, Hashable, Sendable {
     let id: CreatorPresetID
     let name: String
     let shortName: String
