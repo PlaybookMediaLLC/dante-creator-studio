@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import XCTest
 @testable import DanteSynthesisKit
 
@@ -257,16 +258,24 @@ final class DanteSynthesisKitTests: XCTestCase {
         XCTAssertFalse(arbiter.installSystemWatchdogs(), "Second watchdog installation must be idempotent no-op")
 
         let preemptedExpectation = expectation(description: "Synthesis preempted")
+        preemptedExpectation.assertForOverFulfill = false
         let unloadedExpectation = expectation(description: "Synthesis proactively unloaded")
+        unloadedExpectation.assertForOverFulfill = false
+
+        let didFulfillPreempt = OSAllocatedUnfairLock(initialState: false)
+        let didFulfillUnload = OSAllocatedUnfairLock(initialState: false)
 
         let token = arbiter.registerSynthesisHandlers(
             onPreempt: { reason in
-                if reason == .recordingStarted {
+                if reason == .recordingStarted,
+                   didFulfillPreempt.withLock({ let was = $0; $0 = true; return !was }) {
                     preemptedExpectation.fulfill()
                 }
             },
             onProactiveUnload: {
-                unloadedExpectation.fulfill()
+                if didFulfillUnload.withLock({ let was = $0; $0 = true; return !was }) {
+                    unloadedExpectation.fulfill()
+                }
             }
         )
         defer { arbiter.unregisterSynthesisHandlers(token) }
