@@ -498,7 +498,7 @@ struct Issue27Tests {
             at: CMTime(seconds: sampleTimeSeconds, preferredTimescale: 600)
         )
 
-        let (upperMeanLuma, lowerMaxLuma) = Self.measureCaptionBandLuma(in: generated.image)
+        let (upperMeanLuma, lowerMaxLuma) = await Self.measureCaptionBandLuma(in: generated.image)
         // Dark background upper band stays low (< 40/255); burned-in white/yellow caption pixels in lower band exceed 150/255!
         #expect(upperMeanLuma < 40.0)
         #expect(lowerMaxLuma > 150.0)
@@ -532,7 +532,7 @@ struct Issue27Tests {
             styledGen.requestedTimeToleranceBefore = CMTime(seconds: 0.05, preferredTimescale: 600)
             styledGen.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
             let styledFrame = try await styledGen.image(at: CMTime(seconds: styledSample, preferredTimescale: 600))
-            let (styledUpper, styledLower) = Self.measureCaptionBandLuma(in: styledFrame.image)
+            let (styledUpper, styledLower) = await Self.measureCaptionBandLuma(in: styledFrame.image)
             #expect(styledUpper < 40.0)
             #expect(styledLower > 150.0)
         }
@@ -711,136 +711,151 @@ struct Issue27Tests {
         fps: Int32,
         preferredTransform: CGAffineTransform
     ) async throws {
-        if FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.removeItem(at: url)
-        }
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let videoSettings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height
-        ]
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
-        input.expectsMediaDataInRealTime = false
-        input.transform = preferredTransform
+        // Run pixel generation and AVAssetWriter encoding off MainActor so Swift 6.2
+        // SE-0461 caller-inherited isolation never starves MainActor timer tests running in parallel.
+        try await Task.detached(priority: .utility) {
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+            let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+            let videoSettings: [String: Any] = [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height
+            ]
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+            input.expectsMediaDataInRealTime = false
+            input.transform = preferredTransform
 
-        let sourcePixelAttributes: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: width,
-            kCVPixelBufferHeightKey as String: height
-        ]
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: input,
-            sourcePixelBufferAttributes: sourcePixelAttributes
-        )
-        writer.add(input)
-        guard writer.startWriting() else {
-            throw writer.error ?? NSError(domain: "Issue27SyntheticWriter", code: -1)
-        }
-        writer.startSession(atSourceTime: .zero)
+            let sourcePixelAttributes: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height
+            ]
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+                assetWriterInput: input,
+                sourcePixelBufferAttributes: sourcePixelAttributes
+            )
+            writer.add(input)
+            guard writer.startWriting() else {
+                throw writer.error ?? NSError(domain: "Issue27SyntheticWriter", code: -1)
+            }
+            writer.startSession(atSourceTime: .zero)
 
-        for frameIdx in 0..<frameCount {
-            var waitIterations = 0
-            while !input.isReadyForMoreMediaData {
-                guard writer.status == .writing else {
-                    throw writer.error ?? NSError(domain: "Issue27SyntheticWriter", code: -2)
+            let rowByteCount = width * 4
+            var rowTemplate = [UInt8](repeating: 0, count: rowByteCount)
+            for x in 0..<width {
+                let offset = x * 4
+                rowTemplate[offset] = 16     // B
+                rowTemplate[offset + 1] = 12 // G
+                rowTemplate[offset + 2] = 12 // R
+                rowTemplate[offset + 3] = 255 // A
+            }
+
+            for frameIdx in 0..<frameCount {
+                var waitIterations = 0
+                while !input.isReadyForMoreMediaData {
+                    guard writer.status == .writing else {
+                        throw writer.error ?? NSError(domain: "Issue27SyntheticWriter", code: -2)
+                    }
+                    waitIterations += 1
+                    if waitIterations > 1000 {
+                        throw NSError(domain: "Issue27SyntheticWriter", code: -3)
+                    }
+                    try await Task.sleep(for: .milliseconds(5))
                 }
-                waitIterations += 1
-                if waitIterations > 1000 {
-                    throw NSError(domain: "Issue27SyntheticWriter", code: -3)
+                var pixelBuffer: CVPixelBuffer?
+                let status: CVReturn
+                if let pool = adaptor.pixelBufferPool {
+                    status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
+                } else {
+                    status = CVPixelBufferCreate(
+                        kCFAllocatorDefault,
+                        width,
+                        height,
+                        kCVPixelFormatType_32BGRA,
+                        sourcePixelAttributes as CFDictionary,
+                        &pixelBuffer
+                    )
                 }
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            var pixelBuffer: CVPixelBuffer?
-            let status: CVReturn
-            if let pool = adaptor.pixelBufferPool {
-                status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
-            } else {
-                status = CVPixelBufferCreate(
-                    kCFAllocatorDefault,
-                    width,
-                    height,
-                    kCVPixelFormatType_32BGRA,
-                    sourcePixelAttributes as CFDictionary,
-                    &pixelBuffer
-                )
-            }
-            guard status == kCVReturnSuccess, let buffer = pixelBuffer else {
-                throw NSError(domain: "Issue27SyntheticWriter", code: Int(status))
-            }
-            CVPixelBufferLockBaseAddress(buffer, [])
-            if let base = CVPixelBufferGetBaseAddress(buffer) {
-                let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
-                let ptr = base.assumingMemoryBound(to: UInt8.self)
-                for y in 0..<height {
-                    let row = ptr + y * bytesPerRow
-                    for x in 0..<width {
-                        let px = row + x * 4
-                        px[0] = 16 // B
-                        px[1] = 12 // G
-                        px[2] = 12 // R
-                        px[3] = 255 // A
+                guard status == kCVReturnSuccess, let buffer = pixelBuffer else {
+                    throw NSError(domain: "Issue27SyntheticWriter", code: Int(status))
+                }
+                CVPixelBufferLockBaseAddress(buffer, [])
+                if let base = CVPixelBufferGetBaseAddress(buffer) {
+                    let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+                    let copyCount = min(rowByteCount, bytesPerRow)
+                    rowTemplate.withUnsafeBytes { src in
+                        if let srcBase = src.baseAddress {
+                            for y in 0..<height {
+                                memcpy(base.advanced(by: y * bytesPerRow), srcBase, copyCount)
+                            }
+                        }
                     }
                 }
-            }
-            CVPixelBufferUnlockBaseAddress(buffer, [])
+                CVPixelBufferUnlockBaseAddress(buffer, [])
 
-            let pts = CMTime(value: CMTimeValue(frameIdx), timescale: fps)
-            guard adaptor.append(buffer, withPresentationTime: pts) else {
-                throw writer.error ?? NSError(domain: "Issue27SyntheticWriter", code: -4)
+                let pts = CMTime(value: CMTimeValue(frameIdx), timescale: fps)
+                guard adaptor.append(buffer, withPresentationTime: pts) else {
+                    throw writer.error ?? NSError(domain: "Issue27SyntheticWriter", code: -4)
+                }
             }
-        }
 
-        input.markAsFinished()
-        writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frameCount), timescale: fps))
-        await writer.finishWriting()
-        guard writer.status == .completed else {
-            throw writer.error ?? NSError(domain: "Issue27SyntheticWriter", code: -5)
-        }
+            input.markAsFinished()
+            writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frameCount), timescale: fps))
+            await writer.finishWriting()
+            guard writer.status == .completed else {
+                throw writer.error ?? NSError(domain: "Issue27SyntheticWriter", code: -5)
+            }
+        }.value
     }
 
-    private nonisolated static func measureCaptionBandLuma(in image: CGImage) -> (upperMean: Double, lowerMax: Double) {
-        let width = image.width
-        let height = image.height
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: &bytes,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return (0, 0)
-        }
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-        // CGContext uses top-left memory order: row 0 = top of image, row height-1 = bottom.
-        let upperEnd = max(1, Int(Double(height) * 0.25))
-        let lowerStart = max(0, Int(Double(height) * 0.68))
-        let lowerEnd = min(height, Int(Double(height) * 0.96))
-
-        var upperSum: Double = 0
-        var upperCount: Double = 0
-        for y in 0..<upperEnd {
-            for x in 0..<width {
-                let idx = (y * width + x) * 4
-                let luma = 0.299 * Double(bytes[idx]) + 0.587 * Double(bytes[idx + 1]) + 0.114 * Double(bytes[idx + 2])
-                upperSum += luma
-                upperCount += 1
+    private nonisolated static func measureCaptionBandLuma(
+        in image: CGImage
+    ) async -> (upperMean: Double, lowerMax: Double) {
+        await Task.detached(priority: .utility) {
+            let width = image.width
+            let height = image.height
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            guard let ctx = CGContext(
+                data: &bytes,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                return (0.0, 0.0)
             }
-        }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
 
-        var lowerMax: Double = 0
-        for y in lowerStart..<lowerEnd {
-            for x in 0..<width {
-                let idx = (y * width + x) * 4
-                let luma = 0.299 * Double(bytes[idx]) + 0.587 * Double(bytes[idx + 1]) + 0.114 * Double(bytes[idx + 2])
-                if luma > lowerMax { lowerMax = luma }
+            // CGContext uses top-left memory order: row 0 = top of image, row height-1 = bottom.
+            let upperEnd = max(1, Int(Double(height) * 0.25))
+            let lowerStart = max(0, Int(Double(height) * 0.68))
+            let lowerEnd = min(height, Int(Double(height) * 0.96))
+
+            var upperSum: Double = 0
+            var upperCount: Double = 0
+            for y in 0..<upperEnd {
+                for x in 0..<width {
+                    let idx = (y * width + x) * 4
+                    let luma = 0.299 * Double(bytes[idx]) + 0.587 * Double(bytes[idx + 1]) + 0.114 * Double(bytes[idx + 2])
+                    upperSum += luma
+                    upperCount += 1
+                }
             }
-        }
-        return (upperCount > 0 ? upperSum / upperCount : 0, lowerMax)
+
+            var lowerMax: Double = 0
+            for y in lowerStart..<lowerEnd {
+                for x in 0..<width {
+                    let idx = (y * width + x) * 4
+                    let luma = 0.299 * Double(bytes[idx]) + 0.587 * Double(bytes[idx + 1]) + 0.114 * Double(bytes[idx + 2])
+                    if luma > lowerMax { lowerMax = luma }
+                }
+            }
+            return (upperCount > 0 ? upperSum / upperCount : 0.0, lowerMax)
+        }.value
     }
 }
