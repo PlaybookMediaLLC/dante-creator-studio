@@ -95,6 +95,9 @@ final class SettingsModernizationTests: XCTestCase {
         let lanSyncResults = SettingsSearchIndex.search("local wifi bonjour")
         XCTAssertTrue(lanSyncResults.contains(where: { $0.id == "general.lanSync" }))
 
+        let rambleLLMResults = SettingsSearchIndex.search("ollama ramble local llm")
+        XCTAssertTrue(rambleLLMResults.contains(where: { $0.id == "models.rambleLocalLLM" && $0.tab == .models }))
+
         let noResults = SettingsSearchIndex.search("nonexistent-xyz-token-12345")
         XCTAssertTrue(noResults.isEmpty)
         XCTAssertTrue(SettingsSearchIndex.matchingTabs(for: "nonexistent-xyz-token-12345").isEmpty)
@@ -241,6 +244,10 @@ final class SettingsModernizationTests: XCTestCase {
         settings.globalHotkeysEnabled = !NotchSettings.defaultGlobalHotkeysEnabled
         settings.preRollCountdown = .fiveSeconds
         settings.preRollAudioCueEnabled = true
+        settings.rambleLocalLLMEnabled = true
+        settings.rambleLocalLLMAllowLAN = true
+        settings.rambleLocalLLMEndpoint = "http://192.168.1.44:11434/v1/chat/completions"
+        settings.rambleLocalLLMModel = "qwen2.5:7b"
 
         // Verify custom sizes & max OBS port 65535 round-trip across reload before reset
         let reloadedBeforeReset = NotchSettings(defaults: defaults, notifyServices: false)
@@ -251,6 +258,10 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(reloadedBeforeReset.preRollAudioCueEnabled)
         XCTAssertEqual(reloadedBeforeReset.globalHotkeysEnabled, !NotchSettings.defaultGlobalHotkeysEnabled)
         XCTAssertTrue(reloadedBeforeReset.lanScriptSyncEnabled)
+        XCTAssertTrue(reloadedBeforeReset.rambleLocalLLMEnabled)
+        XCTAssertTrue(reloadedBeforeReset.rambleLocalLLMAllowLAN)
+        XCTAssertEqual(reloadedBeforeReset.rambleLocalLLMEndpoint, "http://192.168.1.44:11434/v1/chat/completions")
+        XCTAssertEqual(reloadedBeforeReset.rambleLocalLLMModel, "qwen2.5:7b")
 
         settings.resetToDefaults()
 
@@ -315,6 +326,10 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(settings.globalHotkeysEnabled, NotchSettings.defaultGlobalHotkeysEnabled)
         XCTAssertEqual(settings.preRollCountdown, .off)
         XCTAssertFalse(settings.preRollAudioCueEnabled)
+        XCTAssertFalse(settings.rambleLocalLLMEnabled)
+        XCTAssertFalse(settings.rambleLocalLLMAllowLAN)
+        XCTAssertEqual(settings.rambleLocalLLMEndpoint, NotchSettings.defaultRambleLocalLLMEndpoint)
+        XCTAssertEqual(settings.rambleLocalLLMModel, NotchSettings.defaultRambleLocalLLMModel)
     }
 
     // MARK: - Opt-In Live Preview Policy
