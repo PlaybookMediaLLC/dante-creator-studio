@@ -2928,9 +2928,11 @@ nonisolated enum SpokenLineFormatter {
             if encounteredUnclosedBracket {
                 result.append(seg)
             } else {
+                let startsAtLineStart = cursor == 0 || nsText.character(at: cursor - 1) == 0x0A || nsText.character(at: cursor - 1) == 0x0D
                 let followedDirectlyByCue = nextCueStart < fullLen
-                let (processed, added, sawUnclosed) = annotateNumbersInPlainSegment(
+                let (processed, added, sawUnclosed) = annotateNumbersPreservingATXHeadings(
                     seg,
+                    startsAtLineStart: startsAtLineStart,
                     followedDirectlyByCue: followedDirectlyByCue,
                     remainingBudget: max(0, maxPronunciationHints - hintsAdded)
                 )
@@ -2944,6 +2946,45 @@ nonisolated enum SpokenLineFormatter {
         }
 
         return (result, hintsAdded)
+    }
+
+    private static func annotateNumbersPreservingATXHeadings(
+        _ segment: String,
+        startsAtLineStart: Bool,
+        followedDirectlyByCue: Bool,
+        remainingBudget: Int
+    ) -> (String, Int, Bool) {
+        guard !segment.isEmpty else { return (segment, 0, false) }
+        let lines = segment.split(separator: "\n", omittingEmptySubsequences: false)
+        var out = ""
+        out.reserveCapacity(segment.count + 32)
+        var totalAdded = 0
+        var sawUnclosed = false
+
+        for (idx, lineSub) in lines.enumerated() {
+            if idx > 0 { out.append("\n") }
+            let line = String(lineSub)
+            if sawUnclosed {
+                out.append(line)
+                continue
+            }
+            let atLineStart = (idx > 0) || startsAtLineStart
+            if atLineStart && isATXHeadingLine(line) {
+                out.append(line)
+                if line.contains("[") { sawUnclosed = true }
+                continue
+            }
+            let isLastLine = (idx == lines.count - 1)
+            let (processed, added, lineSawUnclosed) = annotateNumbersInPlainSegment(
+                line,
+                followedDirectlyByCue: isLastLine && followedDirectlyByCue,
+                remainingBudget: max(0, remainingBudget - totalAdded)
+            )
+            out.append(processed)
+            totalAdded += added
+            if lineSawUnclosed { sawUnclosed = true }
+        }
+        return (out, totalAdded, sawUnclosed)
     }
 
     private static func annotateNumbersInPlainSegment(

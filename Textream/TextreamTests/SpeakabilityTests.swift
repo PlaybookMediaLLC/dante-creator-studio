@@ -670,28 +670,32 @@ final class SpeakabilityTests: XCTestCase {
         XCTAssertEqual(headedReport.metrics.spokenWordCount, 4)
         XCTAssertTrue(headedReport.diagnostics.isEmpty)
 
-        // SpokenLineFormatter must preserve long ATX `# Chapter Heading` lines verbatim without splitting them into prose.
-        let longHeading = "# Chapter One: Complete Studio Lighting Camera Audio And Teleprompter Walkthrough For Every Creator"
+        // SpokenLineFormatter must preserve long ATX `# Chapter Heading` lines verbatim without splitting or adding hints inside them.
+        let longHeading = "# Chapter One: $1,200 Complete Studio Lighting Camera Audio And Teleprompter Walkthrough For Every Creator"
         let combined = longHeading + "\n\n"
-            + "Welcome back creators, today we are walking through a single unbroken breath trap sentence that runs well past twelve words without stopping for air."
-        let formatted = SpokenLineFormatter.format(combined, configuration: config)
+            + "Welcome back creators, today we build a crisp studio desk for under $1,200 while walking through a single unbroken breath trap sentence without stopping for air."
+        let formatted = SpokenLineFormatter.format(
+            combined,
+            configuration: SpeakabilityConfiguration(maxWordsPerSentence: 12, includePronunciationHints: true)
+        )
         XCTAssertTrue(formatted.didChange)
         XCTAssertTrue(formatted.replacementText.hasPrefix(longHeading + "\n\n"))
+        XCTAssertTrue(formatted.replacementText.contains("[one thousand two hundred dollars]"))
     }
 
     func testLargeScriptStartingWithHeadingFormatsAndUndoesWithoutAttributeBleed() {
-        MainActor.assumeIsolated {
-            let fillerParagraph = "Keep every beat clear and relaxed while speaking directly to the camera lens."
-            let repeatedBody = Array(repeating: fillerParagraph, count: 55).joined(separator: "\n\n")
-            let longTrap = "Welcome back creators, today we are walking through the complete studio setup that lets you record crisp episodes while keeping natural eye contact and pacing every single beat without running out of breath on camera."
-            let tailMarker = "Final plain paragraph."
-            let largeScript = "# Chapter One\n\n[smile] \(longTrap)\n\n\(repeatedBody)\n\n\(tailMarker)"
-            XCTAssertGreaterThan((largeScript as NSString).length, 4_000)
+        let fillerParagraph = "Keep every beat clear and relaxed while speaking directly to the camera lens."
+        let repeatedBody = Array(repeating: fillerParagraph, count: 55).joined(separator: "\n\n")
+        let longTrap = "Welcome back creators, today we are walking through the complete studio setup that lets you record crisp episodes while keeping natural eye contact and pacing every single beat without running out of breath on camera."
+        let tailMarker = "Final plain paragraph."
+        let largeScript = "# Chapter One\n\n[smile] \(longTrap)\n\n\(repeatedBody)\n\n\(tailMarker)"
+        XCTAssertGreaterThan((largeScript as NSString).length, 4_000)
 
-            let (harness, coordinator, textView, _, _) = makeMacEditorHarness(
-                text: largeScript,
-                documentIdentity: "doc-large:0"
-            )
+        let (harness, coordinator, textView, _, window) = makeHostedMacEditor(
+            initialText: largeScript,
+            documentIdentity: "doc-large:0"
+        )
+        withExtendedLifetime(window) {
             _ = harness
             coordinator.lastColorScheme = .dark
             coordinator.applyHighlighting(textView, fullDocument: true)

@@ -1035,7 +1035,15 @@ struct RootView: View {
     }
 
     private func triggerFormatForTeleprompter(explicitSelection: NSRange?) {
-        guard canFormatScript else { return }
+        guard canFormatScript,
+              !model.isShowingRambleSheet,
+              !model.isShowingSettings,
+              !model.isShowingLibrary,
+              !model.isShowingQuickComposer,
+              !model.isShowingOnboarding,
+              !model.isShowingStudioRemote,
+              !model.isShowingSession,
+              !isShowingExpandedScriptEditor else { return }
         inspectedDiagnostic = nil
         speakabilityFormatRequest = SpeakabilityFormatCommand(
             configuration: model.speakabilityConfiguration,
