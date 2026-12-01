@@ -1,10 +1,12 @@
 import Foundation
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: AppModel
     @State private var floatingActionOverlayHeight = RootFloatingActionLayout.fallbackOverlayHeight
     @State private var isShowingExpandedScriptEditor = false
@@ -21,12 +23,41 @@ struct RootView: View {
     @State private var tableRead = TableReadController()
     @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
 
+    // View-local Speakability state (independent from ExpandedScriptEditor)
+    @State private var speakabilityReport: SpeakabilityReport = .empty()
+    @State private var speakabilityAnalysisTask: Task<Void, Never>?
+    @State private var speakabilityFormatRequest: SpeakabilityFormatCommand?
+    @State private var speakabilityUndoRequestID: UUID?
+    @State private var speakabilityFocusRequest: SpeakabilityFocusRequest?
+    @State private var inspectedDiagnostic: SpeakabilityDiagnostic?
+    @State private var editorHasSelection = false
+    @State private var capturedSelectionRange: NSRange?
+    @State private var isShowingSpeakabilitySheet: Bool
+    @State private var openSettingsAfterSpeakabilityDismiss = false
+    @State private var formatUndoSummary: String?
+    @State private var formatUndoCanUndo = false
+    @State private var formatUndoTask: Task<Void, Never>?
+    @State private var lastFormattedScript: String?
+
+    init(model: AppModel, initialShowSpeakabilitySheet: Bool = false) {
+        self.model = model
+        _isShowingSpeakabilitySheet = State(initialValue: initialShowSpeakabilitySheet)
+    }
+
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
     }
 
+    private var editorDocumentIdentity: String {
+        "\(model.selectedScriptID.uuidString)#\(model.selectedPageIndex)"
+    }
+
+    private var canFormatScript: Bool {
+        model.script.contains(where: { !$0.isWhitespace && !$0.isNewline })
+    }
+
     var body: some View {
-        GeometryReader { geometry in
+        let baseContent = GeometryReader { geometry in
             ZStack {
                 AppBackground()
                     .ignoresSafeArea()
@@ -52,7 +83,7 @@ struct RootView: View {
                                 header
 
                                 editorPanel
-                                    .frame(height: max(280, min(380, geometry.size.height * 0.42)))
+                                    .frame(minHeight: max(280, min(380, geometry.size.height * 0.42)))
 
                                 setupPanel
                             }
@@ -90,182 +121,293 @@ struct RootView: View {
             }
             .ignoresSafeArea(.keyboard)
         }
-        .accessibilityAction(.magicTap) {
-            toggleIOSTableRead()
-        }
-        .sheet(isPresented: $model.isShowingSettings, onDismiss: {
-            if openStudioRemoteAfterSheetDismiss {
-                openStudioRemoteAfterSheetDismiss = false
-                model.isShowingStudioRemote = true
+        let withPrimarySheets = withPrimaryPresentationModifiers(
+            baseContent.accessibilityAction(.magicTap) {
+                toggleIOSTableRead()
             }
-        }) {
-            SettingsView(model: model, onOpenStudioRemote: {
-                openStudioRemoteAfterSheetDismiss = true
-            })
-        }
-        .sheet(isPresented: $model.isShowingLibrary, onDismiss: {
-            if openStudioRemoteAfterSheetDismiss {
-                openStudioRemoteAfterSheetDismiss = false
-                model.isShowingStudioRemote = true
-            }
-        }) {
-            ScriptLibrarySheet(model: model, onOpenStudioRemote: {
-                openStudioRemoteAfterSheetDismiss = true
-            })
-        }
-        .sheet(isPresented: $model.isShowingQuickComposer, onDismiss: {
-            if openRambleAfterQuickComposerDismiss {
-                openRambleAfterQuickComposerDismiss = false
-                openRambleSheet(
-                    presetID: pendingRamblePresetID,
-                    initialText: pendingRambleInitialText
-                )
-            }
-        }) {
-            QuickComposerSheet(model: model, onOpenRamble: { presetID, initialText in
-                pendingRamblePresetID = presetID
-                pendingRambleInitialText = initialText
-                openRambleAfterQuickComposerDismiss = true
-            })
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $model.isShowingRambleSheet, onDismiss: {
-            pendingRamblePresetID = nil
-            pendingRambleInitialText = ""
-            if startSessionAfterRambleDismiss {
-                startSessionAfterRambleDismiss = false
-                model.startSession()
-            }
-        }) {
-            IOSRambleSheet(
-                model: model,
-                initialPresetID: pendingRamblePresetID ?? model.activePreset?.id,
-                initialSeedText: pendingRambleInitialText,
-                onRequestStartSession: {
-                    startSessionAfterRambleDismiss = true
+        )
+        let withSynthesisSheets = withSynthesisPresentationModifiers(withPrimarySheets)
+        return withSpeakabilityModifiers(withSynthesisSheets)
+    }
+
+    private func withPrimaryPresentationModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .sheet(isPresented: $model.isShowingSettings, onDismiss: {
+                if openStudioRemoteAfterSheetDismiss {
+                    openStudioRemoteAfterSheetDismiss = false
+                    model.isShowingStudioRemote = true
                 }
-            )
-        }
-        .sheet(isPresented: $model.isShowingOnboarding) {
-            CreatorOnboardingSheet(model: model)
-        }
-        .sheet(isPresented: $model.isShowingStudioRemote) {
-            StudioRemoteView(model: model)
-                .preferredColorScheme(model.appAppearance.colorScheme)
-        }
-        .sheet(isPresented: $model.isShowingRehearsalStudio) {
-            RehearsalStudioView(
-                scriptID: model.selectedScriptID,
-                scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
-                pages: model.activePages,
-                targetWPM: model.activeTargetWPM,
-                dictionary: pronunciationDictionary,
-                onAddPronunciationAlias: { entry in
-                    var updated = pronunciationDictionary
-                    updated.upsert(entry, mergeAliasesOnly: true)
-                    pronunciationDictionary = updated
-                    PronunciationDictionaryPersistence().save(updated)
-                },
-                onStartProductionShoot: { handoff in
-                    model.setActiveTargetWPM(handoff.targetWPM)
+            }) {
+                SettingsView(model: model, onOpenStudioRemote: {
+                    openStudioRemoteAfterSheetDismiss = true
+                })
+            }
+            .sheet(isPresented: $model.isShowingLibrary, onDismiss: {
+                if openStudioRemoteAfterSheetDismiss {
+                    openStudioRemoteAfterSheetDismiss = false
+                    model.isShowingStudioRemote = true
+                }
+            }) {
+                ScriptLibrarySheet(model: model, onOpenStudioRemote: {
+                    openStudioRemoteAfterSheetDismiss = true
+                })
+            }
+            .sheet(isPresented: $model.isShowingQuickComposer, onDismiss: {
+                if openRambleAfterQuickComposerDismiss {
+                    openRambleAfterQuickComposerDismiss = false
+                    openRambleSheet(
+                        presetID: pendingRamblePresetID,
+                        initialText: pendingRambleInitialText
+                    )
+                }
+            }) {
+                QuickComposerSheet(model: model, onOpenRamble: { presetID, initialText in
+                    pendingRamblePresetID = presetID
+                    pendingRambleInitialText = initialText
+                    openRambleAfterQuickComposerDismiss = true
+                })
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $model.isShowingRambleSheet, onDismiss: {
+                pendingRamblePresetID = nil
+                pendingRambleInitialText = ""
+                if startSessionAfterRambleDismiss {
+                    startSessionAfterRambleDismiss = false
                     model.startSession()
                 }
-            )
-            .preferredColorScheme(model.appAppearance.colorScheme)
-        }
-        .sheet(isPresented: $model.isShowingPronunciationEditor) {
-            PronunciationEditorSheet(
-                scriptID: model.selectedScriptID,
-                rawScriptText: model.activePages.joined(separator: "\n\n"),
-                localeIdentifier: model.effectiveSpeechLocaleIdentifier,
-                dictionary: $pronunciationDictionary,
-                onSave: { updated in
-                    PronunciationDictionaryPersistence().save(updated)
-                }
-            )
-            .preferredColorScheme(model.appAppearance.colorScheme)
-        }
-        .sheet(isPresented: $model.isShowingVoiceoverStudio) {
-            VoiceoverStudioView(
-                scriptID: model.selectedScriptID,
-                scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
-                pages: model.activePages,
-                localeIdentifier: model.effectiveSpeechLocaleIdentifier,
-                dictionary: pronunciationDictionary,
-                speakerAssignments: model.activeScript?.speakerVoiceAssignments,
-                installedModelRevision: "kokoro-v3",
-                onExportCompleted: nil
-            )
-            .preferredColorScheme(model.appAppearance.colorScheme)
-        }
-        .fullScreenCover(isPresented: $isShowingExpandedScriptEditor) {
-            ExpandedScriptEditor(
-                model: model,
-                languageSuggestions: languageSuggestions
-            )
-        }
-        .fullScreenCover(isPresented: $model.isShowingSession) {
-            PromptSessionView(
-                configuration: model.configuration(),
-                onScrollSpeedChanged: { speed in
-                    model.scrollSpeed = speed
-                },
-                onDisplaySettingsChanged: { settings in
-                    model.mirrorEnabled = settings.mirrorEnabled
-                    model.mirrorAxis = settings.mirrorAxis
-                    model.readingPosition = settings.readingPosition
-                    model.fontSize = settings.fontSize
-                    model.readingMarginPercent = settings.readingMarginPercent
-                    model.lineSpacingMultiplier = settings.lineSpacingMultiplier
-                    model.eyeLineIndicatorStyle = settings.eyeLineIndicatorStyle
-                    model.smartTextFit = settings.smartTextFit
-                },
-                onCaptureSettingsChanged: { rigSettings in
-                    model.applyCaptureRigSettings(rigSettings)
-                },
-                onPagesDidUpdate: { pages, scriptID in
-                    model.updatePages(pages, forScriptID: scriptID)
-                    tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
-                }
-            )
-            .preferredColorScheme(.dark)
-        }
-        .alert("Import Error", isPresented: Binding(
-            get: { dropImportError != nil },
-            set: { if !$0 { dropImportError = nil } }
-        )) {
-            Button("OK") { dropImportError = nil }
-        } message: {
-            Text(dropImportError ?? "")
-        }
-        .onChange(of: model.sessionMode) { _, mode in
-            if mode == .record { model.cameraEnabled = true }
-        }
-        .onChange(of: model.script) { _, script in
-            tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
-            languageSuggestions.schedule(
-                text: script,
-                currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier
-            )
-        }
-        .onChange(of: tableRead.activePageIndex) { _, pageIndex in
-            guard tableRead.isPlaying, pageIndex != model.currentPageIndex else { return }
-            model.selectPage(at: pageIndex)
-        }
-        .onChange(of: model.effectiveSpeechLocaleIdentifier) { _, localeIdentifier in
-            guard !isShowingExpandedScriptEditor else { return }
-            languageSuggestions.reset(
-                text: model.script,
-                currentLocaleIdentifier: localeIdentifier
-            )
-        }
-        .onAppear {
-            let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-            if !isRunningTests && !model.hasCompletedOnboarding {
-                model.isShowingOnboarding = true
+            }) {
+                IOSRambleSheet(
+                    model: model,
+                    initialPresetID: pendingRamblePresetID ?? model.activePreset?.id,
+                    initialSeedText: pendingRambleInitialText,
+                    onRequestStartSession: {
+                        startSessionAfterRambleDismiss = true
+                    }
+                )
             }
-        }
+            .sheet(isPresented: $model.isShowingOnboarding) {
+                CreatorOnboardingSheet(model: model)
+            }
+            .sheet(isPresented: $model.isShowingStudioRemote) {
+                StudioRemoteView(model: model)
+                    .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .fullScreenCover(isPresented: $isShowingExpandedScriptEditor) {
+                ExpandedScriptEditor(
+                    model: model,
+                    languageSuggestions: languageSuggestions
+                )
+            }
+            .fullScreenCover(isPresented: $model.isShowingSession) {
+                PromptSessionView(
+                    configuration: model.configuration(),
+                    onScrollSpeedChanged: { speed in
+                        model.scrollSpeed = speed
+                    },
+                    onDisplaySettingsChanged: { settings in
+                        model.mirrorEnabled = settings.mirrorEnabled
+                        model.mirrorAxis = settings.mirrorAxis
+                        model.readingPosition = settings.readingPosition
+                        model.fontSize = settings.fontSize
+                        model.readingMarginPercent = settings.readingMarginPercent
+                        model.lineSpacingMultiplier = settings.lineSpacingMultiplier
+                        model.eyeLineIndicatorStyle = settings.eyeLineIndicatorStyle
+                        model.smartTextFit = settings.smartTextFit
+                    },
+                    onCaptureSettingsChanged: { rigSettings in
+                        model.applyCaptureRigSettings(rigSettings)
+                    },
+                    onPagesDidUpdate: { pages, scriptID in
+                        model.updatePages(pages, forScriptID: scriptID)
+                        tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
+                    }
+                )
+                .preferredColorScheme(.dark)
+            }
+            .alert("Import Error", isPresented: Binding(
+                get: { dropImportError != nil },
+                set: { if !$0 { dropImportError = nil } }
+            )) {
+                Button("OK") { dropImportError = nil }
+            } message: {
+                Text(dropImportError ?? "")
+            }
+            .onChange(of: model.sessionMode) { _, mode in
+                if mode == .record { model.cameraEnabled = true }
+            }
+            .onChange(of: model.effectiveSpeechLocaleIdentifier) { _, localeIdentifier in
+                guard !isShowingExpandedScriptEditor else { return }
+                languageSuggestions.reset(
+                    text: model.script,
+                    currentLocaleIdentifier: localeIdentifier
+                )
+            }
+            .onAppear {
+                scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+                let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+                if !isRunningTests && !model.hasCompletedOnboarding {
+                    model.isShowingOnboarding = true
+                }
+            }
+    }
+
+    private func withSynthesisPresentationModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .sheet(isPresented: $model.isShowingRehearsalStudio) {
+                RehearsalStudioView(
+                    scriptID: model.selectedScriptID,
+                    scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
+                    pages: model.activePages,
+                    targetWPM: model.activeTargetWPM,
+                    dictionary: pronunciationDictionary,
+                    onAddPronunciationAlias: { entry in
+                        var updated = pronunciationDictionary
+                        updated.upsert(entry, mergeAliasesOnly: true)
+                        pronunciationDictionary = updated
+                        PronunciationDictionaryPersistence().save(updated)
+                    },
+                    onStartProductionShoot: { handoff in
+                        model.setActiveTargetWPM(handoff.targetWPM)
+                        model.startSession()
+                    }
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $model.isShowingPronunciationEditor) {
+                PronunciationEditorSheet(
+                    scriptID: model.selectedScriptID,
+                    rawScriptText: model.activePages.joined(separator: "\n\n"),
+                    localeIdentifier: model.effectiveSpeechLocaleIdentifier,
+                    dictionary: $pronunciationDictionary,
+                    onSave: { updated in
+                        PronunciationDictionaryPersistence().save(updated)
+                    }
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $model.isShowingVoiceoverStudio) {
+                VoiceoverStudioView(
+                    scriptID: model.selectedScriptID,
+                    scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
+                    pages: model.activePages,
+                    localeIdentifier: model.effectiveSpeechLocaleIdentifier,
+                    dictionary: pronunciationDictionary,
+                    speakerAssignments: model.activeScript?.speakerVoiceAssignments,
+                    installedModelRevision: "kokoro-v3",
+                    onExportCompleted: nil
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .onChange(of: tableRead.activePageIndex) { _, pageIndex in
+                guard tableRead.isPlaying, pageIndex != model.currentPageIndex else { return }
+                model.selectPage(at: pageIndex)
+            }
+    }
+
+    private func withSpeakabilityModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .sheet(isPresented: $isShowingSpeakabilitySheet, onDismiss: {
+                if openSettingsAfterSpeakabilityDismiss {
+                    openSettingsAfterSpeakabilityDismiss = false
+                    model.isShowingSettings = true
+                }
+            }) {
+                SpeakabilitySheetView(
+                    report: speakabilityReport,
+                    configuration: model.speakabilityConfiguration,
+                    hasSelection: editorHasSelection,
+                    isFormatDisabled: !canFormatScript,
+                    includePronunciationHints: $model.speakabilityIncludePronunciationHints,
+                    onSelectDiagnostic: { diagnostic in
+                        inspectedDiagnostic = diagnostic
+                        speakabilityFocusRequest = SpeakabilityFocusRequest(
+                            utf16Range: diagnostic.utf16Range,
+                            diagnosticHeadline: diagnostic.headline
+                        )
+                    },
+                    onFormat: {
+                        triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
+                    },
+                    onOpenSettings: {
+                        openSettingsAfterSpeakabilityDismiss = true
+                    }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .onChange(of: model.script, initial: true) { _, script in
+                tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
+                inspectedDiagnostic = nil
+                if formatUndoSummary != nil && script != lastFormattedScript {
+                    dismissFormatUndoBanner()
+                }
+                languageSuggestions.schedule(
+                    text: script,
+                    currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier
+                )
+                if !isShowingExpandedScriptEditor {
+                    scheduleSpeakabilityAnalysis(for: script, immediate: false)
+                }
+            }
+            .onChange(of: model.selectedScriptID) { _, _ in
+                tableRead.stop()
+                inspectedDiagnostic = nil
+                dismissFormatUndoBanner()
+                speakabilityFormatRequest = nil
+                speakabilityUndoRequestID = nil
+                speakabilityFocusRequest = nil
+                editorHasSelection = false
+                capturedSelectionRange = nil
+                scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+            }
+            .onChange(of: model.selectedPageIndex) { _, _ in
+                inspectedDiagnostic = nil
+                dismissFormatUndoBanner()
+                speakabilityFormatRequest = nil
+                speakabilityUndoRequestID = nil
+                speakabilityFocusRequest = nil
+                editorHasSelection = false
+                capturedSelectionRange = nil
+                scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+            }
+            .onChange(of: model.isShowingSession) { _, showing in
+                if showing {
+                    tableRead.stop()
+                    isShowingSpeakabilitySheet = false
+                    inspectedDiagnostic = nil
+                }
+            }
+            .onChange(of: isShowingExpandedScriptEditor) { _, showing in
+                if showing {
+                    tableRead.stop()
+                    speakabilityAnalysisTask?.cancel()
+                    inspectedDiagnostic = nil
+                    dismissFormatUndoBanner()
+                } else {
+                    scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+                }
+            }
+            .onChange(of: model.speakabilityMaxWordsPerSentence) { _, _ in
+                scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+            }
+            .onChange(of: model.speakabilityLinterEnabled) { _, enabled in
+                if !enabled {
+                    speakabilityAnalysisTask?.cancel()
+                    speakabilityAnalysisTask = nil
+                    speakabilityReport = .empty()
+                    inspectedDiagnostic = nil
+                    isShowingSpeakabilitySheet = false
+                } else {
+                    scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+                }
+            }
+            .onDisappear {
+                tableRead.stop()
+                speakabilityAnalysisTask?.cancel()
+                formatUndoTask?.cancel()
+            }
     }
 
     private var header: some View {
@@ -520,7 +662,7 @@ struct RootView: View {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
                         )
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -589,102 +731,94 @@ struct RootView: View {
                     onUse: useSuggestedLanguage,
                     onDismiss: { languageSuggestions.dismiss(suggestion) }
                 )
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
 
-            BracketHighlightingTextEditor(
-                text: $model.script,
-                isFocused: $isInlineScriptEditorFocused,
-                playbackHighlightRange: tableRead.activePageIndex == model.currentPageIndex ? tableRead.activeHighlightRange : nil,
-                accessibilityLabel: "Script",
-                accessibilityIdentifier: "scriptEditor"
-            )
-            .padding(2)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            HStack(spacing: 8) {
-                Button {
-                    toggleIOSTableRead()
-                } label: {
-                    Label(tableRead.isPlaying ? "Stop Read" : "Table Read", systemImage: tableRead.isPlaying ? "stop.fill" : "speaker.wave.2")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 44)
-                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(!model.canStart)
-
-                Button {
-                    tableRead.stop()
-                    model.isShowingRehearsalStudio = true
-                } label: {
-                    Label("Rehearse", systemImage: "waveform.and.mic")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    tableRead.stop()
-                    model.isShowingVoiceoverStudio = true
-                } label: {
-                    Label("Voiceover", systemImage: "waveform.badge.plus")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(!model.canStart)
-
-                Button {
-                    model.isShowingPronunciationEditor = true
-                } label: {
-                    Image(systemName: "character.phonetic")
-                        .font(.caption.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Pronunciations and Speakability")
-
-                Spacer()
-            }
-
-            HStack(spacing: 8) {
-                Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
-                    .font(.caption2)
-                    .foregroundStyle(palette.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Spacer(minLength: 4)
-
-                Button {
-                    openRambleSheet(presetID: model.activePreset?.id, initialText: "")
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "waveform.and.mic")
-                            .font(.caption.weight(.semibold))
-                        Text("Ramble")
-                            .font(.caption.weight(.semibold))
+            ZStack(alignment: .bottom) {
+                BracketHighlightingTextEditor(
+                    text: $model.script,
+                    isFocused: $isInlineScriptEditorFocused,
+                    playbackHighlightRange: tableRead.activePageIndex == model.currentPageIndex ? tableRead.activeHighlightRange : nil,
+                    accessibilityLabel: "Script",
+                    accessibilityIdentifier: "scriptEditor",
+                    documentIdentity: editorDocumentIdentity,
+                    speakabilityDiagnostics: model.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
+                    speakabilitySourceUTF16Length: speakabilityReport.sourceUTF16Length,
+                    speakabilityHighlightsEnabled: model.speakabilityLinterEnabled,
+                    formatRequest: speakabilityFormatRequest,
+                    undoRequestID: speakabilityUndoRequestID,
+                    focusRequest: speakabilityFocusRequest,
+                    onSelectionHasTextChanged: { hasSelection, range in
+                        editorHasSelection = hasSelection
+                        capturedSelectionRange = range
+                    },
+                    onTapDiagnostic: { diagnostic in
+                        inspectedDiagnostic = diagnostic
+                        if diagnostic != nil {
+                            dismissFormatUndoBanner()
+                        }
+                    },
+                    onConsumeFormatRequest: { id in
+                        if speakabilityFormatRequest?.id == id {
+                            speakabilityFormatRequest = nil
+                        }
+                    },
+                    onFormatCompleted: { result, isSelection, canUndo in
+                        handleFormatCompleted(result, isSelection: isSelection, canUndo: canUndo)
+                    },
+                    onConsumeUndoRequest: { id in
+                        if speakabilityUndoRequestID == id {
+                            speakabilityUndoRequestID = nil
+                        }
+                    },
+                    onConsumeFocusRequest: { id in
+                        if speakabilityFocusRequest?.id == id {
+                            speakabilityFocusRequest = nil
+                        }
+                    },
+                    onAccessibilityFormat: {
+                        triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
+                    },
+                    onAccessibilityInspect: {
+                        inspectedDiagnostic = nil
+                        isInlineScriptEditorFocused = false
+                        isShowingSpeakabilitySheet = true
                     }
-                    .foregroundStyle(palette.accentText)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(palette.accentSubtle, in: Capsule())
-                    .overlay(
-                        Capsule().strokeBorder(palette.accent.opacity(0.45), lineWidth: 1)
+                )
+                .padding(2)
+                .frame(maxWidth: .infinity, minHeight: 110, maxHeight: .infinity)
+
+                if let summary = formatUndoSummary {
+                    SpeakabilityEditorOverlayPill(
+                        content: .formatUndo(summary: summary, canUndo: formatUndoCanUndo),
+                        onInspectAll: nil,
+                        onUndo: {
+                            speakabilityUndoRequestID = UUID()
+                            dismissFormatUndoBanner()
+                            UIAccessibility.post(notification: .announcement, argument: "Undid teleprompter formatting")
+                        },
+                        onDismiss: dismissFormatUndoBanner
                     )
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                    .padding(.bottom, 4)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                } else if let diagnostic = inspectedDiagnostic {
+                    SpeakabilityEditorOverlayPill(
+                        content: .diagnostic(diagnostic),
+                        onInspectAll: {
+                            inspectedDiagnostic = nil
+                            isShowingSpeakabilitySheet = true
+                        },
+                        onUndo: nil,
+                        onDismiss: { inspectedDiagnostic = nil }
+                    )
+                    .padding(.bottom, 4)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Record voice ramble into teleprompter script")
-                .accessibilityIdentifier("rootRambleButton")
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: inspectedDiagnostic?.id)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatUndoSummary)
+
+            editorBottomUtilityBar
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -750,26 +884,473 @@ struct RootView: View {
         return true
     }
 
+    private var isTableReadActive: Bool {
+        tableRead.isPlaying || tableRead.isSynthesizing
+    }
+
+    private var canPresentAudioTools: Bool {
+        !model.isShowingSession
+        && !model.isShowingRambleSheet
+        && !model.isShowingRehearsalStudio
+        && !model.isShowingVoiceoverStudio
+        && !model.isShowingPronunciationEditor
+        && !model.isShowingSettings
+        && !model.isShowingLibrary
+        && !model.isShowingQuickComposer
+        && !model.isShowingOnboarding
+        && !model.isShowingStudioRemote
+        && !isShowingExpandedScriptEditor
+        && !isShowingSpeakabilitySheet
+    }
+
+    private func prepareForAudioStudioSheet() {
+        tableRead.stop()
+        isInlineScriptEditorFocused = false
+        isShowingSpeakabilitySheet = false
+        inspectedDiagnostic = nil
+        dismissFormatUndoBanner()
+        speakabilityFormatRequest = nil
+    }
+
     private func toggleIOSTableRead() {
-        if tableRead.isPlaying || tableRead.isSynthesizing {
+        if isTableReadActive {
             tableRead.stop()
-        } else {
-            tableRead.localeIdentifier = model.effectiveSpeechLocaleIdentifier
-            tableRead.startTableRead(
-                scriptID: model.selectedScriptID,
-                pages: model.activePages,
-                dictionary: pronunciationDictionary
-            )
+            UIAccessibility.post(notification: .announcement, argument: "Stopped Table Read")
+            return
         }
+        guard model.canStart, canPresentAudioTools else { return }
+        isInlineScriptEditorFocused = false
+        tableRead.localeIdentifier = model.effectiveSpeechLocaleIdentifier
+        tableRead.startTableRead(
+            scriptID: model.selectedScriptID,
+            pages: model.activePages,
+            dictionary: pronunciationDictionary
+        )
+        UIAccessibility.post(notification: .announcement, argument: "Started Table Read")
     }
 
     private func openRambleSheet(presetID: CreatorPresetID?, initialText: String) {
-        guard !model.isShowingSession else { return }
+        guard !model.isShowingSession,
+              !model.isShowingRehearsalStudio,
+              !model.isShowingVoiceoverStudio,
+              !model.isShowingPronunciationEditor else { return }
         tableRead.stop()
         isInlineScriptEditorFocused = false
+        isShowingSpeakabilitySheet = false
+        inspectedDiagnostic = nil
+        dismissFormatUndoBanner()
+        speakabilityFormatRequest = nil
         pendingRamblePresetID = presetID
         pendingRambleInitialText = initialText
         model.isShowingRambleSheet = true
+    }
+
+    private func iosTableReadButton(compact: Bool, allowWrapping: Bool = false) -> some View {
+        let active = isTableReadActive
+        let disabled = !active && !model.canStart
+        return Button {
+            toggleIOSTableRead()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: active ? "stop.fill" : "speaker.wave.2")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(active ? palette.statusDanger : palette.accent)
+                Text(active ? (compact ? "Stop" : "Stop Read") : (compact ? "Read" : "Table Read"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(allowWrapping ? nil : 1)
+                    .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
+            }
+            .padding(.horizontal, compact ? 8 : 10)
+            .padding(.vertical, allowWrapping ? 8 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(
+                active ? palette.statusDanger.opacity(0.14) : palette.surfaceHover,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(active ? palette.statusDanger.opacity(0.45) : palette.borderSubtle, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+        .accessibilityLabel(active ? "Stop Table Read" : "Start Table Read")
+        .accessibilityIdentifier("iosTableReadButton")
+    }
+
+    private func iosAudioStudioMenu(compact: Bool, allowWrapping: Bool = false) -> some View {
+        Menu {
+            Button {
+                guard canPresentAudioTools else { return }
+                prepareForAudioStudioSheet()
+                model.isShowingRehearsalStudio = true
+            } label: {
+                Label("Rehearsal Studio", systemImage: "person.wave.2")
+            }
+
+            Button {
+                guard model.canStart, canPresentAudioTools else { return }
+                prepareForAudioStudioSheet()
+                model.isShowingVoiceoverStudio = true
+            } label: {
+                Label("Voiceover Studio", systemImage: "waveform.badge.plus")
+            }
+            .disabled(!model.canStart)
+
+            Divider()
+
+            Button {
+                guard canPresentAudioTools else { return }
+                prepareForAudioStudioSheet()
+                model.isShowingPronunciationEditor = true
+            } label: {
+                Label("Pronunciation Dictionary", systemImage: "character.phonetic")
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "person.wave.2")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textSecondary)
+                if !compact || allowWrapping {
+                    Text("Audio")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(allowWrapping ? nil : 1)
+                        .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(palette.textTertiary)
+            }
+            .padding(.horizontal, compact ? 8 : 10)
+            .padding(.vertical, allowWrapping ? 8 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Audio Studio and Pronunciation Dictionary")
+        .accessibilityIdentifier("iosAudioStudioMenuButton")
+    }
+
+    @ViewBuilder
+    private var editorBottomUtilityBar: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                if !canFormatScript {
+                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    rambleButton(allowWrapping: true)
+                } else {
+                    if model.speakabilityLinterEnabled {
+                        speakabilityPillButton(compact: false, allowWrapping: true)
+                    }
+                    rambleButton(allowWrapping: true)
+                    formatForTeleprompterButton(compact: false, allowWrapping: true)
+                }
+                iosTableReadButton(compact: false, allowWrapping: true)
+                iosAudioStudioMenu(compact: false, allowWrapping: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if !canFormatScript {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textTertiary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    iosTableReadButton(compact: true)
+                    iosAudioStudioMenu(compact: false)
+                    rambleButton(allowWrapping: false)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        iosTableReadButton(compact: false)
+                        iosAudioStudioMenu(compact: false)
+                        Spacer(minLength: 4)
+                        rambleButton(allowWrapping: false)
+                    }
+                }
+            }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                // Wide / iPad / landscape single-row layout (preserves maximum vertical editor height)
+                HStack(spacing: 8) {
+                    if model.speakabilityLinterEnabled {
+                        speakabilityPillButton(compact: false)
+                    } else {
+                        Text("Use [cues], **bold**, # chapters")
+                            .font(.caption2)
+                            .foregroundStyle(palette.textTertiary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    Spacer(minLength: 4)
+                    iosTableReadButton(compact: true)
+                    iosAudioStudioMenu(compact: false)
+                    rambleButton(allowWrapping: false)
+                    formatForTeleprompterButton(compact: false)
+                }
+
+                // Compact single-row layout for medium widths
+                HStack(spacing: 6) {
+                    if model.speakabilityLinterEnabled {
+                        speakabilityPillButton(compact: true)
+                    }
+                    Spacer(minLength: 4)
+                    iosTableReadButton(compact: true)
+                    iosAudioStudioMenu(compact: true)
+                    rambleButton(allowWrapping: false)
+                    formatForTeleprompterButton(compact: true)
+                }
+
+                // Portrait iPhone two-row layout: zero clipping on 375pt displays
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        if model.speakabilityLinterEnabled {
+                            speakabilityPillButton(compact: true)
+                        }
+                        Spacer(minLength: 4)
+                        rambleButton(allowWrapping: false)
+                        formatForTeleprompterButton(compact: true)
+                    }
+                    HStack(spacing: 8) {
+                        iosTableReadButton(compact: false)
+                        iosAudioStudioMenu(compact: false)
+                        Spacer(minLength: 4)
+                    }
+                }
+            }
+        }
+    }
+
+    private func rambleButton(allowWrapping: Bool = false) -> some View {
+        Button {
+            openRambleSheet(presetID: model.activePreset?.id, initialText: "")
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "waveform.and.mic")
+                    .font(.caption.weight(.semibold))
+                Text("Ramble")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(allowWrapping ? nil : 1)
+                    .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
+            }
+            .foregroundStyle(palette.accentText)
+            .padding(.horizontal, 10)
+            .padding(.vertical, allowWrapping ? 8 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(palette.accent.opacity(0.45), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Record voice ramble into teleprompter script")
+        .accessibilityIdentifier("rootRambleButton")
+    }
+
+    private var speakabilityScoreTint: Color {
+        let score = speakabilityReport.metrics.speakabilityScore
+        if speakabilityReport.diagnostics.isEmpty && score >= 85 {
+            return palette.statusSuccess
+        }
+        if score >= 65 {
+            return palette.statusWarningText
+        }
+        return palette.statusDanger
+    }
+
+    private func speakabilityPillButton(compact: Bool, allowWrapping: Bool = false) -> some View {
+        let score = speakabilityReport.metrics.speakabilityScore
+        let issueCount = speakabilityReport.diagnostics.count
+        let labelText: String
+        if compact {
+            labelText = issueCount == 0 ? "\(score)" : "\(score) · \(issueCount)"
+        } else {
+            labelText = issueCount == 0 ? "Score \(score)" : "Score \(score) · \(issueCount)"
+        }
+        return Button {
+            inspectedDiagnostic = nil
+            isInlineScriptEditorFocused = false
+            isShowingSpeakabilitySheet = true
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(speakabilityScoreTint)
+                Text(labelText)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(issueCount == 0 ? palette.textPrimary : speakabilityScoreTint)
+                    .lineLimit(allowWrapping ? nil : 1)
+                    .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
+            }
+            .padding(.horizontal, compact ? 8 : 10)
+            .padding(.vertical, allowWrapping ? 8 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(
+                issueCount > 0 ? palette.statusWarning.opacity(0.12) : palette.surfaceHover,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Speakability score")
+        .accessibilityValue(
+            issueCount == 0
+                ? "\(score) out of 100, ready to read aloud"
+                : "\(score) out of 100, \(issueCount) \(issueCount == 1 ? "issue" : "issues")"
+        )
+        .accessibilityIdentifier("speakabilityPillButton")
+    }
+
+    private func formatForTeleprompterButton(compact: Bool, allowWrapping: Bool = false) -> some View {
+        Button {
+            triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "wand.and.stars")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                Text((!compact && editorHasSelection) ? "Format Selection" : "Format")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(allowWrapping ? nil : 1)
+                    .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
+            }
+            .padding(.horizontal, compact ? 10 : 12)
+            .padding(.vertical, allowWrapping ? 8 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canFormatScript)
+        .opacity(canFormatScript ? 1 : 0.45)
+        .keyboardShortcut("f", modifiers: [.command, .shift])
+        .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
+        .accessibilityIdentifier("formatForTeleprompterButton")
+    }
+
+    private func scheduleSpeakabilityAnalysis(for text: String, immediate: Bool) {
+        speakabilityAnalysisTask?.cancel()
+        speakabilityAnalysisTask = nil
+
+        guard model.speakabilityLinterEnabled else {
+            speakabilityReport = .empty()
+            return
+        }
+
+        let configuration = model.speakabilityConfiguration
+        if immediate || text.utf16.count < 1_500 {
+            speakabilityReport = SpeakabilityAnalyzer.analyze(text, configuration: configuration)
+            return
+        }
+
+        speakabilityAnalysisTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, !isShowingExpandedScriptEditor, model.speakabilityLinterEnabled, model.script == text else { return }
+            let activeConfig = model.speakabilityConfiguration
+            let report = await Task.detached(priority: .userInitiated) {
+                SpeakabilityAnalyzer.analyze(text, configuration: activeConfig)
+            }.value
+            guard !Task.isCancelled, !isShowingExpandedScriptEditor, model.speakabilityLinterEnabled, model.script == text else { return }
+            speakabilityReport = report
+        }
+    }
+
+    private func triggerFormatForTeleprompter(explicitSelection: NSRange?) {
+        guard canFormatScript,
+              !model.isShowingRambleSheet,
+              !model.isShowingRehearsalStudio,
+              !model.isShowingPronunciationEditor,
+              !model.isShowingVoiceoverStudio,
+              !model.isShowingSettings,
+              !model.isShowingLibrary,
+              !model.isShowingQuickComposer,
+              !model.isShowingOnboarding,
+              !model.isShowingStudioRemote,
+              !model.isShowingSession,
+              !isShowingExpandedScriptEditor else { return }
+        tableRead.stop()
+        inspectedDiagnostic = nil
+        speakabilityFormatRequest = SpeakabilityFormatCommand(
+            configuration: model.speakabilityConfiguration,
+            explicitSelectionUTF16Range: explicitSelection,
+            documentIdentity: editorDocumentIdentity
+        )
+    }
+
+    private func handleFormatCompleted(_ result: SpokenLineFormatResult, isSelection: Bool, canUndo: Bool) {
+        let announcement = result.accessibilityAnnouncement(isSelection: isSelection, isMac: false)
+        UIAccessibility.post(notification: .announcement, argument: announcement)
+
+        let summary: String
+        if result.wasSkippedDueToSizeLimit {
+            summary = "Too large to format at once — select a section"
+        } else if !result.didChange {
+            summary = isSelection ? "Selection already formatted" : "Already formatted for teleprompter"
+        } else {
+            var details: [String] = []
+            if result.sentencesSplit > 0 {
+                details.append("\(result.sentencesSplit) \(result.sentencesSplit == 1 ? "line" : "lines") split")
+            }
+            if result.paragraphBreaksAdded > 0 {
+                details.append("\(result.paragraphBreaksAdded) \(result.paragraphBreaksAdded == 1 ? "break" : "breaks")")
+            }
+            if result.pronunciationHintsAdded > 0 {
+                details.append("\(result.pronunciationHintsAdded) \(result.pronunciationHintsAdded == 1 ? "hint" : "hints")")
+            }
+            summary = "Formatted · " + (details.isEmpty ? "spacing cleaned" : details.joined(separator: ", "))
+        }
+
+        formatUndoTask?.cancel()
+        lastFormattedScript = model.script
+        formatUndoCanUndo = result.didChange && canUndo
+        formatUndoSummary = summary
+        formatUndoTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(5_000))
+            guard !Task.isCancelled else { return }
+            formatUndoSummary = nil
+            formatUndoCanUndo = false
+            lastFormattedScript = nil
+            formatUndoTask = nil
+        }
+        scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+    }
+
+    private func dismissFormatUndoBanner() {
+        formatUndoTask?.cancel()
+        formatUndoTask = nil
+        formatUndoSummary = nil
+        formatUndoCanUndo = false
+        lastFormattedScript = nil
     }
 
     private func useSuggestedLanguage() {
@@ -1114,9 +1695,24 @@ enum RootFloatingActionLayout {
     }
 }
 
+enum ExpandedScriptEditorDraftPolicy {
+    /// Prevents Format → Undo back to the initial snapshot from overwriting
+    /// a newer CloudKit / LAN remote sync that arrived while the editor was open.
+    static func shouldCommitDraft(
+        hasLocalEdits: Bool,
+        draft: String,
+        initialSnapshot: String,
+        currentModelScript: String
+    ) -> Bool {
+        hasLocalEdits && draft != initialSnapshot && currentModelScript != draft
+    }
+}
+
 private struct ExpandedScriptEditor: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: AppModel
     let languageSuggestions: SpeechLanguageSuggestionCoordinator
     @State private var draft: String
@@ -1124,8 +1720,42 @@ private struct ExpandedScriptEditor: View {
     @State private var hasLocalEdits = false
     @State private var isEditorFocused = false
 
+    // Independent view-local Speakability state for the expanded draft buffer
+    @State private var speakabilityReport: SpeakabilityReport = .empty()
+    @State private var speakabilityAnalysisTask: Task<Void, Never>?
+    @State private var speakabilityFormatRequest: SpeakabilityFormatCommand?
+    @State private var speakabilityUndoRequestID: UUID?
+    @State private var speakabilityFocusRequest: SpeakabilityFocusRequest?
+    @State private var inspectedDiagnostic: SpeakabilityDiagnostic?
+    @State private var editorHasSelection = false
+    @State private var capturedSelectionRange: NSRange?
+    @State private var isShowingSpeakabilitySheet = false
+    @State private var formatUndoSummary: String?
+    @State private var formatUndoCanUndo = false
+    @State private var formatUndoTask: Task<Void, Never>?
+    @State private var lastFormattedDraft: String?
+
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
+    }
+
+    private var editorDocumentIdentity: String {
+        "expanded:\(model.selectedScriptID.uuidString)#\(model.selectedPageIndex)"
+    }
+
+    private var canFormatDraft: Bool {
+        draft.contains(where: { !$0.isWhitespace && !$0.isNewline })
+    }
+
+    private var scoreTint: Color {
+        let score = speakabilityReport.metrics.speakabilityScore
+        if speakabilityReport.diagnostics.isEmpty && score >= 85 {
+            return palette.statusSuccess
+        }
+        if score >= 65 {
+            return palette.statusWarningText
+        }
+        return palette.statusDanger
     }
 
     init(model: AppModel, languageSuggestions: SpeechLanguageSuggestionCoordinator) {
@@ -1135,18 +1765,112 @@ private struct ExpandedScriptEditor: View {
         _initialScriptSnapshot = State(initialValue: model.script)
     }
 
+    @ViewBuilder
+    private var expandedUtilityButtons: some View {
+        if model.speakabilityLinterEnabled && canFormatDraft {
+            let score = speakabilityReport.metrics.speakabilityScore
+            let issueCount = speakabilityReport.diagnostics.count
+            Button {
+                inspectedDiagnostic = nil
+                isEditorFocused = false
+                isShowingSpeakabilitySheet = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(scoreTint)
+                    Text(issueCount == 0 ? "Score \(score)" : "Score \(score) · \(issueCount)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(issueCount == 0 ? palette.textPrimary : scoreTint)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+                .background(
+                    issueCount > 0 ? palette.statusWarning.opacity(0.12) : palette.surface,
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Speakability score")
+            .accessibilityValue(
+                issueCount == 0
+                    ? "\(score) out of 100, ready to read aloud"
+                    : "\(score) out of 100, \(issueCount) \(issueCount == 1 ? "issue" : "issues")"
+            )
+        }
+
+        Button {
+            triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "wand.and.stars")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                Text(editorHasSelection ? "Format Selection" : "Format")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 44)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!canFormatDraft)
+        .opacity(canFormatDraft ? 1 : 0.45)
+        .keyboardShortcut("f", modifiers: [.command, .shift])
+        .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
+    }
+
     var body: some View {
         let metrics = ScriptMetrics.measure(text: draft, wordsPerMinute: model.activeTargetWPM)
         NavigationStack {
             VStack(spacing: 8) {
-                HStack {
-                    Text(metrics.summaryLabel)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(palette.textSecondary)
-                    Spacer()
-                    Text("\(model.activeTargetWPM) WPM")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(palette.textTertiary)
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(metrics.summaryLabel)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(palette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            expandedUtilityButtons
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                Text(metrics.summaryLabel)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+
+                                Spacer(minLength: 4)
+
+                                expandedUtilityButtons
+                            }
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(metrics.summaryLabel)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(1)
+                                HStack(spacing: 8) {
+                                    expandedUtilityButtons
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                        }
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
@@ -1163,19 +1887,96 @@ private struct ExpandedScriptEditor: View {
                         onDismiss: { languageSuggestions.dismiss(suggestion) }
                     )
                     .padding(.horizontal, 12)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 }
 
-                BracketHighlightingTextEditor(
-                    text: $draft,
-                    isFocused: $isEditorFocused,
-                    accessibilityLabel: "Script",
-                    accessibilityIdentifier: "expandedScriptEditor"
-                )
-                .scrollDismissesKeyboard(.interactively)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZStack(alignment: .bottom) {
+                    BracketHighlightingTextEditor(
+                        text: $draft,
+                        isFocused: $isEditorFocused,
+                        accessibilityLabel: "Script",
+                        accessibilityIdentifier: "expandedScriptEditor",
+                        documentIdentity: editorDocumentIdentity,
+                        speakabilityDiagnostics: model.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
+                        speakabilitySourceUTF16Length: speakabilityReport.sourceUTF16Length,
+                        speakabilityHighlightsEnabled: model.speakabilityLinterEnabled,
+                        formatRequest: speakabilityFormatRequest,
+                        undoRequestID: speakabilityUndoRequestID,
+                        focusRequest: speakabilityFocusRequest,
+                        onSelectionHasTextChanged: { hasSelection, range in
+                            editorHasSelection = hasSelection
+                            capturedSelectionRange = range
+                        },
+                        onTapDiagnostic: { diagnostic in
+                            inspectedDiagnostic = diagnostic
+                            if diagnostic != nil {
+                                dismissFormatUndoBanner()
+                            }
+                        },
+                        onConsumeFormatRequest: { id in
+                            if speakabilityFormatRequest?.id == id {
+                                speakabilityFormatRequest = nil
+                            }
+                        },
+                        onFormatCompleted: { result, isSelection, canUndo in
+                            handleFormatCompleted(result, isSelection: isSelection, canUndo: canUndo)
+                        },
+                        onConsumeUndoRequest: { id in
+                            if speakabilityUndoRequestID == id {
+                                speakabilityUndoRequestID = nil
+                            }
+                        },
+                        onConsumeFocusRequest: { id in
+                            if speakabilityFocusRequest?.id == id {
+                                speakabilityFocusRequest = nil
+                            }
+                        },
+                        onAccessibilityFormat: {
+                            triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
+                        },
+                        onAccessibilityInspect: {
+                            inspectedDiagnostic = nil
+                            isEditorFocused = false
+                            isShowingSpeakabilitySheet = true
+                        }
+                    )
+                    .scrollDismissesKeyboard(.interactively)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if let summary = formatUndoSummary {
+                        SpeakabilityEditorOverlayPill(
+                            content: .formatUndo(summary: summary, canUndo: formatUndoCanUndo),
+                            onInspectAll: nil,
+                            onUndo: {
+                                speakabilityUndoRequestID = UUID()
+                                dismissFormatUndoBanner()
+                                UIAccessibility.post(notification: .announcement, argument: "Undid teleprompter formatting")
+                            },
+                            onDismiss: dismissFormatUndoBanner
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    } else if let diagnostic = inspectedDiagnostic {
+                        SpeakabilityEditorOverlayPill(
+                            content: .diagnostic(diagnostic),
+                            onInspectAll: {
+                                inspectedDiagnostic = nil
+                                isEditorFocused = false
+                                isShowingSpeakabilitySheet = true
+                            },
+                            onUndo: nil,
+                            onDismiss: { inspectedDiagnostic = nil }
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: inspectedDiagnostic?.id)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatUndoSummary)
             }
             .background(AppBackground().ignoresSafeArea())
             .navigationTitle(model.activeScript?.displayTitle ?? "Edit Script")
@@ -1190,13 +1991,46 @@ private struct ExpandedScriptEditor: View {
                 }
 
                 ToolbarItemGroup(placement: .keyboard) {
+                    Button {
+                        triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
+                    } label: {
+                        Label(
+                            editorHasSelection ? "Format Selection" : "Format",
+                            systemImage: "wand.and.stars"
+                        )
+                    }
+                    .disabled(!canFormatDraft)
                     Spacer()
                     Button("Done") { isEditorFocused = false }
                 }
             }
+            .sheet(isPresented: $isShowingSpeakabilitySheet) {
+                SpeakabilitySheetView(
+                    report: speakabilityReport,
+                    configuration: model.speakabilityConfiguration,
+                    hasSelection: editorHasSelection,
+                    isFormatDisabled: !canFormatDraft,
+                    includePronunciationHints: $model.speakabilityIncludePronunciationHints,
+                    onSelectDiagnostic: { diagnostic in
+                        inspectedDiagnostic = diagnostic
+                        speakabilityFocusRequest = SpeakabilityFocusRequest(
+                            utf16Range: diagnostic.utf16Range,
+                            diagnosticHeadline: diagnostic.headline
+                        )
+                    },
+                    onFormat: {
+                        triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
+                    },
+                    onOpenSettings: nil
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
         }
         .preferredColorScheme(model.appAppearance.colorScheme)
         .task {
+            scheduleSpeakabilityAnalysis(for: draft, immediate: true)
             await Task.yield()
             isEditorFocused = true
         }
@@ -1204,10 +2038,15 @@ private struct ExpandedScriptEditor: View {
             if text != initialScriptSnapshot && oldValue != text {
                 hasLocalEdits = true
             }
+            inspectedDiagnostic = nil
+            if formatUndoSummary != nil && text != lastFormattedDraft {
+                dismissFormatUndoBanner()
+            }
             languageSuggestions.schedule(
                 text: text,
                 currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier
             )
+            scheduleSpeakabilityAnalysis(for: text, immediate: false)
         }
         .onChange(of: model.script) { _, updatedScript in
             if !hasLocalEdits {
@@ -1221,12 +2060,107 @@ private struct ExpandedScriptEditor: View {
                 currentLocaleIdentifier: localeIdentifier
             )
         }
-        .onDisappear { commitDraft() }
+        .onChange(of: model.speakabilityMaxWordsPerSentence) { _, _ in
+            scheduleSpeakabilityAnalysis(for: draft, immediate: true)
+        }
+        .onDisappear {
+            speakabilityAnalysisTask?.cancel()
+            formatUndoTask?.cancel()
+            commitDraft()
+        }
     }
 
     private func commitDraft() {
-        guard hasLocalEdits, model.script != draft else { return }
+        guard ExpandedScriptEditorDraftPolicy.shouldCommitDraft(
+            hasLocalEdits: hasLocalEdits,
+            draft: draft,
+            initialSnapshot: initialScriptSnapshot,
+            currentModelScript: model.script
+        ) else { return }
         model.script = draft
+    }
+
+    private func scheduleSpeakabilityAnalysis(for text: String, immediate: Bool) {
+        speakabilityAnalysisTask?.cancel()
+        speakabilityAnalysisTask = nil
+
+        guard model.speakabilityLinterEnabled else {
+            speakabilityReport = .empty()
+            return
+        }
+
+        let configuration = model.speakabilityConfiguration
+        if immediate || text.utf16.count < 1_500 {
+            speakabilityReport = SpeakabilityAnalyzer.analyze(text, configuration: configuration)
+            return
+        }
+
+        speakabilityAnalysisTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, model.speakabilityLinterEnabled, draft == text else { return }
+            let activeConfig = model.speakabilityConfiguration
+            let report = await Task.detached(priority: .userInitiated) {
+                SpeakabilityAnalyzer.analyze(text, configuration: activeConfig)
+            }.value
+            guard !Task.isCancelled, model.speakabilityLinterEnabled, draft == text else { return }
+            speakabilityReport = report
+        }
+    }
+
+    private func triggerFormatForTeleprompter(explicitSelection: NSRange?) {
+        guard canFormatDraft else { return }
+        inspectedDiagnostic = nil
+        speakabilityFormatRequest = SpeakabilityFormatCommand(
+            configuration: model.speakabilityConfiguration,
+            explicitSelectionUTF16Range: explicitSelection,
+            documentIdentity: editorDocumentIdentity
+        )
+    }
+
+    private func handleFormatCompleted(_ result: SpokenLineFormatResult, isSelection: Bool, canUndo: Bool) {
+        let announcement = result.accessibilityAnnouncement(isSelection: isSelection, isMac: false)
+        UIAccessibility.post(notification: .announcement, argument: announcement)
+
+        let summary: String
+        if result.wasSkippedDueToSizeLimit {
+            summary = "Too large to format at once — select a section"
+        } else if !result.didChange {
+            summary = isSelection ? "Selection already formatted" : "Already formatted for teleprompter"
+        } else {
+            var details: [String] = []
+            if result.sentencesSplit > 0 {
+                details.append("\(result.sentencesSplit) \(result.sentencesSplit == 1 ? "line" : "lines") split")
+            }
+            if result.paragraphBreaksAdded > 0 {
+                details.append("\(result.paragraphBreaksAdded) \(result.paragraphBreaksAdded == 1 ? "break" : "breaks")")
+            }
+            if result.pronunciationHintsAdded > 0 {
+                details.append("\(result.pronunciationHintsAdded) \(result.pronunciationHintsAdded == 1 ? "hint" : "hints")")
+            }
+            summary = "Formatted · " + (details.isEmpty ? "spacing cleaned" : details.joined(separator: ", "))
+        }
+
+        formatUndoTask?.cancel()
+        lastFormattedDraft = draft
+        formatUndoCanUndo = result.didChange && canUndo
+        formatUndoSummary = summary
+        formatUndoTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(5_000))
+            guard !Task.isCancelled else { return }
+            formatUndoSummary = nil
+            formatUndoCanUndo = false
+            lastFormattedDraft = nil
+            formatUndoTask = nil
+        }
+        scheduleSpeakabilityAnalysis(for: draft, immediate: true)
+    }
+
+    private func dismissFormatUndoBanner() {
+        formatUndoTask?.cancel()
+        formatUndoTask = nil
+        formatUndoSummary = nil
+        formatUndoCanUndo = false
+        lastFormattedDraft = nil
     }
 
     private func useSuggestedLanguage() {

@@ -187,6 +187,10 @@ struct TextreamiOSApp: App {
                     usesCameraRigPreviewFixture: true
                 )
                 .preferredColorScheme(.dark)
+            } else if args.contains("-DanteSpeakabilitySheetPreview") {
+                RootView(model: model, initialShowSpeakabilitySheet: true)
+            } else if args.contains("-DanteSpeakabilityEditorPreview") {
+                RootView(model: model)
             } else if args.contains("-DanteRamblePreview") {
                 IOSRambleSheet(
                     model: model,
@@ -216,8 +220,22 @@ struct TextreamiOSApp: App {
                 _ = model.createScriptFromTemplate(CreatorPreset.preset(for: .keynoteLive))
                 model.selectScript(shorts)
             }
+            if args.contains("-DanteSpeakabilityEditorPreview") || args.contains("-DanteSpeakabilitySheetPreview") {
+                model.markOnboardingCompleted()
+                model.speakabilityLinterEnabled = true
+                model.speakabilityMaxWordsPerSentence = 22
+                model.script = Self.speakabilityPreviewScript
+            }
         }
     }
+
+    private static let speakabilityPreviewScript = """
+    [smile at lens] Welcome back creators, today we are walking through the complete studio setup that lets you record crisp 4K episodes for under $1,200 while keeping natural eye contact and pacing every single beat without running out of breath on camera.
+
+    [pause] She sells seashells by the seashore while we regularly review rural revenue results.
+
+    When you write a dense wall of text without any line breaks or natural pause cues it looks fine in a document editor, yet the moment it starts scrolling across a teleprompter mirror every line blurs together. Adding short spoken beats keeps your delivery relaxed. Your audience hears confidence instead of rushed breathing. Give your eyes an easy anchor every few lines so you can stay connected to the lens.
+    """
 
     private static func previewStudioRemoteState() -> StudioRemoteState {
         StudioRemoteState(

@@ -116,4 +116,46 @@ final class SmartRetakeTests: XCTestCase {
         let matcher = PromptMatcher(source: script)
         XCTAssertFalse(matcher.smartRetakeEnabled)
     }
+
+    func testPromptMatcherEditDistanceHandlesEmptyASCIICRLFUnicodeAndDecomposedAccents() {
+        XCTAssertEqual(PromptMatcher.editDistance("", ""), 0)
+        XCTAssertEqual(PromptMatcher.editDistance("", "abc"), 3)
+        XCTAssertEqual(PromptMatcher.editDistance("abc", ""), 3)
+        XCTAssertEqual(PromptMatcher.editDistance("kitten", "sitting"), 3)
+        // CRLF is a single extended grapheme cluster (grapheme distance 1 vs UTF-8 byte distance 2)
+        XCTAssertEqual(PromptMatcher.editDistance("a\r\nb", "axb"), 1)
+        // NFC vs NFD canonical equivalence ("café" == "cafe\u{0301}")
+        XCTAssertEqual(PromptMatcher.editDistance("caf\u{00E9}", "cafe\u{0301}"), 0)
+        // CJK characters
+        XCTAssertEqual(PromptMatcher.editDistance("今天录制", "今天播报"), 2)
+    }
+
+    func testPromptMatcherMergedPairsDegenerateScriptsAndValueCopyIsolation() {
+        // Two-token pair merging ("to pick" <-> "topic", "back log" <-> "backlog")
+        let pairScript = PromptScript("We need to pick a back log item before shipping today.")
+        var pairMatcher = PromptMatcher(source: pairScript)
+        _ = pairMatcher.match(transcript: "we need topic a backlog item")
+        XCTAssertGreaterThan(pairMatcher.recognizedCharacterCount, 20)
+
+        // Truly empty, annotations-only (n == 0), single-token (n == 1), and CJK short-token scripts
+        var trulyEmpty = PromptMatcher(source: PromptScript(""))
+        XCTAssertEqual(trulyEmpty.match(transcript: "hello"), 0)
+        var emptyMatcher = PromptMatcher(source: PromptScript("[pause] [smile]"))
+        XCTAssertEqual(emptyMatcher.matchWithEvent(transcript: "hello world"), .unchanged)
+        XCTAssertEqual(emptyMatcher.recognizedCharacterCount, emptyMatcher.source.characterCount)
+        var singleMatcher = PromptMatcher(source: PromptScript("Creators"))
+        _ = singleMatcher.match(transcript: "creators")
+        XCTAssertEqual(singleMatcher.recognizedCharacterCount, singleMatcher.source.characterCount)
+        var cjkMatcher = PromptMatcher(source: PromptScript("今天录制视频"))
+        XCTAssertEqual(cjkMatcher.match(transcript: "今天录制视频"), cjkMatcher.source.characterCount)
+
+        // Struct value-copy isolation: mutating a copy does not mutate the original
+        var original = PromptMatcher(source: pairScript)
+        var copy = original
+        _ = copy.match(transcript: "we need topic a backlog item before shipping today")
+        XCTAssertEqual(original.recognizedCharacterCount, 0)
+        XCTAssertGreaterThan(copy.recognizedCharacterCount, 0)
+        _ = original.match(transcript: "we need to pick")
+        XCTAssertGreaterThan(original.recognizedCharacterCount, 0)
+    }
 }

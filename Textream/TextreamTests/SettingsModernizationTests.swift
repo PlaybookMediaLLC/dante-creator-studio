@@ -95,6 +95,18 @@ final class SettingsModernizationTests: XCTestCase {
         let lanSyncResults = SettingsSearchIndex.search("local wifi bonjour")
         XCTAssertTrue(lanSyncResults.contains(where: { $0.id == "general.lanSync" }))
 
+        let speakabilityResults = SettingsSearchIndex.search("speakability breath trap")
+        XCTAssertTrue(speakabilityResults.contains(where: { $0.id == "reading.speakability" }))
+
+        let breathThresholdResults = SettingsSearchIndex.search("breath threshold 22")
+        XCTAssertTrue(breathThresholdResults.contains(where: { $0.id == "reading.breathThreshold" }))
+
+        let pronunciationResults = SettingsSearchIndex.search("pronunciation hints")
+        XCTAssertTrue(pronunciationResults.contains(where: { $0.id == "reading.pronunciationHints" }))
+
+        let formatShortcutResults = SettingsSearchIndex.search("format teleprompter")
+        XCTAssertTrue(formatShortcutResults.contains(where: { $0.id == "shortcuts.formatTeleprompter" }))
+
         let talkingPointsResults = SettingsSearchIndex.search("talking points cue cards")
         XCTAssertTrue(talkingPointsResults.contains(where: { $0.id == "teleprompter.displayMode" }))
 
@@ -253,6 +265,9 @@ final class SettingsModernizationTests: XCTestCase {
         settings.globalHotkeysEnabled = !NotchSettings.defaultGlobalHotkeysEnabled
         settings.preRollCountdown = .fiveSeconds
         settings.preRollAudioCueEnabled = true
+        settings.speakabilityLinterEnabled = false
+        settings.speakabilityMaxWordsPerSentence = 30
+        settings.speakabilityIncludePronunciationHints = true
         settings.displayMode = .talkingPoints
         settings.talkingPointsDefaultCardSeconds = 45
         settings.talkingPointsShowNextPreview = false
@@ -271,6 +286,9 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(reloadedBeforeReset.preRollAudioCueEnabled)
         XCTAssertEqual(reloadedBeforeReset.globalHotkeysEnabled, !NotchSettings.defaultGlobalHotkeysEnabled)
         XCTAssertTrue(reloadedBeforeReset.lanScriptSyncEnabled)
+        XCTAssertFalse(reloadedBeforeReset.speakabilityLinterEnabled)
+        XCTAssertEqual(reloadedBeforeReset.speakabilityMaxWordsPerSentence, 30)
+        XCTAssertTrue(reloadedBeforeReset.speakabilityIncludePronunciationHints)
         XCTAssertEqual(reloadedBeforeReset.displayMode, .talkingPoints)
         XCTAssertEqual(reloadedBeforeReset.talkingPointsDefaultCardSeconds, 45)
         XCTAssertFalse(reloadedBeforeReset.talkingPointsShowNextPreview)
@@ -343,6 +361,9 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(settings.globalHotkeysEnabled, NotchSettings.defaultGlobalHotkeysEnabled)
         XCTAssertEqual(settings.preRollCountdown, .off)
         XCTAssertFalse(settings.preRollAudioCueEnabled)
+        XCTAssertTrue(settings.speakabilityLinterEnabled)
+        XCTAssertEqual(settings.speakabilityMaxWordsPerSentence, SpeakabilityConfiguration.defaultMaxWordsPerSentence)
+        XCTAssertFalse(settings.speakabilityIncludePronunciationHints)
         XCTAssertEqual(settings.displayMode, .teleprompter)
         XCTAssertEqual(settings.talkingPointsDefaultCardSeconds, 20)
         XCTAssertTrue(settings.talkingPointsShowNextPreview)
@@ -351,6 +372,23 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertFalse(settings.rambleLocalLLMAllowLAN)
         XCTAssertEqual(settings.rambleLocalLLMEndpoint, NotchSettings.defaultRambleLocalLLMEndpoint)
         XCTAssertEqual(settings.rambleLocalLLMModel, NotchSettings.defaultRambleLocalLLMModel)
+    }
+
+    func testSpeakabilitySettingsClampingAndDefaultGuard() throws {
+        let suiteName = "com.dante.tests.speakability.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fresh = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertTrue(fresh.speakabilityLinterEnabled)
+        XCTAssertEqual(fresh.speakabilityMaxWordsPerSentence, SpeakabilityConfiguration.defaultMaxWordsPerSentence)
+        XCTAssertFalse(fresh.speakabilityIncludePronunciationHints)
+
+        fresh.speakabilityMaxWordsPerSentence = 3
+        XCTAssertEqual(fresh.speakabilityMaxWordsPerSentence, SpeakabilityConfiguration.minWordsPerSentence)
+
+        fresh.speakabilityMaxWordsPerSentence = 999
+        XCTAssertEqual(fresh.speakabilityMaxWordsPerSentence, SpeakabilityConfiguration.maxWordsPerSentenceLimit)
     }
 
     // MARK: - Opt-In Live Preview Policy

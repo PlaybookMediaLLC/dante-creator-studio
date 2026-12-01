@@ -224,6 +224,13 @@ struct DantePalette: Sendable {
             : Color(red: 180.0 / 255.0, green: 83.0 / 255.0, blue: 9.0 / 255.0)
     }
 
+    /// High-contrast warning ink for tinted badges and text (WCAG AA: 5.65:1–6.63:1 in Light mode).
+    var statusWarningText: Color {
+        isDark
+            ? Color(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0)
+            : Color(red: 146.0 / 255.0, green: 64.0 / 255.0, blue: 14.0 / 255.0)
+    }
+
     var statusDanger: Color {
         isDark
             ? Color(red: 248.0 / 255.0, green: 113.0 / 255.0, blue: 113.0 / 255.0)

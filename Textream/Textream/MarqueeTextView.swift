@@ -20,7 +20,10 @@ func splitTextIntoWords(_ text: String) -> [String] {
 }
 
 /// Returns the word indices (in `PromptScript.words` coordinates) that begin a new visual
-/// paragraph or chapter heading. Consecutive blank lines collapse into a single separator.
+/// paragraph or chapter heading. When a script uses blank lines (`\n\n`) to separate paragraphs
+/// (including scripts formatted with spoken-line `\n` breaks), only blank-line boundaries and
+/// chapter headings emit `• • •` paragraph dividers; legacy scripts with only single `\n` breaks
+/// retain per-line dividers.
 func paragraphBreakWordIndices(in text: String, script prebuiltScript: PromptScript? = nil) -> Set<Int> {
     let parsed = PromptMarkupParser.parse(text)
     let normalized = parsed.plainText
@@ -29,6 +32,21 @@ func paragraphBreakWordIndices(in text: String, script prebuiltScript: PromptScr
     let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
     let script = prebuiltScript ?? PromptScript(text)
 
+    let hasExplicitBlankLine: Bool = {
+        var sawContentBeforeBlank = false
+        var sawBlankAfterContent = false
+        for line in lines {
+            let trimmedEmpty = line.trimmingCharacters(in: .whitespaces).isEmpty
+            if !trimmedEmpty {
+                if sawBlankAfterContent { return true }
+                sawContentBeforeBlank = true
+            } else if sawContentBeforeBlank {
+                sawBlankAfterContent = true
+            }
+        }
+        return false
+    }()
+
     var result = script.paragraphBreakWordIndices
     var rawWordCount = 0
     var hasContent = false
@@ -36,12 +54,10 @@ func paragraphBreakWordIndices(in text: String, script prebuiltScript: PromptScr
 
     // Map raw word indices (between whitespace) to first PromptWord index
     var firstPromptWordForRawIndex: [Int] = []
-    var currentRawIdx = 0
     for (idx, word) in script.words.enumerated() {
         if idx == 0 {
             firstPromptWordForRawIndex.append(0)
         } else if word.characterRange.lowerBound > script.words[idx - 1].characterRange.upperBound {
-            currentRawIdx += 1
             firstPromptWordForRawIndex.append(idx)
         }
     }
@@ -55,8 +71,11 @@ func paragraphBreakWordIndices(in text: String, script prebuiltScript: PromptScr
             rawWordCount += lineRawCount
             hasContent = true
             hasPendingBreak = false
+        } else if hasExplicitBlankLine && hasContent {
+            hasPendingBreak = true
         }
-        if lineIdx < lines.count - 1, hasContent {
+
+        if !hasExplicitBlankLine, lineIdx < lines.count - 1, hasContent {
             hasPendingBreak = true
         }
     }

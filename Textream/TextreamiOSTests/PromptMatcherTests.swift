@@ -130,6 +130,46 @@ struct PromptMatcherTests {
     }
 
     @Test
+    func editDistanceHandlesASCIICRLFUnicodeAndDecomposedAccents() {
+        #expect(PromptMatcher.editDistance("", "") == 0)
+        #expect(PromptMatcher.editDistance("", "abc") == 3)
+        #expect(PromptMatcher.editDistance("kitten", "sitting") == 3)
+        // CRLF is a single extended grapheme cluster (grapheme distance 1 vs UTF-8 byte distance 2)
+        #expect(PromptMatcher.editDistance("a\r\nb", "axb") == 1)
+        #expect(PromptMatcher.editDistance("caf\u{00E9}", "cafe\u{0301}") == 0)
+        #expect(PromptMatcher.editDistance("今天录制", "今天播报") == 2)
+    }
+
+    @Test
+    func mergedWordPairsDegenerateScriptsAndCopyIsolationWorkCleanly() {
+        let pairScript = PromptScript("We need to pick a back log item before shipping today.")
+        var pairMatcher = PromptMatcher(source: pairScript)
+        let reached = speak("we need topic a backlog item", into: &pairMatcher)
+        #expect(reached > 20)
+
+        // Truly empty vs annotations-only (advances past leading annotation)
+        var trulyEmpty = PromptMatcher(source: PromptScript(""))
+        #expect(trulyEmpty.match(transcript: "hello") == 0)
+        var annotationOnly = PromptMatcher(source: PromptScript("[pause]"))
+        #expect(annotationOnly.match(transcript: "hello") == annotationOnly.source.characterCount)
+        #expect(annotationOnly.matchWithEvent(transcript: "hello") == .unchanged)
+
+        // Single-token and CJK short-token scripts (<4-char pair skip path)
+        var singleMatcher = PromptMatcher(source: PromptScript("Creators"))
+        #expect(singleMatcher.match(transcript: "creators") == singleMatcher.source.characterCount)
+        var cjkMatcher = PromptMatcher(source: PromptScript("今天录制视频"))
+        #expect(cjkMatcher.match(transcript: "今天录制视频") == cjkMatcher.source.characterCount)
+
+        // Value-copy isolation: mutating a copy leaves original and its DP buffers intact
+        var original = PromptMatcher(source: pairScript)
+        var copy = original
+        _ = speak("we need topic a backlog item before shipping today", into: &copy)
+        #expect(original.recognizedCharacterCount == 0)
+        #expect(copy.recognizedCharacterCount > 0)
+        #expect(speak("we need to pick", into: &original) > 0)
+    }
+
+    @Test
     func boldEmphasisMatchesCleanlyAndInlineChapterHeadingIsSkipped() {
         let rich = PromptScript("""
         # Opening Hook
@@ -151,5 +191,29 @@ struct PromptMatcherTests {
             after: "welcome back creators to the studio today"
         )
         #expect(afterSecond >= rich.characterCount - 2)
+    }
+
+    @Test
+    func speakabilityFormattedMarkdownAndPronunciationHintsMatchCleanly() {
+        let raw = """
+        # Studio Desk Tour
+
+        [smile] Welcome back **creators.** Today we build a crisp studio desk for under $1,200 while keeping steady eye contact and pacing every beat comfortably without running out of breath on camera.
+        """
+        let formatted = SpokenLineFormatter.format(
+            raw,
+            configuration: SpeakabilityConfiguration(maxWordsPerSentence: 16, includePronunciationHints: true)
+        )
+        #expect(formatted.didChange)
+        #expect(formatted.replacementText.hasPrefix("# Studio Desk Tour\n\n"))
+        #expect(formatted.replacementText.contains("[one thousand two hundred dollars]"))
+
+        let script = PromptScript(formatted.replacementText)
+        var matcher = PromptMatcher(source: script)
+        let finalPos = speak(
+            "welcome back creators today we build a crisp studio desk for under 1200 while keeping steady eye contact and pacing every beat comfortably without running out of breath on camera",
+            into: &matcher
+        )
+        #expect(finalPos >= script.characterCount - 4)
     }
 }

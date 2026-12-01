@@ -35,6 +35,7 @@ private enum LibrarySegment: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var service = TextreamService.shared
     @State private var settings = NotchSettings.shared
     @State private var library = ScriptLibraryStore.shared
@@ -75,6 +76,7 @@ struct ContentView: View {
     @State private var tableRead = TableReadController()
     @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
     @State private var showTakesHistory = false
+    @State private var showSpeakabilityPopover: Bool
     @State private var showRambleSheet = false
     @State private var rambleInitialPresetID: CreatorPresetID = .shortsReels
     @State private var pendingStartPrompterAfterRambleDismiss = false
@@ -85,6 +87,7 @@ struct ContentView: View {
         initialShowQuickComposer: Bool = false,
         initialShowSettings: Bool = false,
         initialSettingsTab: SettingsTab = .general,
+        initialShowSpeakabilityPopover: Bool = false,
         takeHistoryStore: TakeHistoryStore? = nil
     ) {
         self.takeHistoryStore = takeHistoryStore ?? .shared
@@ -92,6 +95,7 @@ struct ContentView: View {
         _showQuickComposer = State(initialValue: initialShowQuickComposer)
         _showSettings = State(initialValue: initialShowSettings)
         _settingsInitialTab = State(initialValue: initialSettingsTab)
+        _showSpeakabilityPopover = State(initialValue: initialShowSpeakabilityPopover)
     }
     @State private var showWPMPopover = false
     @State private var renamingScriptID: UUID?
@@ -108,6 +112,13 @@ struct ContentView: View {
     @State private var languageSuggestion: SpeechLanguageSuggestion?
     @State private var ignoredLanguageIdentifier: String?
     @State private var languageDetectionTask: Task<Void, Never>?
+    @State private var speakabilityReport: SpeakabilityReport = .empty()
+    @State private var speakabilityAnalysisTask: Task<Void, Never>?
+    @State private var speakabilityFormatRequest: SpeakabilityFormatCommand? = nil
+    @State private var speakabilityFocusRequest: SpeakabilityFocusRequest? = nil
+    @State private var editorHasSelection = false
+    @State private var formatFeedbackBanner: String? = nil
+    @State private var formatFeedbackTask: Task<Void, Never>? = nil
     @FocusState private var isTextFocused: Bool
 
     @State private var highlightClearTimer: Timer?
@@ -117,6 +128,39 @@ struct ContentView: View {
 
     private var isRunning: Bool {
         service.isPrompterActive
+    }
+
+    private var editorDocumentIdentity: String {
+        let base = service.activeScriptID?.uuidString ?? service.currentFileURL?.absoluteString ?? "adhoc"
+        return "\(base):\(service.currentPageIndex)"
+    }
+
+    private var canFormatCurrentPage: Bool {
+        !isRunning
+            && !isRecording
+            && !service.directorIsReading
+            && !settings.directorModeEnabled
+            && service.currentPageText.contains(where: { !$0.isWhitespace && !$0.isNewline })
+    }
+
+    private var canHandleFormatShortcut: Bool {
+        workspaceView == .editor
+            && !showSettings
+            && !showOnboarding
+            && !showAbout
+            && !showQuickComposer
+            && !showRambleSheet
+            && !showRehearsalStudio
+            && !showPronunciationEditor
+            && !showVoiceoverStudio
+            && !showFolderEditorSheet
+            && !showTakesHistory
+            && renamingScriptID == nil
+            && editingTagsScriptID == nil
+            && pendingImportRequest == nil
+            && dropError == nil
+            && dictation.error == nil
+            && canFormatCurrentPage
     }
 
     private var isOBSTwoWayArmed: Bool {
@@ -292,6 +336,7 @@ struct ContentView: View {
                     run()
                 }
             )
+            .preferredColorScheme(settings.appAppearance.colorScheme)
         }
         .sheet(isPresented: $showPronunciationEditor) {
             PronunciationEditorSheet(
@@ -303,6 +348,7 @@ struct ContentView: View {
                     PronunciationDictionaryPersistence().save(updated)
                 }
             )
+            .preferredColorScheme(settings.appAppearance.colorScheme)
         }
         .sheet(isPresented: $showVoiceoverStudio) {
             VoiceoverStudioView(
@@ -315,6 +361,7 @@ struct ContentView: View {
                 installedModelRevision: "kokoro-v3",
                 onExportCompleted: nil
             )
+            .preferredColorScheme(settings.appAppearance.colorScheme)
         }
         .onChange(of: service.pages) { _, pages in
             tableRead.markTimelineStaleIfSourceChanged(pages: pages)
@@ -332,6 +379,7 @@ struct ContentView: View {
             stopRecording { openSettings(tab: tab) }
             return
         }
+        tableRead.stop()
         if showRambleSheet {
             DictationManager.stopAllActive()
             showRambleSheet = false
@@ -339,15 +387,17 @@ struct ContentView: View {
         if showQuickComposer { showQuickComposer = false }
         if showTakesHistory { showTakesHistory = false }
         if showWPMPopover { showWPMPopover = false }
+        if showSpeakabilityPopover { showSpeakabilityPopover = false }
+        speakabilityFormatRequest = nil
         isTextFocused = false
         settingsInitialTab = tab
-        withAnimation(.easeInOut(duration: 0.16)) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
             showSettings = true
         }
     }
 
     private func openRambleSheet(presetID: CreatorPresetID? = nil) {
-        guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+        guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
         tableRead.stop()
         if isRecording {
             dictation.stop()
@@ -356,9 +406,20 @@ struct ContentView: View {
         showQuickComposer = false
         showTakesHistory = false
         showWPMPopover = false
+        showSpeakabilityPopover = false
+        speakabilityFormatRequest = nil
         isTextFocused = false
         rambleInitialPresetID = presetID ?? library.activeScript?.presetID ?? .shortsReels
         showRambleSheet = true
+    }
+
+    private func openQuickComposer() {
+        showTakesHistory = false
+        showWPMPopover = false
+        showSpeakabilityPopover = false
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            showQuickComposer = true
+        }
     }
 
     private var quickComposerLayer: some View {
@@ -434,7 +495,7 @@ struct ContentView: View {
     }
 
     private func dismissQuickComposer() {
-        withAnimation(.easeOut(duration: 0.16)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
             showQuickComposer = false
         }
     }
@@ -585,45 +646,56 @@ struct ContentView: View {
     }
 
     private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
-        content
-            .onChange(of: showSettings) { _, isShowing in
-                if isShowing && isRecording {
+        let withNotifications = withNotificationModifiers(content)
+        let withScriptState = withScriptStateModifiers(withNotifications)
+        return withSpeakabilityModifiers(withScriptState)
+            .onDisappear {
+                tableRead.stop()
+                service.onBeforeRemoteScriptLaunch = nil
+                languageDetectionTask?.cancel()
+                speakabilityAnalysisTask?.cancel()
+                formatFeedbackTask?.cancel()
+                formatFeedbackTask = nil
+                service.canAutoStartPrompterFromOBS = nil
+                if isRecording {
                     stopRecording()
                 }
             }
-            .onChange(of: service.isPrompterActive) { _, active in
-                if active {
-                    DictationManager.stopAllActive()
-                    showRambleSheet = false
-                    showTakesHistory = false
-                    showWPMPopover = false
-                } else if !isRecording && pendingRemoteReload {
-                    applyRemoteReloadIfNeeded()
-                }
-            }
+            .onAppear(perform: handleOnAppear)
+    }
+
+    private func withNotificationModifiers<Content: View>(_ content: Content) -> some View {
+        content
             .onReceive(NotificationCenter.default.publisher(for: .startPrompter)) { _ in
-                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
+                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
                 isTextFocused = false
                 run()
             }
+            .onReceive(NotificationCenter.default.publisher(for: .formatForTeleprompter)) { _ in
+                guard canHandleFormatShortcut else { return }
+                triggerFormatForTeleprompter()
+            }
             .onReceive(NotificationCenter.default.publisher(for: .openQuickComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showRambleSheet, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled else { return }
                 if isRecording { stopRecording() }
                 showTakesHistory = false
                 showWPMPopover = false
-                withAnimation(.easeOut(duration: 0.16)) {
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                     showQuickComposer.toggle()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openRambleComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
                 if showRambleSheet { return }
                 openRambleSheet()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTakesHistory)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !isRunning, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !isRunning, !settings.directorModeEnabled else { return }
                 showQuickComposer = false
                 showWPMPopover = false
+                showSpeakabilityPopover = false
                 if workspaceView != .editor {
                     workspaceView = .editor
                     DispatchQueue.main.async {
@@ -634,9 +706,9 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { _ in
-                guard !showRambleSheet else { return }
+                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 if showSettings {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
                         showSettings = false
                     }
                 } else {
@@ -644,16 +716,57 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openAbout)) { _ in
-                guard !showRambleSheet else { return }
+                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
                 showAbout = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .openOnboarding)) { _ in
-                guard !showRambleSheet else { return }
+                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
                 showOnboarding = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .newScript)) { _ in
-                guard !showSettings, !showOnboarding, !showRambleSheet else { return }
+                guard !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                tableRead.stop()
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
                 createNewScript()
+            }
+    }
+
+    private func withScriptStateModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .onChange(of: showSettings) { _, isShowing in
+                if isShowing {
+                    tableRead.stop()
+                    showSpeakabilityPopover = false
+                    speakabilityFormatRequest = nil
+                    if isRecording {
+                        stopRecording()
+                    }
+                }
+            }
+            .onChange(of: workspaceView) { _, _ in
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
+            }
+            .onChange(of: service.isPrompterActive) { _, active in
+                if active {
+                    tableRead.stop()
+                    DictationManager.stopAllActive()
+                    showRambleSheet = false
+                    showRehearsalStudio = false
+                    showPronunciationEditor = false
+                    showVoiceoverStudio = false
+                    showTakesHistory = false
+                    showWPMPopover = false
+                    showSpeakabilityPopover = false
+                    speakabilityFormatRequest = nil
+                } else if !isRecording && pendingRemoteReload {
+                    applyRemoteReloadIfNeeded()
+                }
             }
             .onChange(of: library.remoteReloadRevision) { _, _ in
                 guard service.currentFileURL == nil else { return }
@@ -664,24 +777,52 @@ struct ContentView: View {
                 }
             }
             .onChange(of: isRecording) { _, recording in
-                if !recording && !service.isPrompterActive && pendingRemoteReload {
-                    applyRemoteReloadIfNeeded()
+                if recording {
+                    tableRead.stop()
+                    showSpeakabilityPopover = false
+                    speakabilityAnalysisTask?.cancel()
+                } else {
+                    if !service.isPrompterActive && pendingRemoteReload {
+                        applyRemoteReloadIfNeeded()
+                    }
+                    scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
                 }
             }
             .onChange(of: service.currentFileURL) { _, fileURL in
+                tableRead.stop()
                 if fileURL != nil {
                     pendingRemoteReload = false
                 }
+                speakabilityFormatRequest = nil
+                speakabilityFocusRequest = nil
+                dismissFormatFeedbackBanner()
+                scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
             }
+            .onChange(of: service.activeScriptID) { _, _ in
+                tableRead.stop()
+                speakabilityFormatRequest = nil
+                speakabilityFocusRequest = nil
+                dismissFormatFeedbackBanner()
+                scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
+            }
+    }
+
+    private func withSpeakabilityModifiers<Content: View>(_ content: Content) -> some View {
+        content
             .onChange(of: service.currentPageText, initial: true) { _, text in
                 scheduleLanguageDetection(for: text)
+                scheduleSpeakabilityAnalysis(for: text, immediate: false)
             }
             .onChange(of: service.currentPageIndex) { _, _ in
                 if isRecording {
                     stopRecording()
                 }
+                speakabilityFormatRequest = nil
+                speakabilityFocusRequest = nil
+                dismissFormatFeedbackBanner()
                 ignoredLanguageIdentifier = nil
                 scheduleLanguageDetection(for: service.currentPageText)
+                scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
             }
             .onChange(of: settings.speechLocale) { _, _ in
                 if isRecording {
@@ -690,15 +831,19 @@ struct ContentView: View {
                 ignoredLanguageIdentifier = nil
                 scheduleLanguageDetection(for: service.currentPageText)
             }
-            .onDisappear {
-                service.onBeforeRemoteScriptLaunch = nil
-                languageDetectionTask?.cancel()
-                service.canAutoStartPrompterFromOBS = nil
-                if isRecording {
-                    stopRecording()
+            .onChange(of: settings.speakabilityMaxWordsPerSentence) { _, _ in
+                scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
+            }
+            .onChange(of: settings.speakabilityLinterEnabled) { _, enabled in
+                if !enabled {
+                    speakabilityAnalysisTask?.cancel()
+                    speakabilityAnalysisTask = nil
+                    speakabilityReport = .empty()
+                    showSpeakabilityPopover = false
+                } else {
+                    scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
                 }
             }
-            .onAppear(perform: handleOnAppear)
     }
 
     private func applyRemoteReloadIfNeeded() {
@@ -760,6 +905,9 @@ struct ContentView: View {
                 && !showOnboarding
                 && !showQuickComposer
                 && !showRambleSheet
+                && !showRehearsalStudio
+                && !showPronunciationEditor
+                && !showVoiceoverStudio
                 && !isRecording
                 && !settings.directorModeEnabled
                 && hasAnyContent
@@ -785,6 +933,7 @@ struct ContentView: View {
             }
             #endif
         }
+        scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
     }
 
     // MARK: - Studio Shell (Sidebar Rail + Top Tab Bar + Canvas)
@@ -831,9 +980,7 @@ struct ContentView: View {
                 Spacer(minLength: 68)
 
                 Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        showQuickComposer = true
-                    }
+                    openQuickComposer()
                 } label: {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12, weight: .medium))
@@ -877,9 +1024,7 @@ struct ContentView: View {
             .padding(.vertical, 6)
             .contentShape(Rectangle())
             .onTapGesture {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    showQuickComposer = true
-                }
+                openQuickComposer()
             }
 
             ScrollView {
@@ -1519,6 +1664,7 @@ struct ContentView: View {
                 }
 
                 Button {
+                    showSpeakabilityPopover = false
                     withAnimation(.easeOut(duration: 0.16)) {
                         showQuickComposer = true
                     }
@@ -1694,6 +1840,7 @@ struct ContentView: View {
                     )
 
                     Button {
+                        showSpeakabilityPopover = false
                         withAnimation(.easeOut(duration: 0.16)) {
                             showQuickComposer = true
                         }
@@ -2204,11 +2351,70 @@ struct ContentView: View {
                         },
                         onDropImportURLs: { urls in
                             handleImportURLs(urls)
+                        },
+                        documentIdentity: editorDocumentIdentity,
+                        speakabilityDiagnostics: settings.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
+                        speakabilitySourceUTF16Length: speakabilityReport.sourceUTF16Length,
+                        speakabilityHighlightsEnabled: settings.speakabilityLinterEnabled,
+                        isDictating: isRecording,
+                        formatRequest: speakabilityFormatRequest,
+                        focusRequest: speakabilityFocusRequest,
+                        onSelectionHasTextChanged: { hasSelection in
+                            editorHasSelection = hasSelection
+                        },
+                        onConsumeFormatRequest: { id in
+                            if speakabilityFormatRequest?.id == id {
+                                speakabilityFormatRequest = nil
+                            }
+                        },
+                        onFormatCompleted: { result, isSelection in
+                            handleFormatCompleted(result, isSelection: isSelection)
+                        },
+                        onConsumeFocusRequest: { id in
+                            if speakabilityFocusRequest?.id == id {
+                                speakabilityFocusRequest = nil
+                            }
                         }
                     )
                     .frame(maxWidth: 820, maxHeight: .infinity)
                     .padding(.horizontal, 28)
                     Spacer(minLength: 0)
+                }
+
+                // Subtle post-format confirmation toast (auto-dismissing)
+                if let banner = formatFeedbackBanner, !dictation.isRecording {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 8) {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.accent)
+                            Text(banner)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                            Button {
+                                dismissFormatFeedbackBanner()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(palette.textTertiary)
+                                    .frame(width: 18, height: 18)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss format status")
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(palette.elevatedSurface, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 10, y: 4)
+                        .padding(.bottom, 14)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
 
                 // Centered dictation waveform pill when recording
@@ -2217,7 +2423,7 @@ struct ContentView: View {
                         Spacer()
                         waveformPill
                             .padding(.bottom, 16)
-                            .transition(.scale(scale: 0.9).combined(with: .opacity))
+                            .transition(reduceMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
                     }
                 }
 
@@ -2241,7 +2447,8 @@ struct ContentView: View {
 
             editorFooterBar
         }
-        .animation(.easeInOut(duration: 0.2), value: isRecording)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isRecording)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatFeedbackBanner)
     }
 
     private var importDropOverlay: some View {
@@ -2484,7 +2691,7 @@ struct ContentView: View {
             if let targetSeconds = activePreset?.targetDurationSeconds,
                activeMetrics.spokenWordCount > 0 {
                 let isWithinTarget = activeMetrics.estimatedSeconds <= targetSeconds
-                let tint = isWithinTarget ? palette.statusSuccess : palette.statusWarning
+                let tint = isWithinTarget ? palette.statusSuccess : palette.statusWarningText
                 Label(
                     isWithinTarget
                         ? "Fits \(targetSeconds)s"
@@ -2495,13 +2702,14 @@ struct ContentView: View {
                 .foregroundStyle(tint)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
-                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background((isWithinTarget ? palette.statusSuccess : palette.statusWarning).opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .fixedSize()
             }
 
             // Takes History pill + popover
             Button {
                 showWPMPopover = false
+                showSpeakabilityPopover = false
                 showTakesHistory.toggle()
             } label: {
                 ViewThatFits(in: .horizontal) {
@@ -2567,6 +2775,7 @@ struct ContentView: View {
                 : nil
             Button {
                 showTakesHistory = false
+                showSpeakabilityPopover = false
                 showWPMPopover.toggle()
             } label: {
                 if let deck = talkingPointsDeck {
@@ -2658,49 +2867,109 @@ struct ContentView: View {
         .background(palette.canvasBackground)
     }
 
+    private var speakabilityPillColor: Color {
+        let score = speakabilityReport.metrics.speakabilityScore
+        if speakabilityReport.diagnostics.isEmpty && score >= 85 {
+            return palette.statusSuccess
+        }
+        if score >= 65 {
+            return palette.statusWarningText
+        }
+        return palette.statusDanger
+    }
+
+    private var speakabilityPillIssueSummary: String {
+        let count = speakabilityReport.diagnostics.count
+        if count == 0 {
+            return "Ready"
+        }
+        return count == 1 ? "1 issue" : "\(count) issues"
+    }
+
     private var editorFooterBar: some View {
-        HStack(spacing: 10) {
-            // Compact Teleprompter / Cue Cards mode pill (fits cleanly at 840pt window width)
-            HStack(spacing: 2) {
-                ForEach(PrompterDisplayMode.allCases) { mode in
-                    let selected = settings.displayMode == mode
-                    Button {
-                        settings.displayMode = mode
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: mode.systemImage)
-                                .font(.system(size: 9.5, weight: .semibold))
-                            Text(mode == .teleprompter ? "Prompter" : "Cue Cards")
-                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+        HStack(spacing: 6) {
+            // Adaptive Teleprompter / Cue Cards mode pill (collapses cleanly to icon-only at 840pt)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 2) {
+                    ForEach(PrompterDisplayMode.allCases) { mode in
+                        let selected = settings.displayMode == mode
+                        Button {
+                            settings.displayMode = mode
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: mode.systemImage)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text(mode == .teleprompter ? "Prompter" : "Cue Cards")
+                                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .foregroundStyle(selected ? palette.textPrimary : palette.textTertiary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                selected ? palette.activeTabBackground : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            )
                         }
-                        .foregroundStyle(selected ? palette.textPrimary : palette.textTertiary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            selected ? palette.activeTabBackground : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        )
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(mode.label)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(mode.label)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
+                .padding(2)
+                .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+
+                HStack(spacing: 2) {
+                    ForEach(PrompterDisplayMode.allCases) { mode in
+                        let selected = settings.displayMode == mode
+                        Button {
+                            settings.displayMode = mode
+                        } label: {
+                            Image(systemName: mode.systemImage)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(selected ? palette.textPrimary : palette.textTertiary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    selected ? palette.activeTabBackground : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(mode.label)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(2)
+                .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
             }
-            .padding(2)
-            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-            )
-            .fixedSize()
+            .layoutPriority(1)
             .help("Switch between continuous Teleprompter and Talking Points cue cards")
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+            // Left adaptive studio helper (expands on wide windows, collapses cleanly at 840px)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    Text(
+                        settings.displayMode == .talkingPoints
+                            ? "Use - bullets, ## sections, and [0:30] timers"
+                            : "Use [cues], **bold**, # chapters · Drop .md/.docx/.rtf/.txt/.pptx/.key"
+                    )
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.textTertiary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+
                     Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            showQuickComposer = true
-                        }
+                        openQuickComposer()
                     } label: {
                         HStack(spacing: 4) {
                             DanteKeycapBadge(label: "⌘K", palette: palette)
@@ -2708,51 +2977,288 @@ struct ContentView: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(palette.textTertiary)
                                 .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
                     .buttonStyle(.plain)
-                    .fixedSize()
+                    .help("Quick Composer (⌘K)")
+                    .accessibilityLabel("Quick Composer")
+                }
+
+                HStack(spacing: 10) {
+                    Text(
+                        settings.displayMode == .talkingPoints
+                            ? "- bullets, ## sections, [0:30]"
+                            : "[cues], **bold**, # chapters"
+                    )
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.textTertiary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
 
                     Button {
-                        openRambleSheet()
+                        openQuickComposer()
                     } label: {
-                        HStack(spacing: 4) {
-                            DanteKeycapBadge(label: "⇧⌘R", palette: palette)
-                            Text("Ramble")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(palette.accentText)
-                                .lineLimit(1)
-                        }
+                        DanteKeycapBadge(label: "⌘K", palette: palette)
                     }
                     .buttonStyle(.plain)
-                    .fixedSize()
-                    .disabled(isRunning)
-                    .help("Record a freeform voice ramble and turn it into a formatted teleprompter script (⇧⌘R)")
+                    .help("Quick Composer (⌘K)")
+                    .accessibilityLabel("Quick Composer")
+                }
 
-                    Divider()
-                        .frame(height: 14)
+                Button {
+                    openQuickComposer()
+                } label: {
+                    DanteKeycapBadge(label: "⌘K", palette: palette)
+                }
+                .buttonStyle(.plain)
+                .help("Quick Composer (⌘K)")
+                .accessibilityLabel("Quick Composer")
 
-                    // Table Read button (⌥Space)
-                    Button {
-                        if tableRead.isPlaying || tableRead.isSynthesizing {
-                            tableRead.stop()
-                        } else {
-                            tableRead.localeIdentifier = effectiveSpeechLocaleIdentifier
-                            tableRead.startTableRead(
-                                scriptID: library.selectedScriptID,
-                                pages: service.pages,
-                                dictionary: pronunciationDictionary
-                            )
-                        }
-                    } label: {
+                EmptyView()
+            }
+            .layoutPriority(-1)
+
+            // Live Speakability score pill + single popover anchor (hidden when disabled or empty)
+            if settings.speakabilityLinterEnabled && speakabilityReport.metrics.spokenWordCount > 0 {
+                let score = speakabilityReport.metrics.speakabilityScore
+                let issueCount = speakabilityReport.diagnostics.count
+                Button {
+                    showTakesHistory = false
+                    showWPMPopover = false
+                    showSpeakabilityPopover.toggle()
+                } label: {
+                    ViewThatFits(in: .horizontal) {
                         HStack(spacing: 5) {
-                            Image(systemName: tableRead.isPlaying ? "stop.circle.fill" : "speaker.wave.2")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(tableRead.isPlaying ? palette.accent : palette.textSecondary)
-                            Text(tableRead.isPlaying ? "Stop Read" : "Table Read")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(tableRead.isPlaying ? palette.accent : palette.textSecondary)
+                            Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(speakabilityPillColor)
+                            Text(issueCount == 0 ? "Score \(score)" : "Score \(score) · \(speakabilityPillIssueSummary)")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(issueCount == 0 ? palette.textPrimary : speakabilityPillColor)
                                 .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        HStack(spacing: 4) {
+                            Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(speakabilityPillColor)
+                            Text(issueCount == 0 ? "\(score)" : "\(score) · \(issueCount)")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(issueCount == 0 ? palette.textPrimary : speakabilityPillColor)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        issueCount > 0 ? palette.statusWarning.opacity(0.11) : palette.surfaceHover,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(
+                                showSpeakabilityPopover ? palette.accent : palette.borderSubtle,
+                                lineWidth: 1
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .layoutPriority(1)
+                .accessibilityLabel("Speakability score")
+                .accessibilityValue(
+                    issueCount == 0
+                        ? "\(score) out of 100, ready to read aloud"
+                        : "\(score) out of 100, \(speakabilityPillIssueSummary)"
+                )
+                .help("Inspect Speakability score, breath traps, and read-aloud tips")
+                .popover(isPresented: $showSpeakabilityPopover, arrowEdge: .top) {
+                    SpeakabilityPopoverView(
+                        report: speakabilityReport,
+                        currentPageIndex: service.currentPageIndex,
+                        pages: service.pages,
+                        configuration: settings.speakabilityConfiguration,
+                        hasSelection: editorHasSelection,
+                        isFormatDisabled: !canFormatCurrentPage,
+                        includePronunciationHints: $settings.speakabilityIncludePronunciationHints,
+                        onSelectDiagnostic: { diagnostic in
+                            showSpeakabilityPopover = false
+                            speakabilityFocusRequest = SpeakabilityFocusRequest(
+                                utf16Range: diagnostic.utf16Range,
+                                diagnosticHeadline: diagnostic.headline
+                            )
+                        },
+                        onSwitchPage: { pageIndex in
+                            guard pageIndex >= 0 && pageIndex < service.pages.count else { return }
+                            if isRecording { stopRecording() }
+                            service.currentPageIndex = pageIndex
+                        },
+                        onFormat: {
+                            showSpeakabilityPopover = false
+                            triggerFormatForTeleprompter()
+                        },
+                        onOpenSettings: {
+                            showSpeakabilityPopover = false
+                            openSettings(tab: .reading)
+                        }
+                    )
+                    .preferredColorScheme(settings.appAppearance.colorScheme)
+                }
+            }
+
+            Spacer(minLength: 2)
+                .layoutPriority(-2)
+
+            // Voice-first Ramble to Teleprompter button (⇧⌘R)
+            Button {
+                openRambleSheet()
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) {
+                        DanteKeycapBadge(label: "⇧⌘R", palette: palette)
+                        Text("Ramble")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.accentText)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    Text("Ramble")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.accentText)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    Image(systemName: "waveform.badge.mic")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.accentText)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.accent.opacity(0.35), lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isRunning)
+            .opacity(isRunning ? 0.45 : 1)
+            .accessibilityLabel("Ramble to Script")
+            .help("Record a freeform voice ramble and turn it into a formatted teleprompter script (⇧⌘R)")
+
+            // One-click Format for Teleprompter button (always available on-demand)
+            Button {
+                triggerFormatForTeleprompter()
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                        Text(editorHasSelection ? "Format Selection" : "Format")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    HStack(spacing: 5) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                        Text("Format")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!canFormatCurrentPage)
+            .opacity(canFormatCurrentPage ? 1 : 0.45)
+            .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
+            .help("Format \(editorHasSelection ? "selection" : "script") into spoken lines (⇧⌘F). Preserves [stage cues] and Undo.")
+
+            // Adaptive Pillar 06 Audio & Studio controls (expands on wide screens, collapses to Audio Menu at 840px–1080px)
+            let canTriggerAudioTools = !showSettings
+                && !showOnboarding
+                && !showAbout
+                && !showQuickComposer
+                && !showRambleSheet
+                && !showRehearsalStudio
+                && !showPronunciationEditor
+                && !showVoiceoverStudio
+                && !settings.directorModeEnabled
+                && !isRunning
+                && !isRecording
+            let isTableReadActive = tableRead.isPlaying || tableRead.isSynthesizing
+            let canStopOrStartTableRead = isTableReadActive || (canTriggerAudioTools && hasAnyContent)
+            let toggleTableReadAction: () -> Void = {
+                if isTableReadActive {
+                    tableRead.stop()
+                    return
+                }
+                guard canTriggerAudioTools && hasAnyContent else { return }
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
+                tableRead.localeIdentifier = effectiveSpeechLocaleIdentifier
+                tableRead.startTableRead(
+                    scriptID: library.selectedScriptID,
+                    pages: service.pages,
+                    dictionary: pronunciationDictionary
+                )
+            }
+            let openPronunciationsAction: () -> Void = {
+                guard canTriggerAudioTools else { return }
+                tableRead.stop()
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
+                showPronunciationEditor = true
+            }
+            let openRehearsalAction: () -> Void = {
+                guard canTriggerAudioTools else { return }
+                tableRead.stop()
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
+                showRehearsalStudio = true
+            }
+            let openVoiceoverAction: () -> Void = {
+                guard canTriggerAudioTools && hasAnyContent else { return }
+                tableRead.stop()
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
+                showVoiceoverStudio = true
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    // Table Read (⌥⌘L — avoids macOS Option+Space non-breaking space typing hijack)
+                    Button(action: toggleTableReadAction) {
+                        HStack(spacing: 5) {
+                            Image(systemName: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                            Text(isTableReadActive ? "Stop Read" : "Table Read")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
@@ -2763,15 +3269,12 @@ struct ContentView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .fixedSize()
-                    .keyboardShortcut(.space, modifiers: [.option])
-                    .disabled(isRunning || !hasAnyContent)
-                    .help("Table Read with synchronized word highlighting (⌥Space)")
+                    .disabled(!canStopOrStartTableRead)
+                    .opacity(canStopOrStartTableRead ? 1 : 0.45)
+                    .help("Table Read with synchronized word highlighting (⌥⌘L)")
 
-                    // Pronunciations & Speakability quick-fix (⇧⌘P)
-                    Button {
-                        showPronunciationEditor = true
-                    } label: {
+                    // Pronunciations quick-fix (⇧⌘P)
+                    Button(action: openPronunciationsAction) {
                         HStack(spacing: 5) {
                             Image(systemName: "character.phonetic")
                                 .font(.system(size: 11, weight: .semibold))
@@ -2780,6 +3283,7 @@ struct ContentView: View {
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
@@ -2790,23 +3294,21 @@ struct ContentView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .fixedSize()
-                    .keyboardShortcut("p", modifiers: [.command, .shift])
-                    .help("Pronunciations & Speakability quick-fix (⇧⌘P)")
+                    .disabled(!canTriggerAudioTools)
+                    .opacity(canTriggerAudioTools ? 1 : 0.45)
+                    .help("Pronunciation Dictionary & Speakability quick-fix (⇧⌘P)")
 
                     // Rehearsal Studio (⌥⌘R)
-                    Button {
-                        tableRead.stop()
-                        showRehearsalStudio = true
-                    } label: {
+                    Button(action: openRehearsalAction) {
                         HStack(spacing: 5) {
-                            Image(systemName: "waveform.and.mic")
+                            Image(systemName: "person.wave.2")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(palette.textSecondary)
                             Text("Rehearse")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
@@ -2817,16 +3319,12 @@ struct ContentView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .fixedSize()
-                    .keyboardShortcut("r", modifiers: [.command, .option])
-                    .disabled(isRunning)
+                    .disabled(!canTriggerAudioTools)
+                    .opacity(canTriggerAudioTools ? 1 : 0.45)
                     .help("Open Rehearsal Studio (⌥⌘R)")
 
                     // Voiceover Studio (⌥⌘V)
-                    Button {
-                        tableRead.stop()
-                        showVoiceoverStudio = true
-                    } label: {
+                    Button(action: openVoiceoverAction) {
                         HStack(spacing: 5) {
                             Image(systemName: "waveform.badge.plus")
                                 .font(.system(size: 11, weight: .semibold))
@@ -2835,6 +3333,7 @@ struct ContentView: View {
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
@@ -2845,16 +3344,121 @@ struct ContentView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .fixedSize()
-                    .keyboardShortcut("v", modifiers: [.command, .option])
-                    .disabled(isRunning || !hasAnyContent)
+                    .disabled(!canTriggerAudioTools || !hasAnyContent)
+                    .opacity((canTriggerAudioTools && hasAnyContent) ? 1 : 0.45)
                     .help("Open Voiceover Studio & Production Export (⌥⌘V)")
                 }
-                .padding(.vertical, 1)
-            }
-            .frame(maxWidth: .infinity)
 
-            // Dictate button
+                HStack(spacing: 6) {
+                    Button(action: toggleTableReadAction) {
+                        HStack(spacing: 5) {
+                            Image(systemName: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                            Text(isTableReadActive ? "Stop" : "Read")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canStopOrStartTableRead)
+                    .opacity(canStopOrStartTableRead ? 1 : 0.45)
+                    .help("Table Read with synchronized word highlighting (⌥⌘L)")
+
+                    Menu {
+                        Button("Rehearsal Studio (⌥⌘R)", systemImage: "person.wave.2", action: openRehearsalAction)
+                        Button("Voiceover Studio (⌥⌘V)", systemImage: "waveform.badge.plus", action: openVoiceoverAction)
+                            .disabled(!hasAnyContent)
+                        Divider()
+                        Button("Pronunciation Dictionary (⇧⌘P)", systemImage: "character.phonetic", action: openPronunciationsAction)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("Audio")
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(palette.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .disabled(!canTriggerAudioTools)
+                    .opacity(canTriggerAudioTools ? 1 : 0.45)
+                    .help("Rehearsal Studio, Voiceover Studio, and Pronunciation Dictionary")
+                }
+
+                Menu {
+                    Button(
+                        isTableReadActive ? "Stop Table Read (⌥⌘L)" : "Table Read (⌥⌘L)",
+                        systemImage: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2",
+                        action: toggleTableReadAction
+                    )
+                    .disabled(!canStopOrStartTableRead)
+                    Divider()
+                    Button("Rehearsal Studio (⌥⌘R)", systemImage: "person.wave.2", action: openRehearsalAction)
+                    Button("Voiceover Studio (⌥⌘V)", systemImage: "waveform.badge.plus", action: openVoiceoverAction)
+                        .disabled(!hasAnyContent)
+                    Button("Pronunciation Dictionary (⇧⌘P)", systemImage: "character.phonetic", action: openPronunciationsAction)
+                } label: {
+                    Image(systemName: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize(horizontal: true, vertical: false)
+                .disabled(!canTriggerAudioTools && !isTableReadActive)
+                .opacity((canTriggerAudioTools || isTableReadActive) ? 1 : 0.45)
+                .accessibilityLabel("Audio and Studio Tools")
+                .help("Table Read, Rehearsal Studio, Voiceover Studio, and Pronunciations")
+            }
+            .background {
+                // Keep all 4 Audio/Studio keyboard shortcuts registered at every window width (840pt, 1080pt, wide).
+                ZStack {
+                    Button("", action: toggleTableReadAction)
+                        .keyboardShortcut("l", modifiers: [.command, .option])
+                        .disabled(!canStopOrStartTableRead)
+                    Button("", action: openPronunciationsAction)
+                        .keyboardShortcut("p", modifiers: [.command, .shift])
+                        .disabled(!canTriggerAudioTools)
+                    Button("", action: openRehearsalAction)
+                        .keyboardShortcut("r", modifiers: [.command, .option])
+                        .disabled(!canTriggerAudioTools)
+                    Button("", action: openVoiceoverAction)
+                        .keyboardShortcut("v", modifiers: [.command, .option])
+                        .disabled(!canTriggerAudioTools || !hasAnyContent)
+                }
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+
+            // Dictate button (compact fallback keeps 840pt window unclipped even while recording)
             Button {
                 if isRecording {
                     stopRecording(followFinalText: true)
@@ -2862,21 +3466,42 @@ struct ContentView: View {
                     startRecording()
                 }
             } label: {
-                HStack(spacing: 6) {
-                    if dictation.isStarting || dictation.isFinalizing {
-                        ProgressView()
-                            .controlSize(.mini)
-                    } else {
-                        Image(systemName: isRecording ? "stop.circle.fill" : "mic")
-                            .font(.system(size: 11, weight: .semibold))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        if dictation.isStarting || dictation.isFinalizing {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: isRecording ? "stop.circle.fill" : "mic")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
+                        }
+                        Text(dictation.isFinalizing ? "Finishing…" : (isRecording ? "Stop Dictation" : "Dictate"))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    Text(dictation.isFinalizing ? "Finishing…" : (isRecording ? "Stop Dictation" : "Dictate"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
-                        .lineLimit(1)
+
+                    HStack(spacing: 4) {
+                        if dictation.isStarting || dictation.isFinalizing {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: isRecording ? "stop.circle.fill" : "mic")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
+                        }
+                        if isRecording {
+                            Text("Stop")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.statusDanger)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .background(
                     isRecording ? palette.statusDanger.opacity(0.12) : palette.surfaceHover,
@@ -2888,8 +3513,9 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
-            .fixedSize()
+            .layoutPriority(1)
             .disabled(isRunning || dictation.isFinalizing)
+            .accessibilityLabel(dictation.isFinalizing ? "Finishing Dictation" : (isRecording ? "Stop Dictation" : "Dictate"))
             .help("Dictate with " + settings.speechEngine.label + ". Moving the cursor finishes the current phrase.")
             .opacity(isRunning ? 0.45 : 1)
 
@@ -2901,22 +3527,35 @@ struct ContentView: View {
                     run()
                 }
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"))
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start + OBS" : "Start Prompter"))
-                        .font(.system(size: 11, weight: .semibold))
-                        .lineLimit(1)
-                    if !isRunning {
-                        Text("⌘↩")
-                            .font(.system(size: 9, weight: .medium, design: .monospaced))
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        Image(systemName: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"))
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start + OBS" : "Start Prompter"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        if !isRunning {
+                            Text("⌘↩")
+                                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+
+                    HStack(spacing: 5) {
+                        Image(systemName: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"))
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(isRunning ? "Stop" : (isOBSTwoWayArmed ? "Start + OBS" : "Start"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 11)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(
                     isRunning ? palette.statusDanger : palette.accent,
@@ -2924,7 +3563,7 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
-            .fixedSize()
+            .layoutPriority(2)
             .disabled((!isRunning && !hasAnyContent) || isRecording)
             .opacity((!hasAnyContent && !isRunning) || isRecording ? 0.45 : 1)
             .accessibilityLabel(
@@ -2932,6 +3571,7 @@ struct ContentView: View {
                     ? "Stop Prompter"
                     : (isOBSTwoWayArmed ? "Start Prompter and OBS Recording" : "Start Prompter")
             )
+            .help(isRunning ? "Stop Prompter" : "Start Prompter (⌘↩)")
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
@@ -3399,6 +4039,8 @@ struct ContentView: View {
         guard hasAnyContent else { return }
         showTakesHistory = false
         showWPMPopover = false
+        showSpeakabilityPopover = false
+        speakabilityFormatRequest = nil
         isTextFocused = false
         settings.hasCompletedFirstSession = true
         service.onOverlayDismissed = {
@@ -3639,6 +4281,109 @@ struct ContentView: View {
     private func stop() {
         service.overlayController.dismiss()
         service.readPages.removeAll()
+    }
+
+    // MARK: - Speakability Linter & Formatter
+
+    private func scheduleSpeakabilityAnalysis(for text: String, immediate: Bool) {
+        speakabilityAnalysisTask?.cancel()
+        speakabilityAnalysisTask = nil
+
+        guard settings.speakabilityLinterEnabled else {
+            speakabilityReport = .empty()
+            showSpeakabilityPopover = false
+            return
+        }
+        guard !isRecording else { return }
+        let configuration = settings.speakabilityConfiguration
+
+        if immediate || text.utf16.count < 1_500 {
+            let report = SpeakabilityAnalyzer.analyze(text, configuration: configuration)
+            speakabilityReport = report
+            if report.metrics.spokenWordCount == 0 {
+                showSpeakabilityPopover = false
+            }
+            return
+        }
+
+        speakabilityAnalysisTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, !isRecording, settings.speakabilityLinterEnabled, service.currentPageText == text else { return }
+            let activeConfig = settings.speakabilityConfiguration
+            let report = await Task.detached(priority: .userInitiated) {
+                SpeakabilityAnalyzer.analyze(text, configuration: activeConfig)
+            }.value
+            guard !Task.isCancelled, !isRecording, settings.speakabilityLinterEnabled, service.currentPageText == text else { return }
+            speakabilityReport = report
+            if report.metrics.spokenWordCount == 0 {
+                showSpeakabilityPopover = false
+            }
+        }
+    }
+
+    private func triggerFormatForTeleprompter() {
+        guard canFormatCurrentPage else { return }
+        tableRead.stop()
+        showSpeakabilityPopover = false
+        showTakesHistory = false
+        showWPMPopover = false
+        speakabilityFormatRequest = SpeakabilityFormatCommand(
+            configuration: settings.speakabilityConfiguration,
+            explicitSelectionUTF16Range: nil,
+            documentIdentity: editorDocumentIdentity
+        )
+    }
+
+    private func handleFormatCompleted(_ result: SpokenLineFormatResult, isSelection: Bool) {
+        let announcement = result.accessibilityAnnouncement(isSelection: isSelection, isMac: true)
+        if let element: Any = NSApp?.mainWindow ?? NSApp {
+            NSAccessibility.post(
+                element: element,
+                notification: .announcementRequested,
+                userInfo: [
+                    .announcement: announcement,
+                    .priority: NSAccessibilityPriorityLevel.high.rawValue
+                ]
+            )
+        }
+
+        let bannerText: String
+        if result.wasSkippedDueToSizeLimit {
+            bannerText = "Script exceeds 200k characters — select a section to format"
+        } else if !result.didChange {
+            bannerText = isSelection
+                ? "Selection is already formatted for teleprompter"
+                : "Script is already formatted for teleprompter"
+        } else {
+            var details: [String] = []
+            if result.sentencesSplit > 0 {
+                details.append("\(result.sentencesSplit) \(result.sentencesSplit == 1 ? "line" : "lines") split")
+            }
+            if result.paragraphBreaksAdded > 0 {
+                details.append("\(result.paragraphBreaksAdded) \(result.paragraphBreaksAdded == 1 ? "break" : "breaks") added")
+            }
+            if result.pronunciationHintsAdded > 0 {
+                details.append("\(result.pronunciationHintsAdded) \(result.pronunciationHintsAdded == 1 ? "hint" : "hints")")
+            }
+            let summary = details.isEmpty ? "Spacing cleaned" : details.joined(separator: " · ")
+            bannerText = "Formatted · \(summary) · Undo ⌘Z"
+        }
+
+        formatFeedbackTask?.cancel()
+        formatFeedbackBanner = bannerText
+        formatFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(4_500))
+            guard !Task.isCancelled else { return }
+            formatFeedbackBanner = nil
+            formatFeedbackTask = nil
+        }
+        scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
+    }
+
+    private func dismissFormatFeedbackBanner() {
+        formatFeedbackTask?.cancel()
+        formatFeedbackTask = nil
+        formatFeedbackBanner = nil
     }
 }
 

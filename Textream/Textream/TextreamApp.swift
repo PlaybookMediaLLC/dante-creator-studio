@@ -22,6 +22,7 @@ extension Notification.Name {
     static let openTakesHistory = Notification.Name("openTakesHistory")
     static let newScript = Notification.Name("newScript")
     static let startPrompter = Notification.Name("startPrompter")
+    static let formatForTeleprompter = Notification.Name("formatForTeleprompter")
 }
 
 class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -414,6 +415,18 @@ struct TextreamApp: App {
                 }
                 .keyboardShortcut("e", modifiers: .command)
                 .disabled(!service.canEditCurrentLineInline)
+            }
+            CommandGroup(after: .textEditing) {
+                Divider()
+                Button("Format for Teleprompter") {
+                    NotificationCenter.default.post(name: .formatForTeleprompter, object: nil)
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .disabled(
+                    service.isPrompterActive
+                        || settings.directorModeEnabled
+                        || !service.currentPageText.contains(where: { !$0.isWhitespace && !$0.isNewline })
+                )
             }
             CommandGroup(replacing: .windowArrangement) { }
             CommandGroup(replacing: .help) {

@@ -113,8 +113,9 @@ nonisolated enum StageCueParser {
     static func parse(_ rawText: String) -> [ParsedStageCue] {
         var cues: [ParsedStageCue] = []
         let scalars = Array(rawText.unicodeScalars)
+        let count = scalars.count
         var utf16Offsets: [Int] = []
-        utf16Offsets.reserveCapacity(scalars.count + 1)
+        utf16Offsets.reserveCapacity(count + 1)
         var runningUTF16 = 0
         for s in scalars {
             utf16Offsets.append(runningUTF16)
@@ -122,37 +123,42 @@ nonisolated enum StageCueParser {
         }
         utf16Offsets.append(runningUTF16)
 
+        // Pass 1 (strictly O(N)): pair every balanced unescaped '[' with its exact matching ']'.
+        var matchedClose = Array(repeating: -1, count: count)
+        var openStack: [Int] = []
+        var scan = 0
+        while scan < count {
+            let s = scalars[scan]
+            if s == "\\", scan + 1 < count, (scalars[scan + 1] == "[" || scalars[scan + 1] == "]") {
+                scan += 2
+                continue
+            }
+            if s == "[" {
+                openStack.append(scan)
+            } else if s == "]", let openIdx = openStack.popLast() {
+                matchedClose[openIdx] = scan
+            }
+            scan += 1
+        }
+
+        // Pass 2 (strictly O(N)): emit outermost balanced non-empty cues.
         var i = 0
-        while i < scalars.count {
+        while i < count {
             let s = scalars[i]
-            if s == "\\", i + 1 < scalars.count, (scalars[i + 1] == "[" || scalars[i + 1] == "]") {
+            if s == "\\", i + 1 < count, (scalars[i + 1] == "[" || scalars[i + 1] == "]") {
                 i += 2
                 continue
             }
             if s == "[" {
-                let startIdx = i
-                var depth = 1
-                var j = i + 1
-                while j < scalars.count && depth > 0 {
-                    if scalars[j] == "\\", j + 1 < scalars.count, (scalars[j + 1] == "[" || scalars[j + 1] == "]") {
-                        j += 2
-                        continue
-                    }
-                    if scalars[j] == "[" {
-                        depth += 1
-                    } else if scalars[j] == "]" {
-                        depth -= 1
-                    }
-                    j += 1
-                }
-                if depth == 0 {
-                    let closeExclusive = j
-                    let innerScalars = scalars[(startIdx + 1)..<(closeExclusive - 1)]
+                let closeIdx = matchedClose[i]
+                if closeIdx > i {
+                    let closeExclusive = closeIdx + 1
+                    let innerScalars = scalars[(i + 1)..<closeIdx]
                     if !innerScalars.isEmpty {
                         var inner = ""
                         inner.unicodeScalars.append(contentsOf: innerScalars)
                         let trimmedInner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let loc = utf16Offsets[startIdx]
+                        let loc = utf16Offsets[i]
                         let len = utf16Offsets[closeExclusive] - loc
                         cues.append(ParsedStageCue(
                             rawUTF16Location: loc,
@@ -168,6 +174,82 @@ nonisolated enum StageCueParser {
             i += 1
         }
         return cues
+    }
+
+    /// Fast strictly-O(N) UTF-16 range scanner for editor highlighting & underline stripping.
+    /// Honors `\[` / `\]` escapes and nested `[cue [inner]]` spans without running regex duration classification.
+    static func cueUTF16Ranges(in rawText: String) -> [NSRange] {
+        guard rawText.contains("[") && rawText.contains("]") else { return [] }
+        let bytes = Array(rawText.utf8)
+        let n = bytes.count
+        var utf16AtByte = Array(repeating: 0, count: n + 1)
+        var runningUTF16 = 0
+        var bIdx = 0
+        while bIdx < n {
+            utf16AtByte[bIdx] = runningUTF16
+            let lead = bytes[bIdx]
+            let step: Int
+            let u16: Int
+            if lead < 0x80 {
+                step = 1; u16 = 1
+            } else if lead < 0xE0 {
+                step = 2; u16 = 1
+            } else if lead < 0xF0 {
+                step = 3; u16 = 1
+            } else {
+                step = 4; u16 = 2
+            }
+            let nextIdx = min(n, bIdx + step)
+            for k in (bIdx + 1)..<nextIdx {
+                utf16AtByte[k] = runningUTF16
+            }
+            runningUTF16 += u16
+            bIdx = nextIdx
+        }
+        utf16AtByte[n] = runningUTF16
+
+        var matchedClose = Array(repeating: -1, count: n)
+        var openStack: [Int] = []
+        var scan = 0
+        while scan < n {
+            let b = bytes[scan]
+            if b == 0x5C, scan + 1 < n, (bytes[scan + 1] == 0x5B || bytes[scan + 1] == 0x5D) {
+                scan += 2
+                continue
+            }
+            if b == 0x5B { // '['
+                openStack.append(scan)
+            } else if b == 0x5D, let openIdx = openStack.popLast() { // ']'
+                matchedClose[openIdx] = scan
+            }
+            scan += 1
+        }
+
+        var ranges: [NSRange] = []
+        var i = 0
+        while i < n {
+            let b = bytes[i]
+            if b == 0x5C, i + 1 < n, (bytes[i + 1] == 0x5B || bytes[i + 1] == 0x5D) {
+                i += 2
+                continue
+            }
+            if b == 0x5B {
+                let closeIdx = matchedClose[i]
+                if closeIdx > i {
+                    if closeIdx > i + 1 { // skip empty `[]`
+                        let loc = utf16AtByte[i]
+                        let endLoc = utf16AtByte[closeIdx + 1]
+                        if endLoc > loc {
+                            ranges.append(NSRange(location: loc, length: endLoc - loc))
+                        }
+                    }
+                    i = closeIdx + 1
+                    continue
+                }
+            }
+            i += 1
+        }
+        return ranges
     }
 
     /// Classifies cue inner text into `.insertSilence`, `.overlaySpan`, or `.nonTimed`.

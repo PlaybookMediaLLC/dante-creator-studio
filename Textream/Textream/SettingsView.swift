@@ -2197,6 +2197,47 @@ struct SettingsView: View {
             }
 
             SettingsSection(
+                title: "Pre-production linter",
+                subtitle: "Catch long breath traps, tongue-twisters, and dense paragraphs before rolling camera.",
+                palette: palette
+            ) {
+                SettingsToggleRow(
+                    title: "Live speakability linter",
+                    subtitle: "Highlight breath traps, tongue-twisters, and dense paragraphs in the script editor.",
+                    icon: "waveform.and.magnifyingglass",
+                    isOn: $settings.speakabilityLinterEnabled,
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsSliderRow(
+                    title: "Breath trap word threshold",
+                    subtitle: "Flag uninterrupted runs longer than this many spoken words before a breath or [pause].",
+                    valueLabel: "\(settings.speakabilityMaxWordsPerSentence) words",
+                    value: Binding(
+                        get: { Double(settings.speakabilityMaxWordsPerSentence) },
+                        set: { settings.speakabilityMaxWordsPerSentence = Int($0.rounded()) }
+                    ),
+                    range: Double(SpeakabilityConfiguration.minWordsPerSentence)...Double(SpeakabilityConfiguration.maxWordsPerSentenceLimit),
+                    step: 1,
+                    leadingLabel: "\(SpeakabilityConfiguration.minWordsPerSentence) words",
+                    trailingLabel: "\(SpeakabilityConfiguration.maxWordsPerSentenceLimit) words",
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsToggleRow(
+                    title: "Add pronunciation hints when formatting",
+                    subtitle: "Insert Smart-Follow-safe spoken cues like [one thousand two hundred dollars] after currency, percentages, and large numbers.",
+                    icon: "wand.and.stars",
+                    isOn: $settings.speakabilityIncludePronunciationHints,
+                    palette: palette
+                )
+            }
+
+            SettingsSection(
                 title: "Smart Text Fit & camera framing",
                 subtitle: "Intelligently optimize line spacing, paragraph spacing, width, and font size (last resort) so your script stays inside the camera's optimal eye-contact zone.",
                 palette: palette

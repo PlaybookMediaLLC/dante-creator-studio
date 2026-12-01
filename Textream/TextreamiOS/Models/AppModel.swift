@@ -55,6 +55,9 @@ final class AppModel {
         static let talkingPointsDefaultCardSeconds = "ios.talkingPointsDefaultCardSeconds"
         static let multiTakeEnabled = "ios.multiTakeEnabled"
         static let smartTextFit = "ios.smartTextFit"
+        static let speakabilityLinterEnabled = "ios.speakabilityLinterEnabled"
+        static let speakabilityMaxWordsPerSentence = "ios.speakabilityMaxWordsPerSentence"
+        static let speakabilityIncludePronunciationHints = "ios.speakabilityIncludePronunciationHints"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -158,6 +161,28 @@ final class AppModel {
                 defaults.set(encoded, forKey: Key.smartTextFit)
             }
         }
+    }
+    var speakabilityLinterEnabled: Bool {
+        didSet { defaults.set(speakabilityLinterEnabled, forKey: Key.speakabilityLinterEnabled) }
+    }
+    var speakabilityMaxWordsPerSentence: Int {
+        didSet {
+            let clamped = SpeakabilityConfiguration.clampedSentenceWordLimit(speakabilityMaxWordsPerSentence)
+            if clamped != speakabilityMaxWordsPerSentence {
+                speakabilityMaxWordsPerSentence = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Key.speakabilityMaxWordsPerSentence)
+        }
+    }
+    var speakabilityIncludePronunciationHints: Bool {
+        didSet { defaults.set(speakabilityIncludePronunciationHints, forKey: Key.speakabilityIncludePronunciationHints) }
+    }
+    var speakabilityConfiguration: SpeakabilityConfiguration {
+        SpeakabilityConfiguration(
+            maxWordsPerSentence: speakabilityMaxWordsPerSentence,
+            includePronunciationHints: speakabilityIncludePronunciationHints
+        )
     }
     var iCloudSyncEnabled: Bool {
         didSet {
@@ -335,6 +360,15 @@ final class AppModel {
         } else {
             smartTextFit = .defaultForIOS(isTablet: UIDevice.current.userInterfaceIdiom == .pad)
         }
+        speakabilityLinterEnabled = defaults.object(forKey: Key.speakabilityLinterEnabled) as? Bool ?? true
+        if defaults.object(forKey: Key.speakabilityMaxWordsPerSentence) != nil {
+            speakabilityMaxWordsPerSentence = SpeakabilityConfiguration.clampedSentenceWordLimit(
+                defaults.integer(forKey: Key.speakabilityMaxWordsPerSentence)
+            )
+        } else {
+            speakabilityMaxWordsPerSentence = SpeakabilityConfiguration.defaultMaxWordsPerSentence
+        }
+        speakabilityIncludePronunciationHints = defaults.object(forKey: Key.speakabilityIncludePronunciationHints) as? Bool ?? false
         iCloudSyncEnabled = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
         lanSyncEnabled = defaults.object(forKey: Key.lanSyncEnabled) as? Bool ?? true
         preRollCountdown = PreRollCountdownDuration(

@@ -331,6 +331,18 @@ enum Bench {
             let (browserNs, browserBytes) = BrowserServer.benchEncodeCost(words: words, totalCharCount: total)
             results.append(["name": "browser.encode", "words": count, "ns": browserNs, "bytes": browserBytes])
         }
+        let speakabilityFixture = generatedScript(words: 5_000)
+        var speakabilityScoreSink = 0
+        let speakabilityNs = measure(iterations: 30) {
+            let report = SpeakabilityAnalyzer.analyze(speakabilityFixture)
+            speakabilityScoreSink &+= report.metrics.speakabilityScore
+        }
+        results.append([
+            "name": "speakability.analyze",
+            "words": 5_000,
+            "ns": speakabilityNs,
+            "score": speakabilityScoreSink
+        ])
         let data = (try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys])) ?? Data()
         FileManager.default.createFile(atPath: path, contents: data)
         log("micro.done", ["results": results.count])
