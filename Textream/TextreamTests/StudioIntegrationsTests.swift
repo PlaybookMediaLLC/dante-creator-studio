@@ -901,4 +901,24 @@ final class StudioRemoteV2ProtocolTests: XCTestCase {
         XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("http://evil.local.attacker.com:7575", expectedHTTPPort: 7575))
         XCTAssertFalse(DirectorServer.isAllowedBrowserOrigin("null", expectedHTTPPort: 7575))
     }
+
+    func testValidateSyncScriptsPreservesFolderTagsAndPageTitles() throws {
+        let folderID = UUID()
+        let rich = DanteScript(
+            title: "Launch Episode",
+            pages: ["# Hook\nWelcome **creators**", "Main segment"],
+            folderID: folderID,
+            tags: ["Launch", "launch", "4K"],
+            pageTitles: ["Hook", "Main"]
+        )
+        switch StudioRemotePayloadValidator.validateSyncScripts([rich]) {
+        case .success(let sanitized):
+            let first = try XCTUnwrap(sanitized.first)
+            XCTAssertEqual(first.folderID, folderID)
+            XCTAssertEqual(first.tags, ["Launch", "4K"])
+            XCTAssertEqual(first.pageTitles, ["Hook", "Main"])
+        case .failure(let error):
+            XCTFail("Expected valid rich script payload, got error: \(error)")
+        }
+    }
 }

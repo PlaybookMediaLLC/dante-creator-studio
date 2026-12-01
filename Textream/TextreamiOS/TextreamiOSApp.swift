@@ -100,6 +100,12 @@ struct TextreamiOSApp: App {
                     .preferredColorScheme(model.appAppearance.colorScheme)
                 #endif
             }
+            .onOpenURL { url in
+                guard url.isFileURL, ScriptImportFormat.isSupported(url: url) else { return }
+                Task {
+                    _ = try? await model.importDocument(from: url, options: model.defaultImportOptions)
+                }
+            }
             .task {
                 guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() else { return }
                 await model.startCloudSyncOnLaunch()

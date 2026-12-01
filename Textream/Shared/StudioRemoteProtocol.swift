@@ -130,6 +130,8 @@ nonisolated struct StudioRemoteState: Codable, Equatable, Sendable {
     let retakeCount: Int?
     let scriptTitle: String?
     let scrollSpeed: Double?
+    /// UTF-16 character offset in the raw (unparsed) script text for Web Director's live read boundary.
+    let directorRawCharCount: Int?
     let preRollRemaining: Int?
     let activeScriptID: UUID?
 
@@ -151,6 +153,7 @@ nonisolated struct StudioRemoteState: Codable, Equatable, Sendable {
         retakeCount: Int? = nil,
         scriptTitle: String? = nil,
         scrollSpeed: Double? = nil,
+        directorRawCharCount: Int? = nil,
         preRollRemaining: Int? = nil,
         activeScriptID: UUID? = nil
     ) {
@@ -171,6 +174,7 @@ nonisolated struct StudioRemoteState: Codable, Equatable, Sendable {
         self.retakeCount = retakeCount
         self.scriptTitle = scriptTitle
         self.scrollSpeed = scrollSpeed
+        self.directorRawCharCount = directorRawCharCount
         self.preRollRemaining = preRollRemaining
         self.activeScriptID = activeScriptID
     }
@@ -486,7 +490,11 @@ nonisolated enum StudioRemotePayloadValidator {
                 return .failure(.tooManyPages(limit: StudioBonjour.maxPagesPerScript))
             }
             let pagesBytes = script.pages.reduce(0) { $0 + $1.utf8.count }
-            let scriptBytes = titleBytes + pagesBytes
+            let normalizedTags = DanteScript.normalizedTags(script.tags)
+            let boundedPageTitles = Array(script.pageTitles.prefix(StudioBonjour.maxPagesPerScript))
+            let tagsBytes = normalizedTags.reduce(0) { $0 + $1.utf8.count }
+            let pageTitlesBytes = boundedPageTitles.reduce(0) { $0 + $1.utf8.count }
+            let scriptBytes = titleBytes + pagesBytes + tagsBytes + pageTitlesBytes
             guard scriptBytes <= StudioBonjour.maxSingleScriptBytes else {
                 return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
             }
@@ -508,7 +516,10 @@ nonisolated enum StudioRemotePayloadValidator {
                     isPinned: script.isPinned,
                     createdAt: clampedCreated,
                     updatedAt: clampedUpdated,
-                    deletedAt: clampedDeleted
+                    deletedAt: clampedDeleted,
+                    folderID: script.folderID,
+                    tags: normalizedTags,
+                    pageTitles: boundedPageTitles
                 )
             )
         }

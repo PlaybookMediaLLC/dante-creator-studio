@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -8,6 +9,8 @@ struct RootView: View {
     @State private var floatingActionOverlayHeight = RootFloatingActionLayout.fallbackOverlayHeight
     @State private var isShowingExpandedScriptEditor = false
     @State private var isInlineScriptEditorFocused = false
+    @State private var isDroppingDocument = false
+    @State private var dropImportError: String? = nil
     @State private var openStudioRemoteAfterSheetDismiss = false
     @State private var languageSuggestions = SpeechLanguageSuggestionCoordinator()
     @State private var foldLayout: PromptFoldLayout?
@@ -130,6 +133,9 @@ struct RootView: View {
                     model.mirrorAxis = settings.mirrorAxis
                     model.readingPosition = settings.readingPosition
                     model.fontSize = settings.fontSize
+                    model.readingMarginPercent = settings.readingMarginPercent
+                    model.lineSpacingMultiplier = settings.lineSpacingMultiplier
+                    model.eyeLineIndicatorStyle = settings.eyeLineIndicatorStyle
                     model.smartTextFit = settings.smartTextFit
                 },
                 onCaptureSettingsChanged: { rigSettings in
@@ -137,6 +143,14 @@ struct RootView: View {
                 }
             )
             .preferredColorScheme(.dark)
+        }
+        .alert("Import Error", isPresented: Binding(
+            get: { dropImportError != nil },
+            set: { if !$0 { dropImportError = nil } }
+        )) {
+            Button("OK") { dropImportError = nil }
+        } message: {
+            Text(dropImportError ?? "")
         }
         .onChange(of: model.sessionMode) { _, mode in
             if mode == .record { model.cameraEnabled = true }
@@ -382,10 +396,11 @@ struct RootView: View {
                         .foregroundStyle(palette.textSecondary)
                     HStack(spacing: 6) {
                         if let pageCount = model.activeScript?.pages.count, pageCount > 1 {
-                            Text("Page 1 of \(pageCount)")
+                            let currentPageNumber = min(model.selectedPageIndex + 1, pageCount)
+                            Text("Page \(currentPageNumber) of \(pageCount)")
                                 .font(.caption2.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(palette.accentText)
-                                .accessibilityLabel("Editing page 1 of \(pageCount). Additional pages from Mac are preserved.")
+                                .accessibilityLabel("Editing page \(currentPageNumber) of \(pageCount). Additional pages are preserved.")
                         }
                         if let targetSeconds = model.activePreset?.targetDurationSeconds,
                            metrics.spokenWordCount > 0 {
@@ -421,6 +436,56 @@ struct RootView: View {
                 .accessibilityIdentifier("expandScriptEditorButton")
             }
 
+            if model.activePages.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(model.activePages.enumerated()), id: \.offset) { index, _ in
+                            let isCurrent = model.selectedPageIndex == index
+                            let pageTitle = model.titleForActivePage(at: index)
+                            Button {
+                                model.selectPage(at: index)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("P\(index + 1)")
+                                        .font(.caption2.monospacedDigit().weight(.bold))
+                                    if let pageTitle {
+                                        Text(pageTitle)
+                                            .font(.caption2.weight(.medium))
+                                            .lineLimit(1)
+                                            .frame(maxWidth: 90, alignment: .leading)
+                                    }
+                                }
+                                .foregroundStyle(isCurrent ? palette.textPrimary : palette.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    isCurrent ? palette.activeTabBackground : palette.canvasBackground,
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(isCurrent ? palette.accent.opacity(0.6) : palette.borderSubtle, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button {
+                            model.addPage()
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 24, height: 24)
+                                .background(palette.canvasBackground, in: Circle())
+                                .overlay(Circle().strokeBorder(palette.borderSubtle, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Add page")
+                    }
+                }
+            }
+
             Rectangle()
                 .fill(palette.borderSubtle)
                 .frame(height: 1)
@@ -444,7 +509,7 @@ struct RootView: View {
             .padding(2)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Text("Use [brackets] for stage directions. Dante displays them but skips them while following your voice.")
+            Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
                 .font(.caption2)
                 .foregroundStyle(palette.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -454,8 +519,63 @@ struct RootView: View {
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                .strokeBorder(isDroppingDocument ? palette.accent : palette.borderSubtle, lineWidth: isDroppingDocument ? 2 : 1)
         )
+        .onDrop(of: ScriptImportFormat.allowedContentTypes, isTargeted: $isDroppingDocument) { providers in
+            handleDroppedDocumentProviders(providers)
+        }
+    }
+
+    private func handleDroppedDocumentProviders(_ providers: [NSItemProvider]) -> Bool {
+        let supportedTypes = ScriptImportFormat.allowedContentTypes
+        guard let provider = providers.first(where: { item in
+            supportedTypes.contains(where: { item.hasItemConformingToTypeIdentifier($0.identifier) })
+        }) else {
+            return false
+        }
+        guard let matchedType = supportedTypes.first(where: {
+            provider.hasItemConformingToTypeIdentifier($0.identifier)
+        }) else {
+            return false
+        }
+
+        _ = provider.loadFileRepresentation(forTypeIdentifier: matchedType.identifier) { url, error in
+            if let error {
+                Task { @MainActor in
+                    dropImportError = error.localizedDescription
+                }
+                return
+            }
+            guard let url else { return }
+            // Synchronously copy out of the system's ephemeral drop directory before this callback returns!
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("dante-drop-\(UUID().uuidString)", isDirectory: true)
+            let ext = url.pathExtension.isEmpty
+                ? (matchedType.preferredFilenameExtension ?? "txt")
+                : url.pathExtension
+            let baseName = url.deletingPathExtension().lastPathComponent
+            let destURL = tempDir.appendingPathComponent("\(baseName.isEmpty ? "DroppedScript" : baseName).\(ext)")
+            do {
+                try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: url, to: destURL)
+            } catch {
+                try? FileManager.default.removeItem(at: tempDir)
+                Task { @MainActor in
+                    dropImportError = error.localizedDescription
+                }
+                return
+            }
+
+            Task { @MainActor in
+                defer { try? FileManager.default.removeItem(at: tempDir) }
+                do {
+                    _ = try await model.importDocument(from: destURL, options: model.defaultImportOptions)
+                } catch {
+                    dropImportError = error.localizedDescription
+                }
+            }
+        }
+        return true
     }
 
     private func useSuggestedLanguage() {

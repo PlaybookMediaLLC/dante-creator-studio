@@ -14,6 +14,13 @@ import Network
 /// current script yet (new connections, or after the script changes); the page keeps
 /// the last words it received. Re-sending them every tick cost a full-script encode and
 /// 4 MB/s per client on a 50k-word script.
+struct BrowserErgonomics: Codable, Equatable {
+    let marginPercent: Double
+    let lineSpacingMultiplier: Double
+    let eyeLineStyle: String
+    let emphasisColor: String
+}
+
 struct BrowserState: Codable {
     var words: [String]?
     var paragraphBreaks: [Int]? = nil
@@ -28,8 +35,10 @@ struct BrowserState: Codable {
     let isActive: Bool
     let highlightWords: Bool
     let lastSpokenText: String
-    var preRollRemaining: Int?
-    var preRollTotal: Int?
+    var emphasizedWordIndices: [Int]? = nil
+    var ergonomics: BrowserErgonomics? = nil
+    var preRollRemaining: Int? = nil
+    var preRollTotal: Int? = nil
 
     init(
         words: [String]?,
@@ -44,6 +53,8 @@ struct BrowserState: Codable {
         isActive: Bool,
         highlightWords: Bool,
         lastSpokenText: String,
+        emphasizedWordIndices: [Int]? = nil,
+        ergonomics: BrowserErgonomics? = nil,
         preRollRemaining: Int? = nil,
         preRollTotal: Int? = nil
     ) {
@@ -59,6 +70,8 @@ struct BrowserState: Codable {
         self.isActive = isActive
         self.highlightWords = highlightWords
         self.lastSpokenText = lastSpokenText
+        self.emphasizedWordIndices = emphasizedWordIndices
+        self.ergonomics = ergonomics
         self.preRollRemaining = preRollRemaining
         self.preRollTotal = preRollTotal
     }
@@ -74,10 +87,12 @@ class BrowserServer {
     private var needsWords: Set<ObjectIdentifier> = []
     /// Last words-free payload sent, so unchanged ticks are skipped.
     private var lastBroadcast: Data?
+    private var lastSentErgonomics: BrowserErgonomics?
     private var broadcastTimer: Timer?
 
     // Content state
     private var words: [String] = []
+    private var emphasizedWordIndices: [Int] = []
     private var paragraphBreaks: [Int] = []
     private var totalCharCount: Int = 0
     private var hasNextPage: Bool = false
@@ -113,6 +128,7 @@ class BrowserServer {
         wsConnections.removeAll()
         overlayContent = nil
         contentActive = false
+        lastSentErgonomics = nil
         isHolding = nil
     }
 
@@ -124,12 +140,14 @@ class BrowserServer {
         totalCharCount: Int,
         paragraphBreakBeforeWordIndices: Set<Int> = [],
         hasNextPage: Bool,
+        emphasizedWordIndices: [Int] = [],
         overlayContent: OverlayContent? = nil,
         isHolding: (() -> Bool)? = nil
     ) {
         self.speechRecognizer = speechRecognizer
         self.overlayContent = overlayContent
         self.words = words
+        self.emphasizedWordIndices = emphasizedWordIndices
         self.paragraphBreaks = paragraphBreakBeforeWordIndices.sorted()
         self.totalCharCount = totalCharCount
         self.hasNextPage = hasNextPage
@@ -144,10 +162,12 @@ class BrowserServer {
         words: [String],
         totalCharCount: Int,
         paragraphBreakBeforeWordIndices: Set<Int> = [],
-        hasNextPage: Bool
+        hasNextPage: Bool,
+        emphasizedWordIndices: [Int] = []
     ) {
         self.words = words
         self.paragraphBreaks = paragraphBreakBeforeWordIndices.sorted()
+        self.emphasizedWordIndices = emphasizedWordIndices
         self.totalCharCount = totalCharCount
         self.hasNextPage = hasNextPage
         self.timerWordProgress = 0
@@ -157,6 +177,7 @@ class BrowserServer {
     private func resendWordsToAll() {
         needsWords = Set(wsConnections.map(ObjectIdentifier.init))
         lastBroadcast = nil
+        lastSentErgonomics = nil
     }
 
     func hideContent() {
@@ -201,11 +222,13 @@ class BrowserServer {
     private func buildHTTPResponse() -> Data {
         let html = Self.generateHTML(wsPort: wsPort)
         let body = Data(html.utf8)
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
         return Data(header.utf8) + body
     }
 
     // MARK: - WebSocket Server
+
+    private static let maxConnections = 16
 
     private func startWSListener() {
         guard let port = NWEndpoint.Port(rawValue: wsPort) else { return }
@@ -227,6 +250,10 @@ class BrowserServer {
     }
 
     private func handleWSConnection(_ conn: NWConnection) {
+        if wsConnections.count >= Self.maxConnections {
+            conn.cancel()
+            return
+        }
         conn.start(queue: .main)
         wsConnections.append(conn)
         needsWords.insert(ObjectIdentifier(conn))
@@ -320,6 +347,18 @@ class BrowserServer {
 
         let highlightWords = mode == .wordTracking
 
+        let settings = NotchSettings.shared
+        let currentErgonomics = BrowserErgonomics(
+            marginPercent: settings.readingMarginPercent,
+            lineSpacingMultiplier: settings.lineSpacingMultiplier,
+            eyeLineStyle: settings.eyeLineIndicatorStyle.rawValue,
+            emphasisColor: settings.emphasisColorPreset.cssHex(
+                isDarkSurface: true,
+                primaryColorRawValue: settings.fontColorPreset.rawValue
+            )
+        )
+        let ergonomicsChanged = currentErgonomics != lastSentErgonomics
+
         let state = BrowserState(
             words: nil,
             highlightedCharCount: effective,
@@ -327,16 +366,18 @@ class BrowserServer {
             audioLevels: effectivelyHolding ? [] : (speechRecognizer?.audioLevels ?? []).map { Double($0) },
             isListening: !effectivelyHolding && (speechRecognizer?.isListening ?? false),
             isDone: isDone,
-            fontColor: NotchSettings.shared.fontColorPreset.cssColor,
-            cueColor: NotchSettings.shared.cueColorPreset.cssColor,
+            fontColor: settings.fontColorPreset.cssColor,
+            cueColor: settings.cueColorPreset.cssColor,
             hasNextPage: hasNextPage,
             isActive: true,
             highlightWords: highlightWords,
             lastSpokenText: effectivelyHolding ? "" : (speechRecognizer?.lastSpokenText ?? ""),
+            emphasizedWordIndices: nil,
+            ergonomics: ergonomicsChanged ? currentErgonomics : nil,
             preRollRemaining: preRollRemaining,
             preRollTotal: preRollTotal
         )
-        broadcast(state)
+        broadcast(state, currentErgonomics: currentErgonomics)
     }
 
     private func broadcastInactive() {
@@ -346,24 +387,30 @@ class BrowserServer {
             fontColor: "#ffffff", cueColor: "#ffffff", hasNextPage: false, isActive: false,
             highlightWords: true, lastSpokenText: ""
         )
-        broadcast(state)
+        broadcast(state, currentErgonomics: nil)
     }
 
-    private func broadcast(_ state: BrowserState) {
+    private func broadcast(_ state: BrowserState, currentErgonomics: BrowserErgonomics?) {
         guard !wsConnections.isEmpty, let data = try? JSONEncoder().encode(state) else { return }
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let ctx = NWConnection.ContentContext(identifier: "ws", metadata: [meta])
 
-        // Connections without the current script get it once, with this tick's state.
+        // Connections without the current script get words + emphasis + ergonomics once.
         let fresh = wsConnections.filter { needsWords.contains(ObjectIdentifier($0)) }
         if !fresh.isEmpty, state.isActive {
             var full = state
             full.words = words
+            full.emphasizedWordIndices = emphasizedWordIndices
+            full.ergonomics = currentErgonomics
             full.paragraphBreaks = paragraphBreaks
             if let fullData = try? JSONEncoder().encode(full) {
                 for conn in fresh { conn.send(content: fullData, contentContext: ctx, completion: .idempotent) }
                 needsWords.subtract(fresh.map(ObjectIdentifier.init))
             }
+        }
+
+        if let currentErgonomics {
+            lastSentErgonomics = currentErgonomics
         }
 
         // Everyone else: only when something changed.
@@ -1099,10 +1146,20 @@ class BrowserServer {
             lastFitResult=neutralRes;
             prompter.style.padding='';
             tc.style.fontSize='';
-            tc.style.lineHeight='';
             tc.style.maxWidth='';
             tc.style.removeProperty('--para-gap');
             tc.classList.remove('sf-centered');
+            if(window._danteErg){
+              const mPct=Math.max(0,Math.min(35,Math.round((Number.isFinite(window._danteErg.marginPercent)?window._danteErg.marginPercent:0)*100)));
+              const lh=Math.max(1.0,Math.min(2.2,Number.isFinite(window._danteErg.lineSpacingMultiplier)?window._danteErg.lineSpacingMultiplier:1.2))+0.25;
+              tc.style.paddingLeft=mPct+'%';
+              tc.style.paddingRight=mPct+'%';
+              tc.style.lineHeight=lh.toFixed(2);
+            } else {
+              tc.style.paddingLeft='';
+              tc.style.paddingRight='';
+              tc.style.lineHeight='';
+            }
             guide.classList.remove('visible');
             syncSmartFitControlsUI(neutralRes);
             updateLivePreviewModal();
@@ -1121,6 +1178,8 @@ class BrowserServer {
           const topPad=Math.max(SAFE_VERTICAL_INSET,res.safeRect.y+SAFE_VERTICAL_INSET);
           const bottomPad=Math.max(SAFE_VERTICAL_INSET,vp.h-(res.safeRect.y+res.safeRect.height)+SAFE_VERTICAL_INSET);
           prompter.style.padding=topPad.toFixed(1)+'px '+sidePad.toFixed(1)+'px '+bottomPad.toFixed(1)+'px';
+          tc.style.paddingLeft='';
+          tc.style.paddingRight='';
           tc.style.fontSize=res.fontSize.toFixed(1)+'px';
           tc.style.lineHeight=res.lineHeight.toFixed(3);
           tc.style.maxWidth=safeMaxW.toFixed(1)+'px';
@@ -1515,8 +1574,10 @@ class BrowserServer {
             mEl.classList.remove('preroll-active');
           }
 
-          const c=document.getElementById('text-container');
-          if(Array.isArray(s.words)){
+          const c=document.getElementById('text-container'),
+                pEl=document.getElementById('prompter'),
+                hasNewWords=Array.isArray(s.words);
+          if(hasNewWords){
             curWords=s.words.map(w=>String(w));
           }
           if(Array.isArray(s.paragraphBreaks)){
@@ -1532,9 +1593,63 @@ class BrowserServer {
                 hlWords=s.highlightWords!==false,
                 hcc=Number.isFinite(s.highlightedCharCount)?s.highlightedCharCount:0;
 
-          // Rebuild paragraph & word spans only when words or paragraph breaks change
+          if(s.ergonomics){
+            const rawHex=typeof s.ergonomics.emphasisColor==='string'&&/^#[0-9a-fA-F]{6}$/.test(s.ergonomics.emphasisColor)?s.ergonomics.emphasisColor:'#FFD60A';
+            const rawMargin=Number.isFinite(s.ergonomics.marginPercent)?s.ergonomics.marginPercent:0;
+            const rawLH=Number.isFinite(s.ergonomics.lineSpacingMultiplier)?s.ergonomics.lineSpacingMultiplier:1.2;
+            const rawStyle=typeof s.ergonomics.eyeLineStyle==='string'?s.ergonomics.eyeLineStyle:'off';
+            window._danteErg={marginPercent:rawMargin,lineSpacingMultiplier:rawLH,eyeLineStyle:rawStyle,emphasisColor:rawHex};
+            const mPct=Math.max(0,Math.min(35,Math.round(rawMargin*100)));
+            const lh=Math.max(1.0,Math.min(2.2,rawLH))+0.25;
+            c.style.paddingLeft=mPct+'%';
+            c.style.paddingRight=mPct+'%';
+            c.style.lineHeight=lh.toFixed(2);
+            let guide=document.getElementById('eyeline-guide');
+            if(!guide&&pEl){
+              guide=document.createElement('div');
+              guide.id='eyeline-guide';
+              guide.style.cssText='position:fixed;left:0;right:0;top:40%;transform:translateY(-50%);pointer-events:none;z-index:5;display:none;align-items:center;justify-content:space-between;padding:0 12px;';
+              const arrowL=document.createElement('span');
+              arrowL.className='el-arrow-l';
+              arrowL.style.cssText='font-size:18px;font-weight:800;';
+              arrowL.textContent='▶';
+              const arrowR=document.createElement('span');
+              arrowR.className='el-arrow-r';
+              arrowR.style.cssText='font-size:18px;font-weight:800;';
+              arrowR.textContent='◀';
+              guide.appendChild(arrowL);
+              guide.appendChild(arrowR);
+              pEl.appendChild(guide);
+            }
+            if(guide){
+              const bandRgb=parseColor(rawHex);
+              if(rawStyle==='off'){
+                guide.style.display='none';
+              } else {
+                guide.style.display='flex';
+                guide.style.height='1.6em';
+                guide.style.background=(rawStyle==='bar'||rawStyle==='arrowsAndBar')?rgba(bandRgb,0.12):'transparent';
+                guide.style.borderTop=(rawStyle==='bar'||rawStyle==='arrowsAndBar')?('1px solid '+rgba(bandRgb,0.32)):'none';
+                guide.style.borderBottom=(rawStyle==='bar'||rawStyle==='arrowsAndBar')?('1px solid '+rgba(bandRgb,0.32)):'none';
+                const showArrows=(rawStyle==='arrows'||rawStyle==='arrowsAndBar');
+                guide.querySelector('.el-arrow-l').style.visibility=showArrows?'visible':'hidden';
+                guide.querySelector('.el-arrow-r').style.visibility=showArrows?'visible':'hidden';
+                guide.querySelector('.el-arrow-l').style.color=rawHex;
+                guide.querySelector('.el-arrow-r').style.color=rawHex;
+              }
+            }
+            applySmartFitLayout();
+          }
+          const empHex=(window._danteErg&&window._danteErg.emphasisColor)||'#FFD60A';
+          const ergb=parseColor(empHex);
+          if(Array.isArray(s.emphasizedWordIndices)){
+            window._danteEmpSet=new Set(s.emphasizedWordIndices);
+          }
+          const empSet=window._danteEmpSet||new Set();
+
+          // Rebuild paragraph & word spans only when words, paragraph breaks, or fresh script payload arrive
           const wordKey=words.length+'|'+(words[0]||'')+'|'+(words[words.length-1]||'')+'|'+curBreaksKey;
-          if(wordKey!==prevWordKey){
+          if(hasNewWords||wordKey!==prevWordKey){
             c.textContent='';
             curWordNodes=[];
             const breakSet=pBreaks.length?new Set(pBreaks):null;
@@ -1548,12 +1663,13 @@ class BrowserServer {
                 para=document.createElement('div');
                 para.className='para';
               }
-              const wd=words[i],ann=isAnnotation(wd),lc=letterCount(wd);
+              const wd=words[i],ann=isAnnotation(wd),lc=letterCount(wd),emp=empSet.has(i);
               const sp=document.createElement('span');
-              sp.className=ann?'w ann':'w';
+              sp.className=ann?'w ann':(emp?'w emp':'w');
+              if(emp)sp.style.fontWeight='800';
               sp.textContent=wd+' ';
               para.appendChild(sp);
-              curWordNodes.push({el:sp,s:cp,l:wd.length,lc:lc,a:ann});
+              curWordNodes.push({el:sp,s:cp,l:wd.length,lc:lc,a:ann,e:emp});
               cp+=wd.length+1;
             }
             frag.appendChild(para);
@@ -1576,7 +1692,7 @@ class BrowserServer {
           // Color each word to match native WordFlowLayout
           scrollTgt=null;
           for(let i=0;i<curWordNodes.length;i++){
-            const n=curWordNodes[i],sp=n.el;
+            const n=curWordNodes[i],sp=n.el,emp=n.e;
             const litCount=Math.max(0,Math.min(n.l,hcc-n.s));
             const isFullyLit=litCount>=n.lc;
             const charsInto=hcc-n.s;
@@ -1585,9 +1701,12 @@ class BrowserServer {
             let color,underline=false;
 
             if(!hlWords){
-              color=n.a?rgba(crgb,0.4):fc;
+              color=n.a?rgba(crgb,0.4):(emp?empHex:fc);
             } else if(n.a){
               color=isFullyLit?rgba(crgb,0.5):rgba(crgb,0.2);
+            } else if(emp){
+              color=isFullyLit?rgba(ergb,0.32):(isCurrent?rgba(ergb,0.78):empHex);
+              underline=isCurrent;
             } else if(isFullyLit){
               color=rgba(rgb,0.3);
             } else if(isCurrent){

@@ -33,12 +33,15 @@ class TextreamService: NSObject, ObservableObject {
     @Published private(set) var isDirectorLocalNetworkDenied: Bool = false
 
     @Published var pages: [String] = [""]
+    @Published var pageTitles: [String] = []
     @Published var currentPageIndex: Int = 0
     @Published var readPages: Set<Int> = []
     @Published var lastTakeRecord: TakeTranscriptRecord? = nil
     @Published var activeScriptID: UUID? = nil
     var activeTargetWPM: Int = ScriptMetrics.defaultWPM
     var activeScriptTitle: String = "Untitled Script"
+    /// Hooked by `ContentView` so `⌘O`, Finder "Open With", and drag-and-drop all share one unified import pipeline.
+    var onRequestImportURLs: (([URL]) -> Void)?
     private var activeAdHocText: String? = nil
     private var savedDirectorListeningMode: ListeningMode? = nil
 
@@ -173,6 +176,12 @@ class TextreamService: NSObject, ObservableObject {
         return pages[currentPageIndex]
     }
 
+    func titleForPage(at index: Int) -> String? {
+        guard index >= 0, index < pageTitles.count else { return nil }
+        let trimmed = pageTitles[index].trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     func firstNonEmptyPageIndex(in sourcePages: [String], preferred: Int? = nil) -> Int? {
         if let preferred,
            sourcePages.indices.contains(preferred),
@@ -271,10 +280,14 @@ class TextreamService: NSObject, ObservableObject {
         bypassPreRoll: Bool = false
     ) {
         isPrompterActive = true
+        let isAdHocOrExternal = launchedExternally || activeAdHocText != nil
+        // Populate or clear page metadata BEFORE show() so overlay chrome matches the launched session.
+        updatePageInfo()
         overlayController.show(
             text: trimmedText,
-            pageIndex: pageIndex,
-            hasNextPage: hasNextPage,
+            pageIndex: isAdHocOrExternal ? 0 : pageIndex,
+            chapterTitle: isAdHocOrExternal ? nil : titleForPage(at: pageIndex),
+            hasNextPage: isAdHocOrExternal ? false : hasNextPage,
             targetWPM: targetWPM,
             scriptID: scriptID,
             scriptTitle: scriptTitle,
@@ -301,16 +314,18 @@ class TextreamService: NSObject, ObservableObject {
         )
         updatePageInfo()
 
-        // Also show on external display if configured (same parsing as overlay)
-        let words = splitTextIntoWords(trimmedText)
-        let totalCharCount = words.joined(separator: " ").count
-        let paragraphBreaks = paragraphBreakWordIndices(in: trimmedText)
+        let promptScript = overlayController.overlayContent.promptScript
+        let words = overlayController.overlayContent.words
+        let totalCharCount = promptScript.characterCount
+        let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
+        let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
         externalDisplayController.show(
             speechRecognizer: overlayController.speechRecognizer,
             words: words,
             totalCharCount: totalCharCount,
             paragraphBreakBeforeWordIndices: paragraphBreaks,
-            hasNextPage: hasNextPage,
+            hasNextPage: isAdHocOrExternal ? false : hasNextPage,
+            promptScript: promptScript,
             takeSession: overlayController.takeSession,
             preRollSource: overlayController.overlayContent
         )
@@ -321,7 +336,8 @@ class TextreamService: NSObject, ObservableObject {
                 words: words,
                 totalCharCount: totalCharCount,
                 paragraphBreakBeforeWordIndices: paragraphBreaks,
-                hasNextPage: hasNextPage,
+                hasNextPage: isAdHocOrExternal ? false : hasNextPage,
+                emphasizedWordIndices: emphasizedIndices,
                 overlayContent: overlayController.overlayContent,
                 isHolding: { [weak self] in
                     self?.overlayController.takeSession.isAwaitingOBSStart ?? false
@@ -333,7 +349,8 @@ class TextreamService: NSObject, ObservableObject {
                 speechRecognizer: overlayController.speechRecognizer,
                 words: words,
                 totalCharCount: totalCharCount,
-                overlayContent: overlayController.overlayContent
+                overlayContent: overlayController.overlayContent,
+                rawText: trimmedText
             )
         }
     }
@@ -350,6 +367,7 @@ class TextreamService: NSObject, ObservableObject {
     func advanceToNextPage() {
         guard !launchedExternally,
               !directorIsReading,
+              activeAdHocText == nil,
               !overlayController.takeSession.isAwaitingOBSStart,
               !overlayController.overlayContent.isPreRollActive else { return }
         // Skip empty pages
@@ -366,6 +384,7 @@ class TextreamService: NSObject, ObservableObject {
     func goToPreviousPage() {
         guard !launchedExternally,
               !directorIsReading,
+              activeAdHocText == nil,
               !overlayController.takeSession.isAwaitingOBSStart,
               !overlayController.overlayContent.isPreRollActive else { return }
         var prevIndex = currentPageIndex - 1
@@ -381,6 +400,7 @@ class TextreamService: NSObject, ObservableObject {
     func jumpToPage(index: Int) {
         guard !launchedExternally,
               !directorIsReading,
+              activeAdHocText == nil,
               !overlayController.takeSession.isAwaitingOBSStart,
               overlayController.isShowing,
               !overlayController.isDismissingSession,
@@ -401,30 +421,38 @@ class TextreamService: NSObject, ObservableObject {
         let trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        // Update content in-place without recreating the panel
-        overlayController.updateContent(text: trimmed, pageIndex: index, hasNextPage: hasNextPage)
+        // Update page index & titles before switching content so chapter markers & UI see the new page
         updatePageInfo()
+        overlayController.updateContent(
+            text: trimmed,
+            pageIndex: index,
+            chapterTitle: titleForPage(at: index),
+            hasNextPage: hasNextPage
+        )
 
         // Also update external display content in-place
-        let words = splitTextIntoWords(trimmed)
-        let paragraphBreaks = paragraphBreakWordIndices(in: trimmed)
-        externalDisplayController.overlayContent.words = words
-        externalDisplayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreaks
-        externalDisplayController.overlayContent.totalCharCount = words.joined(separator: " ").count
-        externalDisplayController.overlayContent.hasNextPage = hasNextPage
+        let promptScript = overlayController.overlayContent.promptScript
+        let words = overlayController.overlayContent.words
+        let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
+        let totalCharCount = promptScript.characterCount
+        let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
+
+        externalDisplayController.overlayContent.applyScriptText(trimmed, hasNextPage: hasNextPage)
 
         if browserServer.isRunning {
             browserServer.updateContent(
                 words: words,
-                totalCharCount: words.joined(separator: " ").count,
+                totalCharCount: totalCharCount,
                 paragraphBreakBeforeWordIndices: paragraphBreaks,
-                hasNextPage: hasNextPage
+                hasNextPage: hasNextPage,
+                emphasizedWordIndices: emphasizedIndices
             )
         }
         if directorServer.isRunning {
             directorServer.updateContent(
                 words: words,
-                totalCharCount: words.joined(separator: " ").count
+                totalCharCount: totalCharCount,
+                rawText: trimmed
             )
         }
 
@@ -442,11 +470,12 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func updatePageInfo() {
-        if launchedExternally {
+        if launchedExternally || activeAdHocText != nil {
             for content in [overlayController.overlayContent, externalDisplayController.overlayContent] {
                 content.pageCount = 1
                 content.currentPageIndex = 0
                 content.pagePreviews = []
+                content.pageTitles = []
             }
             return
         }
@@ -460,6 +489,7 @@ class TextreamService: NSObject, ObservableObject {
             content.pageCount = pages.count
             content.currentPageIndex = currentPageIndex
             content.pagePreviews = pagePreviews
+            content.pageTitles = pageTitles
         }
     }
 
@@ -574,51 +604,77 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func openFile() {
-        guard confirmDiscardIfNeeded() else { return }
+        if currentFileURL != nil {
+            guard confirmDiscardIfNeeded() else { return }
+        }
 
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [
-            UTType(filenameExtension: DanteAppLinks.fileExtension) ?? .json,
-            UTType(filenameExtension: "key") ?? .data,
-            UTType(filenameExtension: "pptx") ?? .data,
+        var allowedTypes: [UTType] = [
+            UTType(filenameExtension: DanteAppLinks.fileExtension) ?? .json
         ]
-        panel.allowsMultipleSelection = false
+        for type in ScriptImportFormat.allowedContentTypes where !allowedTypes.contains(type) {
+            allowedTypes.append(type)
+        }
+        panel.allowedContentTypes = allowedTypes
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.directoryURL = currentFileURL?.deletingLastPathComponent()
             ?? lastDocumentDirectoryURL
 
         panel.begin { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            let ext = url.pathExtension.lowercased()
-            if ext == "key" {
-                let alert = NSAlert()
-                alert.messageText = "Keynote files can't be imported directly"
-                alert.informativeText = "Please export your Keynote presentation as PowerPoint (.pptx) first:\n\nIn Keynote: File → Export To → PowerPoint"
-                alert.alertStyle = .informational
-                alert.runModal()
-            } else if ext == "pptx" {
-                self?.importPresentation(from: url)
+            guard response == .OK, let self else { return }
+            let urls = panel.urls
+            guard !urls.isEmpty else { return }
+            if urls.count == 1, urls[0].pathExtension.lowercased() == DanteAppLinks.fileExtension {
+                self.openFileAtURL(urls[0])
             } else {
-                self?.openFileAtURL(url)
+                self.requestImport(urls: urls)
+            }
+        }
+    }
+
+    func requestImport(urls: [URL]) {
+        let supported = urls.filter {
+            $0.pathExtension.lowercased() == DanteAppLinks.fileExtension || ScriptImportFormat.isSupported(url: $0)
+        }
+        guard !supported.isEmpty else { return }
+        if let onRequestImportURLs {
+            onRequestImportURLs(supported)
+        } else if let first = supported.first {
+            if first.pathExtension.lowercased() == DanteAppLinks.fileExtension {
+                openFileAtURL(first)
+            } else {
+                importPresentation(from: first)
             }
         }
     }
 
     func importPresentation(from url: URL) {
-        Task.detached(priority: .userInitiated) { [weak self] in
+        let options = NotchSettings.shared.defaultImportOptions
+        Task {
             do {
-                let notes = try PresentationNotesExtractor.extractNotes(from: url)
-                await MainActor.run {
+                let doc = try await Task.detached(priority: .userInitiated) {
+                    try await ScriptImporter.importDocument(from: url, options: options)
+                }.value
+                await MainActor.run { [weak self] in
                     guard let self else { return }
-                    self.pages = notes
-                    self.savedPages = notes
+                    let created = ScriptLibraryStore.shared.createScript(
+                        title: doc.title,
+                        pages: doc.pages,
+                        presetID: doc.suggestedPresetID,
+                        pageTitles: doc.pageTitles
+                    )
+                    self.pages = created.pages
+                    self.pageTitles = created.pageTitles
+                    self.savedPages = created.pages
                     self.currentPageIndex = 0
                     self.readPages.removeAll()
                     self.currentFileURL = nil
-                    self.activeScriptID = nil
+                    self.activeScriptID = created.id
                     self.activeAdHocText = nil
-                    let fileTitle = url.deletingPathExtension().lastPathComponent
-                    self.activeScriptTitle = fileTitle.isEmpty ? "Imported Presentation" : fileTitle
+                    self.activeScriptTitle = created.displayTitle
+                    self.activeTargetWPM = created.targetWPM
                     self.rememberDocumentURL(url)
                 }
             } catch {
@@ -635,7 +691,7 @@ class TextreamService: NSObject, ObservableObject {
     /// Returns true if it's safe to proceed (saved, discarded, or no changes).
     /// Returns false if the user cancelled.
     func confirmDiscardIfNeeded() -> Bool {
-        guard hasUnsavedChanges else { return true }
+        guard currentFileURL != nil, hasUnsavedChanges else { return true }
 
         let alert = NSAlert()
         alert.messageText = "You have unsaved changes"
@@ -702,6 +758,7 @@ class TextreamService: NSObject, ObservableObject {
             let loadedPages = try JSONDecoder().decode([String].self, from: data)
             guard !loadedPages.isEmpty else { return }
             pages = loadedPages
+            pageTitles = []
             savedPages = loadedPages
             currentPageIndex = 0
             readPages.removeAll()
@@ -820,7 +877,11 @@ class TextreamService: NSObject, ObservableObject {
         activeAdHocText = nil
 
         ScriptLibraryStore.shared.selectScript(script)
+        activeScriptID = script.id
+        activeScriptTitle = script.displayTitle
+        activeTargetWPM = script.targetWPM
         pages = script.pages
+        pageTitles = script.pageTitles
         savedPages = script.pages
         currentPageIndex = targetPage
         readPages = [targetPage]
@@ -914,22 +975,30 @@ class TextreamService: NSObject, ObservableObject {
             }
 
             externalDisplayController.cancelPendingDismiss()
+            let restartChapterTitle: String? = (directorIsReading || launchedExternally || activeAdHocText != nil)
+                ? nil
+                : titleForPage(at: currentPageIndex)
             overlayController.restartCurrentPage(
                 text: trimmed,
                 hasNextPage: hasNext,
+                chapterTitle: restartChapterTitle,
                 anchorTimestamp: restartAnchorTimestamp,
                 obsAnchored: restartOBSAnchored
             )
             updatePageInfo()
 
-            let words = splitTextIntoWords(trimmed)
-            let totalCharCount = words.joined(separator: " ").count
-            let paragraphBreaks = paragraphBreakWordIndices(in: trimmed)
+            let promptScript = overlayController.overlayContent.promptScript
+            let words = overlayController.overlayContent.words
+            let totalCharCount = promptScript.characterCount
+            let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
+            let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
 
             externalDisplayController.overlayContent.words = words
+            externalDisplayController.overlayContent.promptScript = promptScript
             externalDisplayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreaks
             externalDisplayController.overlayContent.totalCharCount = totalCharCount
             externalDisplayController.overlayContent.hasNextPage = hasNext
+            externalDisplayController.overlayContent.contentRevision = OverlayContent.allocateContentRevision()
             externalDisplayController.overlayContent.takeRestartRevision &+= 1
 
             if browserServer.isRunning {
@@ -939,6 +1008,7 @@ class TextreamService: NSObject, ObservableObject {
                     totalCharCount: totalCharCount,
                     paragraphBreakBeforeWordIndices: paragraphBreaks,
                     hasNextPage: hasNext,
+                    emphasizedWordIndices: emphasizedIndices,
                     overlayContent: overlayController.overlayContent,
                     isHolding: { [weak self] in
                         self?.overlayController.takeSession.isAwaitingOBSStart ?? false
@@ -946,7 +1016,7 @@ class TextreamService: NSObject, ObservableObject {
                 )
             }
             if directorServer.isRunning {
-                directorServer.updateContent(words: words, totalCharCount: totalCharCount)
+                directorServer.updateContent(words: words, totalCharCount: totalCharCount, rawText: trimmed)
             }
 
             return StudioRemoteCommandResult(
@@ -1166,9 +1236,17 @@ class TextreamService: NSObject, ObservableObject {
         directorIsReading = true
         isPrompterActive = true
 
+        for content in [overlayController.overlayContent, externalDisplayController.overlayContent] {
+            content.pageCount = 1
+            content.currentPageIndex = 0
+            content.pagePreviews = []
+            content.pageTitles = []
+        }
+
         overlayController.show(
             text: trimmed,
             pageIndex: 0,
+            chapterTitle: nil,
             hasNextPage: false,
             targetWPM: activeTargetWPM,
             scriptID: nil,
@@ -1187,30 +1265,30 @@ class TextreamService: NSObject, ObservableObject {
                 self.restoreDirectorListeningModeIfNeeded()
             }
         )
-        for content in [overlayController.overlayContent, externalDisplayController.overlayContent] {
-            content.pageCount = 1
-            content.currentPageIndex = 0
-            content.pagePreviews = []
-        }
 
-        // Feed director server with speech recognizer
-        let words = splitTextIntoWords(trimmed)
-        let totalCharCount = words.joined(separator: " ").count
+        // Feed director server with speech recognizer & rawText
+        let promptScript = overlayController.overlayContent.promptScript
+        let words = overlayController.overlayContent.words
+        let totalCharCount = promptScript.characterCount
+        let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
+        let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
+
         directorServer.showContent(
             speechRecognizer: overlayController.speechRecognizer,
             words: words,
             totalCharCount: totalCharCount,
-            overlayContent: overlayController.overlayContent
+            overlayContent: overlayController.overlayContent,
+            rawText: trimmed
         )
 
         // Also show on external display & browser if configured
-        let paragraphBreaks = paragraphBreakWordIndices(in: trimmed)
         externalDisplayController.show(
             speechRecognizer: overlayController.speechRecognizer,
             words: words,
             totalCharCount: totalCharCount,
             paragraphBreakBeforeWordIndices: paragraphBreaks,
             hasNextPage: false,
+            promptScript: promptScript,
             takeSession: overlayController.takeSession,
             preRollSource: overlayController.overlayContent
         )
@@ -1221,6 +1299,7 @@ class TextreamService: NSObject, ObservableObject {
                 totalCharCount: totalCharCount,
                 paragraphBreakBeforeWordIndices: paragraphBreaks,
                 hasNextPage: false,
+                emphasizedWordIndices: emphasizedIndices,
                 overlayContent: overlayController.overlayContent,
                 isHolding: { [weak self] in
                     self?.overlayController.takeSession.isAwaitingOBSStart ?? false
@@ -1235,29 +1314,29 @@ class TextreamService: NSObject, ObservableObject {
         guard !trimmed.isEmpty else { return }
 
         activeAdHocText = trimmed
-        let words = splitTextIntoWords(trimmed)
-        let totalCharCount = words.joined(separator: " ").count
-        let promptScript = PromptScript(trimmed)
-        let paragraphBreaks = paragraphBreakWordIndices(in: trimmed)
 
-        // Preserve only the prefix that was both recognized by the Mac and
-        // locked in the director's edit snapshot. Recognition can advance
-        // while an update is in flight, so trusting either count alone could
-        // make newly read text unexpectedly editable or overwriteable.
+        // Update overlay content without resetting speech progress or sessionRevision
+        overlayController.overlayContent.applyScriptText(trimmed, hasNextPage: false)
+        externalDisplayController.overlayContent.applyScriptText(trimmed, hasNextPage: false)
+        overlayController.updatePendingTakeText(trimmed)
+
+        let promptScript = overlayController.overlayContent.promptScript
+        let words = overlayController.overlayContent.words
+        let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
+        let totalCharCount = promptScript.characterCount
+        let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
+        overlayController.takeSession.updateLiveScript(promptScript)
+
+        // Normalize identically to Web Director JS before converting incoming UTF-16 raw offset to plain prompt offset
+        let normalizedRaw = DirectorServer.normalizeDirectorRawText(trimmed)
+        let parsed = PromptMarkupParser.parse(normalizedRaw)
+        let plainReadOffset = parsed.plainCharOffset(forUTF16RawOffset: max(0, readCharCount))
+
         let recognizedCharCount = overlayController.speechRecognizer.recognizedCharCount
         let preservedCharCount = min(
             totalCharCount,
-            min(recognizedCharCount, max(0, readCharCount))
+            min(recognizedCharCount, max(0, plainReadOffset))
         )
-
-        // Update overlay content without resetting speech progress
-        overlayController.overlayContent.words = words
-        overlayController.overlayContent.promptScript = promptScript
-        overlayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreaks
-        overlayController.overlayContent.totalCharCount = totalCharCount
-        overlayController.overlayContent.hasNextPage = false
-        overlayController.takeSession.updateLiveScript(promptScript)
-        overlayController.updatePendingTakeText(trimmed)
 
         // Update the speech recognizer with new full text once active take has begun
         if !overlayController.overlayContent.isPreRollActive {
@@ -1265,18 +1344,15 @@ class TextreamService: NSObject, ObservableObject {
         }
 
         // Update director server
-        directorServer.updateContent(words: words, totalCharCount: totalCharCount)
+        directorServer.updateContent(words: words, totalCharCount: totalCharCount, rawText: trimmed)
 
-        // Update external display & browser
-        externalDisplayController.overlayContent.words = words
-        externalDisplayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreaks
-        externalDisplayController.overlayContent.totalCharCount = totalCharCount
         if browserServer.isRunning {
             browserServer.updateContent(
                 words: words,
                 totalCharCount: totalCharCount,
                 paragraphBreakBeforeWordIndices: paragraphBreaks,
-                hasNextPage: false
+                hasNextPage: false,
+                emphasizedWordIndices: emphasizedIndices
             )
         }
     }
@@ -1397,6 +1473,12 @@ class TextreamService: NSObject, ObservableObject {
         }
         let takeNumber = takeHistoryStore.takeNumber(for: record.id)
         exportTake(record, format: format, takeNumber: takeNumber)
+    }
+
+    /// Exports chapter markers directly from the active script (estimated timestamps via target WPM).
+    func exportScriptChapters(for script: DanteScript, format: TakeExportFormat) {
+        let estimated = TakeTranscriptRecord.estimatedRecord(from: script)
+        exportLastTake(format: format, record: estimated)
     }
 
     // URL scheme handler: dante://read?text=Hello%20World (never triggers OBS StartRecord, mutates activeScriptID, or interrupts an active take)

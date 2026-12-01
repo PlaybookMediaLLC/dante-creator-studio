@@ -107,6 +107,16 @@ nonisolated struct ScriptPushResult: Equatable, Sendable {
     var allSucceeded: Bool { failedCount == 0 }
 }
 
+nonisolated struct ScriptLibrarySyncSnapshot: Equatable, Sendable {
+    let scripts: [DanteScript]
+    let folders: [DanteFolder]
+
+    nonisolated init(scripts: [DanteScript], folders: [DanteFolder]) {
+        self.scripts = scripts
+        self.folders = folders
+    }
+}
+
 /// Platform-agnostic 1-RTT local Wi-Fi Bonjour sync bridge implemented by
 /// `StudioRemoteClient` on iOS/iPadOS and mockable in both macOS and iOS tests.
 @MainActor
@@ -127,6 +137,9 @@ protocol ScriptSyncTransport: Sendable {
     func ensureSubscription() async throws
     func deleteExpiredRecords(ids: [UUID]) async throws
     func resetAccountState() async
+    func fetchAllFolders() async throws -> [DanteFolder]
+    func push(folders: [DanteFolder]) async throws
+    func fetchSnapshot() async throws -> ScriptLibrarySyncSnapshot
 }
 
 extension ScriptSyncTransport {
@@ -147,6 +160,13 @@ extension ScriptSyncTransport {
     func ensureSubscription() async throws {}
     func deleteExpiredRecords(ids: [UUID]) async throws {}
     func resetAccountState() async {}
+    func fetchAllFolders() async throws -> [DanteFolder] { [] }
+    func push(folders: [DanteFolder]) async throws {}
+    func fetchSnapshot() async throws -> ScriptLibrarySyncSnapshot {
+        let scripts = try await fetchAllScripts()
+        let folders = try await fetchAllFolders()
+        return ScriptLibrarySyncSnapshot(scripts: scripts, folders: folders)
+    }
 }
 
 /// Deterministic in-memory transport used by automated unit tests to simulate
@@ -155,6 +175,7 @@ extension ScriptSyncTransport {
 @MainActor
 final class InMemoryScriptSyncTransport: ScriptSyncTransport {
     private var storage: [UUID: DanteScript] = [:]
+    private var folderStorage: [UUID: DanteFolder] = [:]
     private var available: Bool
     private var hasRegisteredSubscription = false
     var availabilityOverride: ScriptSyncAvailability?
@@ -167,14 +188,23 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
 
     private(set) var subscriptionRegisteredCount = 0
     private(set) var pushCallCount = 0
+    private(set) var folderPushCallCount = 0
     private(set) var pushedScriptBatches: [[DanteScript]] = []
+    private(set) var lastPushedFolders: [DanteFolder] = []
     private(set) var expiredDeletedIDs: [UUID] = []
     private(set) var accountResetCount = 0
 
-    init(initialScripts: [DanteScript] = [], available: Bool = true) {
+    init(
+        initialScripts: [DanteScript] = [],
+        initialFolders: [DanteFolder] = [],
+        available: Bool = true
+    ) {
         self.available = available
         for script in initialScripts {
             storage[script.id] = script
+        }
+        for folder in initialFolders {
+            folderStorage[folder.id] = folder
         }
     }
 
@@ -200,6 +230,22 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
 
     func storedScripts() -> [DanteScript] {
         Array(storage.values)
+    }
+
+    func storedFolders() -> [DanteFolder] {
+        Array(folderStorage.values)
+    }
+
+    func fetchAllFolders() async throws -> [DanteFolder] {
+        Array(folderStorage.values)
+    }
+
+    func push(folders: [DanteFolder]) async throws {
+        folderPushCallCount += 1
+        lastPushedFolders = folders
+        for folder in folders {
+            folderStorage[folder.id] = folder
+        }
     }
 
     func isAvailable() async -> Bool {
@@ -349,7 +395,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     nonisolated static let databaseSubscriptionID = "dante-private-db-changes"
     private static let zoneName = "DanteScriptsZone"
     private static let recordType = "DanteScriptRecord"
+    private static let folderRecordType = "DanteFolderRecord"
     private static let zoneChangeTokenDefaultsKey = "dante.cloudkit.zoneChangeToken.DanteScriptsZone"
+    private static let cachedFoldersDefaultsKey = "dante.cloudkit.cachedFolders.v1"
     private static let accountFingerprintDefaultsKey = "dante.cloudkit.accountFingerprint.v1"
     private static let maxBatchRecordCount = 100
     private static let maxBatchByteSize = 500 * 1024
@@ -365,9 +413,11 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     private var hasVerifiedSubscriptionThisLaunch = false
     private var hasVerifiedAccountThisLaunch = false
     private var cachedSystemFieldsByID: [UUID: Data] = [:]
+    private var cachedRemoteFoldersByID: [UUID: DanteFolder]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.cachedRemoteFoldersByID = Self.loadCachedFolders(from: defaults)
     }
 
     nonisolated static func isPreviewOrTestEnvironment() -> Bool {
@@ -522,12 +572,15 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     }
 
     func fetchChanges() async throws -> ScriptZoneChangesResult {
-        let savedToken = loadSavedChangeToken()
+        // One-time upgrade hydration: if a zone token predates folder persistence,
+        // run a single full-zone fetch so pre-existing remote folders are hydrated once.
+        let savedToken = needsOneTimeFolderHydration ? nil : loadSavedChangeToken()
         do {
             return try await fetchZoneChanges(since: savedToken)
         } catch {
             if Self.isZoneOrTokenResetError(error) {
                 clearSavedChangeToken()
+                clearCachedFolders()
                 hasVerifiedZoneThisLaunch = false
                 cachedSystemFieldsByID.removeAll()
                 return try await fetchZoneChanges(since: nil)
@@ -544,6 +597,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         try await ensureZoneExists(in: db)
 
         var cursorToken = initialToken
+        var workingFoldersByID = initialToken == nil ? [:] : cachedRemoteFoldersByID
         var scriptsByID: [UUID: DanteScript] = [:]
         var deletedIDs: Set<UUID> = []
         var pagesFetched = 0
@@ -565,15 +619,23 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                         scriptsByID[parsed.id] = parsed
                         deletedIDs.remove(parsed.id)
                         cacheSystemFields(from: record, for: parsed.id)
+                    } else if record.recordType == Self.folderRecordType, let parsedFolder = Self.folder(from: record) {
+                        workingFoldersByID[parsedFolder.id] = parsedFolder
+                        cacheSystemFields(from: record, for: parsedFolder.id)
                     }
                 }
             }
 
-            for deletion in page.deletions where deletion.recordType == Self.recordType {
-                if let id = UUID(uuidString: deletion.recordID.recordName) {
+            for deletion in page.deletions {
+                if deletion.recordType == Self.recordType,
+                   let id = UUID(uuidString: deletion.recordID.recordName) {
                     scriptsByID.removeValue(forKey: id)
                     cachedSystemFieldsByID.removeValue(forKey: id)
                     deletedIDs.insert(id)
+                } else if deletion.recordType == Self.folderRecordType,
+                          let id = UUID(uuidString: deletion.recordID.recordName) {
+                    workingFoldersByID.removeValue(forKey: id)
+                    cachedSystemFieldsByID.removeValue(forKey: id)
                 }
             }
 
@@ -591,6 +653,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         if let finalToken = cursorToken {
             saveChangeToken(finalToken)
         }
+        cachedRemoteFoldersByID = workingFoldersByID
+        saveCachedFolders()
 
         return ScriptZoneChangesResult(
             changedScripts: Array(scriptsByID.values),
@@ -773,6 +837,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         hasVerifiedSubscriptionThisLaunch = false
         hasVerifiedAccountThisLaunch = false
         cachedSystemFieldsByID.removeAll()
+        clearCachedFolders()
         if let container = containerIfEntitled() {
             await verifyAccountFingerprintIfNeeded(in: container)
         }
@@ -787,6 +852,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             if let previous, previous != digest {
                 clearSavedChangeToken()
                 cachedSystemFieldsByID.removeAll()
+                clearCachedFolders()
                 hasVerifiedZoneThisLaunch = false
                 hasVerifiedSubscriptionThisLaunch = false
             }
@@ -843,6 +909,15 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         record["presetID"] = script.presetID?.rawValue as CKRecordValue?
         record["targetWPM"] = NSNumber(value: script.targetWPM)
         record["isPinned"] = NSNumber(value: script.isPinned ? 1 : 0)
+        record["folderID"] = script.folderID?.uuidString as CKRecordValue?
+        if let tagsData = try? JSONEncoder().encode(script.tags),
+           let tagsJSON = String(data: tagsData, encoding: .utf8) {
+            record["tagsJSON"] = tagsJSON as CKRecordValue
+        }
+        if let titlesData = try? JSONEncoder().encode(script.pageTitles),
+           let titlesJSON = String(data: titlesData, encoding: .utf8) {
+            record["pageTitlesJSON"] = titlesJSON as CKRecordValue
+        }
         record["createdAt"] = script.createdAt as CKRecordValue
         record["updatedAt"] = script.updatedAt as CKRecordValue
         record["deletedAt"] = script.deletedAt as CKRecordValue?
@@ -863,6 +938,23 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         let presetID = (record["presetID"] as? String).flatMap(CreatorPresetID.init(rawValue:))
         let targetWPM = (record["targetWPM"] as? NSNumber)?.intValue ?? ScriptMetrics.defaultWPM
         let isPinned = ((record["isPinned"] as? NSNumber)?.intValue ?? 0) != 0
+        let folderID = (record["folderID"] as? String).flatMap(UUID.init(uuidString:))
+        let tags: [String]
+        if let tagsJSON = record["tagsJSON"] as? String,
+           let data = tagsJSON.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            tags = decoded
+        } else {
+            tags = []
+        }
+        let pageTitles: [String]
+        if let titlesJSON = record["pageTitlesJSON"] as? String,
+           let data = titlesJSON.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            pageTitles = decoded
+        } else {
+            pageTitles = []
+        }
         let createdAt = record["createdAt"] as? Date ?? Date()
         let updatedAt = record["updatedAt"] as? Date ?? createdAt
         let deletedAt = record["deletedAt"] as? Date
@@ -873,6 +965,134 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             presetID: presetID,
             targetWPM: targetWPM,
             isPinned: isPinned,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            deletedAt: deletedAt,
+            folderID: folderID,
+            tags: tags,
+            pageTitles: pageTitles
+        )
+    }
+
+    func fetchAllFolders() async throws -> [DanteFolder] {
+        guard containerIfEntitled() != nil else { return [] }
+        return Array(cachedRemoteFoldersByID.values)
+    }
+
+    func push(folders: [DanteFolder]) async throws {
+        guard !folders.isEmpty else { return }
+        guard let container = containerIfEntitled() else { return }
+        let db = container.privateCloudDatabase
+        try await ensureZoneExists(in: db)
+
+        let foldersByID = Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+        var didSaveAny = false
+        defer {
+            if didSaveAny {
+                saveCachedFolders()
+            }
+        }
+
+        var firstError: Error?
+        var offset = 0
+        while offset < folders.count {
+            let end = min(offset + Self.maxBatchRecordCount, folders.count)
+            let chunk = Array(folders[offset..<end])
+            offset = end
+
+            let records = chunk.map { makeFolderRecord(from: $0) }
+            let result = try await db.modifyRecords(
+                saving: records,
+                deleting: [],
+                savePolicy: .changedKeys,
+                atomically: false
+            )
+            for (_, saveOutcome) in result.saveResults {
+                if case .success(let saved) = saveOutcome,
+                   let id = UUID(uuidString: saved.recordID.recordName) {
+                    cacheSystemFields(from: saved, for: id)
+                    if let savedFolder = foldersByID[id] {
+                        cachedRemoteFoldersByID[id] = savedFolder
+                        didSaveAny = true
+                    }
+                } else if case .failure(let error) = saveOutcome, firstError == nil {
+                    firstError = error
+                }
+            }
+        }
+        if let firstError {
+            throw firstError
+        }
+    }
+
+    var needsOneTimeFolderHydration: Bool {
+        defaults.data(forKey: Self.cachedFoldersDefaultsKey) == nil
+    }
+
+    var cachedRemoteFoldersSnapshot: [DanteFolder] {
+        ScriptLibraryPersistence.sortedFolders(Array(cachedRemoteFoldersByID.values))
+    }
+
+    static func loadCachedFolders(from defaults: UserDefaults) -> [UUID: DanteFolder] {
+        guard let data = defaults.data(forKey: cachedFoldersDefaultsKey) else { return [:] }
+        let folders = ScriptLibraryJSONCodec.decodeArrayLossy(DanteFolder.self, from: data)
+        return Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+    }
+
+    private func saveCachedFolders() {
+        let sorted = ScriptLibraryPersistence.sortedFolders(Array(cachedRemoteFoldersByID.values))
+        if let data = try? ScriptLibraryJSONCodec.encode(sorted) {
+            defaults.set(data, forKey: Self.cachedFoldersDefaultsKey)
+        }
+    }
+
+    private func clearCachedFolders() {
+        cachedRemoteFoldersByID.removeAll()
+        defaults.removeObject(forKey: Self.cachedFoldersDefaultsKey)
+    }
+
+    private func makeFolderRecord(from folder: DanteFolder) -> CKRecord {
+        let record: CKRecord
+        if let encodedFields = cachedSystemFieldsByID[folder.id],
+           let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: encodedFields) {
+            unarchiver.requiresSecureCoding = true
+            if let restored = CKRecord(coder: unarchiver) {
+                record = restored
+            } else {
+                let recordID = CKRecord.ID(recordName: folder.id.uuidString, zoneID: Self.zoneID)
+                record = CKRecord(recordType: Self.folderRecordType, recordID: recordID)
+            }
+            unarchiver.finishDecoding()
+        } else {
+            let recordID = CKRecord.ID(recordName: folder.id.uuidString, zoneID: Self.zoneID)
+            record = CKRecord(recordType: Self.folderRecordType, recordID: recordID)
+        }
+        record["name"] = folder.name as CKRecordValue
+        record["colorToken"] = folder.colorToken.rawValue as CKRecordValue
+        record["iconName"] = folder.iconName as CKRecordValue
+        record["sortOrder"] = NSNumber(value: folder.sortOrder)
+        record["createdAt"] = folder.createdAt as CKRecordValue
+        record["updatedAt"] = folder.updatedAt as CKRecordValue
+        record["deletedAt"] = folder.deletedAt as CKRecordValue?
+        return record
+    }
+
+    private static func folder(from record: CKRecord) -> DanteFolder? {
+        guard let id = UUID(uuidString: record.recordID.recordName) else { return nil }
+        let name = record["name"] as? String ?? "Untitled Project"
+        let colorRaw = record["colorToken"] as? String ?? ""
+        let colorToken = FolderColorToken(rawValue: colorRaw) ?? .blue
+        let iconName = record["iconName"] as? String ?? DanteFolder.defaultIconName
+        let sortOrder = (record["sortOrder"] as? NSNumber)?.intValue ?? 0
+        let createdAt = record["createdAt"] as? Date ?? Date()
+        let updatedAt = record["updatedAt"] as? Date ?? createdAt
+        let deletedAt = record["deletedAt"] as? Date
+        return DanteFolder(
+            id: id,
+            name: name,
+            colorToken: colorToken,
+            iconName: iconName,
+            sortOrder: sortOrder,
             createdAt: createdAt,
             updatedAt: updatedAt,
             deletedAt: deletedAt
@@ -954,7 +1174,7 @@ nonisolated struct SyncedScriptFingerprint: Codable, Equatable, Sendable {
     init(script: DanteScript) {
         self.syncTimestampMillis = Int64((script.syncTimestamp.timeIntervalSince1970 * 1000.0).rounded())
         self.isDeleted = script.isDeleted
-        let canonical = "\(script.title)\u{1E}\(script.pages.joined(separator: "\u{1F}"))\u{1E}\(script.targetWPM)\u{1E}\(script.isPinned ? "1" : "0")\u{1E}\(script.presetID?.rawValue ?? "")"
+        let canonical = "\(script.title)\u{1E}\(script.pages.joined(separator: "\u{1F}"))\u{1E}\(script.targetWPM)\u{1E}\(script.isPinned ? "1" : "0")\u{1E}\(script.presetID?.rawValue ?? "")\u{1E}\(script.folderID?.uuidString ?? "")\u{1E}\(script.tags.joined(separator: "\u{1F}"))\u{1E}\(script.pageTitles.joined(separator: "\u{1F}"))"
         #if canImport(CryptoKit)
         let digest = SHA256.hash(data: Data(canonical.utf8))
         self.contentDigest = digest.map { String(format: "%02x", $0) }.joined()
@@ -1080,6 +1300,45 @@ final class ScriptSyncCoordinator {
             enabled: enabled,
             pullOnly: false
         )
+    }
+
+    /// Pulls remote scripts and folders, merges with deterministic LWW, pushes dirty
+    /// local changes, and transitions to `.offline` if folder sync fails (excluding
+    /// `.unknownItem` on legacy schemas without `DanteFolderRecord`).
+    func synchronize(
+        localScripts: [DanteScript],
+        localFolders: [DanteFolder],
+        enabled: Bool
+    ) async -> ScriptLibrarySyncSnapshot {
+        let mergedScripts = await synchronize(localScripts: localScripts, enabled: enabled)
+        guard enabled, case .idle = status else {
+            return ScriptLibrarySyncSnapshot(scripts: mergedScripts, folders: localFolders)
+        }
+        do {
+            let remoteFolders = try await transport.fetchAllFolders()
+            let mergedFolders = DanteFolder.merge(local: localFolders, remote: remoteFolders)
+            let remoteByID = Dictionary(uniqueKeysWithValues: remoteFolders.map { ($0.id, $0) })
+            let dirtyFolders = mergedFolders.filter { folder in
+                guard let remote = remoteByID[folder.id] else { return true }
+                return !folder.isSyncEquivalent(to: remote)
+            }
+            if !dirtyFolders.isEmpty {
+                do {
+                    try await transport.push(folders: dirtyFolders)
+                } catch {
+                    #if canImport(CloudKit)
+                    if let ckError = error as? CKError, ckError.code == .unknownItem {
+                        return ScriptLibrarySyncSnapshot(scripts: mergedScripts, folders: mergedFolders)
+                    }
+                    #endif
+                    throw error
+                }
+            }
+            return ScriptLibrarySyncSnapshot(scripts: mergedScripts, folders: mergedFolders)
+        } catch {
+            updateStatus(.offline)
+            return ScriptLibrarySyncSnapshot(scripts: mergedScripts, folders: localFolders)
+        }
     }
 
     private func enqueueAndAwait(
