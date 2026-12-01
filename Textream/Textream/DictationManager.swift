@@ -126,7 +126,7 @@ class DictationManager {
 
     @ObservationIgnored nonisolated(unsafe) private var finalizationTimeout: DispatchWorkItem?
     private var sessionGeneration: Int = 0
-    private var liveASRLease: SpeechResourceLease?
+    @ObservationIgnored nonisolated(unsafe) private var liveASRLease: SpeechResourceLease?
 
     init() {
         Self.activeInstances.add(self)
@@ -152,11 +152,16 @@ class DictationManager {
         localEngineSessionID = nil
         let ownership = localModelOwnership
         localModelOwnership = nil
+        let leaseToRelease = liveASRLease
+        liveASRLease = nil
         localAudioConverter = nil
         localConverterInputFormat = nil
         localConverterOutputFormat = nil
         requestLock.unlock()
 
+        if let leaseToRelease {
+            SpeechResourceArbiter.shared.releaseLease(leaseToRelease)
+        }
         if let activeApple {
             Task { @MainActor in
                 activeApple.cancel()
@@ -181,11 +186,23 @@ class DictationManager {
         if engine != .local {
             releaseLocalModel()
         }
-        if liveASRLease == nil {
-            liveASRLease = SpeechResourceArbiter.shared.acquireLease(
+        requestLock.lock()
+        let needsLease = (liveASRLease == nil)
+        requestLock.unlock()
+        if needsLease {
+            let acquired = SpeechResourceArbiter.shared.acquireLease(
                 priority: .liveASR,
                 label: "macos-dictation"
             )
+            requestLock.lock()
+            let existing = liveASRLease
+            if existing == nil {
+                liveASRLease = acquired
+            }
+            requestLock.unlock()
+            if existing != nil {
+                SpeechResourceArbiter.shared.releaseLease(acquired)
+            }
         }
         self.engine = engine
         self.requireOnDeviceRecognition = requireOnDevice
@@ -224,10 +241,7 @@ class DictationManager {
         if releaseModel {
             releaseLocalModel()
         }
-        if let lease = liveASRLease {
-            liveASRLease = nil
-            SpeechResourceArbiter.shared.releaseLease(lease)
-        }
+        releaseLiveASRLease()
     }
 
     /// Stop the microphone immediately, but keep callbacks alive until queued speech is finalized.
@@ -396,8 +410,11 @@ class DictationManager {
     }
 
     private func releaseLiveASRLease() {
-        if let lease = liveASRLease {
-            liveASRLease = nil
+        requestLock.lock()
+        let lease = liveASRLease
+        liveASRLease = nil
+        requestLock.unlock()
+        if let lease {
             SpeechResourceArbiter.shared.releaseLease(lease)
         }
     }
