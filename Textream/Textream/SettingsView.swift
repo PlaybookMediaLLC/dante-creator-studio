@@ -185,13 +185,14 @@ struct NotchPreviewContent: View {
     private static let previewText = """
     Good morning, and thank you for being here. [smile]
 
-    Today I want to share a simple idea: clear communication begins when we slow down and connect with one person at a time. The words matter, but the space between them matters too. [pause]
+    Today I want to share a simple idea: clear communication begins when we **slow down** and connect with one person at a time. The words matter, but the space between them matters too. [pause]
 
-    Take a breath, look into the camera, and let each sentence land. [look at camera] When we speak with calm and purpose, even a complex message becomes easier to understand.
+    Take a breath, look into the camera, and let **each sentence land**. [look at camera] When we speak with calm and purpose, even a complex message becomes easier to understand.
 
     So keep your pace steady, trust the story, and bring the message home. Thank you for listening. [nod]
     """
-    private static let previewWords = splitTextIntoWords(previewText)
+    private static let previewScript = PromptScript(previewText)
+    private static let previewWords = previewScript.words.map(\.text)
     private static let paragraphBreaks = paragraphBreakWordIndices(in: previewText)
     private static let wordTrackingAnchorWordIndex = 18
     private static let highlightedCount = previewWords
@@ -239,9 +240,7 @@ struct NotchPreviewContent: View {
             let yOffset = 60 * offsetPhase
             let isPinned = settings.overlayMode == .pinned
             let activePalette = isPinned ? darkPalette : floatingPalette
-            // Match the compact live notch's text viewport. Its bottom controls
-            // and resize handle consume 24 + 8 + 2 + 10 points even though the
-            // settings preview deliberately leaves that chrome invisible.
+            let isDarkPreviewSurface = isPinned ? true : floatingPalette.isDark
             let pinnedBottomChromeHeight: CGFloat = isPinned ? 44 : 0
             let outerHorizontalPadding: CGFloat = isPinned ? 16 : 0
             let textHorizontalPadding: CGFloat = isPinned ? 12 : 16
@@ -318,7 +317,7 @@ struct NotchPreviewContent: View {
                         words: Self.previewWords,
                         highlightedCharCount: settings.listeningMode == .wordTracking
                             ? Self.highlightedCount
-                            : Self.previewWords.count * 5,
+                            : Self.previewScript.characterCount,
                         font: settings.font,
                         highlightColor: previewHighlightColor,
                         cueColor: previewCueColor,
@@ -331,10 +330,21 @@ struct NotchPreviewContent: View {
                         readingPositionTransitionDuration: reduceMotion ? 0 : 0.28,
                         paragraphBreakBeforeWordIndices: settings.showParagraphDividers
                             ? Self.paragraphBreaks
-                            : []
+                            : [],
+                        promptScript: Self.previewScript,
+                        lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                        horizontalMarginPercent: settings.readingMarginPercent,
+                        baseHorizontalInset: textHorizontalPadding,
+                        minTextColumnWidth: 160,
+                        eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
+                        emphasizedFont: settings.emphasizedFont,
+                        emphasisColor: settings.resolvedEmphasisColor(
+                            isDarkSurface: isDarkPreviewSurface,
+                            isTranslucentSurface: !isPinned && settings.floatingGlassEffect
+                        ),
+                        isDarkSurface: isDarkPreviewSurface
                     )
                     .id("\(readingPreviewLayoutIdentity)|\(previewCycle)")
-                    .padding(.horizontal, textHorizontalPadding)
                     .padding(.top, textTopPadding)
 
                     Color.clear
@@ -1413,6 +1423,33 @@ struct SettingsView: View {
                 )
             }
 
+            SettingsSection(title: "Script import", palette: palette) {
+                SettingsToggleRow(
+                    title: "Split Markdown # headings into pages",
+                    subtitle: "Turn headings in imported .md and .docx files into separate pages and NLE chapter markers.",
+                    icon: "doc.badge.arrow.up",
+                    isOn: $settings.splitMarkdownOnHeadings,
+                    palette: palette
+                )
+
+                if settings.splitMarkdownOnHeadings {
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsRow(
+                        title: "Heading split level",
+                        subtitle: "Choose whether only # headings or both # and ## headings start a new page.",
+                        palette: palette
+                    ) {
+                        SettingsSegmentedPill(
+                            options: MarkdownHeadingSplitLevel.allCases,
+                            selection: $settings.markdownHeadingSplitLevel,
+                            palette: palette,
+                            labelForOption: \.displayName
+                        )
+                    }
+                }
+            }
+
             SettingsSection(title: "Live session", palette: palette) {
                 SettingsRow(
                     title: "Teleprompter text size",
@@ -1918,6 +1955,133 @@ struct SettingsView: View {
                     isOn: $settings.showLastSpokenWords,
                     palette: palette
                 )
+            }
+
+            SettingsSection(title: "Reading ergonomics", palette: palette) {
+                SettingsInlinePrompterPreview(
+                    fontFamily: settings.fontFamilyPreset,
+                    fontSize: settings.teleprompterFontSize,
+                    highlightColor: settings.fontColorPreset,
+                    cueColor: settings.cueColorPreset,
+                    cueBrightness: settings.cueBrightness,
+                    palette: palette,
+                    marginPercent: settings.readingMarginPercent,
+                    lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                    eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
+                    emphasisColorPreset: settings.emphasisColorPreset
+                )
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Horizontal text margins",
+                    subtitle: "Narrow the text column to reduce horizontal eye sweep on wide screens.",
+                    icon: "arrow.left.and.right.text.vertical",
+                    palette: palette
+                ) {
+                    HStack(spacing: 10) {
+                        Slider(
+                            value: $settings.readingMarginPercent,
+                            in: ReadingErgonomicsBounds.marginRange,
+                            step: ReadingErgonomicsBounds.marginStep
+                        )
+                        .frame(width: 140)
+                        .tint(palette.accent)
+                        .accessibilityLabel("Horizontal text margins")
+                        Text("\(Int((settings.readingMarginPercent * 100).rounded()))%")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 36, alignment: .trailing)
+                    }
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Line spacing",
+                    subtitle: "Add vertical breathing room between lines for fast sight-reading.",
+                    icon: "text.line.first.and.arrowtriangle.forward",
+                    palette: palette
+                ) {
+                    HStack(spacing: 10) {
+                        Slider(
+                            value: $settings.lineSpacingMultiplier,
+                            in: ReadingErgonomicsBounds.lineSpacingRange,
+                            step: ReadingErgonomicsBounds.lineSpacingStep
+                        )
+                        .frame(width: 140)
+                        .tint(palette.accent)
+                        .accessibilityLabel("Line spacing")
+                        Text(String(format: "%.2f×", settings.lineSpacingMultiplier))
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 42, alignment: .trailing)
+                    }
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Eye-line focal guide",
+                    subtitle: "Anchor your gaze to the active reading line with side arrows or a soft focus band.",
+                    icon: "scope",
+                    palette: palette
+                ) {
+                    SettingsSegmentedPill(
+                        options: EyeLineIndicatorStyle.allCases,
+                        selection: $settings.eyeLineIndicatorStyle,
+                        palette: palette,
+                        labelForOption: \.shortLabel
+                    )
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Vocal emphasis (**bold**) color",
+                    subtitle: "Accent color for words wrapped in **double asterisks**, auto-adapted for Dark & Light modes.",
+                    icon: "bold",
+                    palette: palette
+                ) {
+                    HStack(spacing: 6) {
+                        ForEach(EmphasisColorPreset.allCases) { preset in
+                            let isSelected = settings.emphasisColorPreset == preset
+                            let swatchColor = preset.resolvedColor(
+                                isDarkSurface: palette.isDark,
+                                primaryColorRawValue: settings.fontColorPreset.rawValue
+                            )
+                            Button {
+                                settings.emphasisColorPreset = preset
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(swatchColor)
+                                        .frame(width: 18, height: 18)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(palette.borderStrong, lineWidth: 1)
+                                        )
+                                    if preset == .auto {
+                                        Text("A")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(palette.isDark ? Color.black : Color.white)
+                                    }
+                                }
+                                .padding(2)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(isSelected ? palette.accent : Color.clear, lineWidth: 1.8)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help(preset.displayName)
+                            .accessibilityLabel("Vocal emphasis color: \(preset.displayName)")
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        }
+                    }
+                }
             }
 
             SettingsSection(
