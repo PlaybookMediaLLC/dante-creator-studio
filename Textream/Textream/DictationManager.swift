@@ -189,11 +189,11 @@ class DictationManager {
         requestLock.lock()
         let needsLease = (liveASRLease == nil)
         requestLock.unlock()
-        if needsLease {
-            let acquired = SpeechResourceArbiter.shared.acquireLease(
-                priority: .liveASR,
-                label: "macos-dictation"
-            )
+        if needsLease,
+           let acquired = SpeechResourceArbiter.shared.acquireLease(
+               priority: .liveASR,
+               label: "macos-dictation"
+           ) {
             requestLock.lock()
             let existing = liveASRLease
             if existing == nil {
