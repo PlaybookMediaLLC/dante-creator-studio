@@ -244,21 +244,31 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        var importURLs: [URL] = []
         for url in urls {
             let ext = url.pathExtension.lowercased()
             if ext == DanteAppLinks.fileExtension {
                 TextreamService.shared.openFileAtURL(url)
-                // Show the main window for file opens
                 for window in NSApp.windows where !(window is NSPanel) {
                     window.makeKeyAndOrderFront(nil)
                 }
                 NSApp.activate(ignoringOtherApps: true)
+            } else if url.isFileURL && ScriptImportFormat.isSupported(url: url) {
+                importURLs.append(url)
             } else if TextreamService.allowedVisualReadText(from: url) != nil {
                 let wasExternal = TextreamService.shared.launchedExternally
                 if TextreamService.shared.handleURL(url), !wasExternal {
                     NSApp.setActivationPolicy(.accessory)
                 }
             }
+        }
+        if !importURLs.isEmpty {
+            NSApp.setActivationPolicy(.regular)
+            for window in NSApp.windows where !(window is NSPanel) {
+                window.makeKeyAndOrderFront(nil)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            TextreamService.shared.requestImport(urls: importURLs)
         }
     }
 }
@@ -280,6 +290,8 @@ struct TextreamApp: App {
                 .onOpenURL { url in
                     if url.pathExtension.lowercased() == DanteAppLinks.fileExtension {
                         TextreamService.shared.openFileAtURL(url)
+                    } else if url.isFileURL && ScriptImportFormat.isSupported(url: url) {
+                        TextreamService.shared.requestImport(urls: [url])
                     } else {
                         _ = TextreamService.shared.handleURL(url)
                     }
@@ -325,7 +337,7 @@ struct TextreamApp: App {
                 }
                 .keyboardShortcut("n", modifiers: .command)
 
-                Button("Open File or Presentation…") {
+                Button("Import Script or Presentation…") {
                     TextreamService.shared.openFile()
                 }
                 .keyboardShortcut("o", modifiers: .command)
@@ -369,6 +381,17 @@ struct TextreamApp: App {
                     }
                 }
                 .disabled(service.lastTakeRecord == nil && takeHistory.latestExportableEntry == nil)
+
+                Menu("Export Script Chapters") {
+                    ForEach([TakeExportFormat.fcpxml, .edl, .premiereCSV]) { format in
+                        Button(format.label) {
+                            if let active = ScriptLibraryStore.shared.activeScript {
+                                TextreamService.shared.exportScriptChapters(for: active, format: format)
+                            }
+                        }
+                    }
+                }
+                .disabled(ScriptLibraryStore.shared.activeScript == nil)
 
                 Divider()
 

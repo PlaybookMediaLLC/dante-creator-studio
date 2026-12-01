@@ -66,25 +66,57 @@ struct OuterDisplayPromptView: View {
                 let baseFontPt = settings.fontSize.pointSize
                 let fitResult: SmartTextFitResult? = settings.smartTextFit.isEnabled
                     ? SmartTextFitCache.resolve(
-                        script: configuration.script,
+                        script: controller.prompt.text,
                         baseFontSize: baseFontPt,
                         viewport: geo.size,
                         configuration: settings.smartTextFit,
                         bounds: .ios(isTablet: false)
                     )
                     : nil
-                let horizontalInset = max(16, fitResult?.horizontalInset ?? 16)
+                let activeFontPt = fitResult?.fontSize ?? baseFontPt
+                let promptFont = configuration.fontFamily.uiFont(
+                    size: activeFontPt,
+                    weight: .semibold
+                )
+                let ergonomicsInsets = ReadingErgonomicsLayout.horizontalInsets(
+                    containerWidth: geo.size.width,
+                    baseLeading: 16,
+                    baseTrailing: 16,
+                    marginPercent: fitResult != nil ? 0 : settings.readingMarginPercent,
+                    minTextWidth: 160
+                )
+                let leadingInset = max(ergonomicsInsets.leading, fitResult?.horizontalInset ?? 16)
+                let trailingInset = max(ergonomicsInsets.trailing, fitResult?.horizontalInset ?? 16)
                 let topClearance = fitResult?.safeZoneRect.minY ?? 0
                 let bottomClearance = fitResult.map { max(0, geo.size.height - $0.safeZoneRect.maxY) } ?? 0
+                let anchorY = PromptReadingAnchorLayout.effectiveAnchorY(
+                    viewportHeight: geo.size.height,
+                    lineHeight: promptFont.lineHeight,
+                    position: settings.readingPosition,
+                    topOverlayClearance: topClearance,
+                    bottomOverlayClearance: bottomClearance
+                )
 
                 ZStack {
+                    if settings.eyeLineIndicatorStyle.showsBand {
+                        EyeLineGuideOverlay(
+                            style: settings.eyeLineIndicatorStyle,
+                            anchorY: anchorY,
+                            lineHeight: promptFont.lineHeight,
+                            leadingInset: leadingInset,
+                            trailingInset: trailingInset,
+                            accentColor: configuration.textColor.color,
+                            isDarkSurface: true,
+                            rendersBar: true,
+                            rendersArrows: false
+                        )
+                        .opacity(controller.isPreRollActive ? 0.25 : 1)
+                    }
+
                     PromptTextView(
                         prompt: controller.prompt,
                         highlightedCharacterCount: controller.effectiveCharacterCount,
-                        font: configuration.fontFamily.uiFont(
-                            size: fitResult?.fontSize ?? baseFontPt,
-                            weight: .semibold
-                        ),
+                        font: promptFont,
                         textColor: configuration.textColor.uiColor,
                         cueColor: configuration.cueColor.uiColor,
                         cueUnreadOpacity: configuration.cueBrightness.unreadOpacity,
@@ -95,7 +127,12 @@ struct OuterDisplayPromptView: View {
                         readingPosition: settings.readingPosition,
                         topOverlayClearance: topClearance,
                         bottomOverlayClearance: bottomClearance,
-                        horizontalTextInsets: UIEdgeInsets(top: 0, left: horizontalInset, bottom: 0, right: horizontalInset),
+                        horizontalTextInsets: UIEdgeInsets(
+                            top: 0,
+                            left: leadingInset,
+                            bottom: 0,
+                            right: trailingInset
+                        ),
                         lineSpacingOverride: fitResult?.extraLineSpacing,
                         paragraphSpacingOverride: fitResult?.paragraphSpacing,
                         centerText: fitResult != nil && settings.smartTextFit.centerTextInSafeZone,
@@ -104,7 +141,11 @@ struct OuterDisplayPromptView: View {
                         onManualScrollEnded: { _ in },
                         onSpeedAdjustmentBegan: {},
                         onSpeedAdjustmentChanged: { _, _ in },
-                        onSpeedAdjustmentEnded: {}
+                        onSpeedAdjustmentEnded: {},
+                        emphasizedFont: configuration.fontFamily.emphasizedUIFont(size: activeFontPt),
+                        emphasisColor: configuration.resolvedEmphasisUIColor,
+                        isDyslexiaFont: configuration.fontFamily == .dyslexia,
+                        lineSpacingMultiplier: settings.lineSpacingMultiplier
                     )
                     .opacity(controller.isPreRollActive ? 0.25 : 1)
                     .mask {
@@ -121,6 +162,21 @@ struct OuterDisplayPromptView: View {
                     }
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("outerDisplayPromptText")
+
+                    if settings.eyeLineIndicatorStyle.showsArrows {
+                        EyeLineGuideOverlay(
+                            style: settings.eyeLineIndicatorStyle,
+                            anchorY: anchorY,
+                            lineHeight: promptFont.lineHeight,
+                            leadingInset: leadingInset,
+                            trailingInset: trailingInset,
+                            accentColor: configuration.textColor.color,
+                            isDarkSurface: true,
+                            rendersBar: false,
+                            rendersArrows: true
+                        )
+                        .opacity(controller.isPreRollActive ? 0.25 : 1)
+                    }
 
                     if controller.isPreRollActive {
                         let minSide = min(geo.size.width, geo.size.height)

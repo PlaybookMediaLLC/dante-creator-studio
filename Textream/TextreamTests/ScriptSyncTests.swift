@@ -135,6 +135,177 @@ final class ScriptSyncTests: XCTestCase {
         }
     }
 
+    func testFolderMergeNonDestructiveDeleteAndResilientDecoding() throws {
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        let folderID = UUID()
+        let localFolder = DanteFolder(id: folderID, name: "YouTube", colorToken: .blue, updatedAt: t0)
+        let remoteRenamed = DanteFolder(id: folderID, name: "YouTube S4", colorToken: .emerald, updatedAt: t0.addingTimeInterval(30))
+
+        let mergedFolders = DanteFolder.merge(local: [localFolder], remote: [remoteRenamed], now: t0.addingTimeInterval(60))
+        XCTAssertEqual(mergedFolders.first?.name, "YouTube S4")
+        XCTAssertEqual(mergedFolders.first?.colorToken, .emerald)
+
+        // Orphan folderID resolves cleanly as Unfiled when filtering
+        let deletedFolderID = UUID()
+        let scriptInDeletedFolder = DanteScript(
+            title: "Kept Safe",
+            pages: ["Still here"],
+            folderID: deletedFolderID,
+            tags: ["Sponsor", "Q4"]
+        )
+        let unfiled = ScriptLibraryPersistence.filtered(
+            [scriptInDeletedFolder],
+            query: "",
+            folderFilter: .unfiled,
+            validFolderIDs: [folderID]
+        )
+        XCTAssertEqual(unfiled.map(\.id), [scriptInDeletedFolder.id])
+
+        // Unknown future FolderColorToken decodes safely to .blue
+        let futureFolderJSON = """
+        {
+          "id": "22222222-3333-4444-5555-666666666666",
+          "name": "Future Color",
+          "colorToken": "ultraviolet_v99",
+          "iconName": "folder.fill",
+          "sortOrder": 0,
+          "createdAt": "2026-01-01T00:00:00Z",
+          "updatedAt": "2026-01-01T00:00:00Z"
+        }
+        """
+        let decoded = try ScriptLibraryJSONCodec.makeDecoder().decode(DanteFolder.self, from: Data(futureFolderJSON.utf8))
+        XCTAssertEqual(decoded.colorToken, .blue)
+    }
+
+    @MainActor
+    func testTwoDeviceFolderTagsAndPageTitlesSynchronization() async {
+        let sharedCloud = InMemoryScriptSyncTransport()
+        let macSync = ScriptSyncCoordinator(transport: sharedCloud)
+        let iosSync = ScriptSyncCoordinator(transport: sharedCloud)
+
+        let project = DanteFolder(name: "Podcast Season 2", colorToken: .amber)
+        let macScript = DanteScript(
+            title: "Episode 1",
+            pages: ["Intro", "Guest Q&A"],
+            folderID: project.id,
+            tags: ["Audio", "Interview"],
+            pageTitles: ["Opening", "Interview"]
+        )
+
+        let afterMac = await macSync.synchronize(
+            localScripts: [macScript],
+            localFolders: [project],
+            enabled: true
+        )
+        XCTAssertEqual(afterMac.folders.count, 1)
+        XCTAssertEqual(afterMac.scripts.count, 1)
+
+        let afterIOS = await iosSync.synchronize(
+            localScripts: [],
+            localFolders: [],
+            enabled: true
+        )
+        XCTAssertEqual(afterIOS.folders.first?.name, "Podcast Season 2")
+        XCTAssertEqual(afterIOS.scripts.first?.folderID, project.id)
+        XCTAssertEqual(afterIOS.scripts.first?.tags, ["Audio", "Interview"])
+        XCTAssertEqual(afterIOS.scripts.first?.pageTitles, ["Opening", "Interview"])
+    }
+
+    @MainActor
+    private final class FailingFolderPushTransport: ScriptSyncTransport {
+        struct SimulatedNetworkError: Error {}
+        func isAvailable() async -> Bool { true }
+        func fetchAllScripts() async throws -> [DanteScript] { [] }
+        func push(scripts: [DanteScript]) async throws {}
+        func fetchAllFolders() async throws -> [DanteFolder] { [] }
+        func push(folders: [DanteFolder]) async throws { throw SimulatedNetworkError() }
+    }
+
+    @MainActor
+    func testFolderPushFailureTransitionsStatusToOffline() async {
+        let coordinator = ScriptSyncCoordinator(transport: FailingFolderPushTransport())
+        let folder = DanteFolder(name: "Client Series", colorToken: .blue)
+        let script = DanteScript(title: "Intro", pages: ["Hello"], folderID: folder.id)
+
+        let result = await coordinator.synchronize(
+            localScripts: [script],
+            localFolders: [folder],
+            enabled: true
+        )
+
+        XCTAssertEqual(coordinator.status, .offline)
+        XCTAssertEqual(result.scripts.count, 1)
+        XCTAssertEqual(result.folders.count, 1)
+    }
+
+    @MainActor
+    func testSteadyStateSyncSkipsRedundantFolderPushes() async {
+        let project = DanteFolder(name: "Weekly Vlog", colorToken: .amber)
+        let script = DanteScript(title: "Episode 1", pages: ["Opening"], folderID: project.id)
+        let transport = InMemoryScriptSyncTransport(initialScripts: [script], initialFolders: [project])
+        let coordinator = ScriptSyncCoordinator(transport: transport)
+
+        let first = await coordinator.synchronize(
+            localScripts: [script],
+            localFolders: [project],
+            enabled: true
+        )
+        XCTAssertEqual(first.folders.count, 1)
+        XCTAssertEqual(transport.folderPushCallCount, 0)
+
+        let second = await coordinator.synchronize(
+            localScripts: first.scripts,
+            localFolders: first.folders,
+            enabled: true
+        )
+        XCTAssertEqual(second.folders.count, 1)
+        XCTAssertEqual(transport.folderPushCallCount, 0)
+    }
+
+    @MainActor
+    func testCloudKitFolderCachePersistsDeduplicatesAndGatesUpgradeHydration() async throws {
+        let suiteName = "dante.tests.cloudkit.foldercache.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let freshTransport = CloudKitScriptSyncTransport(defaults: defaults)
+        XCTAssertTrue(freshTransport.needsOneTimeFolderHydration)
+        let initialFolders = try await freshTransport.fetchAllFolders()
+        XCTAssertTrue(initialFolders.isEmpty)
+
+        // Duplicate folder IDs in UserDefaults JSON must decode safely without trapping.
+        let sharedID = UUID()
+        let older = DanteFolder(
+            id: sharedID,
+            name: "Draft",
+            colorToken: .slate,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let newer = DanteFolder(
+            id: sharedID,
+            name: "Season 2",
+            colorToken: .amber,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_100)
+        )
+        let secondFolder = DanteFolder(name: "Tutorials", colorToken: .emerald)
+        let payload = try ScriptLibraryJSONCodec.encode([older, newer, secondFolder])
+        defaults.set(payload, forKey: "dante.cloudkit.cachedFolders.v1")
+
+        let decoded = CloudKitScriptSyncTransport.loadCachedFolders(from: defaults)
+        XCTAssertEqual(decoded.count, 2)
+        XCTAssertEqual(decoded[sharedID]?.name, "Season 2")
+        XCTAssertEqual(decoded[secondFolder.id]?.name, "Tutorials")
+
+        let hydratedTransport = CloudKitScriptSyncTransport(defaults: defaults)
+        XCTAssertFalse(hydratedTransport.needsOneTimeFolderHydration)
+        let cached = hydratedTransport.cachedRemoteFoldersSnapshot
+        XCTAssertEqual(cached.count, 2)
+        XCTAssertTrue(cached.contains(where: { $0.id == sharedID && $0.name == "Season 2" }))
+        // Under XCTest / unentitled builds, fetchAllFolders() stays safely gated behind containerIfEntitled().
+        let gatedRemote = try await hydratedTransport.fetchAllFolders()
+        XCTAssertTrue(gatedRemote.isEmpty)
+    }
+
     func testMergeIsStrictlyCommutativeOnIdenticalTimestampTiesAndMonotonicClockAdvances() {
         let id = UUID()
         let sameDate = Date(timeIntervalSince1970: 1_750_000_000.250)

@@ -36,6 +36,7 @@ class ExternalDisplayController {
         totalCharCount: Int,
         paragraphBreakBeforeWordIndices: Set<Int> = [],
         hasNextPage: Bool = false,
+        promptScript: PromptScript? = nil,
         takeSession: TakeSessionController? = nil,
         preRollSource: OverlayContent? = nil
     ) {
@@ -46,10 +47,12 @@ class ExternalDisplayController {
         dismiss()
 
         overlayContent.words = words
-        overlayContent.promptScript = PromptScript(words.joined(separator: " "))
+        overlayContent.promptScript = promptScript ?? PromptScript(words.joined(separator: " "))
         overlayContent.paragraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
         overlayContent.totalCharCount = totalCharCount
         overlayContent.hasNextPage = hasNextPage
+        overlayContent.contentRevision = OverlayContent.allocateContentRevision()
+        overlayContent.sessionRevision &+= 1
         overlayContent.isClassicPaused = preRollSource?.isClassicPaused ?? false
 
         let mirrorAxis = settings.externalDisplayMode == .mirror ? settings.mirrorAxis : nil
@@ -120,6 +123,7 @@ class ExternalDisplayController {
         overlayContent.preRollRemaining = 0
         overlayContent.preRollTotal = 0
         overlayContent.isClassicPaused = false
+        overlayContent.showSmartFitPopover = false
     }
 }
 
@@ -319,7 +323,9 @@ struct ExternalDisplayView: View {
                 cancelCountdown()
             }
         }
-        .onDisappear { cancelCountdown() }
+        .onDisappear {
+            cancelCountdown()
+        }
         // Classic and voice-activated scrolling tick every 50 ms, only while they
         // can move: word tracking, pre-roll, and pause do not spin a timer
         // (benchmarks/PLAN.md #5). Advances by the real elapsed time.
@@ -364,6 +370,10 @@ struct ExternalDisplayView: View {
                 content.liveEffectiveCharCount = 0
                 content.isEffectivelyListening = isEffectivelyListening
             }
+        }
+        .onChange(of: content.sessionRevision) { _, _ in
+            timerWordProgress = 0
+            isUserScrolling = false
         }
         .onChange(of: content.currentPageIndex) { _, _ in
             timerWordProgress = 0
@@ -611,6 +621,16 @@ struct ExternalDisplayView: View {
                             paragraphBreakBeforeWordIndices: (settings.showParagraphDividers || fitResult != nil)
                                 ? content.paragraphBreakBeforeWordIndices
                                 : [],
+                            promptScript: content.promptScript,
+                            contentRevision: content.contentRevision,
+                            lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                            horizontalMarginPercent: fitResult != nil ? 0 : settings.readingMarginPercent,
+                            baseHorizontalInset: fitResult.map { max(12, $0.innerMargin) } ?? defaultPad,
+                            minTextColumnWidth: fitResult != nil ? 120 : 260,
+                            eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
+                            emphasizedFont: settings.emphasizedFont(for: effectiveFont),
+                            emphasisColor: settings.resolvedEmphasisColor(isDarkSurface: true),
+                            isDarkSurface: true,
                             showParagraphDividerDots: settings.showParagraphDividers,
                             lineSpacingOverride: fitResult?.extraLineSpacing,
                             paragraphSpacingOverride: fitResult?.paragraphSpacing,
@@ -622,7 +642,6 @@ struct ExternalDisplayView: View {
 
                         if let fitResult {
                             scrollView
-                                .padding(.horizontal, max(12, fitResult.innerMargin))
                                 .frame(
                                     width: fitResult.safeZoneRect.width,
                                     height: fitResult.safeZoneRect.height
@@ -632,7 +651,6 @@ struct ExternalDisplayView: View {
                                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
                         } else {
                             scrollView
-                                .padding(.horizontal, defaultPad)
                         }
 
                         if let fitResult, settings.smartTextFitShowGuide, !isPreRollActive {
