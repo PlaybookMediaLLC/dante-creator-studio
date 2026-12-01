@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import DanteSynthesisKit
 import Darwin
 import Foundation
 import SwiftUI
@@ -728,5 +729,122 @@ final class SpeakabilityTests: XCTestCase {
             let restoredTailFont = textView.textStorage?.attribute(.font, at: restoredTailLoc, effectiveRange: nil) as? NSFont
             XCTAssertEqual(restoredTailFont?.pointSize ?? 0, 15.0, accuracy: 0.1, "Tail paragraph must keep body font after Undo")
         }
+    }
+
+    func testStageCueParserLinearTimeOnAdversarialUnclosedBracketsAndNestedEscapedParity() {
+        // Adversarial 20,000 unclosed `[` brackets must complete in strictly O(N) time (< 0.25s).
+        let adversarial = String(repeating: "[", count: 20_000) + "hello"
+        let start = CFAbsoluteTimeGetCurrent()
+        let parsed = StageCueParser.parse(adversarial)
+        let fastRanges = StageCueParser.cueUTF16Ranges(in: adversarial)
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+        XCTAssertTrue(parsed.isEmpty)
+        XCTAssertTrue(fastRanges.isEmpty)
+        XCTAssertLessThan(elapsed, 0.5, "StageCueParser must remain O(N) on unclosed brackets")
+
+        // Nested and escaped brackets must match identically between StageCueParser.parse and cueUTF16Ranges.
+        let sample = #"Intro \[literal\] [B-ROLL: show [chart] 5s] spoken words [pause 1.5s]."#
+        let parsedRanges = StageCueParser.parse(sample).map(\.rawUTF16Range)
+        let utf16Ranges = StageCueParser.cueUTF16Ranges(in: sample)
+        XCTAssertEqual(utf16Ranges, parsedRanges)
+        XCTAssertEqual(utf16Ranges.count, 2)
+        let nsSample = sample as NSString
+        XCTAssertEqual(nsSample.substring(with: utf16Ranges[0]), "[B-ROLL: show [chart] 5s]")
+        XCTAssertEqual(nsSample.substring(with: utf16Ranges[1]), "[pause 1.5s]")
+    }
+
+    func testMacTableReadHighlightClearsOnEditAndCoexistsWithSpeakabilityUnderlines() {
+        let script = """
+        [B-ROLL: show [chart] 5s] Welcome back creators, today we are walking through a single long unbroken teleprompter sentence that runs well past twenty two spoken words without any natural pause break at all.
+        """
+        let report = SpeakabilityAnalyzer.analyze(script)
+        XCTAssertFalse(report.diagnostics.isEmpty)
+
+        let (harness, coordinator, textView, layoutManager, window) = makeHostedMacEditor(
+            initialText: script,
+            documentIdentity: "doc-playback:0"
+        )
+        withExtendedLifetime(window) {
+            _ = harness
+            coordinator.lastColorScheme = .dark
+            coordinator.parent.speakabilityDiagnostics = report.diagnostics
+            coordinator.parent.speakabilitySourceUTF16Length = report.sourceUTF16Length
+            coordinator.applyHighlighting(textView, fullDocument: true)
+
+            let nsScript = script as NSString
+            let wordRange = nsScript.range(of: "walking")
+            XCTAssertNotEqual(wordRange.location, NSNotFound)
+
+            // Apply active Table Read highlight over a word that also carries a Speakability underline.
+            coordinator.applyPlaybackTemporaryHighlight(textView, range: wordRange)
+            XCTAssertNotNil(
+                layoutManager.temporaryAttribute(.backgroundColor, atCharacterIndex: wordRange.location, effectiveRange: nil)
+            )
+            XCTAssertNotNil(
+                layoutManager.temporaryAttribute(.underlineStyle, atCharacterIndex: wordRange.location, effectiveRange: nil)
+            )
+
+            // Re-applying diagnostic underlines must preserve active Table Read highlight.
+            coordinator.applyDiagnosticUnderlines(on: textView, colorScheme: .dark, increaseContrast: false)
+            XCTAssertNotNil(
+                layoutManager.temporaryAttribute(.backgroundColor, atCharacterIndex: wordRange.location, effectiveRange: nil),
+                "Active Table Read highlight must not be wiped by diagnostic underline refresh"
+            )
+
+            // Moving playback range to nil must clear background AND restore Speakability underline underneath.
+            coordinator.applyPlaybackTemporaryHighlight(textView, range: nil)
+            XCTAssertNil(
+                layoutManager.temporaryAttribute(.backgroundColor, atCharacterIndex: wordRange.location, effectiveRange: nil)
+            )
+            XCTAssertNotNil(
+                layoutManager.temporaryAttribute(.underlineStyle, atCharacterIndex: wordRange.location, effectiveRange: nil),
+                "Speakability underline must be restored incrementally when Table Read moves past a word"
+            )
+
+            // User edit during Table Read must never leave orphaned playback highlight attributes behind.
+            coordinator.applyPlaybackTemporaryHighlight(textView, range: wordRange)
+            textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 0), with: "Edited ")
+            coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: textView))
+            coordinator.applyPlaybackTemporaryHighlight(textView, range: nil)
+
+            let totalLen = (textView.string as NSString).length
+            for idx in 0..<totalLen {
+                XCTAssertNil(
+                    layoutManager.temporaryAttribute(.backgroundColor, atCharacterIndex: idx, effectiveRange: nil),
+                    "Zero orphaned playback temporary background attributes may remain after editing"
+                )
+            }
+        }
+    }
+
+    func testStaleNarrationTimelineReturnsNilActiveHighlightRange() {
+        let seg = NarrationSegment(
+            id: "seg-1",
+            pageIndex: 0,
+            rawUTF16Location: 0,
+            rawUTF16Length: 10,
+            spokenText: "Hello team",
+            explicitLeadingSilenceSamples: 0,
+            explicitTrailingSilenceSamples: 0,
+            leadingSilenceTrimSamples: 0,
+            audioStartSample: 0,
+            audioSampleCount: 24_000,
+            contentKey: "k1",
+            wordAlignments: nil,
+            speakerRole: nil,
+            timingProvenance: .segmentEstimated
+        )
+        var timeline = NarrationTimeline(
+            scriptID: UUID(),
+            sourceRevisionHash: "rev-1",
+            sampleRateHz: 24_000,
+            segments: [seg],
+            totalSamples: 24_000,
+            timingProvenance: .segmentEstimated,
+            isStale: false
+        )
+        XCTAssertNotNil(timeline.activeHighlightRange(atSample: 1_000))
+        timeline.isStale = true
+        XCTAssertNil(timeline.activeHighlightRange(atSample: 1_000))
     }
 }

@@ -157,6 +157,7 @@ final class TableReadController {
         if current.sourceRevisionHash != newHash {
             current.isStale = true
             timeline = current
+            activeHighlightRange = nil
         }
     }
 

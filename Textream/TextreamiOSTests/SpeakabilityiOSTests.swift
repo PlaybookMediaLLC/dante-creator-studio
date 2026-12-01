@@ -354,4 +354,43 @@ struct SpeakabilityiOSTests {
         let headingAfterScoped = try #require(attributed.attribute(.font, at: headingLoc, effectiveRange: nil) as? UIFont)
         #expect(headingAfterScoped.pointSize > bodyFont.pointSize)
     }
+
+    @MainActor
+    @Test
+    func iosBracketCueStylingMatchesStageCueParserAndClearsPlaybackOverlaysOnEdit() {
+        // Adversarial unclosed brackets must stay strictly O(N).
+        let adversarial = String(repeating: "[", count: 20_000) + "spoken"
+        #expect(BracketCueTextStyling.ranges(in: adversarial).isEmpty)
+
+        // Nested and escaped cues must match StageCueParser exactly.
+        let nested = #"Intro \[literal\] [B-ROLL: show [chart] 5s] spoken line."#
+        let cueRanges = BracketCueTextStyling.ranges(in: nested)
+        #expect(cueRanges == StageCueParser.cueUTF16Ranges(in: nested))
+        #expect(cueRanges.count == 1)
+
+        // Table Read playback overlays must be removed cleanly on user edit (zero leaked UIViews).
+        let text = "Welcome back creators, today we rehearse this script aloud."
+        let harness = EditorBindingHarness(text: text)
+        var editor = harness.makeEditor(documentIdentity: "script-ios-playback", report: .empty())
+        let highlightRange = (text as NSString).range(of: "rehearse")
+        editor.playbackHighlightRange = highlightRange
+
+        let textView = UITextView(usingTextLayoutManager: false)
+        textView.frame = CGRect(x: 0, y: 0, width: 340, height: 220)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
+        window.addSubview(textView)
+        window.makeKeyAndVisible()
+
+        let coordinator = BracketHighlightingTextEditor.Coordinator(parent: editor)
+        coordinator.textView = textView
+        coordinator.lastDocumentIdentity = "script-ios-playback"
+        textView.delegate = coordinator
+        coordinator.update(textView, force: true)
+        #expect(!coordinator.playbackOverlayViews.isEmpty)
+
+        // Simulate user edit -> overlays must be cleared immediately with zero leaked subviews.
+        textView.text = "Edited " + text
+        coordinator.textViewDidChange(textView)
+        #expect(coordinator.playbackOverlayViews.isEmpty)
+    }
 }

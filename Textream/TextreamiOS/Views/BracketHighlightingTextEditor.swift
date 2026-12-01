@@ -83,6 +83,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ textView: UITextView, coordinator: Coordinator) {
+        coordinator.clearPlaybackOverlays()
         textView.resignFirstResponder()
     }
 
@@ -115,10 +116,20 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         private var lastReportedSelectionRange: NSRange?
         private var fallbackUndoSnapshot: FallbackUndoSnapshot?
         private var appliedPlaybackRange: NSRange?
-        private var playbackOverlayViews: [UIView] = []
+        private var lastPlaybackLayoutSignature: String?
+        private(set) var playbackOverlayViews: [UIView] = []
 
         init(parent: BracketHighlightingTextEditor) {
             self.parent = parent
+        }
+
+        func clearPlaybackOverlays() {
+            for overlay in playbackOverlayViews {
+                overlay.removeFromSuperview()
+            }
+            playbackOverlayViews.removeAll()
+            appliedPlaybackRange = nil
+            lastPlaybackLayoutSignature = nil
         }
 
         func updateAccessibilityCustomActions(on textView: UITextView) {
@@ -165,6 +176,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 lastDocumentIdentity = parent.documentIdentity
                 textView.undoManager?.removeAllActions()
                 fallbackUndoSnapshot = nil
+                clearPlaybackOverlays()
             }
 
             // Cache SwiftUI @Environment(\.colorSchemeContrast) strictly inside updateUIView.
@@ -201,7 +213,11 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 lastStyleSignature = styleSignature
             }
 
-            applyPlaybackTemporaryHighlight(to: textView, range: parent.playbackHighlightRange)
+            applyPlaybackTemporaryHighlight(
+                to: textView,
+                range: parent.playbackHighlightRange,
+                increaseContrast: increaseContrast
+            )
             updateFocus(of: textView)
 
             // Handle one-shot Format for Teleprompter asynchronously outside updateUIView.
@@ -235,7 +251,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             guard !isApplyingHighlighting else { return }
             fallbackUndoSnapshot = nil
-            appliedPlaybackRange = nil
+            clearPlaybackOverlays()
             let newText = textView.text ?? ""
             if parent.text != newText {
                 parent.text = newText
@@ -249,7 +265,18 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             let isLarge = newLength > Self.paragraphScopeThreshold
             let isMultiParagraphPaste = abs(newLength - lastStyledLength) > 80
             let isUndoOrRedo = textView.undoManager?.isUndoing == true || textView.undoManager?.isRedoing == true
-            let shouldStyleFull = !isLarge || isMultiParagraphPaste || isUndoOrRedo || hasActiveDiagnosticUnderlines
+            let shouldStyleFull = !isLarge || isMultiParagraphPaste || isUndoOrRedo
+            if !shouldStyleFull && hasActiveDiagnosticUnderlines && newLength > 0 {
+                // Strip only stale Speakability underlines without forcing full-document Layer-1 re-parsing.
+                let fullRange = NSRange(location: 0, length: newLength)
+                isApplyingHighlighting = true
+                textView.textStorage.beginEditing()
+                textView.textStorage.removeAttribute(.underlineStyle, range: fullRange)
+                textView.textStorage.removeAttribute(.underlineColor, range: fullRange)
+                textView.textStorage.endEditing()
+                isApplyingHighlighting = false
+                hasActiveDiagnosticUnderlines = false
+            }
             applyHighlighting(
                 to: textView,
                 font: UIFont.preferredFont(
@@ -267,9 +294,13 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                     forTextStyle: .body,
                     compatibleWith: textView.traitCollection
                 )
+                let direction = PromptTextDirection.inferred(from: textView.text ?? "")
+                let paragraphStyle = NSMutableParagraphStyle()
+                paragraphStyle.baseWritingDirection = (direction == .rightToLeft) ? .rightToLeft : .leftToRight
                 textView.typingAttributes = [
                     .font: font,
-                    .foregroundColor: UIColor.label
+                    .foregroundColor: UIColor.label,
+                    .paragraphStyle: paragraphStyle
                 ]
             }
 
@@ -446,6 +477,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             let previousOffset = textView.contentOffset
 
             let formatActionName = "Format for Teleprompter"
+            clearPlaybackOverlays()
             textView.undoManager?.beginUndoGrouping()
             textView.replace(uiTextRange, withText: result.replacementText)
             textView.undoManager?.setActionName(formatActionName)
@@ -505,6 +537,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
             if let snapshot = fallbackUndoSnapshot {
                 fallbackUndoSnapshot = nil
+                clearPlaybackOverlays()
                 isApplyingHighlighting = true
                 textView.attributedText = NSAttributedString(string: snapshot.previousText)
                 isApplyingHighlighting = false
@@ -530,6 +563,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 return
             }
 
+            clearPlaybackOverlays()
             undoManager.undo()
             let updatedText = textView.text ?? ""
             if parent.text != updatedText {
@@ -575,28 +609,30 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
         /// Renders non-mutating Table-Read playback highlight overlays on UIKit using `selectionRects(for:)`
         /// without touching `textStorage` or `selectedRange` (IME- and VoiceOver-safe, `#96`).
-        private func applyPlaybackTemporaryHighlight(to textView: UITextView, range: NSRange?) {
+        private func applyPlaybackTemporaryHighlight(
+            to textView: UITextView,
+            range: NSRange?,
+            increaseContrast: Bool
+        ) {
             let storageLen = textView.textStorage.length
 
             let sanitizedRange: NSRange?
-            if let range, range.location >= 0, range.length > 0, range.location + range.length <= storageLen {
+            if let range, SpeakabilityUTF16Range.isValid(range, withinUTF16Length: storageLen) {
                 sanitizedRange = range
             } else {
                 sanitizedRange = nil
             }
 
-            if sanitizedRange == appliedPlaybackRange {
+            let layoutSignature = "\(Int(textView.bounds.width.rounded()))|\(lastStyleSignature)|\(increaseContrast)"
+            if sanitizedRange == appliedPlaybackRange && layoutSignature == lastPlaybackLayoutSignature {
                 return
             }
 
-            for overlay in playbackOverlayViews {
-                overlay.removeFromSuperview()
-            }
-            playbackOverlayViews.removeAll()
-            appliedPlaybackRange = nil
+            clearPlaybackOverlays()
 
-            guard let activeRange = sanitizedRange,
-                  let startPos = textView.position(from: textView.beginningOfDocument, offset: activeRange.location),
+            guard let activeRange = sanitizedRange else { return }
+            textView.layoutIfNeeded()
+            guard let startPos = textView.position(from: textView.beginningOfDocument, offset: activeRange.location),
                   let endPos = textView.position(from: startPos, offset: activeRange.length),
                   let textRange = textView.textRange(from: startPos, to: endPos) else {
                 return
@@ -606,22 +642,34 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 .map(\.rect)
                 .filter { $0.width > 0 && $0.height > 0 }
 
+            let playbackAccent = UIColor { traits in
+                let isDark = traits.userInterfaceStyle == .dark
+                let highContrast = increaseContrast || traits.accessibilityContrast == .high
+                if isDark {
+                    return highContrast
+                        ? UIColor(red: 153.0 / 255.0, green: 179.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0)
+                        : UIColor(red: 123.0 / 255.0, green: 152.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0)
+                } else {
+                    return highContrast
+                        ? UIColor(red: 29.0 / 255.0, green: 58.0 / 255.0, blue: 184.0 / 255.0, alpha: 1.0)
+                        : UIColor(red: 45.0 / 255.0, green: 79.0 / 255.0, blue: 214.0 / 255.0, alpha: 1.0)
+                }
+            }
+
             for rect in rects {
                 let highlight = UIView(frame: rect.insetBy(dx: -2, dy: -1))
-                highlight.backgroundColor = UIColor.tintColor.withAlphaComponent(0.22)
-                highlight.layer.cornerRadius = 4
+                highlight.backgroundColor = playbackAccent.withAlphaComponent(increaseContrast ? 0.28 : 0.20)
+                highlight.layer.cornerRadius = 5
+                highlight.layer.borderWidth = increaseContrast ? 1.5 : 1.0
+                highlight.layer.borderColor = playbackAccent.withAlphaComponent(increaseContrast ? 0.85 : 0.55).cgColor
                 highlight.isUserInteractionEnabled = false
                 highlight.isAccessibilityElement = false
-
-                let underline = UIView(frame: CGRect(x: 0, y: highlight.bounds.height - 2, width: highlight.bounds.width, height: 2))
-                underline.backgroundColor = UIColor.tintColor
-                underline.autoresizingMask = [.flexibleWidth, .flexibleTopMargin]
-                highlight.addSubview(underline)
 
                 textView.insertSubview(highlight, at: 0)
                 playbackOverlayViews.append(highlight)
             }
             appliedPlaybackRange = activeRange
+            lastPlaybackLayoutSignature = layoutSignature
 
             if UIAccessibility.isReduceMotionEnabled {
                 UIView.performWithoutAnimation {
@@ -656,6 +704,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             let previousSelection = textView.selectedRange
             let previousOffset = textView.contentOffset
 
+            clearPlaybackOverlays()
             textView.undoManager?.removeAllActions()
             fallbackUndoSnapshot = nil
             isApplyingHighlighting = true
@@ -751,7 +800,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
 enum BracketCueTextStyling {
     static func ranges(in text: String) -> [NSRange] {
-        StageCueParser.parse(text).map(\.rawUTF16Range)
+        StageCueParser.cueUTF16Ranges(in: text)
     }
 
     static func apply(
@@ -802,9 +851,17 @@ enum BracketCueTextStyling {
             weight: baseAlreadyBold ? .heavy : .semibold
         )
         // Non-italic high-contrast pill tint compatible with OpenDyslexic3-Regular.ttf (#97)
-        let cueForeground: UIColor = increaseContrast
-            ? UIColor.label.withAlphaComponent(0.86)
-            : UIColor.secondaryLabel
+        // Darkened light-mode cue ink achieves >= 4.5:1 WCAG AA contrast over 0.12 tint.
+        let cueForeground = UIColor { traits in
+            let highContrast = increaseContrast || traits.accessibilityContrast == .high
+            if highContrast {
+                return UIColor.label.withAlphaComponent(0.86)
+            }
+            if traits.userInterfaceStyle == .dark {
+                return UIColor.secondaryLabel
+            }
+            return UIColor.label.withAlphaComponent(0.72)
+        }
         let cueBackground: UIColor = increaseContrast
             ? UIColor.secondaryLabel.withAlphaComponent(0.16)
             : UIColor.secondaryLabel.withAlphaComponent(0.12)
@@ -824,8 +881,23 @@ enum BracketCueTextStyling {
             .font: headingFont,
             .foregroundColor: delimiterColor
         ]
+        // Matching WCAG AA/AAA vocal-emphasis violet (distinct from cobalt headings & amber/coral underlines).
+        let emphasisColor = UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let highContrast = increaseContrast || traits.accessibilityContrast == .high
+            if isDark {
+                return highContrast
+                    ? UIColor(red: 221.0 / 255.0, green: 214.0 / 255.0, blue: 254.0 / 255.0, alpha: 1.0)
+                    : UIColor(red: 196.0 / 255.0, green: 181.0 / 255.0, blue: 253.0 / 255.0, alpha: 1.0)
+            } else {
+                return highContrast
+                    ? UIColor(red: 91.0 / 255.0, green: 33.0 / 255.0, blue: 182.0 / 255.0, alpha: 1.0)
+                    : UIColor(red: 109.0 / 255.0, green: 40.0 / 255.0, blue: 217.0 / 255.0, alpha: 1.0)
+            }
+        }
         let emphasisAttributes: [NSAttributedString.Key: Any] = [
-            .font: boldFont
+            .font: boldFont,
+            .foregroundColor: emphasisColor
         ]
         // Adaptive WCAG AA/AAA cobalt matching DantePalette.accentText (>6.3:1 on light & dark surfaces).
         let headingColor = UIColor { traits in

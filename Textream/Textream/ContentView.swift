@@ -336,6 +336,7 @@ struct ContentView: View {
                     run()
                 }
             )
+            .preferredColorScheme(settings.appAppearance.colorScheme)
         }
         .sheet(isPresented: $showPronunciationEditor) {
             PronunciationEditorSheet(
@@ -347,6 +348,7 @@ struct ContentView: View {
                     PronunciationDictionaryPersistence().save(updated)
                 }
             )
+            .preferredColorScheme(settings.appAppearance.colorScheme)
         }
         .sheet(isPresented: $showVoiceoverStudio) {
             VoiceoverStudioView(
@@ -359,6 +361,7 @@ struct ContentView: View {
                 installedModelRevision: "kokoro-v3",
                 onExportCompleted: nil
             )
+            .preferredColorScheme(settings.appAppearance.colorScheme)
         }
         .onChange(of: service.pages) { _, pages in
             tableRead.markTimelineStaleIfSourceChanged(pages: pages)
@@ -376,6 +379,7 @@ struct ContentView: View {
             stopRecording { openSettings(tab: tab) }
             return
         }
+        tableRead.stop()
         if showRambleSheet {
             DictationManager.stopAllActive()
             showRambleSheet = false
@@ -393,7 +397,7 @@ struct ContentView: View {
     }
 
     private func openRambleSheet(presetID: CreatorPresetID? = nil) {
-        guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+        guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
         tableRead.stop()
         if isRecording {
             dictation.stop()
@@ -646,6 +650,7 @@ struct ContentView: View {
         let withScriptState = withScriptStateModifiers(withNotifications)
         return withSpeakabilityModifiers(withScriptState)
             .onDisappear {
+                tableRead.stop()
                 service.onBeforeRemoteScriptLaunch = nil
                 languageDetectionTask?.cancel()
                 speakabilityAnalysisTask?.cancel()
@@ -662,7 +667,8 @@ struct ContentView: View {
     private func withNotificationModifiers<Content: View>(_ content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .startPrompter)) { _ in
-                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
+                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
+                tableRead.stop()
                 isTextFocused = false
                 run()
             }
@@ -671,7 +677,7 @@ struct ContentView: View {
                 triggerFormatForTeleprompter()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openQuickComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showRambleSheet, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled else { return }
                 if isRecording { stopRecording() }
                 showTakesHistory = false
                 showWPMPopover = false
@@ -682,12 +688,12 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openRambleComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
                 if showRambleSheet { return }
                 openRambleSheet()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTakesHistory)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !isRunning, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !isRunning, !settings.directorModeEnabled else { return }
                 showQuickComposer = false
                 showWPMPopover = false
                 showSpeakabilityPopover = false
@@ -701,7 +707,7 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { _ in
-                guard !showRambleSheet else { return }
+                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 if showSettings {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
                         showSettings = false
@@ -711,19 +717,20 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openAbout)) { _ in
-                guard !showRambleSheet else { return }
+                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 showAbout = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .openOnboarding)) { _ in
-                guard !showRambleSheet else { return }
+                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 showOnboarding = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .newScript)) { _ in
-                guard !showSettings, !showOnboarding, !showRambleSheet else { return }
+                guard !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                tableRead.stop()
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 createNewScript()
@@ -734,6 +741,7 @@ struct ContentView: View {
         content
             .onChange(of: showSettings) { _, isShowing in
                 if isShowing {
+                    tableRead.stop()
                     showSpeakabilityPopover = false
                     speakabilityFormatRequest = nil
                     if isRecording {
@@ -747,8 +755,12 @@ struct ContentView: View {
             }
             .onChange(of: service.isPrompterActive) { _, active in
                 if active {
+                    tableRead.stop()
                     DictationManager.stopAllActive()
                     showRambleSheet = false
+                    showRehearsalStudio = false
+                    showPronunciationEditor = false
+                    showVoiceoverStudio = false
                     showTakesHistory = false
                     showWPMPopover = false
                     showSpeakabilityPopover = false
@@ -767,6 +779,7 @@ struct ContentView: View {
             }
             .onChange(of: isRecording) { _, recording in
                 if recording {
+                    tableRead.stop()
                     showSpeakabilityPopover = false
                     speakabilityAnalysisTask?.cancel()
                 } else {
@@ -777,6 +790,7 @@ struct ContentView: View {
                 }
             }
             .onChange(of: service.currentFileURL) { _, fileURL in
+                tableRead.stop()
                 if fileURL != nil {
                     pendingRemoteReload = false
                 }
@@ -786,6 +800,7 @@ struct ContentView: View {
                 scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
             }
             .onChange(of: service.activeScriptID) { _, _ in
+                tableRead.stop()
                 speakabilityFormatRequest = nil
                 speakabilityFocusRequest = nil
                 dismissFormatFeedbackBanner()
@@ -891,6 +906,9 @@ struct ContentView: View {
                 && !showOnboarding
                 && !showQuickComposer
                 && !showRambleSheet
+                && !showRehearsalStudio
+                && !showPronunciationEditor
+                && !showVoiceoverStudio
                 && !isRecording
                 && !settings.directorModeEnabled
                 && hasAnyContent
@@ -3058,9 +3076,24 @@ struct ContentView: View {
             .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
             .help("Format \(editorHasSelection ? "selection" : "script") into spoken lines (⇧⌘F). Preserves [stage cues] and Undo.")
 
-            // Table Read button (⌥Space)
-            Button {
-                if tableRead.isPlaying || tableRead.isSynthesizing {
+            // Adaptive Pillar 06 Audio & Studio controls (expands on wide screens, collapses to Audio Menu at 840px–1080px)
+            let canTriggerAudioTools = !showSettings
+                && !showOnboarding
+                && !showAbout
+                && !showQuickComposer
+                && !showRambleSheet
+                && !showRehearsalStudio
+                && !showPronunciationEditor
+                && !showVoiceoverStudio
+                && !settings.directorModeEnabled
+                && !isRunning
+                && !isRecording
+            let isTableReadActive = tableRead.isPlaying || tableRead.isSynthesizing
+            let toggleTableReadAction: () -> Void = {
+                guard canTriggerAudioTools && hasAnyContent else { return }
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
+                if isTableReadActive {
                     tableRead.stop()
                 } else {
                     tableRead.localeIdentifier = effectiveSpeechLocaleIdentifier
@@ -3070,103 +3103,223 @@ struct ContentView: View {
                         dictionary: pronunciationDictionary
                     )
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: tableRead.isPlaying ? "stop.circle.fill" : "speaker.wave.2")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(tableRead.isPlaying ? palette.accent : palette.textSecondary)
-                    Text(tableRead.isPlaying ? "Stop Read" : "Table Read")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(tableRead.isPlaying ? palette.accent : palette.textSecondary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.space, modifiers: [.option])
-            .disabled(isRunning || !hasAnyContent)
-            .help("Table Read with synchronized word highlighting (⌥Space)")
-
-            // Pronunciations & Speakability quick-fix (⇧⌘P)
-            Button {
+            let openPronunciationsAction: () -> Void = {
+                guard canTriggerAudioTools else { return }
+                tableRead.stop()
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
                 showPronunciationEditor = true
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "character.phonetic")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary)
-                    Text("Pronunciations")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut("p", modifiers: [.command, .shift])
-            .help("Pronunciations & Speakability quick-fix (⇧⌘P)")
-
-            // Rehearsal Studio (⇧⌘R)
-            Button {
+            let openRehearsalAction: () -> Void = {
+                guard canTriggerAudioTools else { return }
                 tableRead.stop()
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
                 showRehearsalStudio = true
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "waveform.and.mic")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary)
-                    Text("Rehearse")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut("r", modifiers: [.command, .option])
-            .disabled(isRunning)
-            .help("Open Rehearsal Studio (⌥⌘R)")
-
-            // Voiceover Studio (⌥⌘V)
-            Button {
+            let openVoiceoverAction: () -> Void = {
+                guard canTriggerAudioTools && hasAnyContent else { return }
                 tableRead.stop()
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
                 showVoiceoverStudio = true
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "waveform.badge.plus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary)
-                    Text("Voiceover")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut("v", modifiers: [.command, .option])
-            .disabled(isRunning || !hasAnyContent)
-            .help("Open Voiceover Studio & Production Export (⌥⌘V)")
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    // Table Read (⌥⌘L — avoids macOS Option+Space non-breaking space typing hijack)
+                    Button(action: toggleTableReadAction) {
+                        HStack(spacing: 5) {
+                            Image(systemName: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                            Text(isTableReadActive ? "Stop Read" : "Table Read")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("l", modifiers: [.command, .option])
+                    .disabled(!canTriggerAudioTools || !hasAnyContent)
+                    .opacity((canTriggerAudioTools && hasAnyContent) ? 1 : 0.45)
+                    .help("Table Read with synchronized word highlighting (⌥⌘L)")
+
+                    // Pronunciations quick-fix (⇧⌘P)
+                    Button(action: openPronunciationsAction) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "character.phonetic")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                            Text("Pronunciations")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                    .disabled(!canTriggerAudioTools)
+                    .opacity(canTriggerAudioTools ? 1 : 0.45)
+                    .help("Pronunciation Dictionary & Speakability quick-fix (⇧⌘P)")
+
+                    // Rehearsal Studio (⌥⌘R)
+                    Button(action: openRehearsalAction) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "person.wave.2")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                            Text("Rehearse")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("r", modifiers: [.command, .option])
+                    .disabled(!canTriggerAudioTools)
+                    .opacity(canTriggerAudioTools ? 1 : 0.45)
+                    .help("Open Rehearsal Studio (⌥⌘R)")
+
+                    // Voiceover Studio (⌥⌘V)
+                    Button(action: openVoiceoverAction) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "waveform.badge.plus")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                            Text("Voiceover")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("v", modifiers: [.command, .option])
+                    .disabled(!canTriggerAudioTools || !hasAnyContent)
+                    .opacity((canTriggerAudioTools && hasAnyContent) ? 1 : 0.45)
+                    .help("Open Voiceover Studio & Production Export (⌥⌘V)")
+                }
+
+                HStack(spacing: 6) {
+                    Button(action: toggleTableReadAction) {
+                        HStack(spacing: 5) {
+                            Image(systemName: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                            Text(isTableReadActive ? "Stop" : "Read")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canTriggerAudioTools || !hasAnyContent)
+                    .opacity((canTriggerAudioTools && hasAnyContent) ? 1 : 0.45)
+                    .help("Table Read with synchronized word highlighting (⌥⌘L)")
+
+                    Menu {
+                        Button("Rehearsal Studio (⌥⌘R)", systemImage: "person.wave.2", action: openRehearsalAction)
+                        Button("Voiceover Studio (⌥⌘V)", systemImage: "waveform.badge.plus", action: openVoiceoverAction)
+                            .disabled(!hasAnyContent)
+                        Divider()
+                        Button("Pronunciation Dictionary (⇧⌘P)", systemImage: "character.phonetic", action: openPronunciationsAction)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("Audio")
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(palette.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .disabled(!canTriggerAudioTools)
+                    .opacity(canTriggerAudioTools ? 1 : 0.45)
+                    .help("Rehearsal Studio, Voiceover Studio, and Pronunciation Dictionary")
+                }
+
+                Menu {
+                    Button(
+                        isTableReadActive ? "Stop Table Read (⌥⌘L)" : "Table Read (⌥⌘L)",
+                        systemImage: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2",
+                        action: toggleTableReadAction
+                    )
+                    .disabled(!hasAnyContent)
+                    Divider()
+                    Button("Rehearsal Studio (⌥⌘R)", systemImage: "person.wave.2", action: openRehearsalAction)
+                    Button("Voiceover Studio (⌥⌘V)", systemImage: "waveform.badge.plus", action: openVoiceoverAction)
+                        .disabled(!hasAnyContent)
+                    Button("Pronunciation Dictionary (⇧⌘P)", systemImage: "character.phonetic", action: openPronunciationsAction)
+                } label: {
+                    Image(systemName: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize(horizontal: true, vertical: false)
+                .disabled(!canTriggerAudioTools)
+                .opacity(canTriggerAudioTools ? 1 : 0.45)
+                .accessibilityLabel("Audio and Studio Tools")
+                .help("Table Read, Rehearsal Studio, Voiceover Studio, and Pronunciations")
+            }
 
             // Dictate button
             Button {
@@ -3999,6 +4152,7 @@ struct ContentView: View {
 
     private func triggerFormatForTeleprompter() {
         guard canFormatCurrentPage else { return }
+        tableRead.stop()
         showSpeakabilityPopover = false
         showTakesHistory = false
         showWPMPopover = false

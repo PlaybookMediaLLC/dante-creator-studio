@@ -348,6 +348,7 @@ struct RootView: View {
                 }
             }
             .onChange(of: model.selectedScriptID) { _, _ in
+                tableRead.stop()
                 inspectedDiagnostic = nil
                 dismissFormatUndoBanner()
                 speakabilityFormatRequest = nil
@@ -369,12 +370,14 @@ struct RootView: View {
             }
             .onChange(of: model.isShowingSession) { _, showing in
                 if showing {
+                    tableRead.stop()
                     isShowingSpeakabilitySheet = false
                     inspectedDiagnostic = nil
                 }
             }
             .onChange(of: isShowingExpandedScriptEditor) { _, showing in
                 if showing {
+                    tableRead.stop()
                     speakabilityAnalysisTask?.cancel()
                     inspectedDiagnostic = nil
                     dismissFormatUndoBanner()
@@ -397,6 +400,7 @@ struct RootView: View {
                 }
             }
             .onDisappear {
+                tableRead.stop()
                 speakabilityAnalysisTask?.cancel()
                 formatUndoTask?.cancel()
             }
@@ -810,58 +814,6 @@ struct RootView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: inspectedDiagnostic?.id)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatUndoSummary)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    Button {
-                        toggleIOSTableRead()
-                    } label: {
-                        Label(tableRead.isPlaying ? "Stop Read" : "Table Read", systemImage: tableRead.isPlaying ? "stop.fill" : "speaker.wave.2")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 44)
-                            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!model.canStart)
-
-                    Button {
-                        tableRead.stop()
-                        model.isShowingRehearsalStudio = true
-                    } label: {
-                        Label("Rehearse", systemImage: "waveform.and.mic")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        tableRead.stop()
-                        model.isShowingVoiceoverStudio = true
-                    } label: {
-                        Label("Voiceover", systemImage: "waveform.badge.plus")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!model.canStart)
-
-                    Button {
-                        model.isShowingPronunciationEditor = true
-                    } label: {
-                        Image(systemName: "character.phonetic")
-                            .font(.caption.weight(.semibold))
-                            .frame(minWidth: 44, minHeight: 44)
-                            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Pronunciations and Speakability")
-                }
-            }
-
             editorBottomUtilityBar
         }
         .padding(16)
@@ -928,21 +880,56 @@ struct RootView: View {
         return true
     }
 
+    private var isTableReadActive: Bool {
+        tableRead.isPlaying || tableRead.isSynthesizing
+    }
+
+    private var canPresentAudioTools: Bool {
+        !model.isShowingSession
+        && !model.isShowingRambleSheet
+        && !model.isShowingRehearsalStudio
+        && !model.isShowingVoiceoverStudio
+        && !model.isShowingPronunciationEditor
+        && !model.isShowingSettings
+        && !model.isShowingLibrary
+        && !model.isShowingQuickComposer
+        && !model.isShowingOnboarding
+        && !model.isShowingStudioRemote
+        && !isShowingExpandedScriptEditor
+        && !isShowingSpeakabilitySheet
+    }
+
+    private func prepareForAudioStudioSheet() {
+        tableRead.stop()
+        isInlineScriptEditorFocused = false
+        isShowingSpeakabilitySheet = false
+        inspectedDiagnostic = nil
+        dismissFormatUndoBanner()
+        speakabilityFormatRequest = nil
+    }
+
     private func toggleIOSTableRead() {
-        if tableRead.isPlaying || tableRead.isSynthesizing {
+        if isTableReadActive {
             tableRead.stop()
-        } else {
-            tableRead.localeIdentifier = model.effectiveSpeechLocaleIdentifier
-            tableRead.startTableRead(
-                scriptID: model.selectedScriptID,
-                pages: model.activePages,
-                dictionary: pronunciationDictionary
-            )
+            UIAccessibility.post(notification: .announcement, argument: "Stopped Table Read")
+            return
         }
+        guard model.canStart, canPresentAudioTools else { return }
+        isInlineScriptEditorFocused = false
+        tableRead.localeIdentifier = model.effectiveSpeechLocaleIdentifier
+        tableRead.startTableRead(
+            scriptID: model.selectedScriptID,
+            pages: model.activePages,
+            dictionary: pronunciationDictionary
+        )
+        UIAccessibility.post(notification: .announcement, argument: "Started Table Read")
     }
 
     private func openRambleSheet(presetID: CreatorPresetID?, initialText: String) {
-        guard !model.isShowingSession else { return }
+        guard !model.isShowingSession,
+              !model.isShowingRehearsalStudio,
+              !model.isShowingVoiceoverStudio,
+              !model.isShowingPronunciationEditor else { return }
         tableRead.stop()
         isInlineScriptEditorFocused = false
         isShowingSpeakabilitySheet = false
@@ -954,6 +941,101 @@ struct RootView: View {
         model.isShowingRambleSheet = true
     }
 
+    private func iosTableReadButton(compact: Bool, allowWrapping: Bool = false) -> some View {
+        let active = isTableReadActive
+        let disabled = !active && !model.canStart
+        return Button {
+            toggleIOSTableRead()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: active ? "stop.fill" : "speaker.wave.2")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(active ? palette.statusDanger : palette.accent)
+                Text(active ? (compact ? "Stop" : "Stop Read") : (compact ? "Read" : "Table Read"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(allowWrapping ? nil : 1)
+                    .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
+            }
+            .padding(.horizontal, compact ? 8 : 10)
+            .padding(.vertical, allowWrapping ? 8 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(
+                active ? palette.statusDanger.opacity(0.14) : palette.surfaceHover,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(active ? palette.statusDanger.opacity(0.45) : palette.borderSubtle, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+        .accessibilityLabel(active ? "Stop Table Read" : "Start Table Read")
+        .accessibilityIdentifier("iosTableReadButton")
+    }
+
+    private func iosAudioStudioMenu(compact: Bool, allowWrapping: Bool = false) -> some View {
+        Menu {
+            Button {
+                guard canPresentAudioTools else { return }
+                prepareForAudioStudioSheet()
+                model.isShowingRehearsalStudio = true
+            } label: {
+                Label("Rehearsal Studio", systemImage: "person.wave.2")
+            }
+
+            Button {
+                guard model.canStart, canPresentAudioTools else { return }
+                prepareForAudioStudioSheet()
+                model.isShowingVoiceoverStudio = true
+            } label: {
+                Label("Voiceover Studio", systemImage: "waveform.badge.plus")
+            }
+            .disabled(!model.canStart)
+
+            Divider()
+
+            Button {
+                guard canPresentAudioTools else { return }
+                prepareForAudioStudioSheet()
+                model.isShowingPronunciationEditor = true
+            } label: {
+                Label("Pronunciation Dictionary", systemImage: "character.phonetic")
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "person.wave.2")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textSecondary)
+                if !compact || allowWrapping {
+                    Text("Audio")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(allowWrapping ? nil : 1)
+                        .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(palette.textTertiary)
+            }
+            .padding(.horizontal, compact ? 8 : 10)
+            .padding(.vertical, allowWrapping ? 8 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Audio Studio and Pronunciation Dictionary")
+        .accessibilityIdentifier("iosAudioStudioMenuButton")
+    }
+
     @ViewBuilder
     private var editorBottomUtilityBar: some View {
         if dynamicTypeSize.isAccessibilitySize {
@@ -963,27 +1045,48 @@ struct RootView: View {
                         .font(.caption2)
                         .foregroundStyle(palette.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
-                    rambleButton
+                    rambleButton(allowWrapping: true)
                 } else {
                     if model.speakabilityLinterEnabled {
-                        speakabilityPillButton(compact: false)
+                        speakabilityPillButton(compact: false, allowWrapping: true)
                     }
-                    rambleButton
-                    formatForTeleprompterButton(compact: false)
+                    rambleButton(allowWrapping: true)
+                    formatForTeleprompterButton(compact: false, allowWrapping: true)
                 }
+                iosTableReadButton(compact: false, allowWrapping: true)
+                iosAudioStudioMenu(compact: false, allowWrapping: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if !canFormatScript {
-            HStack(spacing: 8) {
-                Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
-                    .font(.caption2)
-                    .foregroundStyle(palette.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                rambleButton
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textTertiary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    iosTableReadButton(compact: true)
+                    iosAudioStudioMenu(compact: false)
+                    rambleButton(allowWrapping: false)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        iosTableReadButton(compact: false)
+                        iosAudioStudioMenu(compact: false)
+                        Spacer(minLength: 4)
+                        rambleButton(allowWrapping: false)
+                    }
+                }
             }
         } else {
             ViewThatFits(in: .horizontal) {
+                // Wide / iPad / landscape single-row layout (preserves maximum vertical editor height)
                 HStack(spacing: 8) {
                     if model.speakabilityLinterEnabled {
                         speakabilityPillButton(compact: false)
@@ -995,33 +1098,45 @@ struct RootView: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     Spacer(minLength: 4)
-                    rambleButton
+                    iosTableReadButton(compact: true)
+                    iosAudioStudioMenu(compact: false)
+                    rambleButton(allowWrapping: false)
                     formatForTeleprompterButton(compact: false)
                 }
 
+                // Compact single-row layout for medium widths
                 HStack(spacing: 6) {
                     if model.speakabilityLinterEnabled {
                         speakabilityPillButton(compact: true)
                     }
                     Spacer(minLength: 4)
-                    rambleButton
+                    iosTableReadButton(compact: true)
+                    iosAudioStudioMenu(compact: true)
+                    rambleButton(allowWrapping: false)
                     formatForTeleprompterButton(compact: true)
                 }
 
+                // Portrait iPhone two-row layout: zero clipping on 375pt displays
                 VStack(alignment: .leading, spacing: 8) {
-                    if model.speakabilityLinterEnabled {
-                        speakabilityPillButton(compact: false)
+                    HStack(spacing: 6) {
+                        if model.speakabilityLinterEnabled {
+                            speakabilityPillButton(compact: true)
+                        }
+                        Spacer(minLength: 4)
+                        rambleButton(allowWrapping: false)
+                        formatForTeleprompterButton(compact: true)
                     }
                     HStack(spacing: 8) {
-                        rambleButton
-                        formatForTeleprompterButton(compact: false)
+                        iosTableReadButton(compact: false)
+                        iosAudioStudioMenu(compact: false)
+                        Spacer(minLength: 4)
                     }
                 }
             }
         }
     }
 
-    private var rambleButton: some View {
+    private func rambleButton(allowWrapping: Bool = false) -> some View {
         Button {
             openRambleSheet(presetID: model.activePreset?.id, initialText: "")
         } label: {
@@ -1030,11 +1145,12 @@ struct RootView: View {
                     .font(.caption.weight(.semibold))
                 Text("Ramble")
                     .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .lineLimit(allowWrapping ? nil : 1)
+                    .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
             }
             .foregroundStyle(palette.accentText)
             .padding(.horizontal, 10)
+            .padding(.vertical, allowWrapping ? 8 : 0)
             .frame(minWidth: 44, minHeight: 44)
             .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
@@ -1059,7 +1175,7 @@ struct RootView: View {
         return palette.statusDanger
     }
 
-    private func speakabilityPillButton(compact: Bool) -> some View {
+    private func speakabilityPillButton(compact: Bool, allowWrapping: Bool = false) -> some View {
         let score = speakabilityReport.metrics.speakabilityScore
         let issueCount = speakabilityReport.diagnostics.count
         let labelText: String
@@ -1080,10 +1196,11 @@ struct RootView: View {
                 Text(labelText)
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(issueCount == 0 ? palette.textPrimary : speakabilityScoreTint)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .lineLimit(allowWrapping ? nil : 1)
+                    .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
             }
             .padding(.horizontal, compact ? 8 : 10)
+            .padding(.vertical, allowWrapping ? 8 : 0)
             .frame(minWidth: 44, minHeight: 44)
             .background(
                 issueCount > 0 ? palette.statusWarning.opacity(0.12) : palette.surfaceHover,
@@ -1093,6 +1210,7 @@ struct RootView: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(palette.borderSubtle, lineWidth: 1)
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Speakability score")
@@ -1104,7 +1222,7 @@ struct RootView: View {
         .accessibilityIdentifier("speakabilityPillButton")
     }
 
-    private func formatForTeleprompterButton(compact: Bool) -> some View {
+    private func formatForTeleprompterButton(compact: Bool, allowWrapping: Bool = false) -> some View {
         Button {
             triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
         } label: {
@@ -1115,16 +1233,18 @@ struct RootView: View {
                 Text((!compact && editorHasSelection) ? "Format Selection" : "Format")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .lineLimit(allowWrapping ? nil : 1)
+                    .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
             }
             .padding(.horizontal, compact ? 10 : 12)
+            .padding(.vertical, allowWrapping ? 8 : 0)
             .frame(minWidth: 44, minHeight: 44)
             .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(palette.borderSubtle, lineWidth: 1)
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!canFormatScript)
@@ -1174,6 +1294,7 @@ struct RootView: View {
               !model.isShowingStudioRemote,
               !model.isShowingSession,
               !isShowingExpandedScriptEditor else { return }
+        tableRead.stop()
         inspectedDiagnostic = nil
         speakabilityFormatRequest = SpeakabilityFormatCommand(
             configuration: model.speakabilityConfiguration,

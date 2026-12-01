@@ -317,6 +317,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
             coordinator.lastDocumentIdentity = documentIdentity
             coordinator.editorUndoManager.removeAllActions()
             coordinator.clearHoverAndBump(on: textView)
+            coordinator.clearPlaybackTemporaryHighlight(on: textView)
         }
 
         // Never mutate textStorage, writing direction, or selection while IME owns marked text (#96)
@@ -325,6 +326,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 // External text replacement (script switch, remote sync, Quick Composer, page switch).
                 coordinator.editorUndoManager.removeAllActions()
                 coordinator.clearHoverAndBump(on: textView)
+                coordinator.clearPlaybackTemporaryHighlight(on: textView)
                 let previousSelection = textView.selectedRange()
                 textView.string = text
                 let newLength = (text as NSString).length
@@ -514,7 +516,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            appliedPlaybackRange = nil
+            clearPlaybackTemporaryHighlight(on: textView)
             guard !textView.hasMarkedText() else {
                 needsHighlightingAfterMarkedText = true
                 return
@@ -554,16 +556,120 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
         }
 
+        private func playbackAccentColor(for textView: NSTextView) -> NSColor {
+            let isDark: Bool
+            if let cachedScheme = lastColorScheme {
+                isDark = (cachedScheme == .dark)
+            } else {
+                isDark = textView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            }
+            let increaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            if isDark {
+                return increaseContrast
+                    ? NSColor(srgbRed: 153.0 / 255.0, green: 179.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0)
+                    : NSColor(srgbRed: 123.0 / 255.0, green: 152.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0)
+            } else {
+                return increaseContrast
+                    ? NSColor(srgbRed: 29.0 / 255.0, green: 58.0 / 255.0, blue: 184.0 / 255.0, alpha: 1.0)
+                    : NSColor(srgbRed: 45.0 / 255.0, green: 79.0 / 255.0, blue: 214.0 / 255.0, alpha: 1.0)
+            }
+        }
+
+        private func paintPlaybackTemporaryAttributes(
+            on layoutManager: NSLayoutManager,
+            range: NSRange,
+            textView: NSTextView
+        ) {
+            guard let textStorage = textView.textStorage,
+                  Self.isValidRange(range, length: textStorage.length) else { return }
+            let accent = playbackAccentColor(for: textView)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .backgroundColor: accent.withAlphaComponent(0.22),
+                .underlineStyle: NSUnderlineStyle.thick.rawValue,
+                .underlineColor: accent,
+            ]
+            layoutManager.addTemporaryAttributes(attrs, forCharacterRange: range)
+        }
+
+        func clearPlaybackTemporaryHighlight(on textView: NSTextView) {
+            guard let prev = appliedPlaybackRange else { return }
+            appliedPlaybackRange = nil
+            guard let layoutManager = textView.layoutManager,
+                  let textStorage = textView.textStorage else { return }
+            let storageLen = textStorage.length
+            guard storageLen > 0, let clamped = Self.clampedRange(prev, length: storageLen) else { return }
+            layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: clamped)
+            if !textView.hasMarkedText() {
+                layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: clamped)
+                layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: clamped)
+                if let speakabilityTextView = textView as? SpeakabilityTextView {
+                    restoreDiagnosticUnderlines(intersecting: clamped, on: speakabilityTextView)
+                }
+            }
+        }
+
+        /// Incrementally restores Speakability underlines intersecting a cleared playback span
+        /// without wiping and repainting the entire document on every Table-Read word tick.
+        private func restoreDiagnosticUnderlines(intersecting dirtyRange: NSRange, on textView: SpeakabilityTextView) {
+            guard parent.speakabilityHighlightsEnabled,
+                  !parent.isDictating,
+                  !textView.hasMarkedText(),
+                  !parent.speakabilityDiagnostics.isEmpty,
+                  let layoutManager = textView.layoutManager,
+                  let textStorage = textView.textStorage,
+                  let colorScheme = lastColorScheme else { return }
+            let storageLength = textStorage.length
+            guard storageLength > 0 else { return }
+            if let expectedLength = parent.speakabilitySourceUTF16Length, expectedLength != storageLength {
+                return
+            }
+            let overlapping = parent.speakabilityDiagnostics.filter { diag in
+                Self.isValidRange(diag.utf16Range, length: storageLength)
+                    && NSIntersectionRange(diag.utf16Range, dirtyRange).length > 0
+            }
+            guard !overlapping.isEmpty else { return }
+            let increaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let ordered = overlapping.sorted { lhs, rhs in
+                let lp = Self.paintOrder(for: lhs.kind)
+                let rp = Self.paintOrder(for: rhs.kind)
+                if lp != rp { return lp < rp }
+                return lhs.utf16Range.location < rhs.utf16Range.location
+            }
+            for diag in ordered {
+                let clipped = NSIntersectionRange(diag.utf16Range, dirtyRange)
+                guard clipped.length > 0 else { continue }
+                let styleRaw = Self.underlineStyleRawValue(for: diag.kind, increaseContrast: increaseContrast)
+                let color = Self.underlineColor(
+                    for: diag.severity,
+                    colorScheme: colorScheme,
+                    increaseContrast: increaseContrast
+                )
+                layoutManager.addTemporaryAttributes(
+                    [.underlineStyle: styleRaw, .underlineColor: color],
+                    forCharacterRange: clipped
+                )
+            }
+            let cueRanges = StageCueParser.cueUTF16Ranges(in: textStorage.string)
+            for cueRange in cueRanges {
+                let clipped = NSIntersectionRange(cueRange, dirtyRange)
+                if clipped.length > 0 {
+                    layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: clipped)
+                    layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: clipped)
+                }
+            }
+        }
+
         /// Renders Table-Read playback highlight strictly via `NSLayoutManager` temporary attributes:
         /// zero `textStorage` mutation, zero `selectedRanges` mutation, IME/VoiceOver-safe, and
         /// preserves Speakability Layer-2 underlines when playback clears or advances (`#96`).
         func applyPlaybackTemporaryHighlight(_ textView: NSTextView, range: NSRange?) {
-            guard let layoutManager = textView.layoutManager,
+            guard !textView.hasMarkedText(),
+                  let layoutManager = textView.layoutManager,
                   let textStorage = textView.textStorage else { return }
             let storageLen = textStorage.length
 
             let sanitizedRange: NSRange?
-            if let range, range.location >= 0, range.length > 0, range.location + range.length <= storageLen {
+            if let range, Self.isValidRange(range, length: storageLen) {
                 sanitizedRange = range
             } else {
                 sanitizedRange = nil
@@ -573,35 +679,11 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 return
             }
 
-            if let prev = appliedPlaybackRange, storageLen > 0 {
-                let clamped = NSIntersectionRange(prev, NSRange(location: 0, length: storageLen))
-                if clamped.length > 0 {
-                    layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: clamped)
-                    layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: clamped)
-                    layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: clamped)
-                }
-            }
-            appliedPlaybackRange = nil
-
-            // Restore Speakability underlines that may have been covered by the previous playback span.
-            if let speakabilityTextView = textView as? SpeakabilityTextView, let colorScheme = lastColorScheme {
-                lastDiagnosticsSignature = nil
-                let increaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-                applyDiagnosticUnderlines(
-                    on: speakabilityTextView,
-                    colorScheme: colorScheme,
-                    increaseContrast: increaseContrast
-                )
-            }
+            clearPlaybackTemporaryHighlight(on: textView)
 
             guard let activeRange = sanitizedRange else { return }
 
-            let attrs: [NSAttributedString.Key: Any] = [
-                .backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.24),
-                .underlineStyle: NSUnderlineStyle.thick.rawValue,
-                .underlineColor: NSColor.controlAccentColor,
-            ]
-            layoutManager.addTemporaryAttributes(attrs, forCharacterRange: activeRange)
+            paintPlaybackTemporaryAttributes(on: layoutManager, range: activeRange, textView: textView)
             appliedPlaybackRange = activeRange
 
             // Non-animated scroll keeps the active phrase visible even under Reduce Motion.
@@ -764,11 +846,17 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 }
             }
 
-            // 2. Highlight [bracket] stage cues (respecting \[escaped\] brackets & nested cues)
+            // 2. Highlight [bracket] stage cues (O(N), respecting \[escaped\] brackets & nested cues)
             // with non-italic high-contrast tint compatible with OpenDyslexic3-Regular.ttf (#97)
-            let cueForeground: NSColor = increaseContrast
-                ? NSColor.labelColor.withAlphaComponent(0.86)
-                : NSColor.secondaryLabelColor
+            let cueForeground: NSColor
+            if increaseContrast {
+                cueForeground = NSColor.labelColor.withAlphaComponent(0.86)
+            } else if isDark {
+                cueForeground = NSColor.secondaryLabelColor
+            } else {
+                // Darkened light-mode cue ink achieves >= 4.5:1 WCAG AA contrast over 0.12 cue tint.
+                cueForeground = NSColor.labelColor.withAlphaComponent(0.72)
+            }
             let cueBackground: NSColor = increaseContrast
                 ? NSColor.secondaryLabelColor.withAlphaComponent(0.16)
                 : NSColor.secondaryLabelColor.withAlphaComponent(0.12)
@@ -778,10 +866,10 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 .backgroundColor: cueBackground,
                 .paragraphStyle: paragraphStyle
             ]
-            for cue in StageCueParser.parse(sliceText) {
+            for localRange in StageCueParser.cueUTF16Ranges(in: sliceText) {
                 let globalRange = NSRange(
-                    location: targetRange.location + cue.rawUTF16Range.location,
-                    length: cue.rawUTF16Range.length
+                    location: targetRange.location + localRange.location,
+                    length: localRange.length
                 )
                 if Self.isValidRange(globalRange, length: textStorage.length) {
                     textStorage.addAttributes(annotationAttributes, range: globalRange)
@@ -806,6 +894,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
             let storageLength = textStorage.length
             let hasMarkedText = textView.hasMarkedText()
+            // Never strip AppKit's IME composition underline while marked text is active.
+            guard !hasMarkedText else { return }
+
             let signature = DiagnosticsSignature(
                 enabled: parent.speakabilityHighlightsEnabled,
                 colorScheme: colorScheme,
@@ -827,9 +918,14 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: fullRange)
             }
 
+            defer {
+                if let activePlayback = appliedPlaybackRange {
+                    paintPlaybackTemporaryAttributes(on: layoutManager, range: activePlayback, textView: textView)
+                }
+            }
+
             guard parent.speakabilityHighlightsEnabled,
                   !parent.isDictating,
-                  !hasMarkedText,
                   storageLength > 0,
                   !parent.speakabilityDiagnostics.isEmpty else {
                 clearHoveredRange(on: textView)
@@ -867,9 +963,8 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 )
             }
 
-            // Strip underlines from [stage cues] so cues never look like speech warnings.
-            let cueRanges = SpeakabilityAnalyzer.nonEmptyBracketCueRanges(in: textStorage.string)
-            for cueRange in cueRanges {
+            // Strip underlines from [stage cues] using the exact same O(N) escape/nesting-aware scanner as Layer 1.
+            for cueRange in StageCueParser.cueUTF16Ranges(in: textStorage.string) {
                 if Self.isValidRange(cueRange, length: storageLength) {
                     layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: cueRange)
                     layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: cueRange)
@@ -894,9 +989,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 Task { @MainActor [weak self, weak textView] in
                     guard let self, let textView else { return }
                     self.clearBumpRange(on: textView)
-                    if let playbackRange = self.parent.playbackHighlightRange {
-                        self.appliedPlaybackRange = nil
-                        self.applyPlaybackTemporaryHighlight(textView, range: playbackRange)
+                    if let activePlayback = self.appliedPlaybackRange,
+                       let lm = textView.layoutManager {
+                        self.paintPlaybackTemporaryAttributes(on: lm, range: activePlayback, textView: textView)
                     }
                 }
             }
@@ -935,6 +1030,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: clamped)
             }
             hoveredDiagnosticRange = nil
+            if let activePlayback = appliedPlaybackRange {
+                paintPlaybackTemporaryAttributes(on: layoutManager, range: activePlayback, textView: textView)
+            }
         }
 
         // MARK: - Hover Hit-Testing & Native Tooltip Resolution

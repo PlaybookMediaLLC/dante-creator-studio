@@ -79,7 +79,7 @@ nonisolated struct NarrationTimeline: Equatable, Codable, Sendable {
     /// Resolves the active raw UTF-16 range (word-level if aligned, otherwise sentence-level)
     /// at the given playback sample offset.
     func activeHighlightRange(atSample sampleOffset: Int64) -> (pageIndex: Int, rawUTF16Range: NSRange)? {
-        guard !segments.isEmpty else { return nil }
+        guard !isStale, !segments.isEmpty else { return nil }
         for seg in segments {
             let segStart = seg.audioStartSample - seg.explicitLeadingSilenceSamples
             let segEnd = seg.audioEndSample + seg.explicitTrailingSilenceSamples
