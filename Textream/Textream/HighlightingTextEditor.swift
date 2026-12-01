@@ -211,7 +211,6 @@ struct HighlightingTextEditor: NSViewRepresentable {
         private var appliedPlaybackRange: NSRange?
 
         private var cachedBaseFont: NSFont?
-        private var cachedItalicFont: NSFont?
         private var cachedBoldFont: NSFont?
         private var cachedHeadingFont: NSFont?
         private var bumpTimer: Timer?
@@ -322,19 +321,17 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
         }
 
-        private func ensureDerivedFonts(for base: NSFont) -> (italic: NSFont, bold: NSFont, heading: NSFont) {
+        private func ensureDerivedFonts(for base: NSFont) -> (bold: NSFont, heading: NSFont) {
             if let cachedBaseFont, cachedBaseFont == base,
-               let italic = cachedItalicFont, let bold = cachedBoldFont, let heading = cachedHeadingFont {
-                return (italic, bold, heading)
+               let bold = cachedBoldFont, let heading = cachedHeadingFont {
+                return (bold, heading)
             }
-            let italic = NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
             let bold = NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
             let heading = NSFont.systemFont(ofSize: base.pointSize + 2, weight: .semibold)
             cachedBaseFont = base
-            cachedItalicFont = italic
             cachedBoldFont = bold
             cachedHeadingFont = heading
-            return (italic, bold, heading)
+            return (bold, heading)
         }
 
         func applyHighlighting(_ textView: NSTextView, fullDocument: Bool = true) {
@@ -430,10 +427,13 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 .backgroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.12),
                 .paragraphStyle: paragraphStyle
             ]
-            for cueRange in StageCueParser.parse(text).map(\.rawUTF16Range) {
-                let intersected = NSIntersectionRange(cueRange, targetRange)
-                guard intersected.length > 0, NSMaxRange(intersected) <= fullRange.length else { continue }
-                textStorage.addAttributes(annotationAttributes, range: intersected)
+            for cue in StageCueParser.parse(sliceText) {
+                let globalRange = NSRange(
+                    location: targetRange.location + cue.rawUTF16Range.location,
+                    length: cue.rawUTF16Range.length
+                )
+                guard globalRange.length > 0, NSMaxRange(globalRange) <= textStorage.length else { continue }
+                textStorage.addAttributes(annotationAttributes, range: globalRange)
             }
 
             textStorage.endEditing()

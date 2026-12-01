@@ -552,32 +552,6 @@ struct RootView: View {
             .padding(2)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if model.activePageCount > 1 {
-                HStack(spacing: 8) {
-                    Button {
-                        model.selectPage(at: max(0, model.currentPageIndex - 1))
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .frame(minWidth: 44, minHeight: 44)
-                    }
-                    .disabled(model.currentPageIndex == 0)
-                    .accessibilityLabel("Previous script page")
-
-                    Text("Page \(model.currentPageIndex + 1) of \(model.activePageCount)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textSecondary)
-
-                    Button {
-                        model.selectPage(at: min(model.activePageCount - 1, model.currentPageIndex + 1))
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .frame(minWidth: 44, minHeight: 44)
-                    }
-                    .disabled(model.currentPageIndex + 1 >= model.activePageCount)
-                    .accessibilityLabel("Next script page")
-                }
-            }
-
             HStack(spacing: 8) {
                 Button {
                     toggleIOSTableRead()
