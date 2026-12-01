@@ -144,6 +144,70 @@ struct CreatorFeaturesTests {
 
     @MainActor
     @Test
+    func appModelPreservesMultiPageEditsFoldersTagsAndReadingErgonomics() {
+        let suiteName = "CreatorFeaturesTests.Ergonomics.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let model = AppModel(defaults: defaults)
+        let folder = model.createFolder(name: "YouTube Series", colorToken: .emerald)
+        let multi = model.createNewScript(
+            title: "Launch Episode",
+            pages: ["Page one hook", "Page two body"],
+            folderID: folder.id,
+            tags: ["Launch", "4K"],
+            pageTitles: ["Hook", "Body"]
+        )
+
+        #expect(model.activePages.count == 2)
+        #expect(model.selectedPageIndex == 0)
+        #expect(model.script == "Page one hook")
+
+        // Editing page 2 must NEVER overwrite page 1!
+        model.selectPage(at: 1)
+        #expect(model.script == "Page two body")
+        model.script = "Page two revised body"
+        #expect(model.activePages == ["Page one hook", "Page two revised body"])
+
+        // Non-destructive folder delete leaves script intact as Unfiled
+        model.deleteFolder(id: folder.id)
+        #expect(model.folders.isEmpty)
+        #expect(model.scripts.contains { $0.id == multi.id })
+        #expect(model.scriptCount(for: .unfiled) >= 1)
+
+        // Ergonomics clamping & persistence
+        model.readingMarginPercent = 0.85
+        model.lineSpacingMultiplier = 5.0
+        model.eyeLineIndicatorStyle = .arrowsAndBar
+        model.emphasisColorPreset = .blue
+        model.markdownHeadingSplitLevel = .h1AndH2
+
+        let reloaded = AppModel(defaults: defaults)
+        #expect(abs(reloaded.readingMarginPercent - ReadingErgonomicsBounds.marginRange.upperBound) < 0.001)
+        #expect(abs(reloaded.lineSpacingMultiplier - ReadingErgonomicsBounds.lineSpacingRange.upperBound) < 0.001)
+        #expect(reloaded.eyeLineIndicatorStyle == .arrowsAndBar)
+        #expect(reloaded.emphasisColorPreset == .blue)
+        #expect(reloaded.markdownHeadingSplitLevel == .h1AndH2)
+        #expect(reloaded.selectedPageIndex == 1)
+        #expect(reloaded.script == "Page two revised body")
+
+        // PromptSessionController multi-page navigation updates titles and defers pre-speech chapter markers
+        let config = reloaded.configuration()
+        #expect(config.resolvedPages == ["Page one hook", "Page two revised body"])
+        #expect(config.pageTitles == ["Hook", "Body"])
+        let controller = PromptSessionController(configuration: config)
+        #expect(controller.currentPageIndex == 1)
+        #expect(controller.hasPreviousPage)
+        controller.goToPreviousPage()
+        #expect(controller.currentPageIndex == 0)
+        #expect(controller.currentPageTitle == "Hook")
+        #expect(controller.nextPageTitle == "Body")
+        #expect(!controller.hasRecordedTimeline)
+        controller.shutdown()
+    }
+
+    @MainActor
+    @Test
     func sharedTakeHistoryAndOBSAnchoringCompileAndRoundTripUnderSwift6() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DanteiOSTakeHistory-\(UUID().uuidString)", isDirectory: true)
