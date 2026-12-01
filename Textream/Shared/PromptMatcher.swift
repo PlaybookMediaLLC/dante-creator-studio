@@ -38,17 +38,35 @@ struct PromptMatcher {
     /// Readable script tokens in reading order. A contraction in the script
     /// ("don't") becomes two tokens that point at the same word.
     private let tokens: [Token]
+    private let tokenVocabIDs: [Int]
     private let vocabulary: [String]
+    private let vocabularyCounts: [Int]
     private let vocabularyWeights: [Double]
-    /// `pairs[c]` joins the two script tokens ending at column `c` ("to"+"pick"), so one
-    /// spoken word can match two script words: recognizers merge and split words all
-    /// the time ("topic" / "to pick", "backlog" / "back log").
-    private let pairs: [(text: String, count: Int, first: Character?, weight: Double)]
+    /// Deduplicated two-token joins ("to"+"pick" → "topic"), indexed by leading character so
+    /// one spoken word can match two script words without rescanning all `n` columns per row.
+    private let pairVocabulary: [String]
+    private let pairVocabCounts: [Int]
+    private let pairVocabIndicesByFirst: [Character: [Int]]
+    /// Maps each unique pair vocabulary ID to the 1-based DP columns (`2...tokens.count`)
+    /// where that concatenated pair occurs.
+    private let pairColumnsByTextID: [[Int]]
+    private let pairWeights: [Double]
     /// Tokens read so far; the highlight sits at the start of `tokens[position]`.
     private var position: Int
     /// A far jump target waiting for a second agreeing partial.
     private var pendingJump: Int?
     private var similarityCache: [String: [Double]] = [:]
+    private var pairMatchCache: [String: [(column: Int, merged: Double)]] = [:]
+    /// Reusable Smith–Waterman DP rows sized `tokens.count + 1` to avoid per-partial allocations.
+    private var dpPrevScores: [Double]
+    private var dpPrevMatches: [Int]
+    private var dpPrevGains: [Double]
+    private var dpPrevRuns: [Int]
+    private var dpScores: [Double]
+    private var dpMatches: [Int]
+    private var dpGains: [Double]
+    private var dpRuns: [Int]
+    private var dpMerged: [Double]
     /// Newest spoken words from before the current transcript began. Recognizers restart
     /// sessions, and on-device recognition also drops its transcript mid-session after a
     /// pause; prepending these keeps alignment context instead of re-acquiring from nothing.
@@ -89,6 +107,7 @@ struct PromptMatcher {
         var vocabularyIDs: [String: Int] = [:]
         var vocabulary: [String] = []
         var tokens: [Token] = []
+        var tokenVocabIDs: [Int] = []
         for word in source.words where !word.isAnnotation {
             for text in Self.canonicalTokens(word.text) {
                 let id = vocabularyIDs[text] ?? {
@@ -97,18 +116,62 @@ struct PromptMatcher {
                     return vocabulary.count - 1
                 }()
                 tokens.append(Token(vocabularyID: id, word: word.id))
+                tokenVocabIDs.append(id)
             }
         }
         self.tokens = tokens
+        self.tokenVocabIDs = tokenVocabIDs
         self.vocabulary = vocabulary
-        vocabularyWeights = vocabulary.map(Self.weight)
-        let weights = vocabularyWeights
-        pairs = tokens.indices.map { index in
-            guard index > 0 else { return ("", 0, nil, 0) }
-            let text = vocabulary[tokens[index - 1].vocabularyID] + vocabulary[tokens[index].vocabularyID]
-            return (text, text.count, text.first,
-                    weights[tokens[index - 1].vocabularyID] + weights[tokens[index].vocabularyID])
+        self.vocabularyCounts = vocabulary.map(\.count)
+        let weights = vocabulary.map { Self.weight($0) }
+        self.vocabularyWeights = weights
+
+        var pairTextIDs: [String: Int] = [:]
+        var pairVocabulary: [String] = []
+        var pairVocabCounts: [Int] = []
+        var pairVocabIndicesByFirst: [Character: [Int]] = [:]
+        var pairColumnsByTextID: [[Int]] = []
+        var pairWeights = [Double](repeating: 0, count: tokens.count)
+        if tokens.count > 1 {
+            for index in 1..<tokens.count {
+                let prevID = tokenVocabIDs[index - 1]
+                let curID = tokenVocabIDs[index]
+                let text = vocabulary[prevID] + vocabulary[curID]
+                pairWeights[index] = weights[prevID] + weights[curID]
+                let pid: Int
+                if let existing = pairTextIDs[text] {
+                    pid = existing
+                } else {
+                    pid = pairVocabulary.count
+                    pairTextIDs[text] = pid
+                    pairVocabulary.append(text)
+                    pairVocabCounts.append(text.count)
+                    pairColumnsByTextID.append([])
+                    if let first = text.first {
+                        pairVocabIndicesByFirst[first, default: []].append(pid)
+                    }
+                }
+                pairColumnsByTextID[pid].append(index + 1)
+            }
         }
+        self.pairVocabulary = pairVocabulary
+        self.pairVocabCounts = pairVocabCounts
+        self.pairVocabIndicesByFirst = pairVocabIndicesByFirst
+        self.pairColumnsByTextID = pairColumnsByTextID
+        self.pairWeights = pairWeights
+
+        let dpSize = tokens.count + 1
+        let zeroDoubles = [Double](repeating: 0, count: dpSize)
+        let zeroInts = [Int](repeating: 0, count: dpSize)
+        self.dpPrevScores = zeroDoubles
+        self.dpPrevMatches = zeroInts
+        self.dpPrevGains = zeroDoubles
+        self.dpPrevRuns = zeroInts
+        self.dpScores = zeroDoubles
+        self.dpMatches = zeroInts
+        self.dpGains = zeroDoubles
+        self.dpRuns = zeroInts
+        self.dpMerged = zeroDoubles
 
         let start = SpeechTextAlignment.advancePastAnnotations(
             in: source.text,
@@ -286,123 +349,228 @@ struct PromptMatcher {
     // MARK: - Alignment
 
     private mutating func bestCandidate(for tail: [String]) -> Candidate? {
+        let n = tokens.count
+        guard n > 0, !tail.isEmpty else { return nil }
+
         let rows = tail.enumerated().map { index, word in
             similarities(for: word, allowPrefix: index == tail.count - 1)
         }
-        let n = tokens.count
-        var previousScores = [Double](repeating: 0, count: n + 1)
-        var previousMatches = [Int](repeating: 0, count: n + 1)
-        var previousGains = previousScores
-        // Bits for the path's last 3 script steps, 1 = matched (newest in bit 0). Skipping
-        // script words clears it; an extra spoken word leaves it unchanged.
-        var previousRuns = previousMatches
-        var scores = previousScores
-        var matches = previousMatches
-        var gains = previousScores
-        var runs = previousMatches
-        var best: Candidate?
-        var bestAdjusted = -Double.infinity
-        var ends: [(position: Int, score: Double)] = []
+        let rowPairMatches = tail.map { pairMatches(for: $0) }
+
+        let currentPosition = position
+        let tokenVocabIDs = self.tokenVocabIDs
+        let vocabWeights = self.vocabularyWeights
+        let mismatchPenalty = Self.mismatchPenalty
+        let spokenGapPenalty = Self.spokenGapPenalty
+        let scriptGapPenalty = Self.scriptGapPenalty
+        let dpCount = n + 1
         // Only alignments ending on one of the newest words describe where the
         // reader is now; older ends describe where they were.
         let firstEndRow = max(1, tail.count - 2)
 
-        for row in 1...tail.count {
-            let similarity = rows[row - 1]
-            let word = tail[row - 1]
-            let wordCount = word.count
-            let wordFirst = word.first
-            scores[0] = 0
-            matches[0] = 0
-            gains[0] = 0
-            runs[0] = 0
-            for column in 1...n {
-                let s = similarity[tokens[column - 1].vocabularyID]
-                let isAhead = column > position
-                let step = s > 0 ? s : -Self.mismatchPenalty
-                let diagonal = previousScores[column - 1] + step
-                var score = 0.0
-                var matched = 0
-                var gain = 0.0
-                var run = 0
-                if diagonal > score {
-                    score = diagonal
-                    matched = previousMatches[column - 1] + (s > 0 ? 1 : 0)
-                    gain = previousGains[column - 1] + (isAhead && s > 0 ? s : 0)
-                    run = ((previousRuns[column - 1] << 1) | (s > 0 ? 1 : 0)) & 0b111
-                }
-                // One spoken word for two script words ("topic" for "to pick").
-                var merged = 0.0
-                if column >= 2, wordCount >= 4 {
-                    let pair = pairs[column - 1]
-                    if pair.first == wordFirst, abs(pair.count - wordCount) <= max(1, pair.count / 4) {
-                        merged = Self.similarity(word, pair.text) * pair.weight
-                    }
-                }
-                let viaMerge = merged > 0 ? previousScores[column - 2] + merged : -Double.infinity
-                if viaMerge > score {
-                    score = viaMerge
-                    matched = previousMatches[column - 2] + 2
-                    gain = previousGains[column - 2] + (isAhead ? merged : 0)
-                    run = ((previousRuns[column - 2] << 2) | 0b11) & 0b111
-                }
-                let skipSpoken = previousScores[column] - Self.spokenGapPenalty
-                if skipSpoken > score {
-                    score = skipSpoken
-                    matched = previousMatches[column]
-                    gain = previousGains[column]
-                    run = previousRuns[column]
-                }
-                let skipScript = scores[column - 1] - Self.scriptGapPenalty
-                if skipScript > score {
-                    score = skipScript
-                    matched = matches[column - 1]
-                    gain = gains[column - 1]
-                    run = 0
-                }
-                scores[column] = score
-                matches[column] = matched
-                gains[column] = gain
-                runs[column] = run
+        var best: Candidate?
+        var bestAdjusted = -Double.infinity
+        var ends: [(position: Int, score: Double)] = []
 
-                // A function word only says where the reader is when it continues real
-                // matches: 2 of the last 3 script steps. Otherwise an ad-lib's stray "the"
-                // could pull the highlight ahead ("…surprised [how quickly] the").
-                let endWeight = vocabularyWeights[tokens[column - 1].vocabularyID]
-                if row >= firstEndRow, (s > 0 && score == diagonal) || score == viaMerge,
-                   endWeight >= 1 || run.nonzeroBitCount >= 2 || column - 1 == position {
-                    ends.append((column, score))
-                    let adjusted = score - Self.locationPenalty(forStep: column - position)
-                    if adjusted > bestAdjusted {
-                        bestAdjusted = adjusted
-                        best = Candidate(position: column, score: score, gain: gain, matches: matched)
+        dpPrevScores.withUnsafeMutableBufferPointer { prevScoresBuf in
+            dpPrevMatches.withUnsafeMutableBufferPointer { prevMatchesBuf in
+                dpPrevGains.withUnsafeMutableBufferPointer { prevGainsBuf in
+                    dpPrevRuns.withUnsafeMutableBufferPointer { prevRunsBuf in
+                        dpScores.withUnsafeMutableBufferPointer { scoresBuf in
+                            dpMatches.withUnsafeMutableBufferPointer { matchesBuf in
+                                dpGains.withUnsafeMutableBufferPointer { gainsBuf in
+                                    dpRuns.withUnsafeMutableBufferPointer { runsBuf in
+                                        dpMerged.withUnsafeMutableBufferPointer { mergedBuf in
+                                            tokenVocabIDs.withUnsafeBufferPointer { vidBuf in
+                                                vocabWeights.withUnsafeBufferPointer { weightBuf in
+                                                    var prevS = prevScoresBuf.baseAddress!
+                                                    var prevM = prevMatchesBuf.baseAddress!
+                                                    var prevG = prevGainsBuf.baseAddress!
+                                                    var prevR = prevRunsBuf.baseAddress!
+                                                    var curS = scoresBuf.baseAddress!
+                                                    var curM = matchesBuf.baseAddress!
+                                                    var curG = gainsBuf.baseAddress!
+                                                    var curR = runsBuf.baseAddress!
+                                                    let mergedPtr = mergedBuf.baseAddress!
+                                                    let vidPtr = vidBuf.baseAddress!
+                                                    let wPtr = weightBuf.baseAddress!
+
+                                                    prevS.assign(repeating: 0, count: dpCount)
+                                                    prevM.assign(repeating: 0, count: dpCount)
+                                                    prevG.assign(repeating: 0, count: dpCount)
+                                                    prevR.assign(repeating: 0, count: dpCount)
+
+                                                    for row in 1...tail.count {
+                                                        let pairHits = rowPairMatches[row - 1]
+                                                        let hasPairMatches = !pairHits.isEmpty
+                                                        if hasPairMatches {
+                                                            for hit in pairHits {
+                                                                mergedPtr[hit.column] = hit.merged
+                                                            }
+                                                        }
+
+                                                        rows[row - 1].withUnsafeBufferPointer { simBuf in
+                                                            let simPtr = simBuf.baseAddress!
+                                                            curS[0] = 0
+                                                            curM[0] = 0
+                                                            curG[0] = 0
+                                                            curR[0] = 0
+                                                            var prevDiagScore = 0.0
+                                                            var leftScore = 0.0
+
+                                                            for column in 1...n {
+                                                                let prevUpScore = prevS[column]
+                                                                let vid = vidPtr[column - 1]
+                                                                let s = simPtr[vid]
+                                                                let merged = hasPairMatches ? mergedPtr[column] : 0.0
+
+                                                                if s == 0 && merged == 0 && prevDiagScore == 0 && prevUpScore == 0 && leftScore == 0 {
+                                                                    curS[column] = 0
+                                                                    curM[column] = 0
+                                                                    curG[column] = 0
+                                                                    curR[column] = 0
+                                                                    prevDiagScore = 0
+                                                                    continue
+                                                                }
+
+                                                                let isAhead = column > currentPosition
+                                                                let step = s > 0 ? s : -mismatchPenalty
+                                                                let diagonal = prevDiagScore + step
+                                                                var score = 0.0
+                                                                var matched = 0
+                                                                var gain = 0.0
+                                                                var run = 0
+                                                                if diagonal > score {
+                                                                    score = diagonal
+                                                                    matched = prevM[column - 1] + (s > 0 ? 1 : 0)
+                                                                    gain = prevG[column - 1] + (isAhead && s > 0 ? s : 0)
+                                                                    run = ((prevR[column - 1] << 1) | (s > 0 ? 1 : 0)) & 0b111
+                                                                }
+                                                                // One spoken word for two script words ("topic" for "to pick").
+                                                                let viaMerge = (merged > 0 && column >= 2) ? prevS[column - 2] + merged : -Double.infinity
+                                                                if viaMerge > score {
+                                                                    score = viaMerge
+                                                                    matched = prevM[column - 2] + 2
+                                                                    gain = prevG[column - 2] + (isAhead ? merged : 0)
+                                                                    run = ((prevR[column - 2] << 2) | 0b11) & 0b111
+                                                                }
+                                                                let skipSpoken = prevUpScore - spokenGapPenalty
+                                                                if skipSpoken > score {
+                                                                    score = skipSpoken
+                                                                    matched = prevM[column]
+                                                                    gain = prevG[column]
+                                                                    run = prevR[column]
+                                                                }
+                                                                let skipScript = leftScore - scriptGapPenalty
+                                                                if skipScript > score {
+                                                                    score = skipScript
+                                                                    matched = curM[column - 1]
+                                                                    gain = curG[column - 1]
+                                                                    run = 0
+                                                                }
+                                                                curS[column] = score
+                                                                curM[column] = matched
+                                                                curG[column] = gain
+                                                                curR[column] = run
+                                                                prevDiagScore = prevUpScore
+                                                                leftScore = score
+
+                                                                // A function word only says where the reader is when it continues real
+                                                                // matches: 2 of the last 3 script steps. Otherwise an ad-lib's stray "the"
+                                                                // could pull the highlight ahead ("…surprised [how quickly] the").
+                                                                if row >= firstEndRow, (s > 0 && score == diagonal) || score == viaMerge {
+                                                                    let endWeight = wPtr[vid]
+                                                                    if endWeight >= 1 || run.nonzeroBitCount >= 2 || column - 1 == currentPosition {
+                                                                        ends.append((column, score))
+                                                                        let adjusted = score - Self.locationPenalty(forStep: column - currentPosition)
+                                                                        if adjusted > bestAdjusted {
+                                                                            bestAdjusted = adjusted
+                                                                            best = Candidate(position: column, score: score, gain: gain, matches: matched)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        if hasPairMatches {
+                                                            for hit in pairHits {
+                                                                mergedPtr[hit.column] = 0
+                                                            }
+                                                        }
+
+                                                        swap(&curS, &prevS)
+                                                        swap(&curM, &prevM)
+                                                        swap(&curG, &prevG)
+                                                        swap(&curR, &prevR)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-            swap(&scores, &previousScores)
-            swap(&matches, &previousMatches)
-            swap(&gains, &previousGains)
-            swap(&runs, &previousRuns)
         }
+
         if let position = best?.position {
             best?.runnerUp = ends.lazy.filter { abs($0.position - position) > 8 }.map(\.score).max() ?? 0
         }
         return best
     }
 
+    /// Cached 1-based DP columns where a spoken word matches two concatenated script tokens.
+    private mutating func pairMatches(for word: String) -> [(column: Int, merged: Double)] {
+        let wordCount = word.count
+        guard wordCount >= 4, let wordFirst = word.first else { return [] }
+        if let cached = pairMatchCache[word] {
+            return cached
+        }
+        var matches: [(column: Int, merged: Double)] = []
+        if let candidateIDs = pairVocabIndicesByFirst[wordFirst] {
+            for pid in candidateIDs {
+                let pairCount = pairVocabCounts[pid]
+                guard abs(pairCount - wordCount) <= max(1, pairCount / 4) else { continue }
+                let sim = Self.similarity(word, pairVocabulary[pid], spokenCount: wordCount, scriptCount: pairCount)
+                guard sim > 0 else { continue }
+                for column in pairColumnsByTextID[pid] {
+                    matches.append((column, sim * pairWeights[column - 1]))
+                }
+            }
+        }
+        if pairMatchCache.count > 4096 { pairMatchCache.removeAll(keepingCapacity: true) }
+        pairMatchCache[word] = matches
+        return matches
+    }
+
     /// Similarity of one spoken word to every script vocabulary entry (0 = no match).
     private mutating func similarities(for word: String, allowPrefix: Bool) -> [Double] {
+        let wordCount = word.count
         var row: [Double]
         if let cached = similarityCache[word] {
+            guard allowPrefix, wordCount >= 3 else { return cached }
             row = cached
         } else {
-            row = vocabulary.indices.map { Self.similarity(word, vocabulary[$0]) * vocabularyWeights[$0] }
+            row = [Double](repeating: 0, count: vocabulary.count)
+            for index in vocabulary.indices {
+                let sim = Self.similarity(
+                    word,
+                    vocabulary[index],
+                    spokenCount: wordCount,
+                    scriptCount: vocabularyCounts[index]
+                )
+                if sim > 0 {
+                    row[index] = sim * vocabularyWeights[index]
+                }
+            }
             if similarityCache.count > 4096 { similarityCache.removeAll(keepingCapacity: true) }
             similarityCache[word] = row
         }
         // The newest word may still be in progress ("presen…").
-        if allowPrefix, word.count >= 3 {
-            for index in vocabulary.indices where row[index] == 0 && vocabulary[index].hasPrefix(word) {
+        if allowPrefix, wordCount >= 3 {
+            for index in vocabulary.indices where row[index] == 0 && vocabularyCounts[index] >= wordCount && vocabulary[index].hasPrefix(word) {
                 row[index] = 0.5 * vocabularyWeights[index]
             }
         }
@@ -410,11 +578,16 @@ struct PromptMatcher {
     }
 
     private static func similarity(_ spoken: String, _ script: String) -> Double {
+        similarity(spoken, script, spokenCount: spoken.count, scriptCount: script.count)
+    }
+
+    private static func similarity(_ spoken: String, _ script: String, spokenCount: Int, scriptCount: Int) -> Double {
         if spoken == script { return 1 }
-        let shorter = min(spoken.count, script.count)
-        let longer = max(spoken.count, script.count)
-        guard shorter >= 4, longer - shorter <= max(1, longer / 4) else { return 0 }
-        return editDistance(spoken, script) <= max(1, longer / 4) ? 0.7 : 0
+        let shorter = min(spokenCount, scriptCount)
+        let longer = max(spokenCount, scriptCount)
+        let threshold = max(1, longer / 4)
+        guard shorter >= 4, longer - shorter <= threshold else { return 0 }
+        return boundedEditDistance(spoken, script, maxDistance: threshold) <= threshold ? 0.7 : 0
     }
 
     /// One more word (even "the") is enough to move one or two tokens; longer
@@ -538,23 +711,69 @@ struct PromptMatcher {
         return [word]
     }
 
-    static func editDistance(_ first: String, _ second: String) -> Int {
-        let firstCharacters = Array(first)
-        let secondCharacters = Array(second)
-        guard !firstCharacters.isEmpty else { return secondCharacters.count }
-        guard !secondCharacters.isEmpty else { return firstCharacters.count }
-        var row = Array(0...secondCharacters.count)
-        for firstIndex in 1...firstCharacters.count {
-            var previous = row[0]
-            row[0] = firstIndex
-            for secondIndex in 1...secondCharacters.count {
-                let temporary = row[secondIndex]
-                row[secondIndex] = firstCharacters[firstIndex - 1] == secondCharacters[secondIndex - 1]
-                    ? previous
-                    : min(previous, row[secondIndex], row[secondIndex - 1]) + 1
-                previous = temporary
+    private static func isSimpleASCII(_ string: String) -> Bool {
+        for byte in string.utf8 where byte >= 128 || byte == 13 {
+            return false
+        }
+        return true
+    }
+
+    private static func boundedEditDistance(_ first: String, _ second: String, maxDistance: Int) -> Int {
+        if isSimpleASCII(first), isSimpleASCII(second) {
+            return boundedEditDistanceElements(Array(first.utf8), Array(second.utf8), maxDistance: maxDistance)
+        }
+        return boundedEditDistanceElements(Array(first), Array(second), maxDistance: maxDistance)
+    }
+
+    private static func boundedEditDistanceElements<Element: Equatable>(
+        _ first: [Element],
+        _ second: [Element],
+        maxDistance: Int
+    ) -> Int {
+        let firstCount = first.count
+        let secondCount = second.count
+        guard firstCount > 0 else { return secondCount }
+        guard secondCount > 0 else { return firstCount }
+        if abs(firstCount - secondCount) > maxDistance { return maxDistance + 1 }
+        var row = Array(0...secondCount)
+        return first.withUnsafeBufferPointer { aBuf in
+            second.withUnsafeBufferPointer { bBuf in
+                row.withUnsafeMutableBufferPointer { rBuf in
+                    let a = aBuf.baseAddress!
+                    let b = bBuf.baseAddress!
+                    let r = rBuf.baseAddress!
+                    for firstIndex in 1...firstCount {
+                        let aElem = a[firstIndex - 1]
+                        var previous = r[0]
+                        r[0] = firstIndex
+                        var rowMin = firstIndex
+                        for secondIndex in 1...secondCount {
+                            let temporary = r[secondIndex]
+                            let cell: Int
+                            if aElem == b[secondIndex - 1] {
+                                cell = previous
+                            } else {
+                                let m = previous < temporary ? previous : temporary
+                                let left = r[secondIndex - 1]
+                                cell = (m < left ? m : left) + 1
+                            }
+                            r[secondIndex] = cell
+                            if cell < rowMin { rowMin = cell }
+                            previous = temporary
+                        }
+                        if rowMin > maxDistance { return maxDistance + 1 }
+                    }
+                    return r[secondCount]
+                }
             }
         }
-        return row[secondCharacters.count]
+    }
+
+    static func editDistance(_ first: String, _ second: String) -> Int {
+        let maxPossible = max(first.utf8.count, second.utf8.count)
+        if isSimpleASCII(first), isSimpleASCII(second) {
+            return boundedEditDistanceElements(Array(first.utf8), Array(second.utf8), maxDistance: maxPossible)
+        }
+        return boundedEditDistanceElements(Array(first), Array(second), maxDistance: maxPossible)
     }
 }

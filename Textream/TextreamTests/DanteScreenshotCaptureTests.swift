@@ -336,6 +336,7 @@ final class DanteScreenshotCaptureTests: XCTestCase {
         let savedLinterEnabled = NotchSettings.shared.speakabilityLinterEnabled
         let savedThreshold = NotchSettings.shared.speakabilityMaxWordsPerSentence
         let savedHints = NotchSettings.shared.speakabilityIncludePronunciationHints
+        let savedDirectorMode = NotchSettings.shared.directorModeEnabled
         defer {
             service.pages = savedPages
             service.currentPageIndex = savedIndex
@@ -343,8 +344,10 @@ final class DanteScreenshotCaptureTests: XCTestCase {
             NotchSettings.shared.speakabilityLinterEnabled = savedLinterEnabled
             NotchSettings.shared.speakabilityMaxWordsPerSentence = savedThreshold
             NotchSettings.shared.speakabilityIncludePronunciationHints = savedHints
+            NotchSettings.shared.directorModeEnabled = savedDirectorMode
         }
 
+        NotchSettings.shared.directorModeEnabled = false
         NotchSettings.shared.speakabilityLinterEnabled = true
         NotchSettings.shared.speakabilityMaxWordsPerSentence = 22
         NotchSettings.shared.speakabilityIncludePronunciationHints = false
