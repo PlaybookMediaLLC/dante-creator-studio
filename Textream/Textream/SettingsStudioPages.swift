@@ -1335,7 +1335,7 @@ extension SettingsView {
                     title: "Format for Teleprompter",
                     subtitle: "Split long breath traps and dense blocks into clean spoken lines while preserving [stage cues] and Undo.",
                     icon: "wand.and.stars",
-                    keys: ["⌘⇧F"]
+                    keys: ["⇧⌘F"]
                 )
                 SettingsRowDivider(palette: palette)
                 shortcutBindingRow(

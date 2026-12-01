@@ -192,4 +192,28 @@ struct PromptMatcherTests {
         )
         #expect(afterSecond >= rich.characterCount - 2)
     }
+
+    @Test
+    func speakabilityFormattedMarkdownAndPronunciationHintsMatchCleanly() {
+        let raw = """
+        # Studio Desk Tour
+
+        [smile] Welcome back **creators.** Today we build a crisp studio desk for under $1,200 while keeping steady eye contact and pacing every beat comfortably without running out of breath on camera.
+        """
+        let formatted = SpokenLineFormatter.format(
+            raw,
+            configuration: SpeakabilityConfiguration(maxWordsPerSentence: 16, includePronunciationHints: true)
+        )
+        #expect(formatted.didChange)
+        #expect(formatted.replacementText.hasPrefix("# Studio Desk Tour\n\n"))
+        #expect(formatted.replacementText.contains("[one thousand two hundred dollars]"))
+
+        let script = PromptScript(formatted.replacementText)
+        var matcher = PromptMatcher(source: script)
+        let finalPos = speak(
+            "welcome back creators today we build a crisp studio desk for under 1200 while keeping steady eye contact and pacing every beat comfortably without running out of breath on camera",
+            into: &matcher
+        )
+        #expect(finalPos >= script.characterCount - 4)
+    }
 }

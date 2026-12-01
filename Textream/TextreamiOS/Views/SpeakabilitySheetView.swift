@@ -21,7 +21,7 @@ struct SpeakabilitySheetView: View {
 
     private var scoreColor: Color {
         let score = report.metrics.speakabilityScore
-        if score >= 85 {
+        if report.diagnostics.isEmpty && score >= 85 {
             return palette.statusSuccess
         }
         if score >= 65 {

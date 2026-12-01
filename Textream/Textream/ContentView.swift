@@ -144,7 +144,12 @@ struct ContentView: View {
             && !showOnboarding
             && !showAbout
             && !showQuickComposer
+            && !showRambleSheet
+            && !showFolderEditorSheet
+            && !showTakesHistory
             && renamingScriptID == nil
+            && editingTagsScriptID == nil
+            && pendingImportRequest == nil
             && dropError == nil
             && dictation.error == nil
             && canFormatCurrentPage
@@ -330,9 +335,20 @@ struct ContentView: View {
         showQuickComposer = false
         showTakesHistory = false
         showWPMPopover = false
+        showSpeakabilityPopover = false
+        speakabilityFormatRequest = nil
         isTextFocused = false
         rambleInitialPresetID = presetID ?? library.activeScript?.presetID ?? .shortsReels
         showRambleSheet = true
+    }
+
+    private func openQuickComposer() {
+        showTakesHistory = false
+        showWPMPopover = false
+        showSpeakabilityPopover = false
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            showQuickComposer = true
+        }
     }
 
     private var quickComposerLayer: some View {
@@ -698,10 +714,14 @@ struct ContentView: View {
                     pendingRemoteReload = false
                 }
                 speakabilityFormatRequest = nil
+                speakabilityFocusRequest = nil
+                dismissFormatFeedbackBanner()
                 scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
             }
             .onChange(of: service.activeScriptID) { _, _ in
                 speakabilityFormatRequest = nil
+                speakabilityFocusRequest = nil
+                dismissFormatFeedbackBanner()
                 scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
             }
     }
@@ -717,6 +737,8 @@ struct ContentView: View {
                     stopRecording()
                 }
                 speakabilityFormatRequest = nil
+                speakabilityFocusRequest = nil
+                dismissFormatFeedbackBanner()
                 ignoredLanguageIdentifier = nil
                 scheduleLanguageDetection(for: service.currentPageText)
                 scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
@@ -874,9 +896,7 @@ struct ContentView: View {
                 Spacer(minLength: 68)
 
                 Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        showQuickComposer = true
-                    }
+                    openQuickComposer()
                 } label: {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12, weight: .medium))
@@ -920,9 +940,7 @@ struct ContentView: View {
             .padding(.vertical, 6)
             .contentShape(Rectangle())
             .onTapGesture {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    showQuickComposer = true
-                }
+                openQuickComposer()
             }
 
             ScrollView {
@@ -2763,10 +2781,7 @@ struct ContentView: View {
                         .fixedSize(horizontal: true, vertical: false)
 
                     Button {
-                        showSpeakabilityPopover = false
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                            showQuickComposer = true
-                        }
+                        openQuickComposer()
                     } label: {
                         HStack(spacing: 4) {
                             DanteKeycapBadge(label: "⌘K", palette: palette)
@@ -2778,6 +2793,8 @@ struct ContentView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .help("Quick Composer (⌘K)")
+                    .accessibilityLabel("Quick Composer")
                 }
 
                 HStack(spacing: 10) {
@@ -2788,10 +2805,7 @@ struct ContentView: View {
                         .fixedSize(horizontal: true, vertical: false)
 
                     Button {
-                        showSpeakabilityPopover = false
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                            showQuickComposer = true
-                        }
+                        openQuickComposer()
                     } label: {
                         DanteKeycapBadge(label: "⌘K", palette: palette)
                     }
@@ -2801,10 +2815,7 @@ struct ContentView: View {
                 }
 
                 Button {
-                    showSpeakabilityPopover = false
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        showQuickComposer = true
-                    }
+                    openQuickComposer()
                 } label: {
                     DanteKeycapBadge(label: "⌘K", palette: palette)
                 }
@@ -2905,7 +2916,6 @@ struct ContentView: View {
 
             // Voice-first Ramble to Teleprompter button (⇧⌘R)
             Button {
-                showSpeakabilityPopover = false
                 openRambleSheet()
             } label: {
                 ViewThatFits(in: .horizontal) {
@@ -2924,6 +2934,14 @@ struct ContentView: View {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.accent.opacity(0.35), lineWidth: 1)
+                )
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(isRunning)
@@ -2933,18 +2951,30 @@ struct ContentView: View {
 
             // One-click Format for Teleprompter button (always available on-demand)
             Button {
-                showSpeakabilityPopover = false
                 triggerFormatForTeleprompter()
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "wand.and.stars")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                    Text(editorHasSelection ? "Format Selection" : "Format")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                        Text(editorHasSelection ? "Format Selection" : "Format")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    HStack(spacing: 5) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                        Text("Format")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
@@ -3039,6 +3069,7 @@ struct ContentView: View {
                     ? "Stop Prompter"
                     : (isOBSTwoWayArmed ? "Start Prompter and OBS Recording" : "Start Prompter")
             )
+            .help(isRunning ? "Stop Prompter" : "Start Prompter (⌘↩)")
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
@@ -3770,7 +3801,11 @@ struct ContentView: View {
         speakabilityAnalysisTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, !isRecording, settings.speakabilityLinterEnabled, service.currentPageText == text else { return }
-            let report = SpeakabilityAnalyzer.analyze(text, configuration: settings.speakabilityConfiguration)
+            let activeConfig = settings.speakabilityConfiguration
+            let report = await Task.detached(priority: .userInitiated) {
+                SpeakabilityAnalyzer.analyze(text, configuration: activeConfig)
+            }.value
+            guard !Task.isCancelled, !isRecording, settings.speakabilityLinterEnabled, service.currentPageText == text else { return }
             speakabilityReport = report
             if report.metrics.spokenWordCount == 0 {
                 showSpeakabilityPopover = false
@@ -3780,6 +3815,9 @@ struct ContentView: View {
 
     private func triggerFormatForTeleprompter() {
         guard canFormatCurrentPage else { return }
+        showSpeakabilityPopover = false
+        showTakesHistory = false
+        showWPMPopover = false
         speakabilityFormatRequest = SpeakabilityFormatCommand(
             configuration: settings.speakabilityConfiguration,
             explicitSelectionUTF16Range: nil,

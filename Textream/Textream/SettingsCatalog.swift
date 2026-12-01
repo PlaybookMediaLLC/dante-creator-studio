@@ -695,7 +695,7 @@ enum SettingsSearchIndex {
             id: "shortcuts.formatTeleprompter",
             tab: .shortcuts,
             section: "Studio workspace shortcuts",
-            title: "Format for Teleprompter (⌘⇧F)",
+            title: "Format for Teleprompter (⇧⌘F)",
             subtitle: "One-click spoken-line formatter that breaks long breath traps while preserving [stage cues] and Undo.",
             keywords: ["format", "teleprompter", "spoken", "shortcut", "cmd+shift+f", "speakability", "breath", "undo"],
             icon: "wand.and.stars"

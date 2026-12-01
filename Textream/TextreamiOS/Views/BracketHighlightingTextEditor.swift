@@ -102,7 +102,11 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         private var lastAppliedDiagnostics: [SpeakabilityDiagnostic] = []
         private var lastAppliedSourceLength: Int?
         private var lastHighlightsEnabled: Bool = true
+        private static let paragraphScopeThreshold = 4_000
         private var lastIncreaseContrast: Bool = false
+        private var lastSwiftUIIncreaseContrast: Bool = false
+        private var lastStyledLength: Int = 0
+        private var hasActiveDiagnosticUnderlines: Bool = false
         private var lastHandledFormatRequestID: UUID?
         private var lastHandledUndoRequestID: UUID?
         private var lastHandledFocusRequestID: UUID?
@@ -160,9 +164,11 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 fallbackUndoSnapshot = nil
             }
 
+            // Cache SwiftUI @Environment(\.colorSchemeContrast) strictly inside updateUIView.
+            lastSwiftUIIncreaseContrast = (parent.colorSchemeContrast == .increased)
             let increaseContrast =
                 textView.traitCollection.accessibilityContrast == .high
-                || parent.colorSchemeContrast == .increased
+                || lastSwiftUIIncreaseContrast
             let diagnosticsChanged =
                 lastAppliedDiagnostics != parent.speakabilityDiagnostics
                 || lastAppliedSourceLength != parent.speakabilitySourceUTF16Length
@@ -179,8 +185,15 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                         font: font,
                         resetSelection: documentChanged
                     )
-                } else if lastStyleSignature != styleSignature || diagnosticsChanged {
-                    applyHighlighting(to: textView, font: font)
+                } else {
+                    if documentChanged {
+                        textView.selectedRange = NSRange(location: 0, length: 0)
+                        textView.setContentOffset(.zero, animated: false)
+                        reportSelectionState(hasSelection: false, selectionRange: nil)
+                    }
+                    if lastStyleSignature != styleSignature || diagnosticsChanged {
+                        applyHighlighting(to: textView, font: font, fullDocument: true)
+                    }
                 }
                 lastStyleSignature = styleSignature
             }
@@ -227,12 +240,18 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             // multilingual keyboards. The final delegate callback after the
             // composition is committed applies the cue treatment instead.
             guard textView.markedTextRange == nil else { return }
+            let newLength = textView.textStorage.length
+            let isLarge = newLength > Self.paragraphScopeThreshold
+            let isMultiParagraphPaste = abs(newLength - lastStyledLength) > 80
+            let isUndoOrRedo = textView.undoManager?.isUndoing == true || textView.undoManager?.isRedoing == true
+            let shouldStyleFull = !isLarge || isMultiParagraphPaste || isUndoOrRedo || hasActiveDiagnosticUnderlines
             applyHighlighting(
                 to: textView,
                 font: UIFont.preferredFont(
                     forTextStyle: .body,
                     compatibleWith: textView.traitCollection
-                )
+                ),
+                fullDocument: shouldStyleFull
             )
         }
 
@@ -453,7 +472,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 forTextStyle: .body,
                 compatibleWith: textView.traitCollection
             )
-            applyHighlighting(to: textView, font: font)
+            applyHighlighting(to: textView, font: font, fullDocument: true)
 
             let newLength = textView.textStorage.length
             if wasSelection {
@@ -467,7 +486,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             } else {
                 let clampedLoc = min(previousSelection.location, newLength)
                 textView.selectedRange = NSRange(location: clampedLoc, length: 0)
-                textView.setContentOffset(previousOffset, animated: false)
+                textView.setContentOffset(clampedContentOffset(previousOffset, in: textView), animated: false)
                 reportSelectionState(hasSelection: false, selectionRange: nil)
             }
 
@@ -491,13 +510,13 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                     forTextStyle: .body,
                     compatibleWith: textView.traitCollection
                 )
-                applyHighlighting(to: textView, font: font)
+                applyHighlighting(to: textView, font: font, fullDocument: true)
                 let restoredLength = textView.textStorage.length
                 let loc = min(snapshot.previousSelection.location, restoredLength)
                 let len = min(snapshot.previousSelection.length, max(0, restoredLength - loc))
                 let restoredRange = NSRange(location: loc, length: len)
                 textView.selectedRange = restoredRange
-                textView.setContentOffset(snapshot.previousOffset, animated: false)
+                textView.setContentOffset(clampedContentOffset(snapshot.previousOffset, in: textView), animated: false)
                 reportSelectionState(hasSelection: restoredRange.length > 0, selectionRange: restoredRange.length > 0 ? restoredRange : nil)
                 return
             }
@@ -515,7 +534,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 forTextStyle: .body,
                 compatibleWith: textView.traitCollection
             )
-            applyHighlighting(to: textView, font: font)
+            applyHighlighting(to: textView, font: font, fullDocument: true)
             let selected = textView.selectedRange
             reportSelectionState(hasSelection: selected.length > 0, selectionRange: selected.length > 0 ? selected : nil)
         }
@@ -537,6 +556,17 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         }
 
         // MARK: - Focus & Highlighting Internals
+
+        private func clampedContentOffset(_ offset: CGPoint, in textView: UITextView) -> CGPoint {
+            textView.layoutIfNeeded()
+            let minY = -textView.adjustedContentInset.top
+            let maxY = max(
+                minY,
+                textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom
+            )
+            let clampedY = min(max(offset.y, minY), maxY)
+            return CGPoint(x: offset.x, y: clampedY)
+        }
 
         private func updateFocus(of textView: UITextView) {
             if parent.isFocused {
@@ -567,7 +597,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             isApplyingHighlighting = true
             textView.attributedText = NSAttributedString(string: text)
             isApplyingHighlighting = false
-            applyHighlighting(to: textView, font: font)
+            applyHighlighting(to: textView, font: font, fullDocument: true)
 
             let utf16Length = textView.textStorage.length
             if resetSelection {
@@ -579,49 +609,73 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 let len = min(previousSelection.length, max(0, utf16Length - loc))
                 let clamped = NSRange(location: loc, length: len)
                 textView.selectedRange = clamped
-                textView.layoutIfNeeded()
-                let maxOffsetY = max(
-                    -textView.adjustedContentInset.top,
-                    textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom
-                )
-                let clampedY = min(max(previousOffset.y, -textView.adjustedContentInset.top), maxOffsetY)
-                textView.setContentOffset(CGPoint(x: previousOffset.x, y: clampedY), animated: false)
+                textView.setContentOffset(clampedContentOffset(previousOffset, in: textView), animated: false)
                 reportSelectionState(hasSelection: clamped.length > 0, selectionRange: clamped.length > 0 ? clamped : nil)
             }
         }
 
-        private func applyHighlighting(to textView: UITextView, font: UIFont) {
+        private func enclosingParagraphBlockRange(in text: NSString, around selection: NSRange) -> NSRange {
+            let len = text.length
+            guard len > 0 else { return NSRange(location: 0, length: 0) }
+            let clampedLoc = max(0, min(selection.location, len))
+            let clampedEnd = max(clampedLoc, min(selection.location + selection.length, len))
+
+            let searchBefore = NSRange(location: 0, length: clampedLoc)
+            let prevBlank = text.range(of: "\n\n", options: .backwards, range: searchBefore)
+            let blockStart = prevBlank.location == NSNotFound ? 0 : prevBlank.location + prevBlank.length
+
+            let searchAfter = NSRange(location: clampedEnd, length: len - clampedEnd)
+            let nextBlank = text.range(of: "\n\n", options: [], range: searchAfter)
+            let blockEnd = nextBlank.location == NSNotFound ? len : nextBlank.location
+
+            return NSRange(location: blockStart, length: max(0, blockEnd - blockStart))
+        }
+
+        private func applyHighlighting(to textView: UITextView, font: UIFont, fullDocument: Bool = true) {
             guard textView.markedTextRange == nil else { return }
             let textStorage = textView.textStorage
             let selectedRange = textView.selectedRange
             let contentOffset = textView.contentOffset
             let increaseContrast =
                 textView.traitCollection.accessibilityContrast == .high
-                || parent.colorSchemeContrast == .increased
+                || lastSwiftUIIncreaseContrast
 
             let defaultAttributes: [NSAttributedString.Key: Any] = [
                 .font: font,
                 .foregroundColor: UIColor.label
             ]
 
+            let totalLength = textStorage.length
+            let targetRange: NSRange?
+            if fullDocument || totalLength == 0 {
+                targetRange = nil
+            } else {
+                targetRange = enclosingParagraphBlockRange(in: textStorage.string as NSString, around: selectedRange)
+            }
+
             isApplyingHighlighting = true
-            BracketCueTextStyling.apply(
+            let appliedUnderlines = BracketCueTextStyling.apply(
                 to: textStorage,
                 font: font,
-                diagnostics: parent.speakabilityDiagnostics,
-                sourceUTF16Length: parent.speakabilitySourceUTF16Length,
-                highlightsEnabled: parent.speakabilityHighlightsEnabled,
-                increaseContrast: increaseContrast
+                diagnostics: fullDocument ? parent.speakabilityDiagnostics : [],
+                sourceUTF16Length: fullDocument ? parent.speakabilitySourceUTF16Length : nil,
+                highlightsEnabled: fullDocument && parent.speakabilityHighlightsEnabled,
+                increaseContrast: increaseContrast,
+                targetRange: targetRange
             )
             textView.typingAttributes = defaultAttributes
             textView.selectedRange = selectedRange
             textView.setContentOffset(contentOffset, animated: false)
             isApplyingHighlighting = false
 
-            lastAppliedDiagnostics = parent.speakabilityDiagnostics
-            lastAppliedSourceLength = parent.speakabilitySourceUTF16Length
-            lastHighlightsEnabled = parent.speakabilityHighlightsEnabled
-            lastIncreaseContrast = increaseContrast
+            lastStyledLength = totalLength
+            hasActiveDiagnosticUnderlines = appliedUnderlines
+            if fullDocument {
+                lastAppliedDiagnostics = parent.speakabilityDiagnostics
+                lastAppliedSourceLength = parent.speakabilitySourceUTF16Length
+                lastHighlightsEnabled = parent.speakabilityHighlightsEnabled
+                lastIncreaseContrast = increaseContrast
+            }
         }
     }
 }
@@ -633,7 +687,7 @@ enum BracketCueTextStyling {
     }
 
     static func apply(to text: NSMutableAttributedString, font: UIFont) {
-        apply(
+        _ = apply(
             to: text,
             font: font,
             diagnostics: [],
@@ -643,14 +697,16 @@ enum BracketCueTextStyling {
         )
     }
 
+    @discardableResult
     static func apply(
         to text: NSMutableAttributedString,
         font: UIFont,
         diagnostics: [SpeakabilityDiagnostic],
         sourceUTF16Length: Int?,
         highlightsEnabled: Bool,
-        increaseContrast: Bool
-    ) {
+        increaseContrast: Bool,
+        targetRange: NSRange? = nil
+    ) -> Bool {
         let defaultAttributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: UIColor.label
@@ -667,44 +723,85 @@ enum BracketCueTextStyling {
         } else {
             boldFont = UIFont.systemFont(ofSize: font.pointSize, weight: .bold)
         }
+        let headingFont = UIFont.systemFont(
+            ofSize: font.pointSize + 2,
+            weight: baseAlreadyBold ? .heavy : .semibold
+        )
+        let cueForeground: UIColor = increaseContrast
+            ? UIColor.label.withAlphaComponent(0.86)
+            : UIColor.secondaryLabel
+        let cueBackground: UIColor = increaseContrast
+            ? UIColor.secondaryLabel.withAlphaComponent(0.14)
+            : UIColor.secondaryLabel.withAlphaComponent(0.08)
         let cueAttributes: [NSAttributedString.Key: Any] = [
             .font: italicFont,
-            .foregroundColor: UIColor.secondaryLabel,
-            .backgroundColor: UIColor.secondaryLabel.withAlphaComponent(0.08)
+            .foregroundColor: cueForeground,
+            .backgroundColor: cueBackground
         ]
+        let delimiterColor: UIColor = increaseContrast ? UIColor.secondaryLabel : UIColor.tertiaryLabel
         let delimiterAttributes: [NSAttributedString.Key: Any] = [
-            .foregroundColor: UIColor.tertiaryLabel
+            .foregroundColor: delimiterColor
+        ]
+        let headingPrefixAttributes: [NSAttributedString.Key: Any] = [
+            .font: headingFont,
+            .foregroundColor: delimiterColor
         ]
         let emphasisAttributes: [NSAttributedString.Key: Any] = [
             .font: boldFont
         ]
+        // Adaptive WCAG AA/AAA cobalt matching DantePalette.accentText (>6.3:1 on light & dark surfaces).
+        let headingColor = UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let highContrast = increaseContrast || traits.accessibilityContrast == .high
+            if isDark {
+                return highContrast
+                    ? UIColor(red: 153.0 / 255.0, green: 179.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0)
+                    : UIColor(red: 123.0 / 255.0, green: 152.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0)
+            } else {
+                return highContrast
+                    ? UIColor(red: 29.0 / 255.0, green: 58.0 / 255.0, blue: 184.0 / 255.0, alpha: 1.0)
+                    : UIColor(red: 45.0 / 255.0, green: 79.0 / 255.0, blue: 214.0 / 255.0, alpha: 1.0)
+            }
+        }
         let headingContentAttributes: [NSAttributedString.Key: Any] = [
-            .font: boldFont,
-            .foregroundColor: UIColor.systemBlue
+            .font: headingFont,
+            .foregroundColor: headingColor
         ]
 
-        let rawString = text.string
         let totalLength = text.length
+        let fullRange = NSRange(location: 0, length: totalLength)
+        let effectiveRange: NSRange
+        if let targetRange, SpeakabilityUTF16Range.isValid(targetRange, withinUTF16Length: totalLength) {
+            effectiveRange = targetRange
+        } else {
+            effectiveRange = fullRange
+        }
+        let nsText = text.mutableString
+        let sliceText = effectiveRange == fullRange ? text.string : nsText.substring(with: effectiveRange)
+        var appliedUnderlines = false
 
         text.beginEditing()
-        text.setAttributes(
-            defaultAttributes,
-            range: NSRange(location: 0, length: totalLength)
-        )
-        for token in PromptMarkupParser.editorHighlightTokens(in: rawString) {
-            guard token.nsRange.location >= 0,
-                  NSMaxRange(token.nsRange) <= totalLength else { continue }
+        text.setAttributes(defaultAttributes, range: effectiveRange)
+        for token in PromptMarkupParser.editorHighlightTokens(in: sliceText) {
+            let globalRange = NSRange(
+                location: effectiveRange.location + token.nsRange.location,
+                length: token.nsRange.length
+            )
+            guard globalRange.location >= 0,
+                  NSMaxRange(globalRange) <= totalLength else { continue }
             switch token.kind {
-            case .emphasisDelimiter, .headingPrefix:
-                text.addAttributes(delimiterAttributes, range: token.nsRange)
+            case .emphasisDelimiter:
+                text.addAttributes(delimiterAttributes, range: globalRange)
+            case .headingPrefix:
+                text.addAttributes(headingPrefixAttributes, range: globalRange)
             case .emphasisContent:
-                text.addAttributes(emphasisAttributes, range: token.nsRange)
+                text.addAttributes(emphasisAttributes, range: globalRange)
             case .headingContent:
-                text.addAttributes(headingContentAttributes, range: token.nsRange)
+                text.addAttributes(headingContentAttributes, range: globalRange)
             }
         }
 
-        if highlightsEnabled && !diagnostics.isEmpty && totalLength > 0 {
+        if effectiveRange == fullRange && highlightsEnabled && !diagnostics.isEmpty && totalLength > 0 {
             let lengthMatches = sourceUTF16Length == nil || sourceUTF16Length == totalLength
             if lengthMatches {
                 let ordered = diagnostics.sorted { lhs, rhs in
@@ -713,7 +810,6 @@ enum BracketCueTextStyling {
                     if lp != rp { return lp < rp }
                     return lhs.utf16Range.location < rhs.utf16Range.location
                 }
-                let nsText = text.mutableString
                 for diag in ordered {
                     guard diag.utf16Range.length > 0,
                           SpeakabilityUTF16Range.isValid(diag.utf16Range, withinUTF16Length: totalLength),
@@ -729,17 +825,23 @@ enum BracketCueTextStyling {
                         ],
                         range: diag.utf16Range
                     )
+                    appliedUnderlines = true
                 }
             }
         }
 
         // Paint [stage cues] via setAttributes so cues NEVER inherit underlines.
-        for range in ranges(in: rawString) {
-            if SpeakabilityUTF16Range.isValid(range, withinUTF16Length: totalLength) {
-                text.setAttributes(cueAttributes, range: range)
+        for localRange in ranges(in: sliceText) {
+            let globalRange = NSRange(
+                location: effectiveRange.location + localRange.location,
+                length: localRange.length
+            )
+            if SpeakabilityUTF16Range.isValid(globalRange, withinUTF16Length: totalLength) {
+                text.setAttributes(cueAttributes, range: globalRange)
             }
         }
         text.endEditing()
+        return appliedUnderlines
     }
 
     /// O(1) UTF-16 surrogate boundary check using direct `NSString.character(at:)`.

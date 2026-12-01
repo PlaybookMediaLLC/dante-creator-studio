@@ -202,12 +202,6 @@ struct TextreamiOSApp: App {
                 model.appAppearance = .light
                 model.markOnboardingCompleted()
             }
-            if args.contains("-DanteSpeakabilityEditorPreview") || args.contains("-DanteSpeakabilitySheetPreview") {
-                model.markOnboardingCompleted()
-                model.speakabilityLinterEnabled = true
-                model.speakabilityMaxWordsPerSentence = 22
-                model.script = Self.speakabilityPreviewScript
-            }
             if args.contains("-DanteSeedDemoScripts") && model.scripts.count < 3 {
                 let yt = model.createScriptFromTemplate(CreatorPreset.preset(for: .youtubeStudio))
                 model.togglePin(scriptID: yt.id)
@@ -216,6 +210,12 @@ struct TextreamiOSApp: App {
                 _ = model.createScriptFromTemplate(CreatorPreset.preset(for: .podcastInterview))
                 _ = model.createScriptFromTemplate(CreatorPreset.preset(for: .keynoteLive))
                 model.selectScript(shorts)
+            }
+            if args.contains("-DanteSpeakabilityEditorPreview") || args.contains("-DanteSpeakabilitySheetPreview") {
+                model.markOnboardingCompleted()
+                model.speakabilityLinterEnabled = true
+                model.speakabilityMaxWordsPerSentence = 22
+                model.script = Self.speakabilityPreviewScript
             }
         }
     }

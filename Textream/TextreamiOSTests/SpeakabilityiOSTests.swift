@@ -298,4 +298,60 @@ struct SpeakabilityiOSTests {
             ) == true
         )
     }
+
+    @MainActor
+    @Test
+    func bracketCueStylingCoexistsWithScaledHeadingsBoldAndParagraphScoping() throws {
+        let bodyFont = UIFont.systemFont(ofSize: 17)
+        let script = """
+        # Chapter One
+
+        [smile] Welcome **creators**, today we are walking through a very long unbroken studio setup sentence that runs past twenty two spoken words on camera without any natural pause break at all.
+
+        Final calm closing line.
+        """
+        let report = SpeakabilityAnalyzer.analyze(script)
+        #expect(!report.diagnostics.isEmpty)
+
+        let attributed = NSMutableAttributedString(string: script)
+        let applied = BracketCueTextStyling.apply(
+            to: attributed,
+            font: bodyFont,
+            diagnostics: report.diagnostics,
+            sourceUTF16Length: report.sourceUTF16Length,
+            highlightsEnabled: true,
+            increaseContrast: false
+        )
+        #expect(applied)
+
+        let nsText = script as NSString
+        let headingLoc = nsText.range(of: "Chapter One").location
+        let cueLoc = nsText.range(of: "[smile]").location
+        let boldLoc = nsText.range(of: "creators").location
+        let spokenLoc = nsText.range(of: "walking").location
+
+        let headingFont = try #require(attributed.attribute(.font, at: headingLoc, effectiveRange: nil) as? UIFont)
+        #expect(headingFont.pointSize > bodyFont.pointSize)
+
+        let boldFont = try #require(attributed.attribute(.font, at: boldLoc, effectiveRange: nil) as? UIFont)
+        #expect(boldFont.fontDescriptor.symbolicTraits.contains(.traitBold))
+
+        #expect(attributed.attribute(.underlineStyle, at: cueLoc, effectiveRange: nil) == nil)
+        #expect(attributed.attribute(.underlineStyle, at: spokenLoc, effectiveRange: nil) as? Int == NSUnderlineStyle.single.rawValue)
+
+        // Paragraph-scoped targetRange restyling must leave attributes outside the target block untouched.
+        let tailRange = nsText.range(of: "Final calm closing line.")
+        let scopedApplied = BracketCueTextStyling.apply(
+            to: attributed,
+            font: bodyFont,
+            diagnostics: [],
+            sourceUTF16Length: nil,
+            highlightsEnabled: false,
+            increaseContrast: false,
+            targetRange: tailRange
+        )
+        #expect(scopedApplied == false)
+        let headingAfterScoped = try #require(attributed.attribute(.font, at: headingLoc, effectiveRange: nil) as? UIFont)
+        #expect(headingAfterScoped.pointSize > bodyFont.pointSize)
+    }
 }

@@ -21,13 +21,15 @@ struct SpeakabilityPopoverView: View {
     let onFormat: () -> Void
     let onOpenSettings: () -> Void
 
+    @State private var otherPagesWithIssues: [(pageIndex: Int, issueCount: Int)] = []
+
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
     }
 
     private var scoreColor: Color {
         let score = report.metrics.speakabilityScore
-        if score >= 85 {
+        if report.diagnostics.isEmpty && score >= 85 {
             return palette.statusSuccess
         }
         if score >= 65 {
@@ -36,17 +38,17 @@ struct SpeakabilityPopoverView: View {
         return palette.statusDanger
     }
 
-    private func computeOtherPagesWithIssues() -> [(pageIndex: Int, issueCount: Int)] {
-        guard pages.count > 1 else { return [] }
-        return pages.enumerated().compactMap { index, text in
-            guard index != currentPageIndex else { return nil }
-            let count = SpeakabilityAnalyzer.analyze(text, configuration: configuration).diagnostics.count
-            return count > 0 ? (index, count) : nil
-        }
+    private struct OtherPagesTaskKey: Equatable {
+        let pages: [String]
+        let currentPageIndex: Int
+        let configuration: SpeakabilityConfiguration
+    }
+
+    private var otherPagesTaskKey: OtherPagesTaskKey {
+        OtherPagesTaskKey(pages: pages, currentPageIndex: currentPageIndex, configuration: configuration)
     }
 
     var body: some View {
-        let otherPages = computeOtherPagesWithIssues()
         VStack(alignment: .leading, spacing: 12) {
             headerSection
             metricsStrip
@@ -55,8 +57,8 @@ struct SpeakabilityPopoverView: View {
                 truncatedNotice
             }
 
-            if !otherPages.isEmpty {
-                otherPagesBar(otherPages)
+            if !otherPagesWithIssues.isEmpty {
+                otherPagesBar(otherPagesWithIssues)
             }
 
             Rectangle()
@@ -74,6 +76,24 @@ struct SpeakabilityPopoverView: View {
         .padding(14)
         .frame(width: 360)
         .background(palette.elevatedSurface)
+        .task(id: otherPagesTaskKey) {
+            guard pages.count > 1 else {
+                otherPagesWithIssues = []
+                return
+            }
+            let pagesSnapshot = pages
+            let activeIdx = currentPageIndex
+            let activeConfig = configuration
+            let computed = await Task.detached(priority: .userInitiated) {
+                pagesSnapshot.enumerated().compactMap { index, text -> (pageIndex: Int, issueCount: Int)? in
+                    guard index != activeIdx else { return nil }
+                    let count = SpeakabilityAnalyzer.analyze(text, configuration: activeConfig).diagnostics.count
+                    return count > 0 ? (index, count) : nil
+                }
+            }.value
+            guard !Task.isCancelled else { return }
+            otherPagesWithIssues = computed
+        }
     }
 
     // MARK: - Header
@@ -316,7 +336,11 @@ struct SpeakabilityPopoverView: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(diagnostic.kind.label). \(diagnostic.explanation)")
+        .accessibilityLabel(
+            diagnostic.explanation.isEmpty || diagnostic.explanation == diagnostic.headline
+                ? "\(diagnostic.kind.label). \(diagnostic.headline)"
+                : "\(diagnostic.kind.label). \(diagnostic.headline). \(diagnostic.explanation)"
+        )
         .accessibilityHint("Jump to issue in script editor")
     }
 

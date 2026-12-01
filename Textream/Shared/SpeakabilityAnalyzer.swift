@@ -574,6 +574,73 @@ nonisolated enum SpeakabilityAnalyzer {
                 }
             }
 
+            // 2b. Non-spoken ATX `# Chapter Heading` lines (PR #109 chapter markers skipped by PromptMatcher)
+            if b == 0x23 && (tokens.isEmpty || newlinesSinceLastToken >= 1) { // '#'
+                // Verify at most 3 leading ASCII spaces since line start
+                var leadCheck = i
+                var leadSpaces = 0
+                while leadCheck > 0 && buf[leadCheck - 1] == 0x20 && leadSpaces < 4 {
+                    leadCheck -= 1
+                    leadSpaces += 1
+                }
+                let atLineStart = leadSpaces <= 3 && (leadCheck == 0 || buf[leadCheck - 1] == 0x0A || buf[leadCheck - 1] == 0x0D)
+                if atLineStart {
+                    var scan = i
+                    var hashes = 0
+                    while scan < byteCount && buf[scan] == 0x23 && hashes < 7 {
+                        scan += 1
+                        hashes += 1
+                    }
+                    if (1...6).contains(hashes) && scan < byteCount && (buf[scan] == 0x20 || buf[scan] == 0x09) {
+                        var titleStart = scan
+                        while titleStart < byteCount && (buf[titleStart] == 0x20 || buf[titleStart] == 0x09) {
+                            titleStart += 1
+                        }
+                        var lineEnd = titleStart
+                        var lineUTF16 = utf16 + (titleStart - i)
+                        var hitCap = false
+                        while lineEnd < byteCount {
+                            let lb = buf[lineEnd]
+                            if lb == 0x0A || lb == 0x0D { break }
+                            if lineUTF16 >= maxAnalyzedUTF16Length {
+                                hitCap = true
+                                break
+                            }
+                            let (step, u16) = utf8LeadStep(lb)
+                            lineEnd += min(step, byteCount - lineEnd)
+                            lineUTF16 += u16
+                        }
+                        if hitCap {
+                            isTruncated = true
+                            utf16 = lineUTF16
+                            break
+                        }
+                        var titleEnd = lineEnd
+                        while titleEnd > titleStart && (buf[titleEnd - 1] == 0x20 || buf[titleEnd - 1] == 0x09) {
+                            titleEnd -= 1
+                        }
+                        if titleEnd > titleStart && buf[titleEnd - 1] == 0x23 {
+                            var closeScan = titleEnd
+                            while closeScan > titleStart && buf[closeScan - 1] == 0x23 {
+                                closeScan -= 1
+                            }
+                            if closeScan == titleStart || buf[closeScan - 1] == 0x20 || buf[closeScan - 1] == 0x09 {
+                                while closeScan > titleStart && (buf[closeScan - 1] == 0x20 || buf[closeScan - 1] == 0x09) {
+                                    closeScan -= 1
+                                }
+                                titleEnd = closeScan
+                            }
+                        }
+                        if titleEnd > titleStart {
+                            i = lineEnd
+                            utf16 = lineUTF16
+                            newlinesSinceLastToken = 2
+                            continue
+                        }
+                    }
+                }
+            }
+
             // 3. Stage cue `[...]` (strictly O(N) via bounded lastCloseIdx & maxAnalyzedUTF16Length)
             if b == 0x5B && i < lastCloseIdx { // '['
                 var closeIdx = i + 1
@@ -2009,12 +2076,12 @@ nonisolated enum SpeakabilityAnalyzer {
             return TrailingPunctInfo(hasTerminal: false, isSingleDot: false, isEllipsis: false, hasTrailingComma: false, hasTrailingSemi: false, isDoubleHyphen: true)
         }
 
-        // Walk backward past closing quotes/brackets
+        // Walk backward past closing quotes/brackets and **bold** emphasis delimiters
         var cursor = end
         while cursor > start {
             if buf[cursor - 1] < 0x80 {
                 let b = buf[cursor - 1]
-                if b == 0x22 || b == 0x27 || b == 0x29 || b == 0x5D { // " ' ) ]
+                if b == 0x22 || b == 0x27 || b == 0x29 || b == 0x5D || b == 0x2A { // " ' ) ] *
                     cursor -= 1
                     continue
                 }
@@ -2512,8 +2579,8 @@ nonisolated enum SpokenLineFormatter {
 
         for lineSub in lines {
             let line = String(lineSub)
-            if line.isEmpty {
-                outputLines.append("")
+            if line.isEmpty || isATXHeadingLine(line) {
+                outputLines.append(line)
                 continue
             }
             let (formattedLine, lineSplits) = splitLineIntoBreathRuns(line, configuration: config)
@@ -2573,12 +2640,11 @@ nonisolated enum SpokenLineFormatter {
         _ segment: [Piece],
         configuration config: SpeakabilityConfiguration
     ) -> ([[Piece]], Int) {
-        var queue: [[Piece]] = [segment]
+        var stack: [[Piece]] = [segment]
         var finished: [[Piece]] = []
         var splits = 0
 
-        while !queue.isEmpty {
-            let current = queue.removeFirst()
+        while let current = stack.popLast() {
             let totalEffective = current.reduce(0.0) { $0 + $1.effectiveWeight }
             if totalEffective <= Double(config.maxWordsPerSentence) || current.count < 2 {
                 finished.append(current)
@@ -2594,9 +2660,9 @@ nonisolated enum SpokenLineFormatter {
             let left = Array(current[..<splitIdx])
             let right = Array(current[splitIdx...])
             splits += 1
-            // Push right then left onto front so order is preserved
-            queue.insert(right, at: 0)
-            queue.insert(left, at: 0)
+            // Push right then left onto LIFO stack so left is popped first in O(1)
+            stack.append(right)
+            stack.append(left)
         }
 
         return (finished, splits)
@@ -2697,8 +2763,8 @@ nonisolated enum SpokenLineFormatter {
 
         for lineSub in lines {
             let line = String(lineSub)
-            if line.isEmpty {
-                outLines.append("")
+            if line.isEmpty || isATXHeadingLine(line) {
+                outLines.append(line)
                 continue
             }
             let (broken, added) = breakSingleDenseLineAtSentences(line, configuration: config)
@@ -3370,11 +3436,52 @@ nonisolated enum SpokenLineFormatter {
         return nil
     }
 
+    private static func isATXHeadingLine(_ line: String) -> Bool {
+        let bytes = Array(line.utf8)
+        let n = bytes.count
+        var i = 0
+        var leadingSpaces = 0
+        while i < n && bytes[i] == 0x20 && leadingSpaces < 4 {
+            i += 1
+            leadingSpaces += 1
+        }
+        guard leadingSpaces <= 3 else { return false }
+        var hashes = 0
+        while i < n && bytes[i] == 0x23 && hashes < 7 {
+            i += 1
+            hashes += 1
+        }
+        guard (1...6).contains(hashes), i < n, (bytes[i] == 0x20 || bytes[i] == 0x09) else {
+            return false
+        }
+        var titleStart = i
+        while titleStart < n && (bytes[titleStart] == 0x20 || bytes[titleStart] == 0x09) {
+            titleStart += 1
+        }
+        var titleEnd = n
+        while titleEnd > titleStart && (bytes[titleEnd - 1] == 0x20 || bytes[titleEnd - 1] == 0x09) {
+            titleEnd -= 1
+        }
+        if titleEnd > titleStart && bytes[titleEnd - 1] == 0x23 {
+            var closeScan = titleEnd
+            while closeScan > titleStart && bytes[closeScan - 1] == 0x23 {
+                closeScan -= 1
+            }
+            if closeScan == titleStart || bytes[closeScan - 1] == 0x20 || bytes[closeScan - 1] == 0x09 {
+                while closeScan > titleStart && (bytes[closeScan - 1] == 0x20 || bytes[closeScan - 1] == 0x09) {
+                    closeScan -= 1
+                }
+                titleEnd = closeScan
+            }
+        }
+        return titleEnd > titleStart
+    }
+
     private static func strippingTrailingClosers(_ s: String) -> String {
         var result = s
         while let last = result.last,
               last == "\"" || last == "'" || last == "”" || last == "’" || last == ")" || last == "»"
-              || last == "」" || last == "』" || last == "】" || last == "》" || last == "）" {
+              || last == "」" || last == "』" || last == "】" || last == "》" || last == "）" || last == "*" {
             result.removeLast()
         }
         return result

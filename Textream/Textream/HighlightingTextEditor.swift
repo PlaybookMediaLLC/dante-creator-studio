@@ -244,7 +244,10 @@ struct HighlightingTextEditor: NSViewRepresentable {
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
-        textView.setAccessibilityHelp("Use square brackets for stage directions. Press Shift Command F to format for teleprompter.")
+        let helpText = onFormatCompleted != nil
+            ? "Use square brackets for stage directions. Press Shift Command F to format for teleprompter."
+            : "Use square brackets for stage directions."
+        textView.setAccessibilityHelp(helpText)
         if let accessibilityLabel {
             textView.setAccessibilityLabel(accessibilityLabel)
         }
@@ -295,9 +298,17 @@ struct HighlightingTextEditor: NSViewRepresentable {
             textView.setAccessibilityIdentifier(accessibilityIdentifier)
         }
 
+        let increaseContrast = prefersIncreasedContrast
         let appearanceChanged = coordinator.lastColorScheme != colorScheme
+        let contrastChanged = coordinator.lastIncreaseContrast != increaseContrast
         let fontChanged = coordinator.lastFont != font
         let documentChanged = coordinator.lastDocumentIdentity != documentIdentity
+
+        // Cache SwiftUI environment values BEFORE calling applyHighlighting so
+        // Coordinator never reads @Environment outside makeNSView/updateNSView.
+        coordinator.lastColorScheme = colorScheme
+        coordinator.lastIncreaseContrast = increaseContrast
+        coordinator.lastFont = font
 
         if documentChanged {
             coordinator.lastDocumentIdentity = documentIdentity
@@ -325,18 +336,20 @@ struct HighlightingTextEditor: NSViewRepresentable {
             coordinator.applyHighlighting(textView, fullDocument: true)
             coordinator.lastStyledLength = newLength
             coordinator.reportSelectionHasTextIfNeeded(restoredRange.length > 0)
-        } else if appearanceChanged || fontChanged {
-            textView.font = font
-            if !textView.hasMarkedText() {
-                coordinator.applyHighlighting(textView, fullDocument: true)
-                coordinator.lastStyledLength = textView.string.utf16.count
+        } else {
+            if documentChanged && !textView.hasMarkedText() {
+                textView.setSelectedRange(NSRange(location: 0, length: 0))
+                coordinator.reportSelectionHasTextIfNeeded(false)
+            }
+            if appearanceChanged || contrastChanged || fontChanged {
+                textView.font = font
+                if !textView.hasMarkedText() {
+                    coordinator.applyHighlighting(textView, fullDocument: true)
+                    coordinator.lastStyledLength = textView.string.utf16.count
+                }
             }
         }
 
-        let increaseContrast = prefersIncreasedContrast
-        coordinator.lastColorScheme = colorScheme
-        coordinator.lastIncreaseContrast = increaseContrast
-        coordinator.lastFont = font
         updateWritingDirection(textView, text: text)
 
         // Apply Layer 2 diagnostic underlines (diffed by signature; zero layout invalidation)
@@ -500,7 +513,8 @@ struct HighlightingTextEditor: NSViewRepresentable {
             let newLength = textView.string.utf16.count
             let isLarge = newLength > Self.paragraphScopeThreshold
             let isMultiParagraphPaste = abs(newLength - lastStyledLength) > 80
-            applyHighlighting(textView, fullDocument: !isLarge || isMultiParagraphPaste)
+            let isUndoOrRedo = editorUndoManager.isUndoing || editorUndoManager.isRedoing
+            applyHighlighting(textView, fullDocument: !isLarge || isMultiParagraphPaste || isUndoOrRedo)
             lastStyledLength = newLength
             if let speakabilityTextView = textView as? SpeakabilityTextView {
                 clearHoveredRange(on: speakabilityTextView)
@@ -547,13 +561,18 @@ struct HighlightingTextEditor: NSViewRepresentable {
         // MARK: - Layer 1: Base Text + Vocal Emphasis + Headings + [Stage Cues] (O(N))
 
         func defaultTypingAttributes() -> [NSAttributedString.Key: Any] {
+            defaultTypingAttributesWithParagraphStyle().attributes
+        }
+
+        private func defaultTypingAttributesWithParagraphStyle() -> (attributes: [NSAttributedString.Key: Any], paragraphStyle: NSParagraphStyle) {
             let paragraphStyle = NSMutableParagraphStyle()
             paragraphStyle.lineSpacing = 5
-            return [
+            let attributes: [NSAttributedString.Key: Any] = [
                 .font: parent.font,
                 .foregroundColor: NSColor.labelColor,
                 .paragraphStyle: paragraphStyle
             ]
+            return (attributes, paragraphStyle)
         }
 
         private func ensureDerivedFonts(for base: NSFont) -> (italic: NSFont, bold: NSFont, heading: NSFont) {
@@ -593,21 +612,49 @@ struct HighlightingTextEditor: NSViewRepresentable {
             defer { undoManager?.enableUndoRegistration() }
 
             let derived = ensureDerivedFonts(for: parent.font)
-            let defaultAttributes = defaultTypingAttributes()
-            let paragraphStyle = defaultAttributes[.paragraphStyle] as! NSParagraphStyle
+            let (defaultAttributes, paragraphStyle) = defaultTypingAttributesWithParagraphStyle()
 
             textStorage.beginEditing()
             textStorage.setAttributes(defaultAttributes, range: targetRange)
             textView.typingAttributes = defaultAttributes
 
-            // 1. Highlight **bold** vocal emphasis & # Heading chapter lines via shared PromptMarkupParser
+            // 1. Highlight **bold** vocal emphasis & # Heading chapter lines via shared PromptMarkupParser.
+            // Use cached lastColorScheme / effectiveAppearance (never read @Environment off parent here).
             let sliceText = (text as NSString).substring(with: targetRange)
             let markupTokens = PromptMarkupParser.editorHighlightTokens(in: sliceText)
-            let isDark = (parent.colorScheme == .dark)
-            let emphasisTint: NSColor = isDark
-                ? NSColor(srgbRed: 1.0, green: 0.84, blue: 0.04, alpha: 1.0)
-                : NSColor(srgbRed: 0.71, green: 0.33, blue: 0.04, alpha: 1.0)
-            let headingTint: NSColor = NSColor.controlAccentColor
+            let isDark: Bool
+            if let cachedScheme = lastColorScheme {
+                isDark = (cachedScheme == .dark)
+            } else {
+                isDark = textView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            }
+            let increaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+
+            // Distinct WCAG AA/AAA vocal-emphasis violet so **bold** never collides with amber/coral Speakability underlines.
+            let emphasisTint: NSColor
+            if isDark {
+                emphasisTint = increaseContrast
+                    ? NSColor(srgbRed: 221.0 / 255.0, green: 214.0 / 255.0, blue: 254.0 / 255.0, alpha: 1.0)
+                    : NSColor(srgbRed: 196.0 / 255.0, green: 181.0 / 255.0, blue: 253.0 / 255.0, alpha: 1.0)
+            } else {
+                emphasisTint = increaseContrast
+                    ? NSColor(srgbRed: 91.0 / 255.0, green: 33.0 / 255.0, blue: 182.0 / 255.0, alpha: 1.0)
+                    : NSColor(srgbRed: 109.0 / 255.0, green: 40.0 / 255.0, blue: 217.0 / 255.0, alpha: 1.0)
+            }
+
+            // Adaptive WCAG AA cobalt matching DantePalette.accentText (immune to Yellow/Graphite macOS accent colors).
+            let headingTint: NSColor
+            if isDark {
+                headingTint = increaseContrast
+                    ? NSColor(srgbRed: 153.0 / 255.0, green: 179.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0)
+                    : NSColor(srgbRed: 123.0 / 255.0, green: 152.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0)
+            } else {
+                headingTint = increaseContrast
+                    ? NSColor(srgbRed: 29.0 / 255.0, green: 58.0 / 255.0, blue: 184.0 / 255.0, alpha: 1.0)
+                    : NSColor(srgbRed: 45.0 / 255.0, green: 79.0 / 255.0, blue: 214.0 / 255.0, alpha: 1.0)
+            }
+
+            let delimiterColor: NSColor = increaseContrast ? .secondaryLabelColor : .tertiaryLabelColor
 
             for token in markupTokens {
                 let globalRange = NSRange(
@@ -619,7 +666,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 case .emphasisDelimiter:
                     textStorage.addAttributes([
                         .font: parent.font,
-                        .foregroundColor: NSColor.tertiaryLabelColor,
+                        .foregroundColor: delimiterColor,
                         .paragraphStyle: paragraphStyle
                     ], range: globalRange)
                 case .emphasisContent:
@@ -631,7 +678,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 case .headingPrefix:
                     textStorage.addAttributes([
                         .font: derived.heading,
-                        .foregroundColor: NSColor.tertiaryLabelColor,
+                        .foregroundColor: delimiterColor,
                         .paragraphStyle: paragraphStyle
                     ], range: globalRange)
                 case .headingContent:
@@ -646,10 +693,16 @@ struct HighlightingTextEditor: NSViewRepresentable {
             // 2. Highlight [bracket] stage cues (O(N) scanner; never uses try! regex)
             let cueRanges = SpeakabilityAnalyzer.nonEmptyBracketCueRanges(in: sliceText)
             if !cueRanges.isEmpty {
+                let cueForeground: NSColor = increaseContrast
+                    ? NSColor.labelColor.withAlphaComponent(0.86)
+                    : NSColor.secondaryLabelColor
+                let cueBackground: NSColor = increaseContrast
+                    ? NSColor.secondaryLabelColor.withAlphaComponent(0.14)
+                    : NSColor.secondaryLabelColor.withAlphaComponent(0.08)
                 let annotationAttributes: [NSAttributedString.Key: Any] = [
                     .font: derived.italic,
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                    .backgroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.08),
+                    .foregroundColor: cueForeground,
+                    .backgroundColor: cueBackground,
                     .paragraphStyle: paragraphStyle
                 ]
                 for localRange in cueRanges {
@@ -907,6 +960,11 @@ struct HighlightingTextEditor: NSViewRepresentable {
             guard didReplace else { return }
 
             let newLength = textStorage.length
+            // Full-document Layer-1 restyle prevents inherited attributes from targetUTF16Range.location
+            // (e.g., `# Heading` or `[cue]`) leaking across paragraphs on >4,000-unit scripts.
+            applyHighlighting(textView, fullDocument: true)
+            lastStyledLength = newLength
+
             let restoredRange: NSRange
             if wasSelection {
                 let replacementLength = (result.replacementText as NSString).length

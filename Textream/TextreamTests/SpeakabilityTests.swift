@@ -650,4 +650,79 @@ final class SpeakabilityTests: XCTestCase {
             XCTAssertFalse(coordinator.tooltipText(atCharacterIndex: firstDiagLoc, in: textView).isEmpty)
         }
     }
+
+    func testMarkdownBoldClosersAndATXHeadingsInterop() {
+        let config = SpeakabilityConfiguration(maxWordsPerSentence: 12)
+
+        // **bold.** must close the sentence so two short sentences never merge into a false breathTrap.
+        let boldSentences = "Welcome back **creators.** Today we cover three clean tips for camera confidence."
+        let boldReport = SpeakabilityAnalyzer.analyze(boldSentences, configuration: config)
+        XCTAssertEqual(boldReport.metrics.sentenceCount, 2)
+        XCTAssertTrue(boldReport.diagnostics.filter { $0.kind == .breathTrap }.isEmpty)
+
+        // Non-spoken ATX `# Chapter Heading` lines must not count as spoken words or trigger diagnostics.
+        let headedScript = """
+        # Studio Setup Strategy Session With Several Sibilant Syllables And More Words Than Twelve
+
+        Keep your voice steady.
+        """
+        let headedReport = SpeakabilityAnalyzer.analyze(headedScript, configuration: config)
+        XCTAssertEqual(headedReport.metrics.spokenWordCount, 4)
+        XCTAssertTrue(headedReport.diagnostics.isEmpty)
+
+        // SpokenLineFormatter must preserve long ATX `# Chapter Heading` lines verbatim without splitting them into prose.
+        let longHeading = "# Chapter One: Complete Studio Lighting Camera Audio And Teleprompter Walkthrough For Every Creator"
+        let combined = longHeading + "\n\n"
+            + "Welcome back creators, today we are walking through a single unbroken breath trap sentence that runs well past twelve words without stopping for air."
+        let formatted = SpokenLineFormatter.format(combined, configuration: config)
+        XCTAssertTrue(formatted.didChange)
+        XCTAssertTrue(formatted.replacementText.hasPrefix(longHeading + "\n\n"))
+    }
+
+    func testLargeScriptStartingWithHeadingFormatsAndUndoesWithoutAttributeBleed() {
+        MainActor.assumeIsolated {
+            let fillerParagraph = "Keep every beat clear and relaxed while speaking directly to the camera lens."
+            let repeatedBody = Array(repeating: fillerParagraph, count: 55).joined(separator: "\n\n")
+            let longTrap = "Welcome back creators, today we are walking through the complete studio setup that lets you record crisp episodes while keeping natural eye contact and pacing every single beat without running out of breath on camera."
+            let tailMarker = "Final plain paragraph."
+            let largeScript = "# Chapter One\n\n[smile] \(longTrap)\n\n\(repeatedBody)\n\n\(tailMarker)"
+            XCTAssertGreaterThan((largeScript as NSString).length, 4_000)
+
+            let (harness, coordinator, textView, _, _) = makeMacEditorHarness(
+                text: largeScript,
+                documentIdentity: "doc-large:0"
+            )
+            _ = harness
+            coordinator.lastColorScheme = .dark
+            coordinator.applyHighlighting(textView, fullDocument: true)
+
+            let command = SpeakabilityFormatCommand(
+                configuration: .default,
+                documentIdentity: "doc-large:0"
+            )
+            coordinator.performFormat(command, on: textView)
+            XCTAssertNotEqual(textView.string, largeScript)
+
+            let formattedNS = textView.string as NSString
+            let headingLoc = formattedNS.range(of: "Chapter One").location
+            let tailLoc = formattedNS.range(of: tailMarker).location
+            XCTAssertNotEqual(headingLoc, NSNotFound)
+            XCTAssertNotEqual(tailLoc, NSNotFound)
+
+            let headingFont = textView.textStorage?.attribute(.font, at: headingLoc, effectiveRange: nil) as? NSFont
+            let tailFont = textView.textStorage?.attribute(.font, at: tailLoc, effectiveRange: nil) as? NSFont
+            XCTAssertNotNil(headingFont)
+            XCTAssertNotNil(tailFont)
+            XCTAssertGreaterThan(headingFont?.pointSize ?? 0, 15.5, "Heading must keep scaled heading font")
+            XCTAssertEqual(tailFont?.pointSize ?? 0, 15.0, accuracy: 0.1, "Tail paragraph must not inherit heading font after format")
+
+            // Undo must restore exact text and keep tail paragraph cleanly styled as body text.
+            XCTAssertTrue(coordinator.editorUndoManager.canUndo)
+            coordinator.editorUndoManager.undo()
+            XCTAssertEqual(textView.string, largeScript)
+            let restoredTailLoc = (textView.string as NSString).range(of: tailMarker).location
+            let restoredTailFont = textView.textStorage?.attribute(.font, at: restoredTailLoc, effectiveRange: nil) as? NSFont
+            XCTAssertEqual(restoredTailFont?.pointSize ?? 0, 15.0, accuracy: 0.1, "Tail paragraph must keep body font after Undo")
+        }
+    }
 }

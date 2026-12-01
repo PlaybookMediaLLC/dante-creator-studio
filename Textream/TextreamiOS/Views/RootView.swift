@@ -291,13 +291,27 @@ struct RootView: View {
                 inspectedDiagnostic = nil
                 dismissFormatUndoBanner()
                 speakabilityFormatRequest = nil
+                speakabilityUndoRequestID = nil
+                speakabilityFocusRequest = nil
+                editorHasSelection = false
+                capturedSelectionRange = nil
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
             }
             .onChange(of: model.selectedPageIndex) { _, _ in
                 inspectedDiagnostic = nil
                 dismissFormatUndoBanner()
                 speakabilityFormatRequest = nil
+                speakabilityUndoRequestID = nil
+                speakabilityFocusRequest = nil
+                editorHasSelection = false
+                capturedSelectionRange = nil
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+            }
+            .onChange(of: model.isShowingSession) { _, showing in
+                if showing {
+                    isShowingSpeakabilitySheet = false
+                    inspectedDiagnostic = nil
+                }
             }
             .onChange(of: isShowingExpandedScriptEditor) { _, showing in
                 if showing {
@@ -804,6 +818,10 @@ struct RootView: View {
     private func openRambleSheet(presetID: CreatorPresetID?, initialText: String) {
         guard !model.isShowingSession else { return }
         isInlineScriptEditorFocused = false
+        isShowingSpeakabilitySheet = false
+        inspectedDiagnostic = nil
+        dismissFormatUndoBanner()
+        speakabilityFormatRequest = nil
         pendingRamblePresetID = presetID
         pendingRambleInitialText = initialText
         model.isShowingRambleSheet = true
@@ -811,7 +829,24 @@ struct RootView: View {
 
     @ViewBuilder
     private var editorBottomUtilityBar: some View {
-        if !canFormatScript {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                if !canFormatScript {
+                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    rambleButton
+                } else {
+                    if model.speakabilityLinterEnabled {
+                        speakabilityPillButton(compact: false)
+                    }
+                    rambleButton
+                    formatForTeleprompterButton(compact: false)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if !canFormatScript {
             HStack(spacing: 8) {
                 Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
                     .font(.caption2)
@@ -820,29 +855,41 @@ struct RootView: View {
                 Spacer(minLength: 4)
                 rambleButton
             }
-        } else if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 8) {
-                if model.speakabilityLinterEnabled {
-                    speakabilityPillButton
-                }
-                HStack(spacing: 8) {
-                    rambleButton
-                    formatForTeleprompterButton
-                }
-            }
         } else {
-            HStack(spacing: 8) {
-                if model.speakabilityLinterEnabled {
-                    speakabilityPillButton
-                } else {
-                    Text("Use [cues], **bold**, # chapters")
-                        .font(.caption2)
-                        .foregroundStyle(palette.textTertiary)
-                        .lineLimit(1)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    if model.speakabilityLinterEnabled {
+                        speakabilityPillButton(compact: false)
+                    } else {
+                        Text("Use [cues], **bold**, # chapters")
+                            .font(.caption2)
+                            .foregroundStyle(palette.textTertiary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    Spacer(minLength: 4)
+                    rambleButton
+                    formatForTeleprompterButton(compact: false)
                 }
-                Spacer(minLength: 4)
-                rambleButton
-                formatForTeleprompterButton
+
+                HStack(spacing: 6) {
+                    if model.speakabilityLinterEnabled {
+                        speakabilityPillButton(compact: true)
+                    }
+                    Spacer(minLength: 4)
+                    rambleButton
+                    formatForTeleprompterButton(compact: true)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    if model.speakabilityLinterEnabled {
+                        speakabilityPillButton(compact: false)
+                    }
+                    HStack(spacing: 8) {
+                        rambleButton
+                        formatForTeleprompterButton(compact: false)
+                    }
+                }
             }
         }
     }
@@ -856,15 +903,17 @@ struct RootView: View {
                     .font(.caption.weight(.semibold))
                 Text("Ramble")
                     .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(palette.accentText)
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(palette.accentSubtle, in: Capsule())
-            .overlay(
-                Capsule().strokeBorder(palette.accent.opacity(0.45), lineWidth: 1)
-            )
             .frame(minWidth: 44, minHeight: 44)
+            .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(palette.accent.opacity(0.45), lineWidth: 1)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -883,9 +932,15 @@ struct RootView: View {
         return palette.statusDanger
     }
 
-    private var speakabilityPillButton: some View {
+    private func speakabilityPillButton(compact: Bool) -> some View {
         let score = speakabilityReport.metrics.speakabilityScore
         let issueCount = speakabilityReport.diagnostics.count
+        let labelText: String
+        if compact {
+            labelText = issueCount == 0 ? "\(score)" : "\(score) · \(issueCount)"
+        } else {
+            labelText = issueCount == 0 ? "Score \(score)" : "Score \(score) · \(issueCount)"
+        }
         return Button {
             inspectedDiagnostic = nil
             isInlineScriptEditorFocused = false
@@ -895,13 +950,14 @@ struct RootView: View {
                 Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(speakabilityScoreTint)
-                Text(issueCount == 0 ? "Score \(score)" : "Score \(score) · \(issueCount)")
+                Text(labelText)
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(issueCount == 0 ? palette.textPrimary : speakabilityScoreTint)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 44)
+            .padding(.horizontal, compact ? 8 : 10)
+            .frame(minWidth: 44, minHeight: 44)
             .background(
                 issueCount > 0 ? palette.statusWarning.opacity(0.12) : palette.surfaceHover,
                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -921,7 +977,7 @@ struct RootView: View {
         .accessibilityIdentifier("speakabilityPillButton")
     }
 
-    private var formatForTeleprompterButton: some View {
+    private func formatForTeleprompterButton(compact: Bool) -> some View {
         Button {
             triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
         } label: {
@@ -929,13 +985,14 @@ struct RootView: View {
                 Image(systemName: "wand.and.stars")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.accent)
-                Text(editorHasSelection ? "Format Selection" : "Format")
+                Text((!compact && editorHasSelection) ? "Format Selection" : "Format")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
+            .padding(.horizontal, compact ? 10 : 12)
+            .frame(minWidth: 44, minHeight: 44)
             .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -945,6 +1002,7 @@ struct RootView: View {
         .buttonStyle(.plain)
         .disabled(!canFormatScript)
         .opacity(canFormatScript ? 1 : 0.45)
+        .keyboardShortcut("f", modifiers: [.command, .shift])
         .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
         .accessibilityIdentifier("formatForTeleprompterButton")
     }
@@ -967,7 +1025,12 @@ struct RootView: View {
         speakabilityAnalysisTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, !isShowingExpandedScriptEditor, model.speakabilityLinterEnabled, model.script == text else { return }
-            speakabilityReport = SpeakabilityAnalyzer.analyze(text, configuration: model.speakabilityConfiguration)
+            let activeConfig = model.speakabilityConfiguration
+            let report = await Task.detached(priority: .userInitiated) {
+                SpeakabilityAnalyzer.analyze(text, configuration: activeConfig)
+            }.value
+            guard !Task.isCancelled, !isShowingExpandedScriptEditor, model.speakabilityLinterEnabled, model.script == text else { return }
+            speakabilityReport = report
         }
     }
 
@@ -1464,16 +1527,31 @@ private struct ExpandedScriptEditor: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             expandedUtilityButtons
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
-                        HStack(spacing: 8) {
-                            Text(metrics.summaryLabel)
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(palette.textSecondary)
-                                .lineLimit(1)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                Text(metrics.summaryLabel)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
 
-                            Spacer(minLength: 4)
+                                Spacer(minLength: 4)
 
-                            expandedUtilityButtons
+                                expandedUtilityButtons
+                            }
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(metrics.summaryLabel)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(1)
+                                HStack(spacing: 8) {
+                                    expandedUtilityButtons
+                                    Spacer(minLength: 0)
+                                }
+                            }
                         }
                     }
                 }
@@ -1703,7 +1781,12 @@ private struct ExpandedScriptEditor: View {
         speakabilityAnalysisTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, model.speakabilityLinterEnabled, draft == text else { return }
-            speakabilityReport = SpeakabilityAnalyzer.analyze(text, configuration: model.speakabilityConfiguration)
+            let activeConfig = model.speakabilityConfiguration
+            let report = await Task.detached(priority: .userInitiated) {
+                SpeakabilityAnalyzer.analyze(text, configuration: activeConfig)
+            }.value
+            guard !Task.isCancelled, model.speakabilityLinterEnabled, draft == text else { return }
+            speakabilityReport = report
         }
     }
 
