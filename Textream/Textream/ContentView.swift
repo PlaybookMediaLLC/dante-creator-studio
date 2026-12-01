@@ -71,6 +71,7 @@ struct ContentView: View {
     @State private var showQuickComposer: Bool
     @State private var showRehearsalStudio = false
     @State private var showPronunciationEditor = false
+    @State private var showVoiceoverStudio = false
     @State private var tableRead = TableReadController()
     @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
     @State private var showTakesHistory = false
@@ -141,6 +142,13 @@ struct ContentView: View {
         DantePalette(colorScheme: colorScheme)
     }
 
+    private var effectiveSpeechLocaleIdentifier: String {
+        LocalizedNarrationCoordinator.effectiveLocale(
+            scriptLocaleIdentifier: library.activeScript?.localeIdentifier,
+            globalSpeechLocale: settings.speechLocale
+        )
+    }
+
     private var activeFolderFilterID: UUID? {
         if case .folder(let id) = library.selectedFolderFilter {
             return id
@@ -149,7 +157,7 @@ struct ContentView: View {
     }
 
     private var languageLabel: String {
-        let locale = settings.speechLocale
+        let locale = effectiveSpeechLocaleIdentifier
         return Locale.current.localizedString(forIdentifier: locale) ?? locale
     }
 
@@ -289,11 +297,23 @@ struct ContentView: View {
             PronunciationEditorSheet(
                 scriptID: library.selectedScriptID,
                 rawScriptText: service.pages.joined(separator: "\n\n"),
-                localeIdentifier: settings.speechLocale,
+                localeIdentifier: effectiveSpeechLocaleIdentifier,
                 dictionary: $pronunciationDictionary,
                 onSave: { updated in
                     PronunciationDictionaryPersistence().save(updated)
                 }
+            )
+        }
+        .sheet(isPresented: $showVoiceoverStudio) {
+            VoiceoverStudioView(
+                scriptID: library.selectedScriptID,
+                scriptTitle: library.activeScript?.displayTitle ?? "Current Script",
+                pages: service.pages,
+                localeIdentifier: effectiveSpeechLocaleIdentifier,
+                dictionary: pronunciationDictionary,
+                speakerAssignments: library.activeScript?.speakerVoiceAssignments,
+                installedModelRevision: "kokoro-v3",
+                onExportCompleted: nil
             )
         }
         .onChange(of: service.pages) { _, pages in
@@ -327,7 +347,7 @@ struct ContentView: View {
     }
 
     private func openRambleSheet(presetID: CreatorPresetID? = nil) {
-        guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !settings.directorModeEnabled, !isRunning else { return }
+        guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
         tableRead.stop()
         if isRecording {
             dictation.stop()
@@ -596,7 +616,7 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openRambleComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !settings.directorModeEnabled, !isRunning else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
                 if showRambleSheet { return }
                 openRambleSheet()
             }
@@ -2655,7 +2675,7 @@ struct ContentView: View {
                 if tableRead.isPlaying || tableRead.isSynthesizing {
                     tableRead.stop()
                 } else {
-                    tableRead.localeIdentifier = settings.speechLocale
+                    tableRead.localeIdentifier = effectiveSpeechLocaleIdentifier
                     tableRead.startTableRead(
                         scriptID: library.selectedScriptID,
                         pages: service.pages,
@@ -2733,6 +2753,32 @@ struct ContentView: View {
             .keyboardShortcut("r", modifiers: [.command, .option])
             .disabled(isRunning)
             .help("Open Rehearsal Studio (⌥⌘R)")
+
+            // Voiceover Studio (⌥⌘V)
+            Button {
+                tableRead.stop()
+                showVoiceoverStudio = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "waveform.badge.plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    Text("Voiceover")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("v", modifiers: [.command, .option])
+            .disabled(isRunning || !hasAnyContent)
+            .help("Open Voiceover Studio & Production Export (⌥⌘V)")
 
             // Dictate button
             Button {
@@ -2919,11 +2965,11 @@ struct ContentView: View {
 
             Spacer(minLength: 8)
 
-            Button("Use \(suggestion.languageName)") {
+            Button("Use \(suggestion.languageName) for Script") {
                 if isRecording { stopRecording() }
                 ignoredLanguageIdentifier = nil
                 languageSuggestion = nil
-                settings.speechLocale = suggestion.localeIdentifier
+                library.updateActiveMetadata(localeIdentifier: .some(suggestion.localeIdentifier))
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
@@ -3077,7 +3123,7 @@ struct ContentView: View {
         languageDetectionTask?.cancel()
         languageSuggestion = nil
         let pageIndex = service.currentPageIndex
-        let localeIdentifier = settings.speechLocale
+        let localeIdentifier = effectiveSpeechLocaleIdentifier
 
         languageDetectionTask = Task { @MainActor in
             do {
@@ -3088,7 +3134,7 @@ struct ContentView: View {
             guard !Task.isCancelled,
                   service.currentPageIndex == pageIndex,
                   service.currentPageText == text,
-                  settings.speechLocale == localeIdentifier else { return }
+                  effectiveSpeechLocaleIdentifier == localeIdentifier else { return }
 
             let suggestion = SpeechLanguageDetector.suggestion(
                 for: text,

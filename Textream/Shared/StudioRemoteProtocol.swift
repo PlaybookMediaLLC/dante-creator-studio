@@ -559,6 +559,9 @@ nonisolated enum StudioRemoteValidationError: Error, LocalizedError, Equatable, 
 }
 
 nonisolated enum StudioRemotePayloadValidator {
+    static let maxLocaleIdentifierBytes = 64
+    static let maxSpeakerVoiceAssignments = 64
+
     static func validateSyncScripts(
         _ scripts: [DanteScript],
         now: Date = Date()
@@ -579,12 +582,31 @@ nonisolated enum StudioRemotePayloadValidator {
             guard script.pages.count <= StudioBonjour.maxPagesPerScript else {
                 return .failure(.tooManyPages(limit: StudioBonjour.maxPagesPerScript))
             }
+            let localeBytes = script.localeIdentifier?.utf8.count ?? 0
+            guard localeBytes <= maxLocaleIdentifierBytes else {
+                return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+            }
+            var assignmentsBytes = 0
+            if let assignments = script.speakerVoiceAssignments {
+                guard assignments.count <= maxSpeakerVoiceAssignments else {
+                    return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+                }
+                for (role, assignment) in assignments {
+                    assignmentsBytes += role.utf8.count
+                    switch assignment {
+                    case .humanRole:
+                        assignmentsBytes += 8
+                    case .syntheticStockVoice(let voiceID, let displayName):
+                        assignmentsBytes += voiceID.utf8.count + displayName.utf8.count
+                    }
+                }
+            }
             let pagesBytes = script.pages.reduce(0) { $0 + $1.utf8.count }
             let normalizedTags = DanteScript.normalizedTags(script.tags)
             let boundedPageTitles = Array(script.pageTitles.prefix(StudioBonjour.maxPagesPerScript))
             let tagsBytes = normalizedTags.reduce(0) { $0 + $1.utf8.count }
             let pageTitlesBytes = boundedPageTitles.reduce(0) { $0 + $1.utf8.count }
-            let scriptBytes = titleBytes + pagesBytes + tagsBytes + pageTitlesBytes
+            let scriptBytes = titleBytes + pagesBytes + tagsBytes + pageTitlesBytes + localeBytes + assignmentsBytes
             guard scriptBytes <= StudioBonjour.maxSingleScriptBytes else {
                 return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
             }
@@ -609,7 +631,9 @@ nonisolated enum StudioRemotePayloadValidator {
                     deletedAt: clampedDeleted,
                     folderID: script.folderID,
                     tags: normalizedTags,
-                    pageTitles: boundedPageTitles
+                    pageTitles: boundedPageTitles,
+                    localeIdentifier: script.localeIdentifier,
+                    speakerVoiceAssignments: script.speakerVoiceAssignments
                 )
             )
         }

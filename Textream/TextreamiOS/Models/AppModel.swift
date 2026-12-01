@@ -209,6 +209,7 @@ final class AppModel {
     var isShowingStudioRemote = false
     var isShowingRehearsalStudio = false
     var isShowingPronunciationEditor = false
+    var isShowingVoiceoverStudio = false
     var isShowingRambleSheet = false
 
     init(
@@ -1045,7 +1046,9 @@ final class AppModel {
             isPinned: false,
             folderID: validFolder,
             tags: existing.tags,
-            pageTitles: existing.pageTitles
+            pageTitles: existing.pageTitles,
+            localeIdentifier: existing.localeIdentifier,
+            speakerVoiceAssignments: existing.speakerVoiceAssignments
         )
         allScripts.insert(copy, at: 0)
         refreshVisibleScripts()
@@ -1076,6 +1079,23 @@ final class AppModel {
         persistLibrary()
     }
 
+    /// Strict `#103` locale precedence: `script.localeIdentifier ?? globalSpeechLocale`.
+    var effectiveSpeechLocaleIdentifier: String {
+        LocalizedNarrationCoordinator.effectiveLocale(
+            scriptLocaleIdentifier: activeScript?.localeIdentifier,
+            globalSpeechLocale: speechLocaleIdentifier
+        )
+    }
+
+    /// Sets the active script's locale without mutating the creator's global default (`#103`).
+    func setActiveLocaleIdentifier(_ localeIdentifier: String?) {
+        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
+        allScripts[idx].localeIdentifier = localeIdentifier
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        refreshVisibleScripts()
+        persistLibrary()
+    }
+
     /// Imports `.md`, `.docx`, `.rtf`, `.txt`, `.pptx`, or `.key` off the main actor and stores
     /// the resulting multi-page script (with chapter/slide titles) into the library.
     @discardableResult
@@ -1096,7 +1116,6 @@ final class AppModel {
             pageTitles: document.pageTitles
         )
     }
-
     private func syncScriptTextToActiveLibraryEntry(_ newText: String) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
         if allScripts[idx].pages.isEmpty {
@@ -1251,7 +1270,7 @@ final class AppModel {
             cueColor: cueColor,
             cueBrightness: cueBrightness,
             overlayOpacity: overlayOpacity,
-            speechLocaleIdentifier: speechLocaleIdentifier,
+            speechLocaleIdentifier: effectiveSpeechLocaleIdentifier,
             targetWPM: activeTargetWPM,
             scriptTitle: activeScript?.displayTitle ?? "Untitled Take",
             pages: pages,

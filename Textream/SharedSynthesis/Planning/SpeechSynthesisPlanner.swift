@@ -75,7 +75,7 @@ nonisolated struct PlannedSynthesisUnit: Identifiable, Equatable, Sendable {
     }
 }
 
-enum SpeechSynthesisPlanner {
+nonisolated enum SpeechSynthesisPlanner {
     static let maxCharsPerUnit = 350
     static let maxPhonemesPerUnit = 400
     static let maxPredictedFramesPerUnit = 1_600

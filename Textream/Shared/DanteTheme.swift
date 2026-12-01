@@ -230,6 +230,51 @@ struct DantePalette: Sendable {
             : Color(red: 185.0 / 255.0, green: 28.0 / 255.0, blue: 28.0 / 255.0)
     }
 
+    /// Okabe-Ito-inspired color-blind-safe speaker palette meeting WCAG AA contrast (>= 4.5:1)
+    /// across Light, Dark, and Increased Contrast modes (`#102`), always paired with role text + icon.
+    struct SpeakerRoleColorToken: Equatable, Sendable {
+        let foreground: Color
+        let background: Color
+        let border: Color
+        let symbolName: String
+    }
+
+    func speakerPalette(increasedContrast: Bool = false) -> [SpeakerRoleColorToken] {
+        // Keep background tint light (or darkened in dark mode) so increasedContrast ALWAYS increases fg:bg contrast (>= 5.5:1)
+        let bgAlpha = increasedContrast ? (isDark ? 0.14 : 0.06) : (isDark ? 0.16 : 0.08)
+        let borderAlpha = increasedContrast ? 0.90 : 0.45
+
+        let colors: [(Color, String)] = isDark
+            ? [
+                (Color(red: 147.0 / 255.0, green: 197.0 / 255.0, blue: 253.0 / 255.0), "person.fill"),
+                (Color(red: 253.0 / 255.0, green: 224.0 / 255.0, blue: 71.0 / 255.0), "person.wave.2.fill"),
+                (Color(red: 110.0 / 255.0, green: 231.0 / 255.0, blue: 183.0 / 255.0), "person.2.fill"),
+                (Color(red: 216.0 / 255.0, green: 180.0 / 255.0, blue: 254.0 / 255.0), "questionmark.bubble.fill"),
+                (Color(red: 253.0 / 255.0, green: 164.0 / 255.0, blue: 175.0 / 255.0), "waveform"),
+            ]
+            : [
+                (Color(red: 23.0 / 255.0, green: 58.0 / 255.0, blue: 168.0 / 255.0), "person.fill"),
+                (Color(red: 138.0 / 255.0, green: 60.0 / 255.0, blue: 4.0 / 255.0), "person.wave.2.fill"),
+                (Color(red: 6.0 / 255.0, green: 95.0 / 255.0, blue: 70.0 / 255.0), "person.2.fill"),
+                (Color(red: 91.0 / 255.0, green: 33.0 / 255.0, blue: 182.0 / 255.0), "questionmark.bubble.fill"),
+                (Color(red: 153.0 / 255.0, green: 27.0 / 255.0, blue: 27.0 / 255.0), "waveform"),
+            ]
+
+        return colors.map { fg, symbol in
+            SpeakerRoleColorToken(
+                foreground: fg,
+                background: fg.opacity(bgAlpha),
+                border: fg.opacity(borderAlpha),
+                symbolName: symbol
+            )
+        }
+    }
+
+    func speakerToken(forIndex index: Int, increasedContrast: Bool = false) -> SpeakerRoleColorToken {
+        let palette = speakerPalette(increasedContrast: increasedContrast)
+        return palette[abs(index) % palette.count]
+    }
+
     /// Solid recording button fill (`#DC2626`) achieving 4.83:1 WCAG AA contrast against white text/icons.
     var recordActionFill: Color {
         Color(red: 220.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0)

@@ -178,11 +178,24 @@ struct RootView: View {
             PronunciationEditorSheet(
                 scriptID: model.selectedScriptID,
                 rawScriptText: model.activePages.joined(separator: "\n\n"),
-                localeIdentifier: model.speechLocaleIdentifier,
+                localeIdentifier: model.effectiveSpeechLocaleIdentifier,
                 dictionary: $pronunciationDictionary,
                 onSave: { updated in
                     PronunciationDictionaryPersistence().save(updated)
                 }
+            )
+            .preferredColorScheme(model.appAppearance.colorScheme)
+        }
+        .sheet(isPresented: $model.isShowingVoiceoverStudio) {
+            VoiceoverStudioView(
+                scriptID: model.selectedScriptID,
+                scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
+                pages: model.activePages,
+                localeIdentifier: model.effectiveSpeechLocaleIdentifier,
+                dictionary: pronunciationDictionary,
+                speakerAssignments: model.activeScript?.speakerVoiceAssignments,
+                installedModelRevision: "kokoro-v3",
+                onExportCompleted: nil
             )
             .preferredColorScheme(model.appAppearance.colorScheme)
         }
@@ -229,14 +242,14 @@ struct RootView: View {
             tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
             languageSuggestions.schedule(
                 text: script,
-                currentLocaleIdentifier: model.speechLocaleIdentifier
+                currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier
             )
         }
         .onChange(of: tableRead.activePageIndex) { _, pageIndex in
             guard tableRead.isPlaying, pageIndex != model.currentPageIndex else { return }
             model.selectPage(at: pageIndex)
         }
-        .onChange(of: model.speechLocaleIdentifier) { _, localeIdentifier in
+        .onChange(of: model.effectiveSpeechLocaleIdentifier) { _, localeIdentifier in
             guard !isShowingExpandedScriptEditor else { return }
             languageSuggestions.reset(
                 text: model.script,
@@ -568,7 +581,7 @@ struct RootView: View {
             if let suggestion = languageSuggestions.suggestion {
                 LanguageSuggestionBanner(
                     suggestion: suggestion,
-                    currentLocaleIdentifier: model.speechLocaleIdentifier,
+                    currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier,
                     onUse: useSuggestedLanguage,
                     onDismiss: { languageSuggestions.dismiss(suggestion) }
                 )
@@ -605,10 +618,23 @@ struct RootView: View {
                     Label("Rehearse", systemImage: "waveform.and.mic")
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 10)
-                        .frame(minHeight: 44)
+                        .frame(minWidth: 44, minHeight: 44)
                         .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
+
+                Button {
+                    tableRead.stop()
+                    model.isShowingVoiceoverStudio = true
+                } label: {
+                    Label("Voiceover", systemImage: "waveform.badge.plus")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.canStart)
 
                 Button {
                     model.isShowingPronunciationEditor = true
@@ -724,7 +750,7 @@ struct RootView: View {
         if tableRead.isPlaying || tableRead.isSynthesizing {
             tableRead.stop()
         } else {
-            tableRead.localeIdentifier = model.speechLocaleIdentifier
+            tableRead.localeIdentifier = model.effectiveSpeechLocaleIdentifier
             tableRead.startTableRead(
                 scriptID: model.selectedScriptID,
                 pages: model.activePages,
@@ -744,7 +770,7 @@ struct RootView: View {
 
     private func useSuggestedLanguage() {
         guard let localeIdentifier = languageSuggestions.useSuggestedLocale() else { return }
-        model.speechLocaleIdentifier = localeIdentifier
+        model.setActiveLocaleIdentifier(localeIdentifier)
     }
 
     private var setupPanel: some View {
@@ -1080,7 +1106,7 @@ private struct ExpandedScriptEditor: View {
                 if let suggestion = languageSuggestions.suggestion {
                     LanguageSuggestionBanner(
                         suggestion: suggestion,
-                        currentLocaleIdentifier: model.speechLocaleIdentifier,
+                        currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier,
                         onUse: useSuggestedLanguage,
                         onDismiss: { languageSuggestions.dismiss(suggestion) }
                     )
@@ -1128,7 +1154,7 @@ private struct ExpandedScriptEditor: View {
             }
             languageSuggestions.schedule(
                 text: text,
-                currentLocaleIdentifier: model.speechLocaleIdentifier
+                currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier
             )
         }
         .onChange(of: model.script) { _, updatedScript in
@@ -1137,7 +1163,7 @@ private struct ExpandedScriptEditor: View {
                 draft = updatedScript
             }
         }
-        .onChange(of: model.speechLocaleIdentifier) { _, localeIdentifier in
+        .onChange(of: model.effectiveSpeechLocaleIdentifier) { _, localeIdentifier in
             languageSuggestions.reset(
                 text: draft,
                 currentLocaleIdentifier: localeIdentifier
@@ -1153,7 +1179,7 @@ private struct ExpandedScriptEditor: View {
 
     private func useSuggestedLanguage() {
         guard let localeIdentifier = languageSuggestions.useSuggestedLocale() else { return }
-        model.speechLocaleIdentifier = localeIdentifier
+        model.setActiveLocaleIdentifier(localeIdentifier)
     }
 }
 

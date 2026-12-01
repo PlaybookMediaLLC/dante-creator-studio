@@ -911,6 +911,14 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         record["targetWPM"] = NSNumber(value: script.targetWPM)
         record["isPinned"] = NSNumber(value: script.isPinned ? 1 : 0)
         record["folderID"] = script.folderID?.uuidString as CKRecordValue?
+        record["localeIdentifier"] = script.localeIdentifier as CKRecordValue?
+        if let assignments = script.speakerVoiceAssignments,
+           let data = try? JSONEncoder().encode(assignments),
+           let json = String(data: data, encoding: .utf8) {
+            record["speakerVoiceAssignmentsJSON"] = json as CKRecordValue
+        } else {
+            record["speakerVoiceAssignmentsJSON"] = nil
+        }
         if let tagsData = try? JSONEncoder().encode(script.tags),
            let tagsJSON = String(data: tagsData, encoding: .utf8) {
             record["tagsJSON"] = tagsJSON as CKRecordValue
@@ -940,6 +948,15 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         let targetWPM = (record["targetWPM"] as? NSNumber)?.intValue ?? ScriptMetrics.defaultWPM
         let isPinned = ((record["isPinned"] as? NSNumber)?.intValue ?? 0) != 0
         let folderID = (record["folderID"] as? String).flatMap(UUID.init(uuidString:))
+        let localeIdentifier = record["localeIdentifier"] as? String
+        let speakerAssignments: [String: SpeakerVoiceAssignment]?
+        if let json = record["speakerVoiceAssignmentsJSON"] as? String,
+           let data = json.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String: SpeakerVoiceAssignment].self, from: data) {
+            speakerAssignments = decoded
+        } else {
+            speakerAssignments = nil
+        }
         let tags: [String]
         if let tagsJSON = record["tagsJSON"] as? String,
            let data = tagsJSON.data(using: .utf8),
@@ -971,7 +988,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             deletedAt: deletedAt,
             folderID: folderID,
             tags: tags,
-            pageTitles: pageTitles
+            pageTitles: pageTitles,
+            localeIdentifier: localeIdentifier,
+            speakerVoiceAssignments: speakerAssignments
         )
     }
 
@@ -1175,7 +1194,7 @@ nonisolated struct SyncedScriptFingerprint: Codable, Equatable, Sendable {
     init(script: DanteScript) {
         self.syncTimestampMillis = Int64((script.syncTimestamp.timeIntervalSince1970 * 1000.0).rounded())
         self.isDeleted = script.isDeleted
-        let canonical = "\(script.title)\u{1E}\(script.pages.joined(separator: "\u{1F}"))\u{1E}\(script.targetWPM)\u{1E}\(script.isPinned ? "1" : "0")\u{1E}\(script.presetID?.rawValue ?? "")\u{1E}\(script.folderID?.uuidString ?? "")\u{1E}\(script.tags.joined(separator: "\u{1F}"))\u{1E}\(script.pageTitles.joined(separator: "\u{1F}"))"
+        let canonical = script.canonicalTieBreakerKey
         #if canImport(CryptoKit)
         let digest = SHA256.hash(data: Data(canonical.utf8))
         self.contentDigest = digest.map { String(format: "%02x", $0) }.joined()
