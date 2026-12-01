@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fast (<3s) pre-commit guardrail check for Dante for Creators.
+# Scans exact staged Git blobs so working-tree edits cannot mask staged secrets,
+# conflict markers, unsafe Swift concurrency/crashes, invalid plists/JSON,
+# workflow script injection, or embedded JS syntax errors.
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+if [ "${DANTE_SKIP_GUARDRAILS:-0}" = "1" ]; then
+  echo "[guardrails] DANTE_SKIP_GUARDRAILS=1 set; skipping pre-commit hook." >&2
+  exit 0
+fi
+
+echo "[guardrails] Running fast pre-commit static safety checks on staged files..."
+python3 -B tooling/guardrails/cli.py --quiet-on-pass static --staged-only
+echo "[guardrails] Pre-commit checks passed."
