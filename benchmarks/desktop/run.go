@@ -1185,25 +1185,88 @@ func fetchModel(repo, quant string) string {
 }
 
 func download(url, dest, sha string) {
-	fmt.Fprintln(os.Stderr, "downloading", url)
-	resp, err := http.Get(url)
-	must(err)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	must(downloadWithRetry(client, url, dest, sha, 5, 2*time.Second, time.Sleep))
+}
+
+func isRetriableDownloadStatus(code int) bool {
+	return code == http.StatusRequestTimeout ||
+		code == http.StatusTooManyRequests ||
+		(code >= 500 && code <= 599) ||
+		code == 618 // GitHub release-assets expired JWT redirect (jwt:expired)
+}
+
+func downloadWithRetry(client *http.Client, url, dest, sha string, maxAttempts int, initialDelay time.Duration, sleepFn func(time.Duration)) error {
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	const maxDelay = 30 * time.Second
+	delay := initialDelay
+	if delay > maxDelay {
+		delay = maxDelay
+	}
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		fmt.Fprintf(os.Stderr, "downloading %s (attempt %d/%d)\n", url, attempt, maxAttempts)
+		retryable, err := downloadOnce(client, url, dest, sha)
+		if err == nil {
+			return nil
+		}
+		if !retryable || attempt >= maxAttempts {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "WARNING: download failed on attempt %d/%d (%v); retrying in %s...\n", attempt, maxAttempts, err, delay)
+		if delay > 0 && sleepFn != nil {
+			sleepFn(delay)
+			delay *= 2
+			if delay > maxDelay {
+				delay = maxDelay
+			}
+		}
+	}
+	return fmt.Errorf("download failed for %s", url)
+}
+
+func downloadOnce(client *http.Client, url, dest, sha string) (retryable bool, err error) {
+	resp, err := client.Get(url)
+	if err != nil {
+		return true, err
+	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		fail(fmt.Sprintf("%s: HTTP %d", url, resp.StatusCode))
+	if resp.StatusCode != http.StatusOK {
+		return isRetriableDownloadStatus(resp.StatusCode), fmt.Errorf("%s: HTTP %d", url, resp.StatusCode)
 	}
 	tmp := dest + ".part"
 	f, err := os.Create(tmp)
-	must(err)
+	if err != nil {
+		return false, err
+	}
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), resp.Body)
-	must(err)
-	must(f.Close())
+	written, copyErr := io.Copy(io.MultiWriter(f, h), resp.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmp)
+		return true, copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmp)
+		return false, closeErr
+	}
+	if resp.ContentLength >= 0 && written != resp.ContentLength {
+		_ = os.Remove(tmp)
+		return true, fmt.Errorf("incomplete download for %s: got %d of %d bytes", url, written, resp.ContentLength)
+	}
 	if got := hex.EncodeToString(h.Sum(nil)); sha != "" && got != sha {
 		_ = os.Remove(tmp)
-		fail(fmt.Sprintf("checksum mismatch for %s: got %s", url, got))
+		return false, fmt.Errorf("checksum mismatch for %s: got %s", url, got)
 	}
-	must(os.Rename(tmp, dest))
+	if err := os.Rename(tmp, dest); err != nil {
+		_ = os.Remove(tmp)
+		return false, err
+	}
+	return false, nil
 }
 
 // ---------------------------------------------------------------------------------------

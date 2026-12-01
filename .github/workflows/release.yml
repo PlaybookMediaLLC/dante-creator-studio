@@ -284,7 +284,8 @@ jobs:
           if [ -z "$SIGN_UPDATE" ]; then
             echo "Downloading Sparkle 2.10.1 CLI tools for sign_update…"
             mkdir -p "$RUNNER_TEMP/sparkle-tools"
-            curl -fsSL "https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz" \
+            curl -fsSL --connect-timeout 30 --max-time 300 --retry 5 --retry-all-errors --retry-delay 2 \
+              "https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz" \
               -o "$RUNNER_TEMP/sparkle-tools/Sparkle.tar.xz"
             echo "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27  $RUNNER_TEMP/sparkle-tools/Sparkle.tar.xz" | shasum -a 256 -c -
             tar -xf "$RUNNER_TEMP/sparkle-tools/Sparkle.tar.xz" -C "$RUNNER_TEMP/sparkle-tools"
@@ -323,9 +324,38 @@ jobs:
           SWIFT
 
           PREV_APPCAST="$RUNNER_TEMP/previous-appcast.xml"
-          curl -fsSL --max-time 10 \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml" \
-            -o "$PREV_APPCAST" || rm -f "$PREV_APPCAST"
+          APPCAST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml"
+          appcast_fetched=false
+          appcast_delay=2
+          for appcast_attempt in 1 2 3 4 5; do
+            rm -f "$PREV_APPCAST"
+            set +e
+            HTTP_CODE="$(curl -sSL --connect-timeout 15 --max-time 30 \
+              -o "$PREV_APPCAST" -w '%{http_code}' "$APPCAST_URL")"
+            CURL_RC=$?
+            set -e
+            if [ "$CURL_RC" -eq 0 ] && [ "$HTTP_CODE" = "200" ]; then
+              appcast_fetched=true
+              break
+            fi
+            if [ "$CURL_RC" -eq 0 ] && [ "$HTTP_CODE" = "404" ]; then
+              echo "No prior appcast.xml published yet (HTTP 404); starting fresh feed."
+              rm -f "$PREV_APPCAST"
+              appcast_fetched=true
+              break
+            fi
+            rm -f "$PREV_APPCAST"
+            if [ "$appcast_attempt" -ge 5 ]; then
+              echo "::error::Failed to fetch prior appcast.xml after 5 attempts (curl=${CURL_RC}, http=${HTTP_CODE}); refusing to overwrite Sparkle feed history."
+              exit 1
+            fi
+            echo "::warning::Transient failure fetching prior appcast.xml on attempt ${appcast_attempt}/5 (curl=${CURL_RC}, http=${HTTP_CODE}); retrying in ${appcast_delay}s..."
+            sleep "$appcast_delay"
+            appcast_delay=$((appcast_delay * 2))
+          done
+          if [ "$appcast_fetched" != "true" ]; then
+            exit 1
+          fi
 
           GEN_ARGS=(
             generate

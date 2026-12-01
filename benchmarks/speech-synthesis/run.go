@@ -379,7 +379,28 @@ func runMicro(root string, matrixPath string, check bool, skipSwift bool) int {
 		if _, err := exec.LookPath("swift"); err == nil {
 			report.SwiftTestsRan = true
 			kitPath := filepath.Join(root, "Textream", "Vendor", "DanteSynthesisKit")
-			cmd := exec.Command("swift", "test", "--package-path", kitPath)
+			cachePath := strings.TrimSpace(os.Getenv("SPM_CACHE_PATH"))
+			resolveScript := filepath.Join(root, "Textream", "scripts", "resolve-spm.sh")
+			if _, statErr := os.Stat(resolveScript); statErr == nil {
+				resolveArgs := []string{resolveScript, "--package-path", kitPath}
+				if cachePath != "" {
+					resolveArgs = append(resolveArgs, "--cache-path", cachePath)
+				}
+				resolveCmd := exec.Command("/bin/bash", resolveArgs...)
+				resolveCmd.Dir = root
+				if resolveOut, resolveErr := resolveCmd.CombinedOutput(); resolveErr != nil {
+					fmt.Fprintf(os.Stderr, "resolve-spm.sh DanteSynthesisKit failed:\n%s\n", string(resolveOut))
+					report.SwiftTestsPassed = false
+					report.DurationMs = float64(time.Since(start).Microseconds()) / 1000.0
+					_ = emitJSON(report)
+					return 1
+				}
+			}
+			testArgs := []string{"test", "--package-path", kitPath}
+			if cachePath != "" {
+				testArgs = append(testArgs, "--cache-path", cachePath)
+			}
+			cmd := exec.Command("swift", testArgs...)
 			cmd.Dir = root
 			out, err := cmd.CombinedOutput()
 			if err != nil {
