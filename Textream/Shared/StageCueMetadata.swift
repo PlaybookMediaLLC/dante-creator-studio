@@ -75,11 +75,11 @@ nonisolated struct SpokenSourceSlice: Equatable, Hashable, Sendable {
 }
 
 nonisolated enum StageCueParser {
-    private static let durationRegex = try! NSRegularExpression(
+    private static let durationRegex = try? NSRegularExpression(
         pattern: "(?:(\\d+(?:\\.\\d+)?)\\s*m(?:in(?:s|utes?)?)?\\s*)?(?:(\\d+(?:\\.\\d+)?)\\s*(ms|s(?:ec(?:s|onds?)?)?))(?![a-z])",
         options: [.caseInsensitive]
     )
-    private static let minutesOnlyRegex = try! NSRegularExpression(
+    private static let minutesOnlyRegex = try? NSRegularExpression(
         pattern: "(\\d+(?:\\.\\d+)?)\\s*m(?:in(?:s|utes?)?)?(?![a-z])",
         options: [.caseInsensitive]
     )
@@ -206,8 +206,8 @@ nonisolated enum StageCueParser {
     /// Extracts duration tokens like `3s`, `1.5s`, `500ms`, `2 sec`, `1m`, `1m30s`.
     static func extractDurationSeconds(from text: String) -> Double? {
         let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = durationRegex.firstMatch(in: text, options: [], range: nsRange) else {
-            if let mMatch = minutesOnlyRegex.firstMatch(in: text, options: [], range: nsRange),
+        guard let match = durationRegex?.firstMatch(in: text, options: [], range: nsRange) else {
+            if let mMatch = minutesOnlyRegex?.firstMatch(in: text, options: [], range: nsRange),
                let r = Range(mMatch.range(at: 1), in: text),
                let mins = Double(text[r]) {
                 return mins * 60.0
