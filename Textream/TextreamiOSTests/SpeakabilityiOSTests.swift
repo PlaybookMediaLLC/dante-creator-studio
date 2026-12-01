@@ -91,7 +91,7 @@ struct SpeakabilityiOSTests {
     @MainActor
     @Test
     func underlinesUseValidRawIntPatternsAndNeverBleedIntoStageCues() {
-        let text = "[intro] Welcome back creators, today we are walking through a very long unbroken sentence that runs far past twenty-two words without any pause."
+        let text = "[intro] Welcome back creators, today we are walking through a very long unbroken sentence that runs far past twenty two spoken words without any natural breath pause at all."
         let report = SpeakabilityAnalyzer.analyze(text)
         #expect(!report.diagnostics.isEmpty)
 
