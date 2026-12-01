@@ -4,16 +4,17 @@
 //
 //  Stitches ordered multi-take scene clips via AVMutableComposition with exact
 //  aspect-fit dihedral/mirrored transform normalization, SDR Rec.709 color
-//  management, ripple-safe lazy audio alignment, and optional pure CoreText
-//  AVVideoCompositionCoreAnimationTool burned-in kinetic captions.
+//  management, ripple-safe lazy audio alignment, and optional pure CoreText +
+//  CoreImage AVVideoCompositing burned-in kinetic captions.
 //
 
 @preconcurrency import AVFoundation
 import CoreGraphics
+import CoreImage
 import CoreMedia
 import CoreText
 import Foundation
-import QuartzCore
+import os
 import UIKit
 
 nonisolated struct MultiTakeComposeSegment: Equatable, Sendable {
@@ -289,8 +290,15 @@ final class MultiTakeVideoComposer {
             throw MultiTakeComposeError.exportSessionUnavailable
         }
 
+        struct SegmentRenderSpec {
+            let timeRange: CMTimeRange
+            let naturalSize: CGSize
+            let topLeftTransform: CGAffineTransform
+        }
+
         var compositionAudioTrack: AVMutableCompositionTrack?
-        var instructions: [AVMutableVideoCompositionInstruction] = []
+        var passthroughInstructions: [AVMutableVideoCompositionInstruction] = []
+        var segmentSpecs: [SegmentRenderSpec] = []
         var captionSegmentInputs: [KineticCaptionSegmentInput] = []
         var cursor: CMTime = .zero
 
@@ -415,14 +423,23 @@ final class MultiTakeVideoComposer {
                 throw MultiTakeComposeError.invalidVideoDimensions(loaded.segment.url)
             }
 
+            let segmentTimeRange = CMTimeRange(start: cursor, duration: segmentDuration)
+            segmentSpecs.append(
+                SegmentRenderSpec(
+                    timeRange: segmentTimeRange,
+                    naturalSize: loaded.naturalSize,
+                    topLeftTransform: transform
+                )
+            )
+
             let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideoTrack)
             layerInstruction.setTransform(transform, at: cursor)
 
             let instruction = AVMutableVideoCompositionInstruction()
-            instruction.timeRange = CMTimeRange(start: cursor, duration: segmentDuration)
+            instruction.timeRange = segmentTimeRange
             instruction.layerInstructions = [layerInstruction]
             instruction.backgroundColor = blackCGColor
-            instructions.append(instruction)
+            passthroughInstructions.append(instruction)
 
             let startSeconds = CMTimeGetSeconds(cursor)
             let durationSeconds = CMTimeGetSeconds(segmentDuration)
@@ -440,7 +457,7 @@ final class MultiTakeVideoComposer {
         }
 
         let totalDurationSeconds = CMTimeGetSeconds(cursor)
-        guard !instructions.isEmpty, totalDurationSeconds.isFinite, totalDurationSeconds > 0 else {
+        guard !segmentSpecs.isEmpty, totalDurationSeconds.isFinite, totalDurationSeconds > 0 else {
             throw MultiTakeComposeError.emptyComposition
         }
 
@@ -458,18 +475,26 @@ final class MultiTakeVideoComposer {
         let videoComposition = AVMutableVideoComposition()
         videoComposition.renderSize = renderSize
         videoComposition.frameDuration = frameDuration
-        videoComposition.instructions = instructions
         videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         videoComposition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
 
         if options.captionsEnabled && !captionPlan.phrases.isEmpty {
-            let animationTool = makeCaptionAnimationTool(
-                plan: captionPlan,
-                renderSize: renderSize,
-                options: options
-            )
-            videoComposition.animationTool = animationTool
+            let trackID = compositionVideoTrack.trackID
+            videoComposition.customVideoCompositorClass = KineticCaptionVideoCompositor.self
+            videoComposition.instructions = segmentSpecs.map { spec in
+                KineticCaptionCompositionInstruction(
+                    timeRange: spec.timeRange,
+                    videoTrackID: trackID,
+                    sourceNaturalSize: spec.naturalSize,
+                    topLeftTransform: spec.topLeftTransform,
+                    renderSize: renderSize,
+                    captionPlan: captionPlan,
+                    options: options
+                )
+            }
+        } else {
+            videoComposition.instructions = passthroughInstructions
         }
 
         // 6. Prepare output directory and pick compatible MP4 export preset.
@@ -570,139 +595,55 @@ final class MultiTakeVideoComposer {
             throw MultiTakeComposeError.exportFailed(error.localizedDescription)
         }
     }
+}
 
-    // MARK: - Pure CoreText Kinetic Caption CoreAnimation Renderer
+// MARK: - Custom CoreImage + CoreText Video Compositor (Device & Simulator Safe)
 
-    private static func makeCaptionAnimationTool(
-        plan: KineticCaptionPlan,
+nonisolated final class KineticCaptionCompositionInstruction: NSObject, AVVideoCompositionInstructionProtocol {
+    let timeRange: CMTimeRange
+    let enablePostProcessing: Bool = false
+    let containsTweening: Bool = true
+    let requiredSourceTrackIDs: [NSValue]?
+    let passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
+
+    let videoTrackID: CMPersistentTrackID
+    let sourceNaturalSize: CGSize
+    let topLeftTransform: CGAffineTransform
+    let renderSize: CGSize
+    let captionPlan: KineticCaptionPlan
+    let options: MultiTakeComposeOptions
+
+    init(
+        timeRange: CMTimeRange,
+        videoTrackID: CMPersistentTrackID,
+        sourceNaturalSize: CGSize,
+        topLeftTransform: CGAffineTransform,
         renderSize: CGSize,
+        captionPlan: KineticCaptionPlan,
         options: MultiTakeComposeOptions
-    ) -> AVVideoCompositionCoreAnimationTool {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
+    ) {
+        self.timeRange = timeRange
+        self.requiredSourceTrackIDs = [NSNumber(value: videoTrackID)]
+        self.videoTrackID = videoTrackID
+        self.sourceNaturalSize = sourceNaturalSize
+        self.topLeftTransform = topLeftTransform
+        self.renderSize = renderSize
+        self.captionPlan = captionPlan
+        self.options = options
+        super.init()
+    }
+}
 
-        let bounds = CGRect(origin: .zero, size: renderSize)
-        let parentLayer = CALayer()
-        parentLayer.frame = bounds
-        parentLayer.isGeometryFlipped = false
-        parentLayer.contentsScale = 1.0
-
-        let videoLayer = CALayer()
-        videoLayer.frame = bounds
-        videoLayer.isGeometryFlipped = false
-        videoLayer.contentsScale = 1.0
-
-        let overlayLayer = CALayer()
-        overlayLayer.frame = bounds
-        overlayLayer.isGeometryFlipped = false
-        overlayLayer.contentsScale = 1.0
-        overlayLayer.masksToBounds = false
-
-        let whiteColor = CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-        let dimWhiteColor = CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.86)
-        let blackColor = CGColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
-        let backdropColor = CGColor(srgbRed: 0.05, green: 0.06, blue: 0.08, alpha: 0.78)
-        let highlightYellowColor = CGColor(srgbRed: 1.0, green: 0.84, blue: 0.04, alpha: 1.0)
-        let accentPillColor = CGColor(
-            srgbRed: CGFloat(max(0, min(1, options.accentRed))),
-            green: CGFloat(max(0, min(1, options.accentGreen))),
-            blue: CGFloat(max(0, min(1, options.accentBlue))),
-            alpha: 0.96
-        )
-
-        let minSide = min(renderSize.width, renderSize.height)
-        let baseFontSize: CGFloat = {
-            switch options.captionStyle {
-            case .boldPop:        return max(26, min(72, (minSide * 0.058).rounded()))
-            case .studioPill:     return max(24, min(64, (minSide * 0.052).rounded()))
-            case .minimalClassic: return max(22, min(56, (minSide * 0.044).rounded()))
-            }
-        }()
-
-        let maxLineWidth = renderSize.width * 0.88
-        let anchorY = renderSize.height * CGFloat(options.captionPosition.normalizedBottomY)
-
-        for phrase in plan.phrases {
-            let phraseDuration = max(0.06, phrase.endSeconds - phrase.startSeconds)
-            let phraseContainer = CALayer()
-            phraseContainer.frame = bounds
-            phraseContainer.isGeometryFlipped = false
-            phraseContainer.contentsScale = 1.0
-            phraseContainer.masksToBounds = false
-            phraseContainer.isHidden = true
-
-            // Strictly N + 1 = 3 keyTimes for .discrete hidden culling; fillMode = .forwards (NEVER .both!).
-            let hideAnim = CAKeyframeAnimation(keyPath: "hidden")
-            hideAnim.values = [false, true]
-            hideAnim.keyTimes = [0.0, 0.9999, 1.0]
-            hideAnim.calculationMode = .discrete
-            hideAnim.beginTime = AVCoreAnimationBeginTimeAtZero + max(0, phrase.startSeconds)
-            hideAnim.duration = phraseDuration
-            hideAnim.fillMode = .forwards
-            hideAnim.isRemovedOnCompletion = false
-            phraseContainer.add(hideAnim, forKey: "phraseVisibility")
-
-            switch options.captionStyle {
-            case .minimalClassic:
-                addMinimalClassicPhraseLayers(
-                    phrase: phrase,
-                    into: phraseContainer,
-                    renderSize: renderSize,
-                    maxLineWidth: maxLineWidth,
-                    anchorY: anchorY,
-                    baseFontSize: baseFontSize,
-                    textColor: whiteColor,
-                    backdropColor: backdropColor,
-                    blackColor: blackColor
-                )
-            case .boldPop:
-                addWordKineticPhraseLayers(
-                    phrase: phrase,
-                    style: .boldPop,
-                    into: phraseContainer,
-                    renderSize: renderSize,
-                    maxLineWidth: maxLineWidth,
-                    anchorY: anchorY,
-                    baseFontSize: baseFontSize,
-                    baseTextColor: whiteColor,
-                    activeTextColor: highlightYellowColor,
-                    pillColor: accentPillColor,
-                    backdropColor: backdropColor,
-                    blackColor: blackColor
-                )
-            case .studioPill:
-                addWordKineticPhraseLayers(
-                    phrase: phrase,
-                    style: .studioPill,
-                    into: phraseContainer,
-                    renderSize: renderSize,
-                    maxLineWidth: maxLineWidth,
-                    anchorY: anchorY,
-                    baseFontSize: baseFontSize,
-                    baseTextColor: dimWhiteColor,
-                    activeTextColor: whiteColor,
-                    pillColor: accentPillColor,
-                    backdropColor: backdropColor,
-                    blackColor: blackColor
-                )
-            }
-
-            overlayLayer.addSublayer(phraseContainer)
-        }
-
-        parentLayer.addSublayer(videoLayer)
-        parentLayer.addSublayer(overlayLayer)
-
-        return AVVideoCompositionCoreAnimationTool(
-            postProcessingAsVideoLayer: videoLayer,
-            in: parentLayer
-        )
+nonisolated final class KineticCaptionVideoCompositor: NSObject, AVVideoCompositing {
+    private nonisolated struct CaptionCacheKey: Equatable {
+        let phraseIndex: Int
+        let activeWordIndex: Int
+        let width: Int
+        let height: Int
     }
 
-    // MARK: - Pure CoreText Typography & Measurement
-
-    private struct MeasuredToken {
+    private nonisolated struct MeasuredToken {
+        let globalIndex: Int
         let word: KineticCaptionWord
         let baseAttributed: NSAttributedString
         let activeAttributed: NSAttributedString
@@ -713,9 +654,215 @@ final class MultiTakeVideoComposer {
         let spaceAfter: CGFloat
     }
 
+    var sourcePixelBufferAttributes: [String: Any]? {
+        [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
+    }
+
+    var requiredPixelBufferAttributesForRenderContext: [String: Any] {
+        [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
+    }
+
+    private let renderQueue = DispatchQueue(
+        label: "com.dante.MultiTakeVideoComposer.render",
+        qos: .userInitiated,
+        autoreleaseFrequency: .workItem
+    )
+    private let cancellationLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+    private let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private let rec709ColorSpace = CGColorSpace(name: CGColorSpace.itur_709)
+        ?? CGColorSpace(name: CGColorSpace.sRGB)
+        ?? CGColorSpaceCreateDeviceRGB()
+    private lazy var ciContext: CIContext = {
+        CIContext(options: [
+            .workingColorSpace: srgbColorSpace,
+            .cacheIntermediates: false
+        ])
+    }()
+    private var cachedKey: CaptionCacheKey?
+    private var cachedOverlay: CIImage?
+
+    override init() {
+        super.init()
+    }
+
+    func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {
+        // Output pixel buffer dimensions are validated per-request from renderContext.
+    }
+
+    func startRequest(_ asyncVideoCompositionRequest: AVAsynchronousVideoCompositionRequest) {
+        let generation = cancellationLock.withLock { $0 }
+        nonisolated(unsafe) let request = asyncVideoCompositionRequest
+        nonisolated(unsafe) let compositor = self
+        renderQueue.async {
+            autoreleasepool {
+                compositor.render(request: request, expectedGeneration: generation)
+            }
+        }
+    }
+
+    func cancelAllPendingVideoCompositionRequests() {
+        cancellationLock.withLock { $0 &+= 1 }
+        nonisolated(unsafe) let compositor = self
+        renderQueue.async {
+            compositor.cachedKey = nil
+            compositor.cachedOverlay = nil
+        }
+    }
+
+    private func render(
+        request: AVAsynchronousVideoCompositionRequest,
+        expectedGeneration: UInt64
+    ) {
+        guard cancellationLock.withLock({ $0 }) == expectedGeneration else {
+            request.finishCancelledRequest()
+            return
+        }
+        guard let instruction = request.videoCompositionInstruction as? KineticCaptionCompositionInstruction else {
+            request.finish(with: MultiTakeComposeError.exportFailed("Missing kinetic caption instruction."))
+            return
+        }
+        guard let sourceBuffer = request.sourceFrame(byTrackID: instruction.videoTrackID) else {
+            request.finish(with: MultiTakeComposeError.exportFailed("Missing source video frame."))
+            return
+        }
+        guard let outputBuffer = request.renderContext.newPixelBuffer() else {
+            request.finish(with: MultiTakeComposeError.exportFailed("Unable to allocate output pixel buffer."))
+            return
+        }
+
+        let renderSize = instruction.renderSize
+        let renderBounds = CGRect(origin: .zero, size: renderSize)
+
+        // Normalize source pixel buffer origin and align decoded dimensions to instruction.sourceNaturalSize if needed.
+        let sourceImage = CIImage(cvPixelBuffer: sourceBuffer)
+        let srcOrigin = sourceImage.extent.origin
+        var normalizedSource = (srcOrigin == .zero)
+            ? sourceImage
+            : sourceImage.transformed(by: CGAffineTransform(translationX: -srcOrigin.x, y: -srcOrigin.y))
+        let decodedSize = normalizedSource.extent.size
+        let naturalSize = instruction.sourceNaturalSize
+        if decodedSize.width > 0, decodedSize.height > 0,
+           naturalSize.width > 0, naturalSize.height > 0,
+           (abs(decodedSize.width - naturalSize.width) > 0.5 || abs(decodedSize.height - naturalSize.height) > 0.5) {
+            normalizedSource = normalizedSource.transformed(
+                by: CGAffineTransform(
+                    scaleX: naturalSize.width / decodedSize.width,
+                    y: naturalSize.height / decodedSize.height
+                )
+            )
+        }
+
+        // Conjugate top-left AVFoundation aspectFitTransform into bottom-left CoreImage space.
+        let srcHeight = normalizedSource.extent.height
+        let srcFlip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: srcHeight)
+        let dstFlip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: renderSize.height)
+        let ciTransform = srcFlip
+            .concatenating(instruction.topLeftTransform)
+            .concatenating(dstFlip)
+
+        let transformedVideo = normalizedSource.transformed(by: ciTransform)
+        let background = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1)).cropped(to: renderBounds)
+        var composited = transformedVideo.composited(over: background).cropped(to: renderBounds)
+
+        let compositionSeconds = CMTimeGetSeconds(request.compositionTime)
+        if compositionSeconds.isFinite,
+           let (phraseIndex, phrase, activeWordIndex) = Self.activeCaptionState(
+               at: compositionSeconds,
+               in: instruction.captionPlan,
+               style: instruction.options.captionStyle
+           ) {
+            let key = CaptionCacheKey(
+                phraseIndex: phraseIndex,
+                activeWordIndex: activeWordIndex,
+                width: Int(renderSize.width.rounded()),
+                height: Int(renderSize.height.rounded())
+            )
+            let overlay: CIImage?
+            if cachedKey == key {
+                overlay = cachedOverlay
+            } else {
+                let rendered = Self.renderCaptionOverlay(
+                    phrase: phrase,
+                    activeWordIndex: activeWordIndex,
+                    renderSize: renderSize,
+                    options: instruction.options,
+                    colorSpace: srgbColorSpace
+                )
+                cachedKey = key
+                cachedOverlay = rendered
+                overlay = rendered
+            }
+            if let overlay {
+                composited = overlay.composited(over: composited).cropped(to: renderBounds)
+            }
+        }
+
+        let outWidth = CGFloat(CVPixelBufferGetWidth(outputBuffer))
+        let outHeight = CGFloat(CVPixelBufferGetHeight(outputBuffer))
+        let outputBounds: CGRect
+        if outWidth > 0, outHeight > 0,
+           (abs(outWidth - renderSize.width) > 0.5 || abs(outHeight - renderSize.height) > 0.5) {
+            outputBounds = CGRect(x: 0, y: 0, width: outWidth, height: outHeight)
+            composited = composited
+                .transformed(by: CGAffineTransform(scaleX: outWidth / renderSize.width, y: outHeight / renderSize.height))
+                .cropped(to: outputBounds)
+        } else {
+            outputBounds = renderBounds
+        }
+
+        guard cancellationLock.withLock({ $0 }) == expectedGeneration else {
+            request.finishCancelledRequest()
+            return
+        }
+
+        ciContext.render(composited, to: outputBuffer, bounds: outputBounds, colorSpace: rec709ColorSpace)
+        request.finish(withComposedVideoFrame: outputBuffer)
+    }
+
+    private static func activeCaptionState(
+        at timeSeconds: Double,
+        in plan: KineticCaptionPlan,
+        style: KineticCaptionStyle
+    ) -> (phraseIndex: Int, phrase: KineticCaptionPhrase, activeWordIndex: Int)? {
+        guard !plan.phrases.isEmpty else { return nil }
+        for (idx, phrase) in plan.phrases.enumerated() {
+            if timeSeconds < phrase.startSeconds {
+                break
+            }
+            let isLast = idx + 1 == plan.phrases.count
+            let inRange = isLast ? timeSeconds <= phrase.endSeconds : timeSeconds < phrase.endSeconds
+            if inRange {
+                guard style != .minimalClassic else {
+                    return (idx, phrase, -1)
+                }
+                var activeIndex = -1
+                for (wordIdx, word) in phrase.words.enumerated() {
+                    if timeSeconds >= word.startSeconds && timeSeconds < word.endSeconds {
+                        activeIndex = wordIdx
+                        break
+                    }
+                    if word.startSeconds <= timeSeconds {
+                        activeIndex = wordIdx
+                    }
+                }
+                return (idx, phrase, activeIndex)
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Pure CoreText + CoreGraphics Caption Overlay Rasterizer
+
     private static func makeCoreTextFont(size: CGFloat, bold: Bool) -> CTFont {
-        let uiFont = UIFont.systemFont(ofSize: size, weight: bold ? .heavy : .semibold)
-        return uiFont as CTFont
+        if bold, let emphasized = CTFontCreateUIFontForLanguage(.emphasizedSystem, size, nil) {
+            return emphasized
+        }
+        let base = CTFontCreateUIFontForLanguage(.system, size, nil)
+            ?? CTFontCreateWithName("HelveticaNeue" as CFString, size, nil)
+        if bold, let boldFont = CTFontCreateCopyWithSymbolicTraits(base, size, nil, .traitBold, .traitBold) {
+            return boldFont
+        }
+        return base
     }
 
     private static func makeCoreTextAttributedString(
@@ -723,7 +870,8 @@ final class MultiTakeVideoComposer {
         font: CTFont,
         foregroundColor: CGColor,
         strokeColor: CGColor? = nil,
-        strokeWidthPercent: Double? = nil
+        strokeWidthPercent: Double? = nil,
+        direction: PromptTextDirection? = nil
     ) -> NSAttributedString {
         var attrs: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
@@ -732,6 +880,18 @@ final class MultiTakeVideoComposer {
         if let strokeColor, let strokeWidthPercent {
             attrs[NSAttributedString.Key(kCTStrokeColorAttributeName as String)] = strokeColor
             attrs[NSAttributedString.Key(kCTStrokeWidthAttributeName as String)] = NSNumber(value: strokeWidthPercent)
+        }
+        if direction == .rightToLeft {
+            var writingDirection = CTWritingDirection.rightToLeft
+            let paragraphStyle: CTParagraphStyle = withUnsafePointer(to: &writingDirection) { ptr in
+                var setting = CTParagraphStyleSetting(
+                    spec: .baseWritingDirection,
+                    valueSize: MemoryLayout<CTWritingDirection>.size,
+                    value: ptr
+                )
+                return CTParagraphStyleCreate(&setting, 1)
+            }
+            attrs[NSAttributedString.Key(kCTParagraphStyleAttributeName as String)] = paragraphStyle
         }
         return NSAttributedString(string: string, attributes: attrs)
     }
@@ -764,87 +924,109 @@ final class MultiTakeVideoComposer {
         return result
     }
 
-    private static func addMinimalClassicPhraseLayers(
+    private static func renderCaptionOverlay(
         phrase: KineticCaptionPhrase,
-        into container: CALayer,
+        activeWordIndex: Int,
         renderSize: CGSize,
-        maxLineWidth: CGFloat,
-        anchorY: CGFloat,
-        baseFontSize: CGFloat,
-        textColor: CGColor,
-        backdropColor: CGColor,
-        blackColor: CGColor
-    ) {
-        let fullText = joinedDisplayLine(phrase.words)
-        guard !fullText.isEmpty else { return }
+        options: MultiTakeComposeOptions,
+        colorSpace: CGColorSpace
+    ) -> CIImage? {
+        let width = Int(renderSize.width.rounded())
+        let height = Int(renderSize.height.rounded())
+        guard width > 0, height > 0 else { return nil }
 
-        var fontSize = baseFontSize
-        var font = makeCoreTextFont(size: fontSize, bold: false)
-        let linesText = wrapPlainPhrase(phrase.words, font: font, textColor: textColor, maxLineWidth: maxLineWidth)
-
-        // Proportionally shrink font if a single long token still exceeds maxLineWidth.
-        let widestLine = linesText.map {
-            measureAttributed(makeCoreTextAttributedString($0, font: font, foregroundColor: textColor)).width
-        }.max() ?? 1
-        if widestLine > maxLineWidth {
-            fontSize = max(16, fontSize * (maxLineWidth / widestLine))
-            font = makeCoreTextFont(size: fontSize, bold: false)
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
         }
 
-        let displayString = linesText.joined(separator: "\n")
-        let attr = makeCoreTextAttributedString(displayString, font: font, foregroundColor: textColor)
-        let lineMeasurements = linesText.map {
-            measureAttributed(makeCoreTextAttributedString($0, font: font, foregroundColor: textColor))
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.setAllowsFontSmoothing(true)
+        ctx.setShouldSmoothFonts(true)
+        ctx.textMatrix = .identity
+
+        let whiteColor = CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+        let dimWhiteColor = CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.86)
+        let blackColor = CGColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+        let backdropColor = CGColor(srgbRed: 0.05, green: 0.06, blue: 0.08, alpha: 0.78)
+        let highlightYellowColor = CGColor(srgbRed: 1.0, green: 0.84, blue: 0.04, alpha: 1.0)
+        let accentPillColor = CGColor(
+            srgbRed: CGFloat(max(0, min(1, options.accentRed))),
+            green: CGFloat(max(0, min(1, options.accentGreen))),
+            blue: CGFloat(max(0, min(1, options.accentBlue))),
+            alpha: 0.96
+        )
+
+        let minSide = min(renderSize.width, renderSize.height)
+        let baseFontSize: CGFloat = {
+            switch options.captionStyle {
+            case .boldPop:        return max(26, min(72, (minSide * 0.058).rounded()))
+            case .studioPill:     return max(24, min(64, (minSide * 0.052).rounded()))
+            case .minimalClassic: return max(22, min(56, (minSide * 0.044).rounded()))
+            }
+        }()
+
+        let maxLineWidth = renderSize.width * 0.88
+        let anchorY = renderSize.height * CGFloat(options.captionPosition.normalizedBottomY)
+
+        switch options.captionStyle {
+        case .minimalClassic:
+            drawMinimalClassicPhrase(
+                phrase: phrase,
+                in: ctx,
+                renderSize: renderSize,
+                maxLineWidth: maxLineWidth,
+                anchorY: anchorY,
+                baseFontSize: baseFontSize,
+                textColor: whiteColor,
+                backdropColor: backdropColor,
+                blackColor: blackColor
+            )
+        case .boldPop:
+            drawWordKineticPhrase(
+                phrase: phrase,
+                activeWordIndex: activeWordIndex,
+                style: .boldPop,
+                in: ctx,
+                renderSize: renderSize,
+                maxLineWidth: maxLineWidth,
+                anchorY: anchorY,
+                baseFontSize: baseFontSize,
+                baseTextColor: whiteColor,
+                activeTextColor: highlightYellowColor,
+                pillColor: accentPillColor,
+                backdropColor: backdropColor,
+                blackColor: blackColor
+            )
+        case .studioPill:
+            drawWordKineticPhrase(
+                phrase: phrase,
+                activeWordIndex: activeWordIndex,
+                style: .studioPill,
+                in: ctx,
+                renderSize: renderSize,
+                maxLineWidth: maxLineWidth,
+                anchorY: anchorY,
+                baseFontSize: baseFontSize,
+                baseTextColor: dimWhiteColor,
+                activeTextColor: whiteColor,
+                pillColor: accentPillColor,
+                backdropColor: backdropColor,
+                blackColor: blackColor
+            )
         }
-        let maxW = min(maxLineWidth, lineMeasurements.map(\.width).max() ?? 1)
-        let singleLineHeight = (lineMeasurements.first.map { $0.ascent + $0.descent + $0.leading } ?? (fontSize * 1.25)) + 6
-        let totalTextHeight = singleLineHeight * CGFloat(max(1, linesText.count))
 
-        let padH: CGFloat = 18
-        let padV: CGFloat = 10
-        let boxWidth = min(renderSize.width * 0.92, maxW + padH * 2 + 10)
-        let boxHeight = totalTextHeight + padV * 2 + 8
-        let clampedBottomY = max(24, min(renderSize.height - boxHeight - 24, anchorY - boxHeight * 0.5))
-        let boxFrame = CGRect(
-            x: (renderSize.width - boxWidth) * 0.5,
-            y: clampedBottomY,
-            width: boxWidth,
-            height: boxHeight
-        )
-
-        let backdrop = CALayer()
-        backdrop.frame = boxFrame
-        backdrop.backgroundColor = backdropColor
-        backdrop.cornerRadius = 12
-        backdrop.contentsScale = 1.0
-        backdrop.shouldRasterize = false
-        backdrop.shadowColor = blackColor
-        backdrop.shadowOpacity = 0.38
-        backdrop.shadowRadius = 6
-        backdrop.shadowOffset = CGSize(width: 0, height: -3)
-        backdrop.shadowPath = CGPath(
-            roundedRect: CGRect(origin: .zero, size: boxFrame.size),
-            cornerWidth: 12,
-            cornerHeight: 12,
-            transform: nil
-        )
-        container.addSublayer(backdrop)
-
-        // Single CATextLayer per phrase for Minimal Classic (~5× fewer layers).
-        let textLayer = CATextLayer()
-        textLayer.frame = CGRect(
-            x: boxFrame.minX + padH - 5,
-            y: boxFrame.minY + padV - 2,
-            width: boxFrame.width - padH * 2 + 10,
-            height: totalTextHeight + 8
-        )
-        textLayer.string = attr
-        textLayer.alignmentMode = .center
-        textLayer.isWrapped = true
-        textLayer.contentsScale = 1.0
-        textLayer.shouldRasterize = false
-        textLayer.masksToBounds = false
-        container.addSublayer(textLayer)
+        guard let cgImage = ctx.makeImage() else { return nil }
+        return CIImage(cgImage: cgImage)
     }
 
     private static func wrapPlainPhrase(
@@ -869,10 +1051,81 @@ final class MultiTakeVideoComposer {
         return lines.map { joinedDisplayLine($0) }
     }
 
-    private static func addWordKineticPhraseLayers(
+    private static func drawMinimalClassicPhrase(
         phrase: KineticCaptionPhrase,
+        in ctx: CGContext,
+        renderSize: CGSize,
+        maxLineWidth: CGFloat,
+        anchorY: CGFloat,
+        baseFontSize: CGFloat,
+        textColor: CGColor,
+        backdropColor: CGColor,
+        blackColor: CGColor
+    ) {
+        let fullText = joinedDisplayLine(phrase.words)
+        guard !fullText.isEmpty else { return }
+
+        var fontSize = baseFontSize
+        var font = makeCoreTextFont(size: fontSize, bold: false)
+        var linesText = wrapPlainPhrase(phrase.words, font: font, textColor: textColor, maxLineWidth: maxLineWidth)
+
+        let widestLine = linesText.map {
+            measureAttributed(makeCoreTextAttributedString($0, font: font, foregroundColor: textColor)).width
+        }.max() ?? 1
+        if widestLine > maxLineWidth {
+            fontSize = max(16, fontSize * (maxLineWidth / widestLine))
+            font = makeCoreTextFont(size: fontSize, bold: false)
+            linesText = wrapPlainPhrase(phrase.words, font: font, textColor: textColor, maxLineWidth: maxLineWidth)
+        }
+
+        let lineAttrs = linesText.map {
+            makeCoreTextAttributedString($0, font: font, foregroundColor: textColor, direction: phrase.direction)
+        }
+        let lineMeasurements = lineAttrs.map { measureAttributed($0) }
+        let maxW = min(maxLineWidth, lineMeasurements.map(\.width).max() ?? 1)
+        let singleLineHeight = (lineMeasurements.map { $0.ascent + $0.descent + $0.leading }.max() ?? (fontSize * 1.25)) + 8
+        let totalTextHeight = singleLineHeight * CGFloat(max(1, linesText.count))
+
+        let padH: CGFloat = 18
+        let padV: CGFloat = 10
+        let boxWidth = min(renderSize.width * 0.92, maxW + padH * 2 + 10)
+        let boxHeight = totalTextHeight + padV * 2
+        let clampedBottomY = max(24, min(renderSize.height - boxHeight - 24, anchorY - boxHeight * 0.5))
+        let boxFrame = CGRect(
+            x: (renderSize.width - boxWidth) * 0.5,
+            y: clampedBottomY,
+            width: boxWidth,
+            height: boxHeight
+        )
+        let boxRadius = min(12, min(boxFrame.width, boxFrame.height) * 0.5)
+
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: -3), blur: 6, color: blackColor.copy(alpha: 0.38))
+        ctx.setFillColor(backdropColor)
+        let backdropPath = CGPath(roundedRect: boxFrame, cornerWidth: boxRadius, cornerHeight: boxRadius, transform: nil)
+        ctx.addPath(backdropPath)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        // Under bottom-left CoreGraphics coordinates, line 0 sits on top.
+        for (lineIndex, attr) in lineAttrs.enumerated() {
+            let m = lineMeasurements[lineIndex]
+            let linesBelow = lineAttrs.count - 1 - lineIndex
+            let lineBottomY = clampedBottomY + padV + CGFloat(linesBelow) * singleLineHeight
+            let baselineY = lineBottomY + m.descent + 4
+            let x = (renderSize.width - m.width) * 0.5
+            let ctLine = CTLineCreateWithAttributedString(attr)
+            ctx.textMatrix = .identity
+            ctx.textPosition = CGPoint(x: x, y: baselineY)
+            CTLineDraw(ctLine, ctx)
+        }
+    }
+
+    private static func drawWordKineticPhrase(
+        phrase: KineticCaptionPhrase,
+        activeWordIndex: Int,
         style: KineticCaptionStyle,
-        into container: CALayer,
+        in ctx: CGContext,
         renderSize: CGSize,
         maxLineWidth: CGFloat,
         anchorY: CGFloat,
@@ -883,9 +1136,17 @@ final class MultiTakeVideoComposer {
         backdropColor: CGColor,
         blackColor: CGColor
     ) {
+        guard !phrase.words.isEmpty else { return }
+
         let isBoldPop = style == .boldPop
         let strokeColor: CGColor? = isBoldPop ? blackColor : nil
         let strokeWidth: Double? = isBoldPop ? -5.0 : nil
+
+        func measuredLineWidth(_ line: [MeasuredToken]) -> CGFloat {
+            line.enumerated().reduce(CGFloat(0)) { acc, item in
+                acc + item.element.width + (item.offset + 1 < line.count ? item.element.spaceAfter : 0)
+            }
+        }
 
         func buildMeasuredTokens(fontSize: CGFloat) -> [MeasuredToken] {
             let ctFont = makeCoreTextFont(size: fontSize, bold: true)
@@ -914,6 +1175,7 @@ final class MultiTakeVideoComposer {
                     return needsSpaceBetween(word.text, phrase.words[idx + 1].text)
                 }()
                 return MeasuredToken(
+                    globalIndex: idx,
                     word: word,
                     baseAttributed: baseAttr,
                     activeAttributed: activeAttr,
@@ -950,26 +1212,19 @@ final class MultiTakeVideoComposer {
         var fontSize = baseFontSize
         var tokens = buildMeasuredTokens(fontSize: fontSize)
 
-        // Ensure even the widest single word fits cleanly inside maxLineWidth.
         if let maxSingleWidth = tokens.map(\.width).max(), maxSingleWidth + 24 > maxLineWidth {
             fontSize = max(16, fontSize * ((maxLineWidth - 24) / maxSingleWidth))
             tokens = buildMeasuredTokens(fontSize: fontSize)
         }
 
-        // Greedy wrap into at most 2 lines; shrink font if the 2nd line overflows maxLineWidth.
         var wrappedLines = wrapTokens(tokens)
-        let widestWrappedLine: CGFloat = wrappedLines.map { line in
-            line.enumerated().reduce(CGFloat(0)) { acc, item in
-                acc + item.element.width + (item.offset + 1 < line.count ? item.element.spaceAfter : 0)
-            }
-        }.max() ?? 1
+        let widestWrappedLine = wrappedLines.map(measuredLineWidth).max() ?? 1
         if widestWrappedLine > maxLineWidth && fontSize > 16 {
             fontSize = max(16, fontSize * (maxLineWidth / widestWrappedLine))
             tokens = buildMeasuredTokens(fontSize: fontSize)
             wrappedLines = wrapTokens(tokens)
         }
 
-        // Compute exact line heights and overall bounding box.
         let lineHeights: [CGFloat] = wrappedLines.map { line in
             let maxAsc = line.map(\.ascent).max() ?? fontSize * 0.85
             let maxDesc = line.map(\.descent).max() ?? fontSize * 0.22
@@ -977,15 +1232,10 @@ final class MultiTakeVideoComposer {
         }
         let lineSpacing: CGFloat = 6
         let totalHeight = lineHeights.reduce(0, +) + lineSpacing * CGFloat(max(0, wrappedLines.count - 1))
-        let maxActualLineWidth: CGFloat = wrappedLines.map { line in
-            line.enumerated().reduce(CGFloat(0)) { acc, item in
-                acc + item.element.width + (item.offset + 1 < line.count ? item.element.spaceAfter : 0)
-            }
-        }.max() ?? 1
+        let maxActualLineWidth = wrappedLines.map(measuredLineWidth).max() ?? 1
 
         let bottomY = max(28, min(renderSize.height - totalHeight - 28, anchorY - totalHeight * 0.5))
 
-        // Studio Pill renders a rounded translucent backdrop behind the entire phrase.
         if style == .studioPill {
             let padH: CGFloat = 20
             let padV: CGFloat = 12
@@ -997,65 +1247,36 @@ final class MultiTakeVideoComposer {
                 width: bgWidth,
                 height: bgHeight
             )
-            let backdrop = CALayer()
-            backdrop.frame = bgFrame
-            backdrop.backgroundColor = backdropColor
-            backdrop.cornerRadius = 16
-            backdrop.contentsScale = 1.0
-            backdrop.shouldRasterize = false
-            backdrop.shadowColor = blackColor
-            backdrop.shadowOpacity = 0.38
-            backdrop.shadowRadius = 8
-            backdrop.shadowOffset = CGSize(width: 0, height: -3)
-            backdrop.shadowPath = CGPath(
-                roundedRect: CGRect(origin: .zero, size: bgFrame.size),
-                cornerWidth: 16,
-                cornerHeight: 16,
-                transform: nil
-            )
-            container.addSublayer(backdrop)
+            let bgRadius = min(16, min(bgFrame.width, bgFrame.height) * 0.5)
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: -3), blur: 8, color: blackColor.copy(alpha: 0.38))
+            ctx.setFillColor(backdropColor)
+            ctx.addPath(CGPath(roundedRect: bgFrame, cornerWidth: bgRadius, cornerHeight: bgRadius, transform: nil))
+            ctx.fillPath()
+            ctx.restoreGState()
         }
 
         let isRTL = phrase.direction == .rightToLeft
 
-        // Under bottom-left coordinates (isGeometryFlipped = false), line 0 sits ON TOP!
         for (lineIndex, line) in wrappedLines.enumerated() {
-            let lineWidth = line.enumerated().reduce(CGFloat(0)) { acc, item in
-                acc + item.element.width + (item.offset + 1 < line.count ? item.element.spaceAfter : 0)
-            }
+            let lineWidth = measuredLineWidth(line)
             let lineHeight = lineHeights[lineIndex]
+            let maxDescent = line.map(\.descent).max() ?? fontSize * 0.22
             let linesBelow = wrappedLines.count - 1 - lineIndex
             let yOffsetBelow = (0..<linesBelow).reduce(CGFloat(0)) { acc, idx in
                 let belowLineIdx = wrappedLines.count - 1 - idx
                 return acc + lineHeights[belowLineIdx] + lineSpacing
             }
             let lineY = bottomY + yOffsetBelow
+            let baselineY = lineY + maxDescent + 6
 
             let orderedLine = isRTL ? Array(line.reversed()) : line
             var xCursor = (renderSize.width - lineWidth) * 0.5
 
             for (posInLine, token) in orderedLine.enumerated() {
-                let wordDuration = max(0.02, token.word.endSeconds - token.word.startSeconds)
-                let wordBeginTime = AVCoreAnimationBeginTimeAtZero + max(0, token.word.startSeconds)
+                let isActive = token.globalIndex == activeWordIndex
 
-                // Safe cross-cut ramp fraction: strictly 0 < edge < 1 - edge < 1.
-                let edge = min(0.2, min(0.02, wordDuration * 0.2) / wordDuration)
-                let keyTimes: [NSNumber] = [
-                    NSNumber(value: 0.0),
-                    NSNumber(value: edge),
-                    NSNumber(value: 1.0 - edge),
-                    NSNumber(value: 1.0)
-                ]
-
-                let wordFrame = CGRect(
-                    x: xCursor - 5,
-                    y: lineY - 2,
-                    width: token.width + 10,
-                    height: lineHeight + 4
-                )
-
-                // Studio Pill active rounded accent highlight behind the active word.
-                if style == .studioPill {
+                if style == .studioPill && isActive {
                     let pillPadX: CGFloat = 8
                     let pillPadY: CGFloat = 2
                     let pillFrame = CGRect(
@@ -1064,86 +1285,34 @@ final class MultiTakeVideoComposer {
                         width: token.width + pillPadX * 2,
                         height: max(12, lineHeight - pillPadY * 2)
                     )
-                    let pillLayer = CALayer()
-                    pillLayer.frame = pillFrame
-                    pillLayer.backgroundColor = pillColor
-                    pillLayer.cornerRadius = min(10, pillFrame.height * 0.35)
-                    pillLayer.opacity = 0.0
-                    pillLayer.contentsScale = 1.0
-                    pillLayer.shouldRasterize = false
-                    pillLayer.shadowColor = blackColor
-                    pillLayer.shadowOpacity = 0.25
-                    pillLayer.shadowRadius = 4
-                    pillLayer.shadowOffset = CGSize(width: 0, height: -2)
-                    pillLayer.shadowPath = CGPath(
-                        roundedRect: CGRect(origin: .zero, size: pillFrame.size),
-                        cornerWidth: pillLayer.cornerRadius,
-                        cornerHeight: pillLayer.cornerRadius,
-                        transform: nil
-                    )
-                    let pillAnim = CAKeyframeAnimation(keyPath: "opacity")
-                    pillAnim.values = [0.0, 1.0, 1.0, 0.0]
-                    pillAnim.keyTimes = keyTimes
-                    pillAnim.beginTime = wordBeginTime
-                    pillAnim.duration = wordDuration
-                    pillAnim.fillMode = .both
-                    pillAnim.isRemovedOnCompletion = false
-                    pillLayer.add(pillAnim, forKey: "pillActive")
-                    container.addSublayer(pillLayer)
+                    let radius = min(10, min(pillFrame.width * 0.5, pillFrame.height * 0.35))
+                    ctx.saveGState()
+                    ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 4, color: blackColor.copy(alpha: 0.25))
+                    ctx.setFillColor(pillColor)
+                    ctx.addPath(CGPath(roundedRect: pillFrame, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                    ctx.fillPath()
+                    ctx.restoreGState()
                 }
 
-                // Base word layer (fades out cleanly during active cross-cut to avoid double-stroke haloing).
-                // Bold Pop already carries crisp CoreText strokeWidth outlines, so omit redundant offscreen
-                // CATextLayer drop shadows to keep hardware render throughput fast.
-                let baseLayer = CATextLayer()
-                baseLayer.frame = wordFrame
-                baseLayer.string = token.baseAttributed
-                baseLayer.alignmentMode = .center
-                baseLayer.contentsScale = 1.0
-                baseLayer.shouldRasterize = false
-                baseLayer.masksToBounds = false
+                let attr = isActive ? token.activeAttributed : token.baseAttributed
+                let ctLine = CTLineCreateWithAttributedString(attr)
 
-                let baseFade = CAKeyframeAnimation(keyPath: "opacity")
-                baseFade.values = [1.0, 0.0, 0.0, 1.0]
-                baseFade.keyTimes = keyTimes
-                baseFade.beginTime = wordBeginTime
-                baseFade.duration = wordDuration
-                baseFade.fillMode = .both
-                baseFade.isRemovedOnCompletion = false
-                baseLayer.add(baseFade, forKey: "baseFade")
-                container.addSublayer(baseLayer)
-
-                // Active highlighted word layer.
-                let activeLayer = CATextLayer()
-                activeLayer.frame = wordFrame
-                activeLayer.string = token.activeAttributed
-                activeLayer.alignmentMode = .center
-                activeLayer.opacity = 0.0
-                activeLayer.contentsScale = 1.0
-                activeLayer.shouldRasterize = false
-                activeLayer.masksToBounds = false
-
-                let activeFade = CAKeyframeAnimation(keyPath: "opacity")
-                activeFade.values = [0.0, 1.0, 1.0, 0.0]
-                activeFade.keyTimes = keyTimes
-                activeFade.beginTime = wordBeginTime
-                activeFade.duration = wordDuration
-                activeFade.fillMode = .both
-                activeFade.isRemovedOnCompletion = false
-                activeLayer.add(activeFade, forKey: "activeFade")
-
-                if isBoldPop {
-                    let popAnim = CAKeyframeAnimation(keyPath: "transform.scale")
-                    popAnim.values = [1.0, 1.08, 1.0]
-                    popAnim.keyTimes = [0.0, 0.35, 1.0]
-                    popAnim.beginTime = wordBeginTime
-                    popAnim.duration = wordDuration
-                    popAnim.fillMode = .both
-                    popAnim.isRemovedOnCompletion = false
-                    activeLayer.add(popAnim, forKey: "boldPopScale")
+                if isBoldPop && isActive {
+                    let centerX = xCursor + token.width * 0.5
+                    let centerY = baselineY + token.ascent * 0.35
+                    ctx.saveGState()
+                    ctx.translateBy(x: centerX, y: centerY)
+                    ctx.scaleBy(x: 1.06, y: 1.06)
+                    ctx.translateBy(x: -centerX, y: -centerY)
+                    ctx.textMatrix = .identity
+                    ctx.textPosition = CGPoint(x: xCursor, y: baselineY)
+                    CTLineDraw(ctLine, ctx)
+                    ctx.restoreGState()
+                } else {
+                    ctx.textMatrix = .identity
+                    ctx.textPosition = CGPoint(x: xCursor, y: baselineY)
+                    CTLineDraw(ctLine, ctx)
                 }
-
-                container.addSublayer(activeLayer)
 
                 let advanceSpace: CGFloat = (posInLine + 1 < orderedLine.count)
                     ? (isRTL ? orderedLine[posInLine + 1].spaceAfter : token.spaceAfter)

@@ -461,7 +461,7 @@ struct Issue27Tests {
         #expect(upperMeanLuma < 40.0)
         #expect(lowerMaxLuma > 150.0)
 
-        // Verify Studio Pill and Minimal Classic styles also export valid MP4s cleanly
+        // Verify Studio Pill (with narrow single-character token "I") and Minimal Classic styles export valid burned-in captions
         for style in [KineticCaptionStyle.studioPill, KineticCaptionStyle.minimalClassic] {
             let styledURL = tempDir.appendingPathComponent("stitched-\(style.rawValue).mp4")
             let styledResult = try await composer.compose(
@@ -469,7 +469,7 @@ struct Issue27Tests {
                     MultiTakeComposeSegment(
                         url: clip1URL,
                         sceneTitle: "Hook",
-                        spokenText: "STUDIO CAPTION STYLE CHECK",
+                        spokenText: "I TEST STUDIO CAPTION STYLE",
                         transcriptRecord: nil
                     )
                 ],
@@ -483,6 +483,16 @@ struct Issue27Tests {
             )
             #expect(FileManager.default.fileExists(atPath: styledURL.path))
             #expect(styledResult.durationSeconds > 1.0)
+            let styledPhrase = try #require(styledResult.captionPlan.phrases.first)
+            let styledSample = (styledPhrase.startSeconds + styledPhrase.endSeconds) * 0.5
+            let styledGen = AVAssetImageGenerator(asset: AVURLAsset(url: styledURL))
+            styledGen.appliesPreferredTrackTransform = true
+            styledGen.requestedTimeToleranceBefore = CMTime(seconds: 0.05, preferredTimescale: 600)
+            styledGen.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
+            let styledFrame = try await styledGen.image(at: CMTime(seconds: styledSample, preferredTimescale: 600))
+            let (styledUpper, styledLower) = Self.measureCaptionBandLuma(in: styledFrame.image)
+            #expect(styledUpper < 40.0)
+            #expect(styledLower > 150.0)
         }
     }
 
@@ -635,22 +645,37 @@ struct Issue27Tests {
             sourcePixelBufferAttributes: sourcePixelAttributes
         )
         writer.add(input)
-        writer.startWriting()
+        guard writer.startWriting() else {
+            throw writer.error ?? NSError(domain: "Issue27SyntheticWriter", code: -1)
+        }
         writer.startSession(atSourceTime: .zero)
 
         for frameIdx in 0..<frameCount {
+            var waitIterations = 0
             while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing else {
+                    throw writer.error ?? NSError(domain: "Issue27SyntheticWriter", code: -2)
+                }
+                waitIterations += 1
+                if waitIterations > 1000 {
+                    throw NSError(domain: "Issue27SyntheticWriter", code: -3)
+                }
                 try await Task.sleep(for: .milliseconds(5))
             }
             var pixelBuffer: CVPixelBuffer?
-            let status = CVPixelBufferCreate(
-                kCFAllocatorDefault,
-                width,
-                height,
-                kCVPixelFormatType_32BGRA,
-                sourcePixelAttributes as CFDictionary,
-                &pixelBuffer
-            )
+            let status: CVReturn
+            if let pool = adaptor.pixelBufferPool {
+                status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
+            } else {
+                status = CVPixelBufferCreate(
+                    kCFAllocatorDefault,
+                    width,
+                    height,
+                    kCVPixelFormatType_32BGRA,
+                    sourcePixelAttributes as CFDictionary,
+                    &pixelBuffer
+                )
+            }
             guard status == kCVReturnSuccess, let buffer = pixelBuffer else {
                 throw NSError(domain: "Issue27SyntheticWriter", code: Int(status))
             }
@@ -672,13 +697,16 @@ struct Issue27Tests {
             CVPixelBufferUnlockBaseAddress(buffer, [])
 
             let pts = CMTime(value: CMTimeValue(frameIdx), timescale: fps)
-            adaptor.append(buffer, withPresentationTime: pts)
+            guard adaptor.append(buffer, withPresentationTime: pts) else {
+                throw writer.error ?? NSError(domain: "Issue27SyntheticWriter", code: -4)
+            }
         }
 
         input.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frameCount), timescale: fps))
         await writer.finishWriting()
-        if writer.status == .failed, let err = writer.error {
-            throw err
+        guard writer.status == .completed else {
+            throw writer.error ?? NSError(domain: "Issue27SyntheticWriter", code: -5)
         }
     }
 
