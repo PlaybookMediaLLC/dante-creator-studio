@@ -603,7 +603,9 @@ nonisolated final class KineticCaptionCompositionInstruction: NSObject, AVVideoC
     let timeRange: CMTimeRange
     let enablePostProcessing: Bool = false
     let containsTweening: Bool = true
-    let requiredSourceTrackIDs: [NSValue]?
+    var requiredSourceTrackIDs: [NSValue]? {
+        [NSNumber(value: videoTrackID)]
+    }
     let passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
 
     let videoTrackID: CMPersistentTrackID
@@ -623,7 +625,6 @@ nonisolated final class KineticCaptionCompositionInstruction: NSObject, AVVideoC
         options: MultiTakeComposeOptions
     ) {
         self.timeRange = timeRange
-        self.requiredSourceTrackIDs = [NSNumber(value: videoTrackID)]
         self.videoTrackID = videoTrackID
         self.sourceNaturalSize = sourceNaturalSize
         self.topLeftTransform = topLeftTransform
@@ -635,11 +636,16 @@ nonisolated final class KineticCaptionCompositionInstruction: NSObject, AVVideoC
 }
 
 nonisolated final class KineticCaptionVideoCompositor: NSObject, AVVideoCompositing {
-    private nonisolated struct CaptionCacheKey: Equatable {
+    private nonisolated struct CaptionCacheKey: Equatable, Sendable {
         let phraseIndex: Int
         let activeWordIndex: Int
         let width: Int
         let height: Int
+    }
+
+    private nonisolated struct CaptionCacheEntry: Sendable {
+        let key: CaptionCacheKey
+        let cgImage: CGImage?
     }
 
     private nonisolated struct MeasuredToken {
@@ -654,11 +660,11 @@ nonisolated final class KineticCaptionVideoCompositor: NSObject, AVVideoComposit
         let spaceAfter: CGFloat
     }
 
-    var sourcePixelBufferAttributes: [String: Any]? {
+    var sourcePixelBufferAttributes: [String: any Sendable]? {
         [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
     }
 
-    var requiredPixelBufferAttributesForRenderContext: [String: Any] {
+    var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
         [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
     }
 
@@ -668,20 +674,19 @@ nonisolated final class KineticCaptionVideoCompositor: NSObject, AVVideoComposit
         autoreleaseFrequency: .workItem
     )
     private let cancellationLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
-    private let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-    private let rec709ColorSpace = CGColorSpace(name: CGColorSpace.itur_709)
-        ?? CGColorSpace(name: CGColorSpace.sRGB)
-        ?? CGColorSpaceCreateDeviceRGB()
-    private lazy var ciContext: CIContext = {
-        CIContext(options: [
-            .workingColorSpace: srgbColorSpace,
-            .cacheIntermediates: false
-        ])
-    }()
-    private var cachedKey: CaptionCacheKey?
-    private var cachedOverlay: CIImage?
+    private let cacheLock = OSAllocatedUnfairLock<CaptionCacheEntry?>(initialState: nil)
+    private let srgbColorSpace: CGColorSpace
+    private let rec709ColorSpace: CGColorSpace
+    private nonisolated(unsafe) let ciContext: CIContext
 
     override init() {
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        self.srgbColorSpace = srgb
+        self.rec709ColorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? srgb
+        self.ciContext = CIContext(options: [
+            .workingColorSpace: srgb,
+            .cacheIntermediates: false
+        ])
         super.init()
     }
 
@@ -692,21 +697,16 @@ nonisolated final class KineticCaptionVideoCompositor: NSObject, AVVideoComposit
     func startRequest(_ asyncVideoCompositionRequest: AVAsynchronousVideoCompositionRequest) {
         let generation = cancellationLock.withLock { $0 }
         nonisolated(unsafe) let request = asyncVideoCompositionRequest
-        nonisolated(unsafe) let compositor = self
-        renderQueue.async {
+        renderQueue.async { [self] in
             autoreleasepool {
-                compositor.render(request: request, expectedGeneration: generation)
+                self.render(request: request, expectedGeneration: generation)
             }
         }
     }
 
     func cancelAllPendingVideoCompositionRequests() {
         cancellationLock.withLock { $0 &+= 1 }
-        nonisolated(unsafe) let compositor = self
-        renderQueue.async {
-            compositor.cachedKey = nil
-            compositor.cachedOverlay = nil
-        }
+        cacheLock.withLock { $0 = nil }
     }
 
     private func render(
@@ -777,9 +777,9 @@ nonisolated final class KineticCaptionVideoCompositor: NSObject, AVVideoComposit
                 width: Int(renderSize.width.rounded()),
                 height: Int(renderSize.height.rounded())
             )
-            let overlay: CIImage?
-            if cachedKey == key {
-                overlay = cachedOverlay
+            let overlayCGImage: CGImage?
+            if let cached = cacheLock.withLock({ $0 }), cached.key == key {
+                overlayCGImage = cached.cgImage
             } else {
                 let rendered = Self.renderCaptionOverlay(
                     phrase: phrase,
@@ -788,11 +788,11 @@ nonisolated final class KineticCaptionVideoCompositor: NSObject, AVVideoComposit
                     options: instruction.options,
                     colorSpace: srgbColorSpace
                 )
-                cachedKey = key
-                cachedOverlay = rendered
-                overlay = rendered
+                cacheLock.withLock { $0 = CaptionCacheEntry(key: key, cgImage: rendered) }
+                overlayCGImage = rendered
             }
-            if let overlay {
+            if let overlayCGImage {
+                let overlay = CIImage(cgImage: overlayCGImage)
                 composited = overlay.composited(over: composited).cropped(to: renderBounds)
             }
         }
@@ -930,7 +930,7 @@ nonisolated final class KineticCaptionVideoCompositor: NSObject, AVVideoComposit
         renderSize: CGSize,
         options: MultiTakeComposeOptions,
         colorSpace: CGColorSpace
-    ) -> CIImage? {
+    ) -> CGImage? {
         let width = Int(renderSize.width.rounded())
         let height = Int(renderSize.height.rounded())
         guard width > 0, height > 0 else { return nil }
@@ -1025,8 +1025,7 @@ nonisolated final class KineticCaptionVideoCompositor: NSObject, AVVideoComposit
             )
         }
 
-        guard let cgImage = ctx.makeImage() else { return nil }
-        return CIImage(cgImage: cgImage)
+        return ctx.makeImage()
     }
 
     private static func wrapPlainPhrase(
