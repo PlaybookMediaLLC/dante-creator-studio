@@ -34,14 +34,22 @@ nonisolated struct ScriptMetrics: Equatable, Sendable {
     nonisolated static func measure(text: String, wordsPerMinute: Int = defaultWPM) -> ScriptMetrics {
         let safeWPM = clampedWPM(wordsPerMinute)
         let prompt = PromptScript(text)
-        let spokenCount = prompt.words.reduce(0) { partial, word in
-            partial + (word.isAnnotation ? 0 : 1)
+        var spokenCount = 0
+        var effectiveWordEquivalents = 0.0
+        for word in prompt.words where !word.isAnnotation {
+            spokenCount += 1
+            if word.text.count == 1, word.text.unicodeScalars.first?.isPromptCJK == true {
+                // CJK speech averages ~300 characters/min (~0.5 word-equivalents at 150 WPM) (#99)
+                effectiveWordEquivalents += 0.5
+            } else {
+                effectiveWordEquivalents += 1.0
+            }
         }
         let seconds: Int
         if spokenCount == 0 {
             seconds = 0
         } else {
-            seconds = max(1, Int((Double(spokenCount) / Double(safeWPM) * 60.0).rounded()))
+            seconds = max(1, Int((effectiveWordEquivalents / Double(safeWPM) * 60.0).rounded()))
         }
         return ScriptMetrics(
             spokenWordCount: spokenCount,

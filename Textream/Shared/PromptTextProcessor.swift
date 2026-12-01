@@ -720,6 +720,13 @@ nonisolated struct PromptWord: Identifiable, Equatable, Sendable {
     let isEmphasized: Bool
     let emphasisSubranges: [Range<Int>]
     let isChapterHeading: Bool
+    /// Exact UTF-16 offset and length in the uncollapsed raw source text (`#96`).
+    let rawUTF16Location: Int
+    let rawUTF16Length: Int
+
+    nonisolated var rawUTF16Range: NSRange {
+        NSRange(location: rawUTF16Location, length: rawUTF16Length)
+    }
 
     nonisolated init(
         id: Int,
@@ -729,7 +736,9 @@ nonisolated struct PromptWord: Identifiable, Equatable, Sendable {
         hasTrailingSpace: Bool = true,
         isEmphasized: Bool = false,
         emphasisSubranges: [Range<Int>] = [],
-        isChapterHeading: Bool = false
+        isChapterHeading: Bool = false,
+        rawUTF16Location: Int = 0,
+        rawUTF16Length: Int = 0
     ) {
         self.id = id
         self.text = text
@@ -739,6 +748,8 @@ nonisolated struct PromptWord: Identifiable, Equatable, Sendable {
         self.isEmphasized = isEmphasized
         self.emphasisSubranges = emphasisSubranges
         self.isChapterHeading = isChapterHeading
+        self.rawUTF16Location = rawUTF16Location
+        self.rawUTF16Length = rawUTF16Length
     }
 }
 
@@ -748,6 +759,9 @@ nonisolated struct PromptScript: Equatable, Sendable {
     let words: [PromptWord]
     let annotationRanges: [Range<Int>]
     let annotationStyleRanges: [Range<Int>]
+    /// Balanced `[...]` cue ranges in original uncollapsed raw UTF-16 coordinates (`#96`),
+    /// honoring `\[` escapes and balanced nested cues via `StageCueParser`.
+    let rawAnnotationUTF16Ranges: [NSRange]
     let emphasisRanges: [Range<Int>]
     let emphasisNSRanges: [NSRange]
     let annotationStyleNSRanges: [NSRange]
@@ -828,6 +842,7 @@ nonisolated struct PromptScript: Equatable, Sendable {
             let wordEnd = offset + word.count
             let isLastRawWord = rawWordIdx + 1 == rawWords.count
             var start = word.startIndex
+            var plainSubOffset = rawWordsWithRanges[rawWordIdx].sourceRange.lowerBound
 
             while offset < wordEnd {
                 while boundaryIndex < cueBoundaries.count, cueBoundaries[boundaryIndex] <= offset {
@@ -836,8 +851,19 @@ nonisolated struct PromptScript: Equatable, Sendable {
                 let nextBoundary = boundaryIndex < cueBoundaries.count
                     ? cueBoundaries[boundaryIndex] : wordEnd
                 let endOffset = min(nextBoundary, wordEnd)
-                let end = word.index(start, offsetBy: endOffset - offset)
+                let partCharCount = endOffset - offset
+                let end = word.index(start, offsetBy: partCharCount)
                 let part = String(word[start..<end])
+                let rawStartUTF16 = parsed.utf16RawOffset(forPlainCharOffset: plainSubOffset)
+                let rawEndUTF16: Int
+                if partCharCount > 0, !parsed.rawCharToUTF16.isEmpty {
+                    let lastRawCharIdx = parsed.rawOffset(forPlainOffset: plainSubOffset + partCharCount - 1)
+                    let endIdx = min(lastRawCharIdx + 1, parsed.rawCharToUTF16.count - 1)
+                    rawEndUTF16 = parsed.rawCharToUTF16[endIdx]
+                } else {
+                    rawEndUTF16 = rawStartUTF16
+                }
+                let rawLengthUTF16 = max(0, rawEndUTF16 - rawStartUTF16)
                 let isInsideAnnotationSpan = !boundaryIndex.isMultiple(of: 2)
                 let range = offset..<endOffset
 
@@ -885,11 +911,14 @@ nonisolated struct PromptScript: Equatable, Sendable {
                         hasTrailingSpace: trailingSpace,
                         isEmphasized: !localEmphasis.isEmpty,
                         emphasisSubranges: localEmphasis,
-                        isChapterHeading: isHeadingWord
+                        isChapterHeading: isHeadingWord,
+                        rawUTF16Location: rawStartUTF16,
+                        rawUTF16Length: rawLengthUTF16
                     )
                 )
                 offset = endOffset
                 start = end
+                plainSubOffset += partCharCount
             }
             offset = wordEnd + 1
         }
@@ -925,6 +954,7 @@ nonisolated struct PromptScript: Equatable, Sendable {
         words = builtWords
         annotationRanges = allAnnotationRanges
         annotationStyleRanges = sortedStyleRanges
+        rawAnnotationUTF16Ranges = StageCueParser.parse(rawText).map(\.rawUTF16Range)
         emphasisRanges = cleanEmphasisRanges
         emphasisNSRanges = precomputedEmphasisNSRanges
         annotationStyleNSRanges = precomputedAnnotationNSRanges
