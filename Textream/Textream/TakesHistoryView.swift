@@ -583,10 +583,12 @@ struct TakesHistoryView: View {
         takeNumber: Int,
         exportBaseTitle: String
     ) -> some View {
-        let roughCut = store.roughCutSummary(for: entry.id)
+        let roughCutOptions = settings.roughCutOptions
+        let roughCut = store.roughCutSummary(for: entry.id, options: roughCutOptions)
         let compactLabel = roughCut?.compactBadgeText ?? "Rough Cut ready"
         let fullTooltip = roughCut?.badgeText ?? "Export auto-cut rough-cut timeline (.fcpxml or .edl)"
         let spokenSummary = roughCut?.accessibilityDescription ?? "Rough cut ready for export."
+        let hydrationTaskID = "\(entry.id.uuidString)|\(roughCutOptions.minSilenceToCutSeconds)|\(roughCutOptions.prePadSeconds)|\(roughCutOptions.postPadSeconds)"
 
         return HStack(spacing: 6) {
             HStack(spacing: 4) {
@@ -647,8 +649,12 @@ struct TakesHistoryView: View {
             .help("Export pre-cut Rough Cut timeline (.fcpxml or .edl) at \(settings.takeExportFrameRate) fps")
         }
         .padding(.top, 2)
-        .task(id: entry.id) {
-            store.hydrateRoughCutSummaryIfNeeded(for: entry)
+        .task(id: hydrationTaskID) {
+            if store.cachedRoughCutOptions != roughCutOptions {
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+            }
+            store.hydrateRoughCutSummaryIfNeeded(for: entry, options: roughCutOptions)
         }
     }
 

@@ -444,7 +444,8 @@ struct ExternalDisplayView: View {
                     } else if let result = takeSession?.finalizeAndPersist(
                         at: ProcessInfo.processInfo.systemUptime,
                         store: takeHistoryStore ?? .shared,
-                        isCompletionFreeze: true
+                        isCompletionFreeze: true,
+                        roughCutOptions: NotchSettings.shared.roughCutOptions
                     ) {
                         TextreamService.shared.recordLastTake(result.record)
                     }

@@ -834,7 +834,10 @@ struct PromptSessionView: View {
         ) { sheet in
             switch sheet {
             case .savedRecordings:
-                SavedRecordingsGallery(store: controller.captureController.savedRecordingsStore)
+                SavedRecordingsGallery(
+                    store: controller.captureController.savedRecordingsStore,
+                    roughCutOptions: controller.configuration.roughCutOptions
+                )
             case .inlineEdit:
                 if let editContext = controller.inlineEditContext {
                     InlineScriptEditSheet(
@@ -875,7 +878,8 @@ struct PromptSessionView: View {
             if controller.hasRecordedTimeline {
                 controller.captureController.savedRecordingsStore.saveTakeRecord(
                     controller.makeTakeRecord(),
-                    for: identifier
+                    for: identifier,
+                    options: controller.configuration.roughCutOptions
                 )
             }
             guard !accessibilityReduceMotion else {

@@ -63,6 +63,9 @@ final class AppModel {
         static let showPhoneticHints = "ios.showPhoneticHints"
         static let pronunciationDictionary = "ios.pronunciationDictionary"
         static let snippetLibrary = "ios.snippetLibrary"
+        static let roughCutMinSilenceSeconds = "ios.roughCutMinSilenceSeconds"
+        static let roughCutPrePadSeconds = "ios.roughCutPrePadSeconds"
+        static let roughCutPostPadSeconds = "ios.roughCutPostPadSeconds"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -262,6 +265,45 @@ final class AppModel {
     }
     var markdownHeadingSplitLevel: MarkdownHeadingSplitLevel {
         didSet { defaults.set(markdownHeadingSplitLevel.rawValue, forKey: Key.markdownHeadingSplitLevel) }
+    }
+    var roughCutMinSilenceSeconds: Double {
+        didSet {
+            let clamped = RoughCutOptions.clampedMinSilence(roughCutMinSilenceSeconds)
+            if clamped != roughCutMinSilenceSeconds {
+                roughCutMinSilenceSeconds = clamped
+            }
+            defaults.set(clamped, forKey: Key.roughCutMinSilenceSeconds)
+        }
+    }
+    var roughCutPrePadSeconds: Double {
+        didSet {
+            let clamped = RoughCutOptions.clampedPad(roughCutPrePadSeconds, fallback: RoughCutOptions.defaultPrePadSeconds)
+            if clamped != roughCutPrePadSeconds {
+                roughCutPrePadSeconds = clamped
+            }
+            defaults.set(clamped, forKey: Key.roughCutPrePadSeconds)
+        }
+    }
+    var roughCutPostPadSeconds: Double {
+        didSet {
+            let clamped = RoughCutOptions.clampedPad(roughCutPostPadSeconds, fallback: RoughCutOptions.defaultPostPadSeconds)
+            if clamped != roughCutPostPadSeconds {
+                roughCutPostPadSeconds = clamped
+            }
+            defaults.set(clamped, forKey: Key.roughCutPostPadSeconds)
+        }
+    }
+    var roughCutOptions: RoughCutOptions {
+        RoughCutOptions(
+            minSilenceToCutSeconds: roughCutMinSilenceSeconds,
+            prePadSeconds: roughCutPrePadSeconds,
+            postPadSeconds: roughCutPostPadSeconds
+        )
+    }
+    func resetRoughCutDefaults() {
+        roughCutMinSilenceSeconds = RoughCutOptions.defaultMinSilenceSeconds
+        roughCutPrePadSeconds = RoughCutOptions.defaultPrePadSeconds
+        roughCutPostPadSeconds = RoughCutOptions.defaultPostPadSeconds
     }
     /// Personal calibrated natural speaking pace (WPM), nil until calibrated.
     var calibratedBaselineWPM: Int? {
@@ -519,6 +561,29 @@ final class AppModel {
         markdownHeadingSplitLevel = MarkdownHeadingSplitLevel(
             rawValue: defaults.string(forKey: Key.markdownHeadingSplitLevel) ?? ""
         ) ?? .h1Only
+        if defaults.object(forKey: Key.roughCutMinSilenceSeconds) != nil {
+            roughCutMinSilenceSeconds = RoughCutOptions.clampedMinSilence(
+                defaults.double(forKey: Key.roughCutMinSilenceSeconds)
+            )
+        } else {
+            roughCutMinSilenceSeconds = RoughCutOptions.defaultMinSilenceSeconds
+        }
+        if defaults.object(forKey: Key.roughCutPrePadSeconds) != nil {
+            roughCutPrePadSeconds = RoughCutOptions.clampedPad(
+                defaults.double(forKey: Key.roughCutPrePadSeconds),
+                fallback: RoughCutOptions.defaultPrePadSeconds
+            )
+        } else {
+            roughCutPrePadSeconds = RoughCutOptions.defaultPrePadSeconds
+        }
+        if defaults.object(forKey: Key.roughCutPostPadSeconds) != nil {
+            roughCutPostPadSeconds = RoughCutOptions.clampedPad(
+                defaults.double(forKey: Key.roughCutPostPadSeconds),
+                fallback: RoughCutOptions.defaultPostPadSeconds
+            )
+        } else {
+            roughCutPostPadSeconds = RoughCutOptions.defaultPostPadSeconds
+        }
         let loadedPacePreference = PaceCalibrationPolicy.loadPreference(
             from: defaults,
             valueKey: Key.calibratedBaselineWPM,
@@ -1951,7 +2016,8 @@ final class AppModel {
             activeHookVariantIndex: activeHookVariantIndex,
             filmAllHookVariants: effectiveFilmAllHookVariants,
             showPhoneticHints: showPhoneticHints,
-            pronunciationDictionary: pronunciationDictionary
+            pronunciationDictionary: pronunciationDictionary,
+            roughCutOptions: roughCutOptions
         )
     }
 

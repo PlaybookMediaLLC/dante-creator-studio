@@ -634,6 +634,7 @@ struct SettingsSliderRow: View {
     let title: String
     let subtitle: String?
     let valueLabel: String
+    let accessibilityValueLabel: String?
     @Binding var value: Double
     let range: ClosedRange<Double>
     let step: Double
@@ -645,6 +646,7 @@ struct SettingsSliderRow: View {
         title: String,
         subtitle: String? = nil,
         valueLabel: String,
+        accessibilityValueLabel: String? = nil,
         value: Binding<Double>,
         range: ClosedRange<Double>,
         step: Double,
@@ -655,6 +657,7 @@ struct SettingsSliderRow: View {
         self.title = title
         self.subtitle = subtitle
         self.valueLabel = valueLabel
+        self.accessibilityValueLabel = accessibilityValueLabel
         self._value = value
         self.range = range
         self.step = step
@@ -700,7 +703,7 @@ struct SettingsSliderRow: View {
                 Slider(value: $value, in: range, step: step)
                     .tint(palette.accent)
                     .accessibilityLabel(title)
-                    .accessibilityValue(valueLabel)
+                    .accessibilityValue(accessibilityValueLabel ?? valueLabel)
 
                 if leadingLabel != nil || trailingLabel != nil {
                     HStack {

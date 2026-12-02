@@ -25,6 +25,7 @@ struct SavedRecordingsGallery: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var store: SavedRecordingsStore
+    var roughCutOptions: RoughCutOptions = .default
     @State private var selectedRecording: SavedRecording?
     @State private var isSelecting = false
     @State private var selectedIdentifiers: Set<String> = []
@@ -74,7 +75,11 @@ struct SavedRecordingsGallery: View {
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(store.isDeleting || store.isEditing)
         .fullScreenCover(item: $selectedRecording) { recording in
-            SavedRecordingPlayer(recording: recording, store: store)
+            SavedRecordingPlayer(
+                recording: recording,
+                store: store,
+                roughCutOptions: roughCutOptions
+            )
         }
         .alert("Unable to Delete", isPresented: deletionAlertBinding) {
             Button("OK", role: .cancel) {}
@@ -117,6 +122,7 @@ struct SavedRecordingsGallery: View {
 
             LazyVGrid(columns: columns, spacing: SavedRecordingsGridLayout.spacing) {
                 ForEach(store.recordings) { recording in
+                    let hydrationTaskID = "\(recording.assetIdentifier)|\(roughCutOptions.minSilenceToCutSeconds)|\(roughCutOptions.prePadSeconds)|\(roughCutOptions.postPadSeconds)"
                     Button {
                         handleTap(recording)
                     } label: {
@@ -131,13 +137,17 @@ struct SavedRecordingsGallery: View {
                             Label("Select", systemImage: "checkmark.circle")
                         }
 
-                        if let metadata = store.sidecarMetadata(for: recording.assetIdentifier),
+                        if let metadata = store.sidecarMetadata(for: recording.assetIdentifier, options: roughCutOptions),
                            metadata.hasSidecar {
                             if let roughCut = metadata.roughCutSummary, roughCut.isAvailable {
                                 Section(roughCut.badgeText) {
                                     ForEach(TakeExportFormat.roughCutFormats) { format in
                                         ShareLink(
-                                            item: store.exportTransferable(for: recording.assetIdentifier, format: format),
+                                            item: store.exportTransferable(
+                                                for: recording.assetIdentifier,
+                                                format: format,
+                                                roughCutOptions: roughCutOptions
+                                            ),
                                             preview: SharePreview(format.label, image: Image(systemName: "scissors"))
                                         ) {
                                             Label(format.label, systemImage: "scissors")
@@ -151,7 +161,11 @@ struct SavedRecordingsGallery: View {
                                     ForEach(TakeExportFormat.markerAndCaptionFormats) { format in
                                         if format.isEnabled(hasCaptions: metadata.hasWordTimings, hasMarkers: metadata.hasMarkers) {
                                             ShareLink(
-                                                item: store.exportTransferable(for: recording.assetIdentifier, format: format),
+                                                item: store.exportTransferable(
+                                                    for: recording.assetIdentifier,
+                                                    format: format,
+                                                    roughCutOptions: roughCutOptions
+                                                ),
                                                 preview: SharePreview(format.label, image: Image(systemName: "captions.bubble"))
                                             ) {
                                                 Label("Export \(format.shortLabel)", systemImage: "captions.bubble")
@@ -162,8 +176,8 @@ struct SavedRecordingsGallery: View {
                             }
                         }
                     }
-                    .task(id: recording.assetIdentifier) {
-                        await store.hydrateSidecarMetadata(for: recording.assetIdentifier)
+                    .task(id: hydrationTaskID) {
+                        await store.hydrateSidecarMetadata(for: recording.assetIdentifier, options: roughCutOptions)
                     }
                 }
             }
@@ -223,7 +237,7 @@ struct SavedRecordingsGallery: View {
 
     private func recordingTile(_ recording: SavedRecording) -> some View {
         let isSelected = selectedIdentifiers.contains(recording.assetIdentifier)
-        let metadata = store.sidecarMetadata(for: recording.assetIdentifier)
+        let metadata = store.sidecarMetadata(for: recording.assetIdentifier, options: roughCutOptions)
         let hasSidecar = metadata?.hasSidecar == true
         let roughCutSummary = metadata?.roughCutSummary
         let baseAccessibilityValue = isSelecting
@@ -418,6 +432,7 @@ private struct SavedRecordingPlayer: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let store: SavedRecordingsStore
+    let roughCutOptions: RoughCutOptions
     @State private var recording: SavedRecording
     @State private var player: AVPlayer?
     @State private var didFail = false
@@ -426,13 +441,18 @@ private struct SavedRecordingPlayer: View {
     @State private var editorRequest: NativeVideoEditorRequest?
     @State private var editingErrorMessage: String?
 
-    init(recording: SavedRecording, store: SavedRecordingsStore) {
+    init(
+        recording: SavedRecording,
+        store: SavedRecordingsStore,
+        roughCutOptions: RoughCutOptions = .default
+    ) {
         self.store = store
+        self.roughCutOptions = roughCutOptions
         _recording = State(initialValue: recording)
     }
 
     var body: some View {
-        let roughCut = store.sidecarMetadata(for: recording.assetIdentifier)?.roughCutSummary
+        let roughCut = store.sidecarMetadata(for: recording.assetIdentifier, options: roughCutOptions)?.roughCutSummary
 
         NavigationStack {
             ZStack {
@@ -496,7 +516,11 @@ private struct SavedRecordingPlayer: View {
                             Section(roughCut.badgeText) {
                                 ForEach(TakeExportFormat.roughCutFormats) { format in
                                     ShareLink(
-                                        item: store.exportTransferable(for: recording.assetIdentifier, format: format),
+                                        item: store.exportTransferable(
+                                            for: recording.assetIdentifier,
+                                            format: format,
+                                            roughCutOptions: roughCutOptions
+                                        ),
                                         preview: SharePreview(format.label, image: Image(systemName: "scissors"))
                                     ) {
                                         Label(format.label, systemImage: "scissors")
@@ -549,7 +573,7 @@ private struct SavedRecordingPlayer: View {
             }
         }
         .task(id: recording.assetIdentifier) {
-            await store.hydrateSidecarMetadata(for: recording.assetIdentifier)
+            await store.hydrateSidecarMetadata(for: recording.assetIdentifier, options: roughCutOptions)
             await loadAndPlayRecording()
         }
         .onDisappear {

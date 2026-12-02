@@ -292,7 +292,8 @@ final class TakeSessionController {
         createdAt: Date = Date(),
         store: TakeHistoryStore,
         obsOutputFilename: String? = nil,
-        isCompletionFreeze: Bool = false
+        isCompletionFreeze: Bool = false,
+        roughCutOptions: RoughCutOptions = .default
     ) -> FinalizedTake? {
         if let obsOutputFilename,
            let sanitized = OBSWebSocketProtocol.sanitizeOutputFilename(obsOutputFilename),
@@ -328,7 +329,8 @@ final class TakeSessionController {
             summary: summary,
             scriptID: scriptID,
             obsAnchored: isOBSAnchored,
-            obsOutputFilename: pendingOBSOutputFilename
+            obsOutputFilename: pendingOBSOutputFilename,
+            roughCutOptions: roughCutOptions
         )
         didPersistLastTake = (saved != nil)
         #else
@@ -337,7 +339,7 @@ final class TakeSessionController {
 
         let roughCutSummary: RoughCutSummary? = record.wordTimings.isEmpty
             ? nil
-            : RoughCutBuilder.build(from: record).summary
+            : RoughCutBuilder.build(from: record, options: roughCutOptions).summary
         let finalized = FinalizedTake(
             record: record,
             summary: summary,
