@@ -76,12 +76,37 @@ struct ContentView: View {
     @State private var tableRead = TableReadController()
     @State private var showTakesHistory = false
     @State private var showSpeakabilityPopover: Bool
+    #if !APP_STORE
+    @State private var isUpdateDropdownOpen: Bool
+    private let previewUpdateCardModel: AppUpdateCardModel?
+    #endif
     @State private var showRambleSheet = false
     @State private var showPaceCalibration = false
     @State private var rambleInitialPresetID: CreatorPresetID = .shortsReels
     @State private var pendingStartPrompterAfterRambleDismiss = false
     @State private var pendingOpenModelsSettingsAfterRambleDismiss = false
 
+    #if !APP_STORE
+    init(
+        initialWorkspaceView: StudioWorkspaceView = .editor,
+        initialShowQuickComposer: Bool = false,
+        initialShowSettings: Bool = false,
+        initialSettingsTab: SettingsTab = .general,
+        initialShowSpeakabilityPopover: Bool = false,
+        initialUpdateCardPreview: AppUpdateCardModel? = nil,
+        initialShowUpdateDropdown: Bool = false,
+        takeHistoryStore: TakeHistoryStore? = nil
+    ) {
+        self.takeHistoryStore = takeHistoryStore ?? .shared
+        self.previewUpdateCardModel = initialUpdateCardPreview
+        _workspaceView = State(initialValue: initialWorkspaceView)
+        _showQuickComposer = State(initialValue: initialShowQuickComposer)
+        _showSettings = State(initialValue: initialShowSettings)
+        _settingsInitialTab = State(initialValue: initialSettingsTab)
+        _showSpeakabilityPopover = State(initialValue: initialShowSpeakabilityPopover)
+        _isUpdateDropdownOpen = State(initialValue: initialShowUpdateDropdown)
+    }
+    #else
     init(
         initialWorkspaceView: StudioWorkspaceView = .editor,
         initialShowQuickComposer: Bool = false,
@@ -97,6 +122,7 @@ struct ContentView: View {
         _settingsInitialTab = State(initialValue: initialSettingsTab)
         _showSpeakabilityPopover = State(initialValue: initialShowSpeakabilityPopover)
     }
+    #endif
     @State private var showWPMPopover = false
     @State private var renamingScriptID: UUID?
     @State private var renameDraft: String = ""
@@ -242,7 +268,16 @@ struct ContentView: View {
     }
 
     private var activeMetrics: ScriptMetrics {
-        activeSectionBreakdown.aggregateMetrics
+        if service.currentFileURL == nil,
+           let activeHook = service.activeHookText,
+           activeHook.contains(where: { !$0.isWhitespace }) {
+            return ScriptMetrics.measure(
+                activeHook: activeHook,
+                pages: service.pages,
+                wordsPerMinute: activeTargetWPM
+            )
+        }
+        return activeSectionBreakdown.aggregateMetrics
     }
 
     private var setupChecklist: CreatorSetupChecklistState {
@@ -279,7 +314,7 @@ struct ContentView: View {
     }
 
     private var hasAnyContent: Bool {
-        service.pages.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        service.hasPlayableContent
     }
 
     private var isRecording: Bool {
@@ -322,6 +357,12 @@ struct ContentView: View {
             .opacity(showSettings ? 0 : 1)
             .allowsHitTesting(!showSettings)
             .accessibilityHidden(showSettings)
+
+            #if !APP_STORE
+            if !showSettings && !showQuickComposer && !isRunning && !isRecording {
+                floatingUpdateCardLayer
+            }
+            #endif
 
             if showSettings {
                 SettingsView(
@@ -429,7 +470,118 @@ struct ContentView: View {
                   pageIndex != service.currentPageIndex else { return }
             service.currentPageIndex = pageIndex
         }
+        #if !APP_STORE
+        .modifier(UpdateDropdownDismissalModifier(
+            isDropdownOpen: $isUpdateDropdownOpen,
+            isRunning: isRunning,
+            isRecording: isRecording,
+            showQuickComposer: showQuickComposer,
+            showTakesHistory: showTakesHistory,
+            showAbout: showAbout,
+            showOnboarding: showOnboarding,
+            directorModeEnabled: settings.directorModeEnabled,
+            workspaceView: workspaceView
+        ))
+        #endif
     }
+
+    private var isFloatingUpdateCardVisible: Bool {
+        #if !APP_STORE
+        guard !showSettings && !showQuickComposer && !isRunning && !isRecording else { return false }
+        return activeUpdateCardModel != nil
+        #else
+        return false
+        #endif
+    }
+
+    #if !APP_STORE
+    private var activeUpdateCardModel: AppUpdateCardModel? {
+        if let preview = previewUpdateCardModel {
+            return preview
+        }
+        return updateController.cardModel(isPrompterActive: isRunning)
+    }
+
+    private var floatingUpdateCardBottomInset: CGFloat {
+        (!settings.directorModeEnabled && workspaceView == .editor) ? 58 : 20
+    }
+
+    private var floatingUpdateCardTopInset: CGFloat {
+        settings.directorModeEnabled ? 16 : 48
+    }
+
+    @ViewBuilder
+    private var floatingUpdateCardLayer: some View {
+        if let cardModel = activeUpdateCardModel {
+            if isUpdateDropdownOpen {
+                Color.clear
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            isUpdateDropdownOpen = false
+                        }
+                    }
+                    .zIndex(34)
+                    .accessibilityHidden(true)
+            }
+
+            ZStack(alignment: .bottomTrailing) {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+
+                AppUpdateFloatingCard(
+                    model: cardModel,
+                    isDropdownOpen: $isUpdateDropdownOpen,
+                    palette: palette,
+                    onPrimaryAction: {
+                        handleUpdateCardPrimaryAction(for: cardModel)
+                    },
+                    onOpenChangelog: { url in
+                        let safeURL = AppUpdatePolicy.sanitizedReleaseNotesURL(url, version: cardModel.version)
+                        NSWorkspace.shared.open(safeURL)
+                    },
+                    onDismiss: {
+                        isUpdateDropdownOpen = false
+                        updateController.dismissReadyBanner()
+                    },
+                    onOpenUpdateSettings: {
+                        isUpdateDropdownOpen = false
+                        openSettings(tab: .about)
+                    }
+                )
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            .padding(.top, floatingUpdateCardTopInset)
+            .padding(.trailing, 20)
+            .padding(.bottom, floatingUpdateCardBottomInset)
+            .zIndex(35)
+        }
+    }
+
+    private func handleUpdateCardPrimaryAction(for model: AppUpdateCardModel) {
+        switch model.phase {
+        case .readyToInstall:
+            updateController.installStagedUpdateNow()
+            revealDeferralNoticeIfPresent()
+        case .updateAvailable:
+            updateController.checkForUpdates()
+            revealDeferralNoticeIfPresent()
+        case .downloading:
+            break
+        }
+    }
+
+    private func revealDeferralNoticeIfPresent() {
+        guard let notice = updateController.deferralNotice else { return }
+        withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86)) {
+            isUpdateDropdownOpen = true
+        }
+        AccessibilityNotification.Announcement(notice).post()
+    }
+    #endif
 
     private func openSettings(tab: SettingsTab = .general) {
         if isRecording {
@@ -445,6 +597,9 @@ struct ContentView: View {
         if showTakesHistory { showTakesHistory = false }
         if showWPMPopover { showWPMPopover = false }
         if showSpeakabilityPopover { showSpeakabilityPopover = false }
+        #if !APP_STORE
+        if isUpdateDropdownOpen { isUpdateDropdownOpen = false }
+        #endif
         speakabilityFormatRequest = nil
         isTextFocused = false
         settingsInitialTab = tab
@@ -464,6 +619,9 @@ struct ContentView: View {
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false
+        #if !APP_STORE
+        isUpdateDropdownOpen = false
+        #endif
         speakabilityFormatRequest = nil
         isTextFocused = false
         rambleInitialPresetID = presetID ?? library.activeScript?.presetID ?? .shortsReels
@@ -491,6 +649,9 @@ struct ContentView: View {
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false
+        #if !APP_STORE
+        isUpdateDropdownOpen = false
+        #endif
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
             showQuickComposer = true
         }
@@ -815,6 +976,9 @@ struct ContentView: View {
                 guard !showSettings, !showOnboarding, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 tableRead.stop()
                 showSpeakabilityPopover = false
+                #if !APP_STORE
+                isUpdateDropdownOpen = false
+                #endif
                 speakabilityFormatRequest = nil
                 createNewScript()
             }
@@ -937,12 +1101,18 @@ struct ContentView: View {
         pendingRemoteReload = false
         guard service.currentFileURL == nil,
               let active = library.activeScript else { return }
+        let switchingScripts = service.activeScriptID != active.id
         service.activeScriptID = active.id
         service.activeScriptTitle = active.displayTitle
         service.activeTargetWPM = active.targetWPM
         service.pages = active.pages
         service.pageTitles = active.pageTitles
         service.savedPages = active.pages
+        service.hookVariants = active.hookVariants
+        service.activeHookVariantIndex = active.clampedActiveHookVariantIndex
+        if switchingScripts || service.nonEmptyHookVariantCount < 2 {
+            service.filmAllHookVariants = false
+        }
         if service.currentPageIndex >= active.pages.count {
             service.currentPageIndex = max(0, active.pages.count - 1)
         }
@@ -983,11 +1153,15 @@ struct ContentView: View {
                 service.activeScriptID = active.id
                 service.activeScriptTitle = active.displayTitle
                 service.activeTargetWPM = active.targetWPM
+                service.hookVariants = active.hookVariants
+                service.activeHookVariantIndex = active.clampedActiveHookVariantIndex
             } else if service.activeScriptID == nil && service.pages == active.pages {
                 service.pageTitles = active.pageTitles
                 service.activeScriptID = active.id
                 service.activeScriptTitle = active.displayTitle
                 service.activeTargetWPM = active.targetWPM
+                service.hookVariants = active.hookVariants
+                service.activeHookVariantIndex = active.clampedActiveHookVariantIndex
             }
         }
         service.canAutoStartPrompterFromOBS = { [self] in
@@ -1467,63 +1641,6 @@ struct ContentView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
             }
-
-            #if !APP_STORE
-            if let readyVersion = updateController.readyToInstallVersion,
-               !updateController.isReadyToInstallBannerDismissed,
-               !isRunning {
-                HStack(spacing: 8) {
-                    Button {
-                        updateController.installStagedUpdateNow()
-                    } label: {
-                        HStack(spacing: 7) {
-                            Circle()
-                                .fill(palette.accent)
-                                .frame(width: 7, height: 7)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Update v\(readyVersion) ready")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Text("Click to restart & install")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(palette.textSecondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                            Spacer(minLength: 4)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Restart Dante for Creators to install verified update v\(readyVersion)")
-
-                    Button {
-                        updateController.dismissReadyBanner()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(palette.textTertiary)
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss update banner")
-                    .help("Dismiss (update will still install automatically when you quit)")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
-            }
-            #endif
 
             // Bottom utility dock (Screenshot 1 bottom-left footer)
             Rectangle()
@@ -2233,6 +2350,7 @@ struct ContentView: View {
                             .padding(10)
                         }
                     }
+                    .padding(.bottom, isFloatingUpdateCardVisible ? 64 : 0)
                 }
 
                 if isDroppingInLibrary {
@@ -2500,6 +2618,81 @@ struct ContentView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
+            if service.currentFileURL == nil {
+                HookVariantsStripView(
+                    variants: service.hookVariants,
+                    activeIndex: service.activeHookVariantIndex,
+                    targetWPM: activeTargetWPM,
+                    filmAllHookVariants: $service.filmAllHookVariants,
+                    isDisabled: isRunning || isRecording,
+                    palette: palette,
+                    reduceMotion: reduceMotion,
+                    onSelectVariant: { index in
+                        guard service.hookVariants.indices.contains(index) else { return }
+                        service.activeHookVariantIndex = index
+                        library.updateActiveHookVariants(
+                            service.hookVariants,
+                            activeIndex: index,
+                            immediateDiskWrite: true
+                        )
+                    },
+                    onAddVariant: {
+                        guard service.hookVariants.count < DanteScript.maxHookVariantsCount else { return }
+                        var candidate = service.hookVariants
+                        candidate.append("")
+                        let newIndex = candidate.count - 1
+                        guard library.updateActiveHookVariants(
+                            candidate,
+                            activeIndex: newIndex,
+                            immediateDiskWrite: true
+                        ) else { return }
+                        service.hookVariants = candidate
+                        service.activeHookVariantIndex = newIndex
+                    },
+                    onUpdateVariant: { index, newValue in
+                        guard service.hookVariants.indices.contains(index) else { return }
+                        var candidate = service.hookVariants
+                        candidate[index] = newValue
+                        guard library.updateActiveHookVariants(
+                            candidate,
+                            activeIndex: service.activeHookVariantIndex,
+                            immediateDiskWrite: false
+                        ) else { return }
+                        service.hookVariants = candidate
+                        if service.nonEmptyHookVariantCount < 2 && service.filmAllHookVariants {
+                            service.filmAllHookVariants = false
+                        }
+                    },
+                    onRemoveVariant: { index in
+                        guard service.hookVariants.indices.contains(index) else { return }
+                        var candidate = service.hookVariants
+                        candidate.remove(at: index)
+                        let nextIndex: Int
+                        if candidate.isEmpty {
+                            nextIndex = 0
+                        } else if service.activeHookVariantIndex > index {
+                            nextIndex = service.activeHookVariantIndex - 1
+                        } else {
+                            nextIndex = DanteScript.clampedHookVariantIndex(
+                                service.activeHookVariantIndex,
+                                count: candidate.count
+                            )
+                        }
+                        guard library.updateActiveHookVariants(
+                            candidate,
+                            activeIndex: nextIndex,
+                            immediateDiskWrite: true
+                        ) else { return }
+                        service.hookVariants = candidate
+                        service.activeHookVariantIndex = nextIndex
+                        if service.nonEmptyHookVariantCount < 2 {
+                            service.filmAllHookVariants = false
+                        }
+                    }
+                )
+                .id(activeScript?.id)
+            }
+
             if breakdown.shouldDisplayBar {
                 HStack {
                     Spacer(minLength: 0)
@@ -2652,7 +2845,7 @@ struct ContentView: View {
                                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
                         )
                         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 10, y: 4)
-                        .padding(.bottom, 14)
+                        .padding(.bottom, isFloatingUpdateCardVisible ? 64 : 14)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
                 }
@@ -2968,14 +3161,15 @@ struct ContentView: View {
             .help("Apply a Creator Format Preset")
 
             // Target duration pill (e.g., 60s Shorts target)
+            let targetPillMetrics = activeMetrics
             if let targetSeconds = activeTargetDurationSeconds,
-               activeMetrics.spokenWordCount > 0 {
-                let isWithinTarget = activeMetrics.estimatedSeconds <= targetSeconds
+               targetPillMetrics.spokenWordCount > 0 {
+                let isWithinTarget = targetPillMetrics.estimatedSeconds <= targetSeconds
                 let tint = isWithinTarget ? palette.statusSuccess : palette.statusWarningText
                 Label(
                     isWithinTarget
                         ? "Fits \(targetSeconds)s"
-                        : "+\(activeMetrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s",
+                        : "+\(targetPillMetrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s",
                     systemImage: isWithinTarget ? "checkmark.circle.fill" : "clock.badge.exclamationmark"
                 )
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -4335,10 +4529,16 @@ struct ContentView: View {
     }
 
     private func loadScriptIntoEditor(_ script: DanteScript, preservePageIndex: Bool = false) {
+        library.flushPendingDiskSave()
         pendingRemoteReload = false
         service.pages = script.pages
         service.pageTitles = script.pageTitles
         service.savedPages = script.pages
+        service.hookVariants = script.hookVariants
+        service.activeHookVariantIndex = script.clampedActiveHookVariantIndex
+        if !preservePageIndex || service.nonEmptyHookVariantCount < 2 {
+            service.filmAllHookVariants = false
+        }
         if preservePageIndex {
             service.currentPageIndex = min(max(0, service.currentPageIndex), max(0, script.pages.count - 1))
         } else {
@@ -4388,9 +4588,13 @@ struct ContentView: View {
             return
         }
         guard hasAnyContent else { return }
+        library.flushPendingDiskSave()
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false
+        #if !APP_STORE
+        isUpdateDropdownOpen = false
+        #endif
         speakabilityFormatRequest = nil
         isTextFocused = false
         settings.hasCompletedFirstSession = true
@@ -5105,6 +5309,48 @@ struct AboutView: View {
         )
     }
 }
+
+#if !APP_STORE
+private struct UpdateDropdownDismissalModifier: ViewModifier {
+    @Binding var isDropdownOpen: Bool
+    let isRunning: Bool
+    let isRecording: Bool
+    let showQuickComposer: Bool
+    let showTakesHistory: Bool
+    let showAbout: Bool
+    let showOnboarding: Bool
+    let directorModeEnabled: Bool
+    let workspaceView: StudioWorkspaceView
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isRunning) { _, active in
+                if active && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: isRecording) { _, active in
+                if active && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showQuickComposer) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showTakesHistory) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showAbout) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showOnboarding) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: directorModeEnabled) { _, _ in
+                if isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: workspaceView) { _, _ in
+                if isDropdownOpen { isDropdownOpen = false }
+            }
+    }
+}
+#endif
 
 #Preview {
     ContentView()

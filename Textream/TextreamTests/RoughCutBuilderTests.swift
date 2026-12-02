@@ -960,6 +960,194 @@ final class RoughCutBuilderTests: XCTestCase {
         XCTAssertNil(store.roughCutSummary(for: record.id))
     }
 
+    @MainActor
+    func testCustomRoughCutOptionsEndToEndSettingsAndStoreInvalidation() async throws {
+        let suiteName = "RoughCutBuilderTests.Settings.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertTrue(settings.roughCutOptions.hasDefaultTiming)
+        XCTAssertEqual(settings.roughCutMinSilenceSeconds, RoughCutOptions.defaultMinSilenceSeconds, accuracy: 0.0001)
+        XCTAssertEqual(settings.roughCutPrePadSeconds, RoughCutOptions.defaultPrePadSeconds, accuracy: 0.0001)
+        XCTAssertEqual(settings.roughCutPostPadSeconds, RoughCutOptions.defaultPostPadSeconds, accuracy: 0.0001)
+
+        // Custom values persist across reloads and clamp hostile inputs safely
+        settings.roughCutMinSilenceSeconds = 0.6
+        settings.roughCutPrePadSeconds = 0.06
+        settings.roughCutPostPadSeconds = 0.24
+        XCTAssertFalse(settings.roughCutOptions.hasDefaultTiming)
+
+        let reloaded = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertEqual(reloaded.roughCutMinSilenceSeconds, 0.6, accuracy: 0.0001)
+        XCTAssertEqual(reloaded.roughCutPrePadSeconds, 0.06, accuracy: 0.0001)
+        XCTAssertEqual(reloaded.roughCutPostPadSeconds, 0.24, accuracy: 0.0001)
+
+        reloaded.roughCutMinSilenceSeconds = .nan
+        reloaded.roughCutPrePadSeconds = -5.0
+        reloaded.roughCutPostPadSeconds = 99.0
+        XCTAssertEqual(reloaded.roughCutMinSilenceSeconds, RoughCutOptions.defaultMinSilenceSeconds, accuracy: 0.0001)
+        XCTAssertEqual(reloaded.roughCutPrePadSeconds, RoughCutOptions.padRange.lowerBound, accuracy: 0.0001)
+        XCTAssertEqual(reloaded.roughCutPostPadSeconds, RoughCutOptions.padRange.upperBound, accuracy: 0.0001)
+
+        // Clamped values must persist to UserDefaults across reloads
+        let postClampReloaded = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertEqual(postClampReloaded.roughCutMinSilenceSeconds, RoughCutOptions.defaultMinSilenceSeconds, accuracy: 0.0001)
+        XCTAssertEqual(postClampReloaded.roughCutPrePadSeconds, RoughCutOptions.padRange.lowerBound, accuracy: 0.0001)
+        XCTAssertEqual(postClampReloaded.roughCutPostPadSeconds, RoughCutOptions.padRange.upperBound, accuracy: 0.0001)
+
+        reloaded.resetRoughCutDefaults()
+        XCTAssertTrue(reloaded.roughCutOptions.hasDefaultTiming)
+
+        // Store invalidates and rehydrates cached RoughCutSummary when active options change
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteRoughCutCustomOpts-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = TakeHistoryStore(
+            persistence: TakeHistoryPersistence(baseDirectoryURL: tempDir),
+            pruneOrphansOnLaunch: false
+        )
+
+        // Record with a 0.9s silence gap (cut at 0.5s threshold, kept at 1.5s threshold)
+        let record = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Custom Threshold Take",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_300),
+            durationSeconds: 6.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "First", startSeconds: 0.2, endSeconds: 1.0, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "Second", startSeconds: 1.9, endSeconds: 2.8, passIndex: 0),
+                WordTimingSample(wordIndex: 2, text: "Third", startSeconds: 5.0, endSeconds: 5.8, passIndex: 0),
+            ],
+            markers: []
+        )
+        let summary = TakeSummary(
+            durationSeconds: 6.0,
+            averageWPM: 150,
+            targetWPM: 150,
+            spokenWordsCompleted: 3,
+            totalSpokenWords: 3,
+            completionRatio: 1.0,
+            retakeCount: 0,
+            longestPauseSeconds: 2.2
+        )
+
+        let tightOptions = RoughCutOptions(minSilenceToCutSeconds: 0.5, prePadSeconds: 0.05, postPadSeconds: 0.05)
+        let relaxedOptions = RoughCutOptions(minSilenceToCutSeconds: 1.5, prePadSeconds: 0.12, postPadSeconds: 0.18)
+
+        _ = store.saveTake(
+            record: record,
+            summary: summary,
+            scriptID: nil,
+            obsAnchored: false,
+            roughCutOptions: tightOptions
+        )
+        let tightSummary = try XCTUnwrap(store.roughCutSummary(for: record.id, options: tightOptions))
+        XCTAssertEqual(tightSummary.keptClipCount, 3)
+        XCTAssertNil(store.roughCutSummary(for: record.id, options: relaxedOptions))
+
+        let entry = try XCTUnwrap(store.entries.first)
+        store.hydrateRoughCutSummaryIfNeeded(for: entry, options: relaxedOptions)
+        store.flushBackgroundIO()
+        for _ in 0..<40 where store.roughCutSummary(for: record.id, options: relaxedOptions) == nil {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        let relaxedSummary = try XCTUnwrap(store.roughCutSummary(for: record.id, options: relaxedOptions))
+        XCTAssertEqual(relaxedSummary.keptClipCount, 2)
+        XCTAssertGreaterThan(tightSummary.silenceSecondsRemoved, relaxedSummary.silenceSecondsRemoved)
+
+        // Resetting NotchSettings restores default Rough Cut timing
+        reloaded.roughCutMinSilenceSeconds = 2.4
+        reloaded.resetToDefaults()
+        XCTAssertTrue(reloaded.roughCutOptions.hasDefaultTiming)
+    }
+
+    func testNLEGoldenInteroperabilityFixturesFCPResolvePremiere() throws {
+        // Realistic studio take: 1.6s lead-in, stumbled intro retake, 0.8s natural breath, 2.4s dead air, OBS filename
+        let fixture = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Episode 14 — Auto Rough Cut",
+            createdAt: Date(timeIntervalSince1970: 1_760_001_000),
+            durationSeconds: 18.0,
+            targetWPM: 155,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Hey", startSeconds: 1.6, endSeconds: 2.0, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "stumble", startSeconds: 2.0, endSeconds: 2.9, passIndex: 0),
+                WordTimingSample(wordIndex: 0, text: "Hey", startSeconds: 3.5, endSeconds: 3.9, passIndex: 1),
+                WordTimingSample(wordIndex: 1, text: "creators,", startSeconds: 3.9, endSeconds: 4.5, passIndex: 1),
+                // 0.8s natural pause (kept at 1.2s default, cut at 0.5s tight threshold)
+                WordTimingSample(wordIndex: 2, text: "today", startSeconds: 5.3, endSeconds: 5.9, passIndex: 1),
+                WordTimingSample(wordIndex: 3, text: "we", startSeconds: 5.9, endSeconds: 6.4, passIndex: 1),
+                // 2.4s dead air (cut at both 1.2s and 0.5s)
+                WordTimingSample(wordIndex: 4, text: "ship", startSeconds: 8.8, endSeconds: 9.4, passIndex: 1),
+                WordTimingSample(wordIndex: 5, text: "rough-cuts.", startSeconds: 9.4, endSeconds: 10.2, passIndex: 1),
+            ],
+            markers: [
+                TakeMarker(kind: .chapter, timestampSeconds: 0.0, label: "Hook", wordIndex: 0),
+                TakeMarker(kind: .retake, timestampSeconds: 3.2, label: "Retake Intro", wordIndex: 0),
+                TakeMarker(kind: .stageCue, timestampSeconds: 5.5, label: "B-Roll: Timeline", wordIndex: 2),
+                TakeMarker(kind: .manual, timestampSeconds: 9.0, label: "CTA Graphic", wordIndex: 4),
+            ],
+            obsOutputFilename: "2026-12-02_Studio-CamA.mov"
+        )
+
+        let allowedFCPXMLElements: Set<String> = [
+            "fcpxml", "resources", "format", "asset", "media-rep",
+            "library", "event", "project", "sequence", "spine",
+            "asset-clip", "marker", "chapter-marker",
+        ]
+
+        // Flagship NLE timebases across Final Cut Pro, DaVinci Resolve, and Adobe Premiere Pro
+        let flagshipTimebases: [VideoTimebase] = [
+            .fps23_976, .fps24, .fps25, .fps29_97DF, .fps29_97NDF, .fps30, .fps59_94DF, .fps60,
+        ]
+
+        let defaultKeep = RoughCutOptions(keepRetakesAsDisabledClips: true)
+        let tightClean = RoughCutOptions(minSilenceToCutSeconds: 0.5, prePadSeconds: 0.04, postPadSeconds: 0.06)
+
+        for tb in flagshipTimebases {
+            // 1. FCPXML v1.10 DTD header, grammar allowlist, B-lane disabled retakes & rational math
+            let xml = RoughCutBuilder.exportFCPXML(from: fixture, options: defaultKeep, timebase: tb)
+            XCTAssertTrue(xml.hasPrefix("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n"))
+            XCTAssertTrue(xml.contains("src=\"file:///2026-12-02_Studio-CamA.mov\""))
+            let dom = try FCPXMLDOMValidator.parse(xml: xml)
+            try dom.assertValidRoughCut(expectedTimebase: tb, expectDisabledRetakes: true)
+            XCTAssertEqual(dom.primaryClips.count, 2, "Default 1.2s threshold must keep 0.8s breath and cut 2.4s dead air at \(tb)")
+            XCTAssertTrue(dom.allElementNames.isSubset(of: allowedFCPXMLElements), "Unexpected FCPXML element at \(tb)")
+
+            // Tight 0.5s silence threshold splits across the 0.8s pause too (3 primary clips)
+            let tightXML = RoughCutBuilder.exportFCPXML(from: fixture, options: tightClean, timebase: tb)
+            let tightDOM = try FCPXMLDOMValidator.parse(xml: tightXML)
+            try tightDOM.assertValidRoughCut(expectedTimebase: tb, expectDisabledRetakes: false)
+            XCTAssertEqual(tightDOM.primaryClips.count, 3, "Tight 0.5s threshold must cut 0.8s pause at \(tb)")
+
+            // 2. DaVinci Resolve / Premiere Pro CMX 3600 EDL conformance
+            let edl = RoughCutBuilder.exportEDL(from: fixture, options: .default, timebase: tb)
+            let lines = edl.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            XCTAssertTrue(lines.first?.hasPrefix("TITLE: ") == true)
+            XCTAssertEqual(lines[1], tb.isDropFrame ? "FCM: DROP FRAME" : "FCM: NON-DROP FRAME")
+            XCTAssertTrue(edl.contains("* FROM CLIP NAME: 2026-12-02_Studio-CamA.mov"))
+
+            let events = parseEDLEvents(edl)
+            XCTAssertEqual(events.count, 2, "Expected 2 EDL events for default 1.2s threshold at \(tb)")
+            var expectedRecFrame = 0
+            for (idx, event) in events.enumerated() {
+                XCTAssertEqual(event.number, String(format: "%03d", idx + 1))
+                XCTAssertEqual(event.reel, "AX")
+                XCTAssertEqual(event.track, "AA/V")
+                XCTAssertEqual(event.editType, "C")
+                let srcIn = try XCTUnwrap(Self.parseSMPTE(event.srcIn, timebase: tb))
+                let srcOut = try XCTUnwrap(Self.parseSMPTE(event.srcOut, timebase: tb))
+                let recIn = try XCTUnwrap(Self.parseSMPTE(event.recIn, timebase: tb))
+                let recOut = try XCTUnwrap(Self.parseSMPTE(event.recOut, timebase: tb))
+                XCTAssertEqual(recIn, expectedRecFrame, "Non-contiguous EDL record-in at \(tb)")
+                XCTAssertEqual(srcOut - srcIn, recOut - recIn, "EDL source/record duration mismatch at \(tb)")
+                expectedRecFrame = recOut
+            }
+        }
+    }
+
     // MARK: - Test Fixtures & Independent Non-Tautological Validators
 
     private func makeHybridTestRecord() -> TakeTranscriptRecord {
@@ -1167,6 +1355,19 @@ private nonisolated final class FCPXMLDOMValidator: NSObject, XMLParserDelegate 
         primaryClips.flatMap { clip in
             clip.children.filter { $0.name == "asset-clip" && $0.attributes["enabled"] == "0" }
         }
+    }
+
+    var allElementNames: Set<String> {
+        var names = Set<String>()
+        func walk(_ node: XMLDOMNode?) {
+            guard let node else { return }
+            names.insert(node.name)
+            for child in node.children {
+                walk(child)
+            }
+        }
+        walk(root)
+        return names
     }
 
     func assertValidRoughCut(expectedTimebase: VideoTimebase, expectDisabledRetakes: Bool) throws {

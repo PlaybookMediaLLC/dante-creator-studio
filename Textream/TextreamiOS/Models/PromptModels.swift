@@ -318,8 +318,12 @@ struct PromptSessionConfiguration: Equatable {
     var talkingPointsDefaultCardSeconds: Int = 20
     var multiTakeEnabled: Bool = false
     var smartTextFit: SmartTextFitConfiguration = .defaultForIOS()
+    var hookVariants: [String] = []
+    var activeHookVariantIndex: Int = 0
+    var filmAllHookVariants: Bool = false
     var showPhoneticHints: Bool = true
     var pronunciationDictionary: PronunciationDictionary = PronunciationDictionary()
+    var roughCutOptions: RoughCutOptions = .default
 
     var resolvedPages: [String] {
         pages.isEmpty ? [script] : pages

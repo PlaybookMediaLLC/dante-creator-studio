@@ -1594,6 +1594,68 @@ struct SettingsView: View {
                 }
             }
 
+            SettingsSection(title: "Auto-Rough-Cut Export", palette: palette) {
+                SettingsSliderRow(
+                    title: "Silence cut threshold",
+                    subtitle: "Dead air longer than this duration is automatically removed in .FCPXML and .EDL rough-cut exports.",
+                    valueLabel: String(format: "%.1fs", settings.roughCutMinSilenceSeconds),
+                    accessibilityValueLabel: String(format: "%.1f seconds", settings.roughCutMinSilenceSeconds),
+                    value: $settings.roughCutMinSilenceSeconds,
+                    range: RoughCutOptions.uiSilenceSliderRange,
+                    step: RoughCutOptions.uiSilenceSliderStep,
+                    leadingLabel: "0.4s (tight)",
+                    trailingLabel: "5.0s (relaxed)",
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsSliderRow(
+                    title: "Pre-word breath pad",
+                    subtitle: "Leading room tone preserved before each kept sentence so cuts never clip an inhale.",
+                    valueLabel: String(format: "%.2fs", settings.roughCutPrePadSeconds),
+                    accessibilityValueLabel: String(format: "%.2f seconds", settings.roughCutPrePadSeconds),
+                    value: $settings.roughCutPrePadSeconds,
+                    range: RoughCutOptions.uiPadSliderRange,
+                    step: RoughCutOptions.uiPadSliderStep,
+                    leadingLabel: "0.00s",
+                    trailingLabel: "0.60s",
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsSliderRow(
+                    title: "Post-word breath pad",
+                    subtitle: "Trailing decay preserved after each kept sentence so word endings sound natural.",
+                    valueLabel: String(format: "%.2fs", settings.roughCutPostPadSeconds),
+                    accessibilityValueLabel: String(format: "%.2f seconds", settings.roughCutPostPadSeconds),
+                    value: $settings.roughCutPostPadSeconds,
+                    range: RoughCutOptions.uiPadSliderRange,
+                    step: RoughCutOptions.uiPadSliderStep,
+                    leadingLabel: "0.00s",
+                    trailingLabel: "0.60s",
+                    palette: palette
+                )
+
+                if !settings.roughCutOptions.hasDefaultTiming {
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsRow(
+                        title: "Restore Rough Cut defaults",
+                        subtitle: "Reset silence threshold to 1.2s and breath padding to 0.12s / 0.18s.",
+                        palette: palette
+                    ) {
+                        Button("Reset Defaults") {
+                            settings.resetRoughCutDefaults()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityLabel("Reset Rough Cut export defaults")
+                    }
+                }
+            }
+
             SettingsSection(title: "Live session", palette: palette) {
                 SettingsRow(
                     title: "Teleprompter text size",

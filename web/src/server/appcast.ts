@@ -6,11 +6,21 @@ const GITHUB_REPO_PREFIXES = [
   '/PlaybookMediaLLC/textream/',
 ]
 
+const GITHUB_RELEASE_PREFIXES = [
+  `/${SITE.githubRepo}/releases/`,
+  '/PlaybookMediaLLC/textream/releases/',
+]
+
 const ALLOWED_APPCAST_HOSTS = new Set([
   'github.com',
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
   'creators.usedante.app',
+])
+
+const ALLOWED_RELEASE_NOTES_HOSTS = new Set([
+  'creators.usedante.app',
+  'github.com',
 ])
 
 const SUCCESS_CACHE_TTL_MS = 5 * 60 * 1000
@@ -36,19 +46,68 @@ export function _resetAppcastCacheForTests() {
   failureBackoffUntil = 0
 }
 
+function hasUnsafePathTraversal(rawUrl: string, pathname: string): boolean {
+  const beforeQuery = rawUrl.split(/[?#]/, 1)[0] ?? ''
+  if (beforeQuery.includes('\\')) {
+    return true
+  }
+  const authorityAndPath = beforeQuery.split('://', 2)[1] ?? ''
+  const firstSlash = authorityAndPath.indexOf('/')
+  const rawPath = firstSlash >= 0 ? authorityAndPath.slice(firstSlash) : ''
+  const lowerRawPath = rawPath.toLowerCase()
+  if (
+    lowerRawPath.includes('%2e') ||
+    lowerRawPath.includes('%2f') ||
+    lowerRawPath.includes('%5c')
+  ) {
+    return true
+  }
+  for (const candidate of [rawPath, pathname]) {
+    if (candidate.split('/').some((seg) => seg === '.' || seg === '..')) {
+      return true
+    }
+  }
+  return false
+}
+
 export function isAllowedAppcastUrl(raw: string | undefined): boolean {
   if (!raw || !raw.trim()) return false
+  const trimmed = raw.trim()
   try {
-    const parsed = new URL(raw.trim())
+    const parsed = new URL(trimmed)
     if (parsed.protocol !== 'https:') return false
     if (parsed.username || parsed.password) return false
     if (parsed.port && parsed.port !== '443') return false
+    if (hasUnsafePathTraversal(trimmed, parsed.pathname)) return false
     const host = parsed.hostname.toLowerCase()
     if (!ALLOWED_APPCAST_HOSTS.has(host)) return false
     if (host === 'github.com' && !GITHUB_REPO_PREFIXES.some((prefix) => parsed.pathname.startsWith(prefix))) {
       return false
     }
     return true
+  } catch {
+    return false
+  }
+}
+
+export function isAllowedReleaseNotesUrl(raw: string | undefined): boolean {
+  if (!raw || !raw.trim()) return false
+  const trimmed = raw.trim()
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password) return false
+    if (parsed.port && parsed.port !== '443') return false
+    if (hasUnsafePathTraversal(trimmed, parsed.pathname)) return false
+    const host = parsed.hostname.toLowerCase()
+    if (!ALLOWED_RELEASE_NOTES_HOSTS.has(host)) return false
+    if (host === 'creators.usedante.app') {
+      return parsed.pathname === '/changelog' || parsed.pathname === '/changelog/'
+    }
+    if (host === 'github.com') {
+      return GITHUB_RELEASE_PREFIXES.some((prefix) => parsed.pathname.startsWith(prefix))
+    }
+    return false
   } catch {
     return false
   }
@@ -138,7 +197,8 @@ export function validateAppcastXmlPayload(xml: string): boolean {
     const rawUrl = urlMatch?.[1] ?? urlMatch?.[2]
     const rawSig = sigMatch?.[1] ?? sigMatch?.[2]
 
-    if (!isAllowedAppcastUrl(rawUrl) || !isValidBase64Ed25519Signature(rawSig)) {
+    // Reject XML character/entity references inside URLs so `&#46;&#46;` cannot smuggle path traversal.
+    if (!rawUrl || rawUrl.includes('&') || !isAllowedAppcastUrl(rawUrl) || !isValidBase64Ed25519Signature(rawSig)) {
       return false
     }
   }
@@ -152,7 +212,7 @@ export function validateAppcastXmlPayload(xml: string): boolean {
   }
   for (const match of releaseNotesMatches) {
     const link = (match[1] ?? '').trim()
-    if (!isAllowedAppcastUrl(link)) {
+    if (link.includes('&') || !isAllowedReleaseNotesUrl(link)) {
       return false
     }
   }

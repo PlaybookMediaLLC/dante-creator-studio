@@ -78,7 +78,8 @@ final class TakeSessionController {
         anchorTimestamp: TimeInterval? = nil,
         obsAnchored: Bool = false,
         awaitingOBSStart: Bool = false,
-        awaitingPreRoll: Bool = false
+        awaitingPreRoll: Bool = false,
+        initialMarkerKind: TakeMarkerKind = .chapter
     ) {
         let safeWPM = ScriptMetrics.clampedWPM(targetWPM)
         self.scriptID = scriptID
@@ -95,7 +96,8 @@ final class TakeSessionController {
         self.timelineRecorder = TakeTimelineRecorder(
             script: script,
             initialPageIndex: pageIndex,
-            initialChapterTitle: chapterTitle
+            initialChapterTitle: chapterTitle,
+            initialMarkerKind: initialMarkerKind
         )
 
         self.paceSnapshot = nil
@@ -211,11 +213,18 @@ final class TakeSessionController {
         index: Int,
         script: PromptScript,
         chapterTitle: String? = nil,
+        markerKind: TakeMarkerKind? = nil,
         at timestamp: TimeInterval? = nil
     ) {
         let now = timestamp ?? clock()
         pacingEngine.switchToPage(index: index, script: script, at: now)
-        timelineRecorder.switchToPage(index: index, script: script, chapterTitle: chapterTitle, at: now)
+        timelineRecorder.switchToPage(
+            index: index,
+            script: script,
+            chapterTitle: chapterTitle,
+            markerKind: markerKind,
+            at: now
+        )
         completedAt = nil
         lastRecordedCharacterOffset = 0
         if timelineRecorder.hasMeaningfulContent {
@@ -283,7 +292,8 @@ final class TakeSessionController {
         createdAt: Date = Date(),
         store: TakeHistoryStore,
         obsOutputFilename: String? = nil,
-        isCompletionFreeze: Bool = false
+        isCompletionFreeze: Bool = false,
+        roughCutOptions: RoughCutOptions = .default
     ) -> FinalizedTake? {
         if let obsOutputFilename,
            let sanitized = OBSWebSocketProtocol.sanitizeOutputFilename(obsOutputFilename),
@@ -319,7 +329,8 @@ final class TakeSessionController {
             summary: summary,
             scriptID: scriptID,
             obsAnchored: isOBSAnchored,
-            obsOutputFilename: pendingOBSOutputFilename
+            obsOutputFilename: pendingOBSOutputFilename,
+            roughCutOptions: roughCutOptions
         )
         didPersistLastTake = (saved != nil)
         #else
@@ -328,7 +339,7 @@ final class TakeSessionController {
 
         let roughCutSummary: RoughCutSummary? = record.wordTimings.isEmpty
             ? nil
-            : RoughCutBuilder.build(from: record).summary
+            : RoughCutBuilder.build(from: record, options: roughCutOptions).summary
         let finalized = FinalizedTake(
             record: record,
             summary: summary,

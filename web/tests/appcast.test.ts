@@ -39,13 +39,18 @@ afterEach(() => {
 })
 
 describe('Sparkle appcast proxy & validation', () => {
-  it('accepts valid HTTPS GitHub release appcast XML with 64-byte EdDSA signature', () => {
+  it('accepts valid HTTPS GitHub release appcast XML with 64-byte EdDSA signature, anchored changelog, and structured description', () => {
     expect(isValidBase64Ed25519Signature(VALID_SIG)).toBe(true)
     expect(isValidBase64Ed25519Signature(ZERO_SIG)).toBe(false)
     expect(isValidBase64Ed25519Signature('not-64-bytes')).toBe(false)
     expect(validateAppcastXmlPayload(VALID_APPCAST_XML)).toBe(true)
     expect(validateAppcastXmlPayload(VALID_APPCAST_XML.replaceAll('/textream/', '/dante-creator-studio/'))).toBe(true)
     expect(validateAppcastXmlPayload(VALID_APPCAST_XML.replaceAll('/dante-creator-studio/', '/textream/'))).toBe(true)
+    const anchoredWithDescription = VALID_APPCAST_XML.replace(
+      '<sparkle:releaseNotesLink>https://creators.usedante.app/changelog</sparkle:releaseNotesLink>',
+      '<sparkle:releaseNotesLink>https://creators.usedante.app/changelog#v1-14-0</sparkle:releaseNotesLink>\n      <description>&lt;h3&gt;Dante for Creators 1.14.0&lt;/h3&gt;&lt;h4&gt;Features&lt;/h4&gt;&lt;ul&gt;&lt;li&gt;Update card&lt;/li&gt;&lt;/ul&gt;</description>',
+    )
+    expect(validateAppcastXmlPayload(anchoredWithDescription)).toBe(true)
   })
 
   it.each([
@@ -57,11 +62,13 @@ describe('Sparkle appcast proxy & validation', () => {
     'https://github.com/PlaybookMediaLLC/another-repo/releases/download/v1/app.zip',
     'https://github.com/PlaybookMediaLLC/dante-creator-studio-evil/releases/download/v1/app.zip',
     'https://github.com/PlaybookMediaLLC/textream-evil/releases/download/v1/app.zip',
+    'https://github.com/PlaybookMediaLLC/dante-creator-studio/../../OtherOrg/evil/releases/download/v1/app.zip',
+    'https://github.com/PlaybookMediaLLC/dante-creator-studio/%2e%2e/%2e%2e/OtherOrg/evil/releases/download/v1/app.zip',
   ])('rejects unsafe URLs after the repository rename: %s', (url) => {
     expect(isAllowedAppcastUrl(url)).toBe(false)
   })
 
-  it('rejects untrusted hosts, wrong repos, ports/credentials, weak signatures, bad releaseNotesLink, comments, and DOCTYPE/XXE', () => {
+  it('rejects untrusted hosts, wrong repos, ports/credentials, weak signatures, bad releaseNotesLink, traversal/entities, comments, and DOCTYPE/XXE', () => {
     expect(isAllowedAppcastUrl('https://github.com/OtherOrg/evil/releases/download/v1/app.zip')).toBe(false)
     expect(isAllowedAppcastUrl('https://user:pass@github.com/PlaybookMediaLLC/textream/releases/download/v1/app.zip')).toBe(false)
     expect(isAllowedAppcastUrl('https://github.com:8443/PlaybookMediaLLC/textream/releases/download/v1/app.zip')).toBe(false)
@@ -88,6 +95,24 @@ describe('Sparkle appcast proxy & validation', () => {
         VALID_APPCAST_XML.replace(
           'https://creators.usedante.app/changelog',
           'javascript:alert(1)',
+        ),
+      ),
+    ).toBe(false)
+    // Reject unscoped githubusercontent in releaseNotesLink
+    expect(
+      validateAppcastXmlPayload(
+        VALID_APPCAST_XML.replace(
+          'https://creators.usedante.app/changelog',
+          'https://objects.githubusercontent.com/attacker-bucket/evil.html',
+        ),
+      ),
+    ).toBe(false)
+    // Reject XML entity smuggling of path traversal in releaseNotesLink
+    expect(
+      validateAppcastXmlPayload(
+        VALID_APPCAST_XML.replace(
+          'https://creators.usedante.app/changelog',
+          'https://github.com/PlaybookMediaLLC/dante-creator-studio/&#46;&#46;/&#46;&#46;/OtherOrg/phishing',
         ),
       ),
     ).toBe(false)
@@ -194,5 +219,43 @@ describe('Sparkle appcast proxy & validation', () => {
     const huge = await fetchSparkleAppcast(hugeFetch as unknown as typeof fetch)
     expect(huge.ok).toBe(false)
     expect(huge.status).toBe(502)
+  })
+
+  it('allows signed GitHub release-asset redirects containing %2F and %2E in query params while blocking them in paths', async () => {
+    const signedRedirectUrl =
+      'https://release-assets.githubusercontent.com/github-production-release-asset/123456/abcdef?rscd=attachment&rsct=application%2Foctet-stream&sig=abc%2Fdef%2Eghi%3D'
+    expect(isAllowedAppcastUrl(signedRedirectUrl)).toBe(true)
+    expect(
+      isAllowedAppcastUrl(
+        'https://release-assets.githubusercontent.com/github-production-release-asset/%2e%2e/evil?rsct=application%2Foctet-stream',
+      ),
+    ).toBe(false)
+    expect(
+      isAllowedAppcastUrl(
+        'https://release-assets.githubusercontent.com/github-production-release-asset/123%2f456?rsct=application%2Foctet-stream',
+      ),
+    ).toBe(false)
+
+    let callCount = 0
+    const redirectFetch = vi.fn(async (url: string) => {
+      callCount += 1
+      if (callCount === 1) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: signedRedirectUrl },
+        })
+      }
+      expect(url).toBe(signedRedirectUrl)
+      return new Response(VALID_APPCAST_XML, {
+        status: 200,
+        headers: { 'content-type': 'application/xml' },
+      })
+    })
+
+    const result = await fetchSparkleAppcast(redirectFetch as unknown as typeof fetch)
+    expect(result.ok).toBe(true)
+    expect(result.status).toBe(200)
+    expect(result.source).toBe('fresh')
+    expect(redirectFetch).toHaveBeenCalledTimes(2)
   })
 })

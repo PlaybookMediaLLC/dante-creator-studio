@@ -271,6 +271,24 @@ enum SettingsSearchIndex {
             keywords: ["import", "markdown", "docx", "keynote", "pptx", "rtf", "heading", "chapters", "fcpxml", "edl", "split"],
             icon: "doc.badge.arrow.up"
         ),
+        SettingsSearchItem(
+            id: "general.roughCutSilence",
+            tab: .general,
+            section: "Auto-Rough-Cut Export",
+            title: "Rough Cut Silence Threshold",
+            subtitle: "Configure the minimum dead-air pause duration automatically cut in .FCPXML and .EDL rough-cut timelines.",
+            keywords: ["rough cut", "silence", "dead air", "threshold", "fcpxml", "edl", "nle", "export", "retake", "cut"],
+            icon: "scissors"
+        ),
+        SettingsSearchItem(
+            id: "general.roughCutPadding",
+            tab: .general,
+            section: "Auto-Rough-Cut Export",
+            title: "Rough Cut Breath Padding",
+            subtitle: "Tune pre-word and post-word breath padding preserved around kept clips in Auto-Rough-Cut exports.",
+            keywords: ["rough cut", "breath pad", "padding", "pre-pad", "post-pad", "room tone", "fcpxml", "edl", "export"],
+            icon: "waveform.path"
+        ),
 
         // Appearance
         SettingsSearchItem(

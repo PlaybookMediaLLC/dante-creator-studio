@@ -224,6 +224,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         DictationManager.stopAllActive()
+        ScriptLibraryStore.shared.flushPendingDiskSave()
         TextreamService.shared.overlayController.finalizeBeforeTermination()
         TakeHistoryStore.shared.flushBackgroundIO()
         TextreamService.shared.obsClient.disconnect()

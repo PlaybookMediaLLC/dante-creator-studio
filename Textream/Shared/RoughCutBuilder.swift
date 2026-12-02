@@ -16,6 +16,10 @@ nonisolated struct RoughCutOptions: Equatable, Hashable, Codable, Sendable {
     static let defaultPostPadSeconds: Double = 0.18
     static let minSilenceRange: ClosedRange<Double> = 0.1...30.0
     static let padRange: ClosedRange<Double> = 0.0...2.0
+    static let uiSilenceSliderRange: ClosedRange<Double> = 0.4...5.0
+    static let uiSilenceSliderStep: Double = 0.1
+    static let uiPadSliderRange: ClosedRange<Double> = 0.0...0.60
+    static let uiPadSliderStep: Double = 0.02
 
     static let `default` = RoughCutOptions()
 
@@ -23,6 +27,12 @@ nonisolated struct RoughCutOptions: Equatable, Hashable, Codable, Sendable {
     let prePadSeconds: Double
     let postPadSeconds: Double
     let keepRetakesAsDisabledClips: Bool
+
+    var hasDefaultTiming: Bool {
+        abs(minSilenceToCutSeconds - Self.defaultMinSilenceSeconds) < 1e-6
+            && abs(prePadSeconds - Self.defaultPrePadSeconds) < 1e-6
+            && abs(postPadSeconds - Self.defaultPostPadSeconds) < 1e-6
+    }
 
     init(
         minSilenceToCutSeconds: Double = Self.defaultMinSilenceSeconds,
