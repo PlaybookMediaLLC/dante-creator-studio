@@ -155,6 +155,8 @@ final class AppModel {
     var multiTakeEnabled: Bool {
         didSet { defaults.set(multiTakeEnabled, forKey: Key.multiTakeEnabled) }
     }
+    /// Session-scoped toggle to film all non-empty hook variants sequentially before the main script body.
+    var filmAllHookVariants: Bool = false
     var smartTextFit: SmartTextFitConfiguration {
         didSet {
             if let encoded = try? JSONEncoder().encode(smartTextFit) {
@@ -432,9 +434,9 @@ final class AppModel {
     var normalizedScript: PromptScript { PromptScript(script) }
     var canStart: Bool {
         if let active = activeScript {
-            return active.pages.contains { !PromptScript($0).text.isEmpty }
+            return active.hasPlayableContent
         }
-        return !normalizedScript.text.isEmpty
+        return !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var activeScript: DanteScript? {
@@ -453,6 +455,30 @@ final class AppModel {
         activeScript?.pageTitles ?? []
     }
 
+    var activeHookVariants: [String] {
+        activeScript?.hookVariants ?? []
+    }
+
+    var activeHookVariantIndex: Int {
+        activeScript?.activeHookVariantIndex ?? 0
+    }
+
+    var activeHookText: String? {
+        activeScript?.activeHookText
+    }
+
+    var nonEmptyHookVariantCount: Int {
+        activeScript?.nonEmptyHookVariantCount ?? 0
+    }
+
+    var canFilmAllHookVariants: Bool {
+        nonEmptyHookVariantCount >= 2
+    }
+
+    var effectiveFilmAllHookVariants: Bool {
+        filmAllHookVariants && canFilmAllHookVariants
+    }
+
     func titleForActivePage(at index: Int) -> String? {
         guard index >= 0, index < activePageTitles.count else { return nil }
         let trimmed = activePageTitles[index].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -468,7 +494,11 @@ final class AppModel {
     }
 
     var scriptMetrics: ScriptMetrics {
-        ScriptMetrics.measure(pages: activePages, wordsPerMinute: activeTargetWPM)
+        ScriptMetrics.measure(
+            activeHook: activeHookText,
+            pages: activePages,
+            wordsPerMinute: activeTargetWPM
+        )
     }
 
     var defaultImportOptions: ScriptImportOptions {
@@ -998,8 +1028,12 @@ final class AppModel {
         defaults.set(entry.id.uuidString, forKey: Key.selectedScriptID)
         if isDifferentScript {
             selectedPageIndex = 0
+            filmAllHookVariants = false
         } else {
             selectedPageIndex = max(0, min(selectedPageIndex, max(0, entry.pages.count - 1)))
+            if entry.nonEmptyHookVariantCount < 2 {
+                filmAllHookVariants = false
+            }
         }
         defaults.set(selectedPageIndex, forKey: Key.selectedPageIndex)
         let nextText = entry.pages.indices.contains(selectedPageIndex) ? entry.pages[selectedPageIndex] : ""
@@ -1109,7 +1143,9 @@ final class AppModel {
             tags: existing.tags,
             pageTitles: existing.pageTitles,
             localeIdentifier: existing.localeIdentifier,
-            speakerVoiceAssignments: existing.speakerVoiceAssignments
+            speakerVoiceAssignments: existing.speakerVoiceAssignments,
+            hookVariants: existing.hookVariants,
+            activeHookVariantIndex: existing.activeHookVariantIndex
         )
         allScripts.insert(copy, at: 0)
         refreshVisibleScripts()
@@ -1160,6 +1196,90 @@ final class AppModel {
                 isSynchronizingLibrary = false
             }
         }
+    }
+
+    // MARK: - A/B Hook Variants (Issue #32)
+
+    @discardableResult
+    func addHookVariant(initialText: String = "") -> Bool {
+        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return false }
+        var candidate = allScripts[idx]
+        guard candidate.addHookVariant(initialText: initialText) else { return false }
+        guard fitsCombinedScriptBudget(pages: candidate.pages, hookVariants: candidate.hookVariants) else { return false }
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
+        refreshVisibleScripts()
+        persistLibrary(triggerSync: true, immediateDiskWrite: true)
+        return true
+    }
+
+    @discardableResult
+    func updateHookVariant(at index: Int, text: String, immediateDiskWrite: Bool = false) -> Bool {
+        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return false }
+        var candidate = allScripts[idx]
+        guard candidate.updateHookVariant(at: index, text: text) else { return false }
+        guard fitsCombinedScriptBudget(pages: candidate.pages, hookVariants: candidate.hookVariants) else { return false }
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
+        if candidate.nonEmptyHookVariantCount < 2 {
+            filmAllHookVariants = false
+        }
+        refreshVisibleScripts()
+        persistLibrary(triggerSync: true, immediateDiskWrite: immediateDiskWrite)
+        return true
+    }
+
+    @discardableResult
+    func removeHookVariant(at index: Int) -> Bool {
+        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return false }
+        var candidate = allScripts[idx]
+        guard candidate.removeHookVariant(at: index) else { return false }
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
+        if candidate.nonEmptyHookVariantCount < 2 {
+            filmAllHookVariants = false
+        }
+        refreshVisibleScripts()
+        persistLibrary(triggerSync: true, immediateDiskWrite: true)
+        return true
+    }
+
+    @discardableResult
+    func selectHookVariant(at index: Int) -> Bool {
+        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return false }
+        var candidate = allScripts[idx]
+        guard candidate.selectHookVariant(at: index) else { return false }
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
+        refreshVisibleScripts()
+        persistLibrary(triggerSync: true, immediateDiskWrite: true)
+        return true
+    }
+
+    /// Persists hook variant edits made inline during a live prompter session back to the matching script.
+    func updateHookVariants(_ updatedHooks: [String], forScriptID targetScriptID: UUID? = nil) {
+        let resolvedID = targetScriptID ?? selectedScriptID
+        guard let idx = allScripts.firstIndex(where: { $0.id == resolvedID }) else { return }
+        let bounded = Array(updatedHooks.prefix(DanteScript.maxHookVariantsCount))
+        guard fitsCombinedScriptBudget(pages: allScripts[idx].pages, hookVariants: bounded) else { return }
+        guard allScripts[idx].hookVariants != bounded else { return }
+        allScripts[idx].hookVariants = bounded
+        allScripts[idx].activeHookVariantIndex = DanteScript.clampedHookVariantIndex(
+            allScripts[idx].activeHookVariantIndex,
+            count: bounded.count
+        )
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        if resolvedID == selectedScriptID && allScripts[idx].nonEmptyHookVariantCount < 2 {
+            filmAllHookVariants = false
+        }
+        refreshVisibleScripts()
+        persistLibrary(triggerSync: true, immediateDiskWrite: true)
+    }
+
+    private func fitsCombinedScriptBudget(pages: [String], hookVariants: [String]) -> Bool {
+        let pageBytes = pages.reduce(0) { $0 + $1.utf8.count }
+        let hookBytes = hookVariants.reduce(0) { $0 + $1.utf8.count }
+        return pageBytes + hookBytes <= StudioBonjour.maxSingleScriptBytes
     }
 
     /// Strict `#103` locale precedence: `script.localeIdentifier ?? globalSpeechLocale`.
@@ -1376,8 +1496,11 @@ final class AppModel {
             scriptID: activeScript?.id,
             displayMode: displayMode,
             talkingPointsDefaultCardSeconds: talkingPointsDefaultCardSeconds,
-            multiTakeEnabled: sessionMode == .record && multiTakeEnabled,
-            smartTextFit: smartTextFit
+            multiTakeEnabled: sessionMode == .record && multiTakeEnabled && !effectiveFilmAllHookVariants,
+            smartTextFit: smartTextFit,
+            hookVariants: activeHookVariants,
+            activeHookVariantIndex: activeHookVariantIndex,
+            filmAllHookVariants: effectiveFilmAllHookVariants
         )
     }
 

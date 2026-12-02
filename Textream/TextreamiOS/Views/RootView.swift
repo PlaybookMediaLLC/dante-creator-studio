@@ -221,6 +221,9 @@ struct RootView: View {
                     onPagesDidUpdate: { pages, scriptID in
                         model.updatePages(pages, forScriptID: scriptID)
                         tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
+                    },
+                    onHookVariantsDidUpdate: { hooks, scriptID in
+                        model.updateHookVariants(hooks, forScriptID: scriptID)
                     }
                 )
                 .preferredColorScheme(.dark)
@@ -733,6 +736,25 @@ struct RootView: View {
                 )
                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
+
+            HookVariantsStripView(
+                variants: model.activeHookVariants,
+                activeIndex: model.activeHookVariantIndex,
+                targetWPM: model.activeTargetWPM,
+                palette: palette,
+                onSelectVariant: { index in
+                    model.selectHookVariant(at: index)
+                },
+                onAddVariant: {
+                    model.addHookVariant()
+                },
+                onUpdateVariant: { index, newValue in
+                    model.updateHookVariant(at: index, text: newValue, immediateDiskWrite: false)
+                },
+                onRemoveVariant: { index in
+                    model.removeHookVariant(at: index)
+                }
+            )
 
             ZStack(alignment: .bottom) {
                 BracketHighlightingTextEditor(
@@ -1466,6 +1488,31 @@ struct RootView: View {
                 }
             }
 
+            if model.activeHookVariants.count >= 2 && model.displayMode == .teleprompter {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: $model.filmAllHookVariants) {
+                        Label("Film All Hook Variants", systemImage: "bolt.horizontal.fill")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.textPrimary)
+                    }
+                    .disabled(!model.canFilmAllHookVariants)
+                    .tint(palette.accent)
+                    .accessibilityIdentifier("rootFilmAllHooksToggle")
+
+                    if !model.canFilmAllHookVariants {
+                        Text("Add text to at least 2 hook variants to roll through them sequentially.")
+                            .font(.caption)
+                            .foregroundStyle(palette.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if model.effectiveFilmAllHookVariants {
+                        Text("Rolls through all \(model.nonEmptyHookVariantCount) hooks with a 2s reset cue between takes, then flows straight into Main Body with automatic NLE markers.")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
             if model.sessionMode == .record {
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle(isOn: $model.multiTakeEnabled) {
@@ -1473,10 +1520,16 @@ struct RootView: View {
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.textPrimary)
                     }
+                    .disabled(model.effectiveFilmAllHookVariants)
                     .tint(palette.accent)
                     .accessibilityIdentifier("rootMultiTakeToggle")
 
-                    if model.multiTakeEnabled {
+                    if model.effectiveFilmAllHookVariants {
+                        Text("Paused while Film All Hook Variants is active so every hook and Main Body share one continuous NLE timeline.")
+                            .font(.caption)
+                            .foregroundStyle(palette.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if model.multiTakeEnabled {
                         Text("Record scene by scene, pick keeper takes, and export stitched videos with optional burned-in kinetic captions.")
                             .font(.caption)
                             .foregroundStyle(palette.textSecondary)
@@ -1832,7 +1885,11 @@ private struct ExpandedScriptEditor: View {
     }
 
     var body: some View {
-        let metrics = ScriptMetrics.measure(text: draft, wordsPerMinute: model.activeTargetWPM)
+        let metrics = ScriptMetrics.measure(
+            activeHook: model.activeHookText,
+            pages: [draft],
+            wordsPerMinute: model.activeTargetWPM
+        )
         NavigationStack {
             VStack(spacing: 8) {
                 Group {
@@ -1889,6 +1946,26 @@ private struct ExpandedScriptEditor: View {
                     .padding(.horizontal, 12)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 }
+
+                HookVariantsStripView(
+                    variants: model.activeHookVariants,
+                    activeIndex: model.activeHookVariantIndex,
+                    targetWPM: model.activeTargetWPM,
+                    palette: palette,
+                    onSelectVariant: { index in
+                        model.selectHookVariant(at: index)
+                    },
+                    onAddVariant: {
+                        model.addHookVariant()
+                    },
+                    onUpdateVariant: { index, newValue in
+                        model.updateHookVariant(at: index, text: newValue, immediateDiskWrite: false)
+                    },
+                    onRemoveVariant: { index in
+                        model.removeHookVariant(at: index)
+                    }
+                )
+                .padding(.horizontal, 12)
 
                 ZStack(alignment: .bottom) {
                     BracketHighlightingTextEditor(
