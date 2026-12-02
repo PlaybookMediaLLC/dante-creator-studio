@@ -131,16 +131,37 @@ struct SavedRecordingsGallery: View {
                             Label("Select", systemImage: "checkmark.circle")
                         }
 
-                        if store.takeRecord(for: recording.assetIdentifier) != nil {
-                            Divider()
-                            ForEach(TakeExportFormat.allCases) { format in
-                                if let exportURL = store.exportURL(for: recording.assetIdentifier, format: format) {
-                                    ShareLink(item: exportURL) {
-                                        Label("Export \(format.shortLabel)", systemImage: "captions.bubble")
+                        if let metadata = store.sidecarMetadata(for: recording.assetIdentifier),
+                           metadata.hasSidecar {
+                            if metadata.hasWordTimings {
+                                Section(metadata.roughCutSummary?.badgeText ?? "Rough Cut Timeline") {
+                                    ForEach(TakeExportFormat.roughCutFormats) { format in
+                                        ShareLink(
+                                            item: store.exportTransferable(for: recording.assetIdentifier, format: format),
+                                            preview: SharePreview(format.label, image: Image(systemName: "scissors"))
+                                        ) {
+                                            Label(format.label, systemImage: "scissors")
+                                        }
+                                    }
+                                }
+                            }
+
+                            Menu("Captions & Markers", systemImage: "captions.bubble") {
+                                ForEach(TakeExportFormat.markerAndCaptionFormats) { format in
+                                    if format.isEnabled(hasCaptions: metadata.hasWordTimings, hasMarkers: metadata.hasMarkers) {
+                                        ShareLink(
+                                            item: store.exportTransferable(for: recording.assetIdentifier, format: format),
+                                            preview: SharePreview(format.label, image: Image(systemName: "captions.bubble"))
+                                        ) {
+                                            Label("Export \(format.shortLabel)", systemImage: "captions.bubble")
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+                    .task(id: recording.assetIdentifier) {
+                        await store.hydrateSidecarMetadata(for: recording.assetIdentifier)
                     }
                 }
             }
@@ -200,7 +221,19 @@ struct SavedRecordingsGallery: View {
 
     private func recordingTile(_ recording: SavedRecording) -> some View {
         let isSelected = selectedIdentifiers.contains(recording.assetIdentifier)
-        let hasSidecar = store.takeRecord(for: recording.assetIdentifier) != nil
+        let metadata = store.sidecarMetadata(for: recording.assetIdentifier)
+        let hasSidecar = metadata?.hasSidecar == true
+        let roughCutSummary = metadata?.roughCutSummary
+        let baseAccessibilityValue = isSelecting
+            ? "\(Self.durationText(recording.duration)), \(isSelected ? "Selected" : "Not selected")"
+            : Self.durationText(recording.duration)
+        let combinedAccessibilityValue: String = {
+            if !isSelecting, let spoken = roughCutSummary?.accessibilityDescription, !spoken.isEmpty {
+                return "\(baseAccessibilityValue). \(spoken)"
+            }
+            return baseAccessibilityValue
+        }()
+
         return ZStack(alignment: .bottomLeading) {
             Color.black
                 .aspectRatio(1, contentMode: .fit)
@@ -227,6 +260,26 @@ struct SavedRecordingsGallery: View {
                     .background(DantePalette(colorScheme: .dark).accent.opacity(0.9), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     .padding(8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+
+            if !isSelecting, let pillText = roughCutSummary?.tilePillText {
+                HStack(spacing: 3) {
+                    Image(systemName: "scissors")
+                        .font(.system(size: 8.5, weight: .bold))
+                    Text(pillText)
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2.5)
+                .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                )
+                .padding(8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
 
             HStack(alignment: .bottom) {
@@ -258,12 +311,12 @@ struct SavedRecordingsGallery: View {
         .accessibilityLabel(
             "Recording from \(recording.createdAt.formatted(date: .abbreviated, time: .shortened))"
         )
-        .accessibilityValue(
+        .accessibilityValue(combinedAccessibilityValue)
+        .accessibilityHint(
             isSelecting
-                ? "\(Self.durationText(recording.duration)), \(isSelected ? "Selected" : "Not selected")"
-                : Self.durationText(recording.duration)
+                ? "Double tap to change selection"
+                : (hasSidecar ? "Double tap to play. Long press to export rough cut and captions." : "Double tap to play")
         )
-        .accessibilityHint(isSelecting ? "Double tap to change selection" : "Double tap to play")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("savedRecordingTile")
     }
@@ -372,6 +425,8 @@ private struct SavedRecordingPlayer: View {
     }
 
     var body: some View {
+        let roughCut = store.sidecarMetadata(for: recording.assetIdentifier)?.roughCutSummary
+
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -394,11 +449,61 @@ private struct SavedRecordingPlayer: View {
                         .foregroundStyle(.white)
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let roughCut, roughCut.isAvailable {
+                    HStack(spacing: 8) {
+                        Image(systemName: roughCut.hasCuts ? "scissors" : "checkmark.circle")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(
+                                roughCut.hasCuts
+                                    ? DantePalette(colorScheme: .dark).statusSuccess
+                                    : DantePalette(colorScheme: .dark).accentText
+                            )
+                        Text(roughCut.badgeText)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.88))
+                    .overlay(alignment: .bottom) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.14))
+                            .frame(height: 1)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(roughCut.accessibilityDescription)
+                }
+            }
             .navigationTitle(recording.createdAt.formatted(date: .abbreviated, time: .shortened))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbarBackground(.black, for: .navigationBar)
             .toolbar {
+                if let roughCut, roughCut.isAvailable {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Menu {
+                            Section(roughCut.badgeText) {
+                                ForEach(TakeExportFormat.roughCutFormats) { format in
+                                    ShareLink(
+                                        item: store.exportTransferable(for: recording.assetIdentifier, format: format),
+                                        preview: SharePreview(format.label, image: Image(systemName: "scissors"))
+                                    ) {
+                                        Label(format.label, systemImage: "scissors")
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("Export Rough Cut Timeline")
+                        .accessibilityHint("Share Final Cut Pro XML or CMX 3600 EDL rough cut")
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Edit") { prepareNativeEditor() }
                         .disabled(
@@ -433,6 +538,7 @@ private struct SavedRecordingPlayer: View {
             }
         }
         .task(id: recording.assetIdentifier) {
+            await store.hydrateSidecarMetadata(for: recording.assetIdentifier)
             await loadAndPlayRecording()
         }
         .onDisappear {
