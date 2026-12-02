@@ -645,15 +645,20 @@ final class PaceCalibrationTests: XCTestCase {
         XCTAssertEqual(afterLateFlush.metrics.excludedPauseCount, 1)
         XCTAssertEqual(afterLateFlush.displayWPM, beforeFreeze.displayWPM)
 
-        // 4. High exclusion ratio flag triggers when > 50% of progress events are excluded pauses
+        // 4. High exclusion ratio flag triggers when totalProgressEvents >= 4 and > 50% are excluded pauses
         let script = PromptScript(PaceCalibrationEngine.defaultPassage)
         let offsets = script.words.map { $0.characterRange.upperBound }
         var slowBatchCoach = PacingCoachEngine(script: script)
-        _ = slowBatchCoach.recordProgress(characterOffset: offsets[0], at: 1.0)
-        _ = slowBatchCoach.recordProgress(characterOffset: offsets[4], at: 3.5) // excluded (>2s)
-        _ = slowBatchCoach.recordProgress(characterOffset: offsets[8], at: 6.2) // excluded (>2s)
-        _ = slowBatchCoach.recordProgress(characterOffset: offsets[10], at: 7.0) // included
-        XCTAssertTrue(slowBatchCoach.calibrationMetrics().hasHighExclusionRatio)
+        _ = slowBatchCoach.recordProgress(characterOffset: offsets[0], at: 1.0) // first-word anchor (0 events)
+        _ = slowBatchCoach.recordProgress(characterOffset: offsets[4], at: 3.5) // event 1: excluded (>2s)
+        _ = slowBatchCoach.recordProgress(characterOffset: offsets[8], at: 6.2) // event 2: excluded (>2s)
+        _ = slowBatchCoach.recordProgress(characterOffset: offsets[10], at: 7.0) // event 3: included
+        XCTAssertFalse(slowBatchCoach.calibrationMetrics().hasHighExclusionRatio, "Requires at least 4 progress events")
+        _ = slowBatchCoach.recordProgress(characterOffset: offsets[14], at: 9.6) // event 4: excluded (>2s)
+        let highExclusion = slowBatchCoach.calibrationMetrics()
+        XCTAssertEqual(highExclusion.totalProgressEvents, 4)
+        XCTAssertEqual(highExclusion.excludedPauseCount, 3)
+        XCTAssertTrue(highExclusion.hasHighExclusionRatio)
     }
 
     func testCalibrateDownAndUpStayDeterministicUnderCloudKitAndLANMergeAndProtectActiveWelcomeSeed() throws {

@@ -428,9 +428,13 @@ struct PaceCalibrationSheet: View {
                 recordingStartedUptime = ProcessInfo.processInfo.systemUptime
                 phase = .listening
                 startCountdownTask()
-            } else if !recording && !dictation.isFinalizing && phase == .listening {
-                stopTimersOnly()
+            } else if !recording && dictation.isStarting && phase == .listening {
+                // DictationManager is rebuilding the audio graph (e.g. AVAudioEngineConfigurationChange):
+                // re-anchor calibration so the rebuild gap never distorts WPM or kills the session.
+                engine.pauseInterval()
+            } else if !recording && !dictation.isFinalizing && !dictation.isStarting && phase == .listening {
                 let err = dictation.error ?? "Microphone capture was interrupted. Try again."
+                tearDownImmediately()
                 phase = .failed(err)
             }
         }
@@ -439,7 +443,7 @@ struct PaceCalibrationSheet: View {
             // Only abort during active capture setup/listening; during `.finishing`, preserve
             // any valid `snapshot.canSave` measurement via `completeEvaluation()`.
             guard phase == .preparing || phase == .listening else { return }
-            stopTimersOnly()
+            tearDownImmediately()
             phase = .failed(newError)
         }
         .onDisappear {
@@ -728,6 +732,7 @@ struct PaceCalibrationSheet: View {
         phase = .preparing
 
         dictation.onTextUpdate = { text in
+            guard phase == .listening || phase == .finishing else { return }
             let now = ProcessInfo.processInfo.systemUptime
             let updated = engine.processTranscript(text, at: now)
             snapshot = updated
