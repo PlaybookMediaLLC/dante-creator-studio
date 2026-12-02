@@ -21,7 +21,7 @@ private enum MacPaceCalibrationPhase: Equatable {
     case finishing
     case completed
     case insufficientSpeech
-    case failed(String)
+    case failed(String, settingsURL: URL? = nil)
 
     var isActiveCapture: Bool {
         switch self {
@@ -434,8 +434,9 @@ struct PaceCalibrationSheet: View {
                 engine.pauseInterval()
             } else if !recording && !dictation.isFinalizing && !dictation.isStarting && phase == .listening {
                 let err = dictation.error ?? "Microphone capture was interrupted. Try again."
+                let settingsURL = dictation.permissionSettingsURL
                 tearDownImmediately()
-                phase = .failed(err)
+                phase = .failed(err, settingsURL: settingsURL)
             }
         }
         .onChange(of: dictation.error) { _, newError in
@@ -443,8 +444,9 @@ struct PaceCalibrationSheet: View {
             // Only abort during active capture setup/listening; during `.finishing`, preserve
             // any valid `snapshot.canSave` measurement via `completeEvaluation()`.
             guard phase == .preparing || phase == .listening else { return }
+            let settingsURL = dictation.permissionSettingsURL
             tearDownImmediately()
-            phase = .failed(newError)
+            phase = .failed(newError, settingsURL: settingsURL)
         }
         .onDisappear {
             tearDownImmediately()
@@ -611,12 +613,12 @@ struct PaceCalibrationSheet: View {
                 return "Only \(snapshot.metrics.measuredWords) steady spoken words were measured (need at least \(PacingCoachEngine.minimumCalibrationWords) words and \(Int(PacingCoachEngine.minimumCalibrationActiveSeconds))s). Try again at your natural speaking pace."
             }()
             infoBanner(icon: "exclamationmark.triangle.fill", text: message, isWarning: true)
-        case .failed(let message):
+        case .failed(let message, let settingsURL):
             VStack(alignment: .leading, spacing: 8) {
                 infoBanner(icon: "exclamationmark.octagon.fill", text: message, isWarning: true)
-                if dictation.permissionSettingsURL != nil {
+                if let settingsURL {
                     Button("Open System Settings") {
-                        dictation.openPermissionSettings()
+                        NSWorkspace.shared.open(settingsURL)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -750,14 +752,15 @@ struct PaceCalibrationSheet: View {
         // Reconcile synchronous transitions immediately so repeated denied-permission or
         // closed-gate errors on "Try Again" never leave the modal stuck in `.preparing`.
         if let immediateError = dictation.error, !immediateError.isEmpty {
-            stopTimersOnly()
-            phase = .failed(immediateError)
+            let settingsURL = dictation.permissionSettingsURL
+            tearDownImmediately()
+            phase = .failed(immediateError, settingsURL: settingsURL)
         } else if dictation.isRecording {
             recordingStartedUptime = ProcessInfo.processInfo.systemUptime
             phase = .listening
             startCountdownTask()
         } else if !dictation.isStarting {
-            stopTimersOnly()
+            tearDownImmediately()
             phase = .failed("Unable to start microphone capture. Try again.")
         }
     }
