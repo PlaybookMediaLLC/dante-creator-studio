@@ -77,6 +77,7 @@ struct ContentView: View {
     @State private var showTakesHistory = false
     @State private var showSpeakabilityPopover: Bool
     @State private var showRambleSheet = false
+    @State private var showPaceCalibration = false
     @State private var rambleInitialPresetID: CreatorPresetID = .shortsReels
     @State private var pendingStartPrompterAfterRambleDismiss = false
     @State private var pendingOpenModelsSettingsAfterRambleDismiss = false
@@ -155,6 +156,7 @@ struct ContentView: View {
             && !showAbout
             && !showQuickComposer
             && !showRambleSheet
+            && !showPaceCalibration
             && !showRehearsalStudio
             && !showPronunciationEditor
             && !showVoiceoverStudio
@@ -219,7 +221,7 @@ struct ContentView: View {
         if service.currentFileURL != nil {
             return ScriptMetrics.clampedWPM(externalFileTargetWPM)
         }
-        return ScriptMetrics.clampedWPM(activeScript?.targetWPM ?? ScriptMetrics.defaultWPM)
+        return ScriptMetrics.clampedWPM(activeScript?.targetWPM ?? settings.effectiveBaselineWPM)
     }
 
     private var activePreset: CreatorPreset? {
@@ -251,7 +253,8 @@ struct ContentView: View {
             hasChosenPreset: activePreset != nil,
             hasConfiguredGuidance: guidanceReady,
             hasCustomScript: library.scripts.count > 1 || service.currentFileURL != nil,
-            hasRunSession: settings.hasCompletedFirstSession
+            hasRunSession: settings.hasCompletedFirstSession,
+            hasCalibratedPace: settings.hasCalibratedPace
         )
     }
 
@@ -348,7 +351,9 @@ struct ContentView: View {
                 scriptID: library.selectedScriptID,
                 scriptTitle: library.activeScript?.displayTitle ?? "Current Script",
                 pages: service.pages,
-                targetWPM: library.activeScript?.targetWPM ?? ScriptMetrics.defaultWPM,
+                targetWPM: service.currentFileURL != nil
+                    ? service.activeTargetWPM
+                    : (library.activeScript?.targetWPM ?? settings.effectiveBaselineWPM),
                 dictionary: library.pronunciationDictionary,
                 onAddPronunciationAlias: { entry in
                     library.upsertPronunciationEntry(entry, mergeAliasesOnly: true)
@@ -449,7 +454,7 @@ struct ContentView: View {
     }
 
     private func openRambleSheet(presetID: CreatorPresetID? = nil) {
-        guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+        guard !showSettings, !showOnboarding, !showAbout, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
         tableRead.stop()
         if isRecording {
             dictation.stop()
@@ -463,6 +468,23 @@ struct ContentView: View {
         isTextFocused = false
         rambleInitialPresetID = presetID ?? library.activeScript?.presetID ?? .shortsReels
         showRambleSheet = true
+    }
+
+    private func openPaceCalibration() {
+        guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+        tableRead.stop()
+        DictationManager.stopAllActive()
+        if isRecording {
+            dictation.stop()
+            clearDictationCallbacks()
+        }
+        showQuickComposer = false
+        showTakesHistory = false
+        showWPMPopover = false
+        showSpeakabilityPopover = false
+        speakabilityFormatRequest = nil
+        isTextFocused = false
+        showPaceCalibration = true
     }
 
     private func openQuickComposer() {
@@ -695,6 +717,16 @@ struct ContentView: View {
                     }
                 )
             }
+            .sheet(isPresented: $showPaceCalibration) {
+                PaceCalibrationSheet(settings: settings) { calibratedWPM in
+                    let previous = settings.applyCalibratedBaselineWPM(
+                        calibratedWPM,
+                        activePresetID: library.activeScript?.presetID
+                    )
+                    library.applyCalibratedBaselineWPM(calibratedWPM, previousBaselineWPM: previous)
+                }
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
     }
 
     private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
@@ -719,7 +751,7 @@ struct ContentView: View {
     private func withNotificationModifiers<Content: View>(_ content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .startPrompter)) { _ in
-                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
+                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
                 isTextFocused = false
                 run()
             }
@@ -728,7 +760,7 @@ struct ContentView: View {
                 triggerFormatForTeleprompter()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openQuickComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled else { return }
                 if isRecording { stopRecording() }
                 showTakesHistory = false
                 showWPMPopover = false
@@ -739,12 +771,12 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openRambleComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
                 if showRambleSheet { return }
                 openRambleSheet()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTakesHistory)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !isRunning, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !isRunning, !settings.directorModeEnabled else { return }
                 showQuickComposer = false
                 showWPMPopover = false
                 showSpeakabilityPopover = false
@@ -758,7 +790,7 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { _ in
-                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 if showSettings {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
                         showSettings = false
@@ -768,19 +800,19 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openAbout)) { _ in
-                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 showAbout = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .openOnboarding)) { _ in
-                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 showOnboarding = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .newScript)) { _ in
-                guard !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showSettings, !showOnboarding, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 tableRead.stop()
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
@@ -809,6 +841,7 @@ struct ContentView: View {
                     tableRead.stop()
                     DictationManager.stopAllActive()
                     showRambleSheet = false
+                    showPaceCalibration = false
                     showRehearsalStudio = false
                     showPronunciationEditor = false
                     showVoiceoverStudio = false
@@ -936,6 +969,9 @@ struct ContentView: View {
             if showRambleSheet {
                 showRambleSheet = false
             }
+            if showPaceCalibration {
+                showPaceCalibration = false
+            }
         }
         if service.currentFileURL == nil,
            let active = library.activeScript {
@@ -959,6 +995,7 @@ struct ContentView: View {
                 && !showOnboarding
                 && !showQuickComposer
                 && !showRambleSheet
+                && !showPaceCalibration
                 && !showRehearsalStudio
                 && !showPronunciationEditor
                 && !showVoiceoverStudio
@@ -1095,7 +1132,7 @@ struct ContentView: View {
                                     Button {
                                         applyPreset(preset)
                                     } label: {
-                                        Label("\(preset.name) (\(preset.targetWPM) WPM)", systemImage: preset.systemImage)
+                                        Label("\(preset.name) (\(settings.effectiveTargetWPM(for: preset)) WPM)", systemImage: preset.systemImage)
                                     }
                                 }
                             } label: {
@@ -1115,7 +1152,7 @@ struct ContentView: View {
                                 Button {
                                     applyPreset(preset)
                                 } label: {
-                                    Label("\(preset.name) · \(preset.targetWPM) WPM", systemImage: preset.systemImage)
+                                    Label("\(preset.name) · \(settings.effectiveTargetWPM(for: preset)) WPM", systemImage: preset.systemImage)
                                 }
                             }
                         } label: {
@@ -1133,7 +1170,7 @@ struct ContentView: View {
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(palette.textPrimary)
                                         .lineLimit(1)
-                                    Text("\(currentPreset.targetWPM) WPM · \(settings.listeningMode.label)")
+                                    Text("\(settings.effectiveTargetWPM(for: currentPreset)) WPM · \(settings.listeningMode.label)")
                                         .font(.system(size: 10))
                                         .foregroundStyle(palette.textTertiary)
                                         .lineLimit(1)
@@ -1634,15 +1671,43 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(setupChecklist.steps) { step in
-                    HStack(spacing: 7) {
-                        Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(step.isCompleted ? palette.accent : palette.textTertiary)
-                        Text(step.title)
-                            .font(.system(size: 11))
-                            .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textSecondary)
-                            .strikethrough(step.isCompleted, color: palette.textTertiary)
-                            .lineLimit(1)
+                    if step.id == CreatorSetupChecklistState.calibratePaceStepID {
+                        Button {
+                            openPaceCalibration()
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(step.isCompleted ? palette.accent : palette.textTertiary)
+                                Text(step.title)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textPrimary)
+                                    .strikethrough(step.isCompleted, color: palette.textTertiary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if !step.isCompleted {
+                                    Text("30s")
+                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(palette.accentText)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isRunning)
+                        .accessibilityHint("Opens the 30-second speaking pace calibration test")
+                        .accessibilityIdentifier("macChecklistCalibratePaceButton")
+                    } else {
+                        HStack(spacing: 7) {
+                            Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 11))
+                                .foregroundStyle(step.isCompleted ? palette.accent : palette.textTertiary)
+                            Text(step.title)
+                                .font(.system(size: 11))
+                                .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textSecondary)
+                                .strikethrough(step.isCompleted, color: palette.textTertiary)
+                                .lineLimit(1)
+                        }
                     }
                 }
             }
@@ -2348,7 +2413,7 @@ struct ContentView: View {
                         Circle()
                             .fill(palette.accent)
                             .frame(width: 5, height: 5)
-                        Text(preset.badgeLabel)
+                        Text(preset.badgeLabel(forBaseline: settings.calibratedBaselineWPM))
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                     }
@@ -2875,7 +2940,7 @@ struct ContentView: View {
                     Button {
                         applyPreset(preset)
                     } label: {
-                        Label("\(preset.name) (\(preset.targetWPM) WPM)", systemImage: preset.systemImage)
+                        Label("\(preset.name) (\(settings.effectiveTargetWPM(for: preset)) WPM)", systemImage: preset.systemImage)
                     }
                 }
             } label: {
@@ -3016,10 +3081,11 @@ struct ContentView: View {
             }
 
             // WPM / Read-time metrics popover (adapts cleanly down to 840px window width)
+            let metrics = activeMetrics
             let talkingPointsDeck: TalkingPointsDeck? = settings.displayMode == .talkingPoints
                 ? TalkingPointsParser.parse(
                     service.currentPageText,
-                    targetWPM: activeMetrics.targetWPM,
+                    targetWPM: metrics.targetWPM,
                     defaultCardSeconds: settings.talkingPointsDefaultCardSeconds
                 )
                 : nil
@@ -3050,20 +3116,20 @@ struct ContentView: View {
                 } else {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 4) {
-                            Text(activeMetrics.summaryLabel)
+                            Text(metrics.summaryLabel)
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 .foregroundStyle(palette.textSecondary)
                                 .fixedSize()
-                            Text("· \(activeMetrics.targetWPM) WPM")
+                            Text("· \(metrics.targetWPM) WPM")
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(palette.textTertiary)
                                 .fixedSize()
                         }
-                        Text(activeMetrics.summaryLabel)
+                        Text(metrics.summaryLabel)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .fixedSize()
-                        Text(activeMetrics.formattedDuration)
+                        Text(metrics.formattedDuration)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .fixedSize()
@@ -3081,8 +3147,8 @@ struct ContentView: View {
             .accessibilityLabel(talkingPointsDeck != nil ? "Talking Points card count and pace" : "Speaking pace and read time")
             .accessibilityValue(
                 talkingPointsDeck.map {
-                    "\($0.cards.count) \($0.cards.count == 1 ? "card" : "cards"), estimated \($0.formattedTotalDuration), \(activeMetrics.targetWPM) words per minute"
-                } ?? "\(activeMetrics.summaryLabel), \(activeMetrics.targetWPM) words per minute"
+                    "\($0.cards.count) \($0.cards.count == 1 ? "card" : "cards"), estimated \($0.formattedTotalDuration), \(metrics.targetWPM) words per minute"
+                } ?? "\(metrics.summaryLabel), \(metrics.targetWPM) words per minute"
             )
             .popover(isPresented: $showWPMPopover, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -3090,9 +3156,9 @@ struct ContentView: View {
                         Text("Speaking Pace")
                             .font(.system(size: 12, weight: .semibold))
                         Spacer()
-                        Text("\(activeMetrics.targetWPM) WPM")
+                        Text("\(metrics.targetWPM) WPM")
                             .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(palette.accentText)
                     }
                     Slider(
                         value: Binding(
@@ -3110,12 +3176,35 @@ struct ContentView: View {
                         in: Double(ScriptMetrics.minWPM)...Double(ScriptMetrics.maxWPM),
                         step: 5
                     )
-                    Text("Estimated read time: \(activeMetrics.formattedDuration) for \(activeMetrics.spokenWordCount) spoken words.")
+                    Text("Estimated read time: \(metrics.formattedDuration) for \(metrics.spokenWordCount) spoken words.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+
+                    Divider()
+
+                    HStack {
+                        Text(
+                            settings.hasCalibratedPace
+                                ? "Baseline: \(settings.effectiveBaselineWPM) WPM"
+                                : "Baseline: 150 WPM (Default)"
+                        )
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(palette.textTertiary)
+                        Spacer()
+                        Button(settings.hasCalibratedPace ? "Recalibrate…" : "Calibrate My Pace…") {
+                            showWPMPopover = false
+                            Task { @MainActor in
+                                openPaceCalibration()
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isRunning)
+                        .accessibilityIdentifier("macWPMPopoverCalibrateButton")
+                    }
                 }
                 .padding(14)
-                .frame(width: 240)
+                .frame(width: 264)
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
             .help("Adjust target speaking pace (WPM)")
@@ -3459,6 +3548,7 @@ struct ContentView: View {
                 && !showAbout
                 && !showQuickComposer
                 && !showRambleSheet
+                && !showPaceCalibration
                 && !showRehearsalStudio
                 && !showPronunciationEditor
                 && !showVoiceoverStudio
@@ -4192,7 +4282,10 @@ struct ContentView: View {
 
     private func applyPreset(_ preset: CreatorPreset) {
         settings.apply(preset: preset)
-        library.updateActiveMetadata(targetWPM: preset.targetWPM, presetID: .some(preset.id))
+        library.updateActiveMetadata(
+            targetWPM: settings.effectiveTargetWPM(for: preset),
+            presetID: .some(preset.id)
+        )
     }
 
     private func createNewScript() {

@@ -391,18 +391,31 @@ struct CreatorSetupChecklistState: Equatable, Sendable {
         totalCount > 0 && completedCount == totalCount
     }
 
+    static let calibratePaceStepID = "calibratePace"
+
     static func evaluate(
         hasChosenPreset: Bool,
         hasConfiguredGuidance: Bool,
         hasCustomScript: Bool,
-        hasRunSession: Bool
+        hasRunSession: Bool,
+        hasCalibratedPace: Bool? = nil
     ) -> CreatorSetupChecklistState {
-        CreatorSetupChecklistState(steps: [
+        var steps = [
             CreatorSetupStep(id: "preset", title: "Pick a creator format preset", isCompleted: hasChosenPreset),
             CreatorSetupStep(id: "guidance", title: "Configure Smart Follow or Classic", isCompleted: hasConfiguredGuidance),
             CreatorSetupStep(id: "script", title: "Create or import a script", isCompleted: hasCustomScript),
             CreatorSetupStep(id: "session", title: "Run your first prompter session", isCompleted: hasRunSession)
-        ])
+        ]
+        if let hasCalibratedPace {
+            steps.append(
+                CreatorSetupStep(
+                    id: calibratePaceStepID,
+                    title: "Calibrate your natural speaking pace",
+                    isCompleted: hasCalibratedPace
+                )
+            )
+        }
+        return CreatorSetupChecklistState(steps: steps)
     }
 }
 

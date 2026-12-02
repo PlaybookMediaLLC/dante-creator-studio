@@ -503,6 +503,7 @@ struct NotchPreviewContent: View {
 
 enum SettingsModalSheet: Identifiable {
     case guidanceTest(SpeechEngine)
+    case paceCalibration
     case modelManager
     case acknowledgements
     case pronunciationDictionary
@@ -510,6 +511,7 @@ enum SettingsModalSheet: Identifiable {
     var id: String {
         switch self {
         case .guidanceTest(let engine): return "guidanceTest.\(engine.rawValue)"
+        case .paceCalibration:          return "paceCalibration"
         case .modelManager:             return "modelManager"
         case .acknowledgements:         return "acknowledgements"
         case .pronunciationDictionary:  return "pronunciationDictionary"
@@ -720,6 +722,14 @@ struct SettingsView: View {
                 switch sheet {
                 case .guidanceTest(let engine):
                     GuidanceTestSheet(engine: engine)
+                case .paceCalibration:
+                    PaceCalibrationSheet(settings: settings) { calibratedWPM in
+                        let previous = settings.applyCalibratedBaselineWPM(
+                            calibratedWPM,
+                            activePresetID: library.activeScript?.presetID
+                        )
+                        library.applyCalibratedBaselineWPM(calibratedWPM, previousBaselineWPM: previous)
+                    }
                 case .modelManager:
                     ModelManagerSheet(settings: settings)
                 case .acknowledgements:
@@ -749,7 +759,11 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) { }
             Button("Reset", role: .destructive) {
                 withAnimation(.easeInOut(duration: 0.2)) {
+                    let previousBaseline = settings.calibratedBaselineWPM
                     settings.resetToDefaults()
+                    if previousBaseline != nil {
+                        library.applyCalibratedBaselineWPM(nil, previousBaselineWPM: previousBaseline)
+                    }
                     #if !APP_STORE
                     updateController.resetPreferencesToDefaults()
                     #endif
@@ -806,7 +820,11 @@ struct SettingsView: View {
         .onChange(of: service.directorIsReading) { _, _ in
             syncPreviewVisibility()
         }
-        .onChange(of: service.isPrompterActive) { _, _ in
+        .onChange(of: service.isPrompterActive) { _, active in
+            if active, case .paceCalibration = activeSheet {
+                DictationManager.stopAllActive()
+                activeSheet = nil
+            }
             syncPreviewVisibility()
         }
         .onChange(of: settings.appAppearance) { _, newAppearance in
@@ -1398,7 +1416,10 @@ struct SettingsView: View {
             set: { newID in
                 let preset = CreatorPreset.preset(for: newID)
                 settings.apply(preset: preset)
-                library.updateActiveMetadata(targetWPM: preset.targetWPM, presetID: .some(preset.id))
+                library.updateActiveMetadata(
+                    targetWPM: settings.effectiveTargetWPM(for: preset),
+                    presetID: .some(preset.id)
+                )
             }
         )
         let checklistVisibleBinding = Binding<Bool>(
@@ -1604,6 +1625,26 @@ struct SettingsView: View {
                     subtitle: "Show real-time WPM and schedule delta against your script's target pace.",
                     isOn: $settings.showPacingCoach,
                     palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                PaceCalibrationSettingsRow(
+                    settings: settings,
+                    isPrompterActive: isPrompterActive,
+                    palette: palette,
+                    onCalibrate: {
+                        guard !isPrompterActive else { return }
+                        DictationManager.stopAllActive()
+                        activeSheet = .paceCalibration
+                    },
+                    onReset: {
+                        let previous = settings.applyCalibratedBaselineWPM(
+                            nil,
+                            activePresetID: library.activeScript?.presetID
+                        )
+                        library.applyCalibratedBaselineWPM(nil, previousBaselineWPM: previous)
+                    }
                 )
 
                 SettingsRowDivider(palette: palette)

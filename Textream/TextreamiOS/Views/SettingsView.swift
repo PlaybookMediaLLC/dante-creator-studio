@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Bindable var model: AppModel
     var onOpenStudioRemote: (() -> Void)? = nil
     @State private var locales: [Locale] = []
+    @State private var isShowingPaceCalibration = false
     @State private var isShowingPronunciationEditor = false
 
     var body: some View {
@@ -150,6 +151,10 @@ struct SettingsView: View {
                     Text("Reading position")
                 } footer: {
                     Text("Near Camera keeps the active line just below the camera and controls for better eye contact. Center keeps it in the middle of the screen.")
+                }
+
+                PaceCalibrationSettingsSection(model: model) {
+                    isShowingPaceCalibration = true
                 }
 
                 Section {
@@ -760,6 +765,9 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(model.appAppearance.colorScheme)
+        .sheet(isPresented: $isShowingPaceCalibration) {
+            PaceCalibrationSheet(model: model)
+        }
         .sheet(isPresented: $isShowingPronunciationEditor) {
             PronunciationEditorSheet(
                 scriptID: model.selectedScriptID,

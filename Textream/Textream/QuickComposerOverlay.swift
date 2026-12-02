@@ -46,7 +46,7 @@ struct QuickComposerOverlay: View {
     }
 
     private var draftMetrics: ScriptMetrics {
-        ScriptMetrics.measure(text: draftText, wordsPerMinute: selectedPreset.targetWPM)
+        ScriptMetrics.measure(text: draftText, wordsPerMinute: settings.effectiveTargetWPM(for: selectedPreset))
     }
 
     private var matchingScripts: [DanteScript] {
@@ -207,7 +207,7 @@ struct QuickComposerOverlay: View {
                                 selectedPresetID = preset.id
                                 settings.apply(preset: preset)
                             } label: {
-                                Label("\(preset.name) · \(preset.targetWPM) WPM", systemImage: preset.systemImage)
+                                Label("\(preset.name) · \(settings.effectiveTargetWPM(for: preset)) WPM", systemImage: preset.systemImage)
                             }
                         }
                     } label: {
@@ -380,7 +380,7 @@ struct QuickComposerOverlay: View {
                 // Footer strip with keycap shortcuts
                 HStack(spacing: 12) {
                     if draftMetrics.spokenWordCount > 0 {
-                        Text("\(draftMetrics.summaryLabel) · \(selectedPreset.targetWPM) WPM")
+                        Text("\(draftMetrics.summaryLabel) · \(settings.effectiveTargetWPM(for: selectedPreset)) WPM")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(palette.textTertiary)
                     } else {

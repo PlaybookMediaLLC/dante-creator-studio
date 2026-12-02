@@ -109,6 +109,7 @@ class DictationManager {
     private var retryCount: Int = 0
     private let maxRetries: Int = 10
     private var requireOnDeviceRecognition: Bool = false
+    private var localeIdentifierOverride: String?
     private var restartPolicy = RecognitionRestartPolicy()
     @ObservationIgnored nonisolated(unsafe) private var rolloverBackstopTimer: Timer?
 
@@ -175,7 +176,11 @@ class DictationManager {
         }
     }
 
-    func start(engine: SpeechEngine, requireOnDevice: Bool = false) {
+    func start(
+        engine: SpeechEngine,
+        requireOnDevice: Bool = false,
+        localeIdentifier: String? = nil
+    ) {
         guard !isRecording, !isStarting, !isFinalizing else { return }
         guard AudioRoutingCoordinator.shared.isMicCaptureAllowed else {
             error = "Microphone capture is paused while speech synthesis playback is active."
@@ -206,6 +211,7 @@ class DictationManager {
         }
         self.engine = engine
         self.requireOnDeviceRecognition = requireOnDevice
+        self.localeIdentifierOverride = localeIdentifier
         if engine != .local {
             localEngineInfo = nil
         }
@@ -236,6 +242,8 @@ class DictationManager {
         sessionGeneration &+= 1
         isRecording = false
         isStarting = false
+        error = nil
+        permissionSettingsURL = nil
         cleanup()
         isFinalizing = false
         if releaseModel {
@@ -503,14 +511,15 @@ class DictationManager {
         }
 
         if !usesLocalEngine {
-            guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: NotchSettings.shared.speechLocale)) else {
+            let effectiveLocale = localeIdentifierOverride ?? NotchSettings.shared.speechLocale
+            guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: effectiveLocale)) else {
                 fail("Speech recognition isn't supported for the selected language.")
                 return
             }
             if requireOnDeviceRecognition && !recognizer.supportsOnDeviceRecognition {
                 isOnDeviceRecognitionUnavailable = true
                 fail(
-                    "On-device Apple Speech isn't downloaded for \"\(NotchSettings.shared.speechLocale)\". Download a Local Speech Model in Settings → Speech Models or switch to an on-device locale."
+                    "On-device Apple Speech isn't downloaded for \"\(effectiveLocale)\". Download a Local Speech Model in Settings → Speech Models or switch to an on-device locale."
                 )
                 return
             }
@@ -699,7 +708,7 @@ class DictationManager {
         let startedSessionID = localEngine.start(
             language: Self.localLanguageHint(
                 for: info,
-                preferredLocale: NotchSettings.shared.speechLocale
+                preferredLocale: localeIdentifierOverride ?? NotchSettings.shared.speechLocale
             ),
             initialPrompt: nil,
             wordTimestamps: !info.supportsStreaming,

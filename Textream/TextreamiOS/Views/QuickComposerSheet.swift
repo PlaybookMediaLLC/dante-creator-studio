@@ -42,7 +42,7 @@ struct QuickComposerSheet: View {
     }
 
     private var metrics: ScriptMetrics {
-        ScriptMetrics.measure(text: draft, wordsPerMinute: selectedPreset.targetWPM)
+        ScriptMetrics.measure(text: draft, wordsPerMinute: model.effectiveTargetWPM(for: selectedPreset))
     }
 
     var body: some View {
@@ -170,7 +170,7 @@ struct QuickComposerSheet: View {
                                         selectedPresetID = preset.id
                                         model.apply(preset: preset)
                                     } label: {
-                                        Label("\(preset.name) · \(preset.targetWPM) WPM", systemImage: preset.systemImage)
+                                        Label("\(preset.name) · \(model.effectiveTargetWPM(for: preset)) WPM", systemImage: preset.systemImage)
                                     }
                                 }
                             } label: {
@@ -300,7 +300,7 @@ struct QuickComposerSheet: View {
 
                 HStack {
                     Text(metrics.spokenWordCount > 0
-                         ? "\(metrics.summaryLabel) · \(selectedPreset.targetWPM) WPM"
+                         ? "\(metrics.summaryLabel) · \(model.effectiveTargetWPM(for: selectedPreset)) WPM"
                          : "Tap a starter preset or paste text to launch")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(palette.textTertiary)

@@ -40,17 +40,40 @@ final class ScriptLibraryStore {
     @ObservationIgnored private var isSyncing = false
     @ObservationIgnored private var needsFollowUpSync = false
     @ObservationIgnored private var lanBroadcastTask: Task<Void, Never>?
+    @ObservationIgnored private let baselineWPMProvider: () -> Int?
+    @ObservationIgnored private let paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator
+    @ObservationIgnored private let paceCalibrationPreferenceProvider: () -> SyncedPaceCalibration?
+    @ObservationIgnored private let applySyncedPaceCalibrationHandler: (SyncedPaceCalibration, CreatorPresetID?) -> (changed: Bool, previousBaselineWPM: Int?)
+    @ObservationIgnored private let iCloudSyncEnabledProvider: () -> Bool
     @ObservationIgnored private var lastCloudSyncAttemptAt: Date?
 
     init(
         persistence: ScriptLibraryPersistence = ScriptLibraryPersistence(),
         syncCoordinator: ScriptSyncCoordinator? = nil,
         notifyService: Bool = true,
+        baselineWPMProvider: @escaping () -> Int? = { NotchSettings.shared.calibratedBaselineWPM },
+        paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator? = nil,
+        paceCalibrationPreferenceProvider: (() -> SyncedPaceCalibration?)? = nil,
+        applySyncedPaceCalibrationHandler: ((SyncedPaceCalibration, CreatorPresetID?) -> (changed: Bool, previousBaselineWPM: Int?))? = nil,
+        iCloudSyncEnabledProvider: (() -> Bool)? = nil,
         pronunciationPersistence: PronunciationDictionaryPersistence? = nil,
         pronunciationSyncCoordinator: PronunciationSyncCoordinator? = nil
     ) {
         self.persistence = persistence
         self.notifyService = notifyService
+        self.baselineWPMProvider = baselineWPMProvider
+        self.paceCalibrationSyncCoordinator = paceCalibrationSyncCoordinator
+            ?? PaceCalibrationSyncCoordinator.makeDefault()
+        self.paceCalibrationPreferenceProvider = paceCalibrationPreferenceProvider ?? {
+            notifyService ? NotchSettings.shared.paceCalibrationPreference : nil
+        }
+        self.applySyncedPaceCalibrationHandler = applySyncedPaceCalibrationHandler ?? { synced, presetID in
+            guard notifyService else { return (false, nil) }
+            return NotchSettings.shared.applySyncedPaceCalibration(synced, activePresetID: presetID)
+        }
+        self.iCloudSyncEnabledProvider = iCloudSyncEnabledProvider ?? {
+            NotchSettings.shared.iCloudSyncEnabled
+        }
         let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
         self.syncCoordinator = coordinator
 
@@ -240,11 +263,27 @@ final class ScriptLibraryStore {
         repeat {
             needsFollowUpSync = false
             lastCloudSyncAttemptAt = Date()
+            let syncEnabled = iCloudSyncEnabledProvider()
+            let localPace = paceCalibrationPreferenceProvider()
+            if let syncedPace = await paceCalibrationSyncCoordinator.synchronize(
+                local: localPace,
+                enabled: syncEnabled
+            ) {
+                let outcome = applySyncedPaceCalibrationHandler(syncedPace, activeScript?.presetID)
+                if outcome.changed {
+                    _ = applyCalibratedBaselineWPM(
+                        syncedPace.baselineWPM,
+                        previousBaselineWPM: outcome.previousBaselineWPM,
+                        includeActiveScript: false,
+                        triggerCloudSync: false
+                    )
+                }
+            }
             let merged = await syncCoordinator.synchronize(
                 scriptsProvider: { [weak self] in self?.allScripts ?? [] },
                 foldersProvider: { [weak self] in self?.allFolders ?? [] },
                 snippetsProvider: { [weak self] in self?.allSnippets ?? [] },
-                enabled: NotchSettings.shared.iCloudSyncEnabled
+                enabled: syncEnabled
             )
             let scriptsChanged = applyMergedScripts(
                 merged.scripts,
@@ -256,7 +295,7 @@ final class ScriptLibraryStore {
             let localFolderEdited = applyMergedFolders(merged.folders)
             let pronBeforeSync = pronunciationStore.dictionary
             let localPronunciationEdited = await pronunciationStore.syncWithCloud(
-                enabled: NotchSettings.shared.iCloudSyncEnabled
+                enabled: syncEnabled
             )
             if notifyService && pronunciationStore.dictionary != pronBeforeSync {
                 TextreamService.shared.refreshPronunciationHintsForActiveSession()
@@ -268,7 +307,7 @@ final class ScriptLibraryStore {
                 notifyLANPeers: true
             )
             if (localFolderEdited || localPronunciationEdited || snippetOutcome.localWon || (scriptsChanged && merged.scripts != allScripts))
-                && NotchSettings.shared.iCloudSyncEnabled {
+                && syncEnabled {
                 needsFollowUpSync = true
             }
         } while needsFollowUpSync
@@ -276,8 +315,25 @@ final class ScriptLibraryStore {
 
     @discardableResult
     func handleRemoteCloudKitNotification() async -> BackgroundPullResult {
-        guard NotchSettings.shared.iCloudSyncEnabled else { return .noData }
+        guard iCloudSyncEnabledProvider() else { return .noData }
         lastCloudSyncAttemptAt = Date()
+        var paceDidChange = false
+        let localPace = paceCalibrationPreferenceProvider()
+        if let syncedPace = await paceCalibrationSyncCoordinator.pullRemote(
+            local: localPace,
+            enabled: true
+        ) {
+            let outcome = applySyncedPaceCalibrationHandler(syncedPace, activeScript?.presetID)
+            if outcome.changed {
+                paceDidChange = true
+                _ = applyCalibratedBaselineWPM(
+                    syncedPace.baselineWPM,
+                    previousBaselineWPM: outcome.previousBaselineWPM,
+                    includeActiveScript: false,
+                    triggerCloudSync: false
+                )
+            }
+        }
         let outcome = await syncCoordinator.pullRemoteChanges(
             snapshotProvider: { [weak self] in self?.allScripts ?? [] },
             enabled: true
@@ -306,7 +362,7 @@ final class ScriptLibraryStore {
         } else {
             snippetsChanged = false
         }
-        if outcome.result == .newData || pronResult == .newData || snippetsChanged {
+        if outcome.result == .newData || pronResult == .newData || snippetsChanged || paceDidChange {
             return .newData
         }
         if outcome.result == .failed || pronResult == .failed {
@@ -316,6 +372,7 @@ final class ScriptLibraryStore {
     }
 
     func handleCloudAccountChanged() async {
+        await paceCalibrationSyncCoordinator.handleAccountChanged()
         await syncCoordinator.handleAccountChanged()
         await pronunciationStore.handleCloudAccountChanged()
         await startCloudSyncOnLaunch()
@@ -693,8 +750,9 @@ final class ScriptLibraryStore {
         tags: [String] = [],
         pageTitles: [String] = []
     ) -> DanteScript {
-        let preset = presetID.map { CreatorPreset.preset(for: $0) }
-        let resolvedWPM = ScriptMetrics.clampedWPM(targetWPM ?? preset?.targetWPM ?? ScriptMetrics.defaultWPM)
+        let resolvedWPM = ScriptMetrics.clampedWPM(
+            targetWPM ?? CreatorPreset.effectiveTargetWPM(for: presetID, baseline: baselineWPMProvider())
+        )
         let resolvedFolderID: UUID?
         if let folderID {
             resolvedFolderID = validFolderIDs.contains(folderID) ? folderID : nil
@@ -722,6 +780,52 @@ final class ScriptLibraryStore {
         scheduleSync()
         scheduleLANBroadcast()
         return script
+    }
+
+    /// Applies a newly calibrated (or reset) personal baseline WPM across the active script
+    /// and uncustomized default-target library scripts in a single O(N) pass, delegating to
+    /// `PaceCalibrationPolicy` so tombstones, Welcome seeds, and custom targets stay intact.
+    @discardableResult
+    func applyCalibratedBaselineWPM(
+        _ newBaselineWPM: Int?,
+        previousBaselineWPM: Int?,
+        includeActiveScript: Bool = true,
+        triggerCloudSync: Bool = true
+    ) -> Set<UUID> {
+        let update = PaceCalibrationPolicy.applyingBaselineChange(
+            to: allScripts,
+            activeScriptID: includeActiveScript ? selectedScriptID : nil,
+            previousBaselineWPM: previousBaselineWPM,
+            newBaselineWPM: newBaselineWPM
+        )
+
+        var didScheduleSync = false
+        if update.hasChanges {
+            allScripts = ScriptLibraryPersistence.sorted(update.scripts)
+            scripts = allScripts.filter { !$0.isDeleted }
+            persistence.save(allScripts)
+            if triggerCloudSync && update.shouldTriggerSync {
+                scheduleSync()
+                didScheduleSync = true
+            }
+            scheduleLANBroadcast()
+        }
+
+        if triggerCloudSync && !didScheduleSync && notifyService && iCloudSyncEnabledProvider() {
+            scheduleSync()
+        }
+
+        if notifyService {
+            if let active = activeScript, TextreamService.shared.activeScriptID == selectedScriptID {
+                TextreamService.shared.activeTargetWPM = active.targetWPM
+            } else if TextreamService.shared.currentFileURL != nil {
+                TextreamService.shared.activeTargetWPM = PaceCalibrationPolicy.effectiveBaselineWPM(
+                    calibrated: newBaselineWPM
+                )
+            }
+        }
+
+        return update.changedIDs
     }
 
     func selectScript(_ script: DanteScript) {
@@ -909,7 +1013,7 @@ final class ScriptLibraryStore {
 extension NotchSettings {
     func apply(preset: CreatorPreset) {
         listeningMode = preset.prefersWordTracking ? .wordTracking : .classic
-        scrollSpeed = preset.recommendedScrollWordsPerSecond
+        scrollSpeed = preset.recommendedScrollWordsPerSecond(forBaseline: calibratedBaselineWPM)
         fontSizePreset = preset.prefersLargeFont ? .lg : .sm
         readingPosition = preset.prefersNearCamera ? .nearTop : .centered
         showParagraphDividers = preset.prefersParagraphDividers
