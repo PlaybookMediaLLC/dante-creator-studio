@@ -938,4 +938,143 @@ final class MultiLanguageVariantsTests: XCTestCase {
         _ = store.mergeFromLAN(remoteScripts: [deletedES])
         XCTAssertEqual(store.selectedScriptID, en.id)
     }
+
+    @MainActor
+    func testVariantGroupIndexStaysFreshAcrossPaceHooksAndExternalLinkedFileUpdates() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dante-variant-index-fresh-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let coordinator = LocalFileSyncCoordinator(
+            persistence: LinkedFilePersistence(fileURL: tempDir.appendingPathComponent("linked-files.json"))
+        )
+        let store = ScriptLibraryStore(
+            persistence: ScriptLibraryPersistence(fileURL: tempDir.appendingPathComponent("scripts.json")),
+            syncCoordinator: ScriptSyncCoordinator(transport: InMemoryScriptSyncTransport()),
+            notifyService: false,
+            localFileSync: coordinator
+        )
+
+        let en = store.createScript(title: "Launch Video", pages: ["Hello world"])
+        guard case .created(let es, _) = store.createLanguageVariant(from: en.id, localeIdentifier: "es-ES") else {
+            return XCTFail("Expected created es-ES variant")
+        }
+        XCTAssertEqual(store.selectedScriptID, es.id)
+
+        // 1. applyCalibratedBaselineWPM refreshes variantGroupIndex snapshots
+        _ = store.applyCalibratedBaselineWPM(168, previousBaselineWPM: nil, includeActiveScript: true, triggerCloudSync: false)
+        let afterPace = store.linkedVariants(for: es)
+        XCTAssertEqual(afterPace.first(where: { $0.id == en.id })?.targetWPM, 168)
+        XCTAssertEqual(afterPace.first(where: { $0.id == es.id })?.targetWPM, 168)
+
+        // 2. updateActiveHookVariants debounced fast-path updates variantGroupIndex in place
+        XCTAssertTrue(store.updateActiveHookVariants(["Gancho A", "Gancho B"], activeIndex: 1, immediateDiskWrite: false))
+        let afterDebouncedHooks = store.linkedVariants(for: es)
+        XCTAssertEqual(afterDebouncedHooks.first(where: { $0.id == es.id })?.hookVariants, ["Gancho A", "Gancho B"])
+        XCTAssertEqual(afterDebouncedHooks.first(where: { $0.id == es.id })?.activeHookVariantIndex, 1)
+
+        // 3. updateActiveHookVariants immediate-write path refreshes variantGroupIndex
+        XCTAssertTrue(store.updateActiveHookVariants(["Gancho A", "Gancho B", "Gancho C"], activeIndex: 2, immediateDiskWrite: true))
+        let afterImmediateHooks = store.linkedVariants(for: es)
+        XCTAssertEqual(afterImmediateHooks.first(where: { $0.id == es.id })?.hookVariants, ["Gancho A", "Gancho B", "Gancho C"])
+        XCTAssertEqual(afterImmediateHooks.first(where: { $0.id == es.id })?.activeHookVariantIndex, 2)
+
+        // 4. updateHookVariant targeted inline edit refreshes variantGroupIndex
+        XCTAssertTrue(store.updateHookVariant(scriptID: es.id, at: 1, replacing: "Gancho B", with: "Gancho B Revisado"))
+        let afterInlineHook = store.linkedVariants(for: es)
+        XCTAssertEqual(afterInlineHook.first(where: { $0.id == es.id })?.hookVariants, ["Gancho A", "Gancho B Revisado", "Gancho C"])
+
+        // 5. applyExternalLinkedFileUpdateInternal refreshes variantGroupIndex with updated pages & pageTitles
+        store.applyExternalLinkedFileUpdateInternal(
+            scriptID: es.id,
+            pages: ["Hola desde Markdown local"],
+            pageTitles: ["Introduccion"]
+        )
+        let afterExternalFile = store.linkedVariants(for: es)
+        XCTAssertEqual(afterExternalFile.first(where: { $0.id == es.id })?.pages, ["Hola desde Markdown local"])
+        XCTAssertEqual(afterExternalFile.first(where: { $0.id == es.id })?.pageTitles, ["Introduccion"])
+    }
+
+    @MainActor
+    func testCreateLanguageVariantUpdatesLocalFileSyncActiveScriptWatcher() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dante-variant-filesync-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let timing = LocalFileSyncTiming(
+            watchDebounce: .milliseconds(25),
+            watchMaxWait: .milliseconds(100),
+            writeBackDebounce: .milliseconds(40),
+            pathRetryDelaysMs: [15, 35]
+        )
+        let coordinator = LocalFileSyncCoordinator(
+            persistence: LinkedFilePersistence(fileURL: tempDir.appendingPathComponent("linked-files.json")),
+            timing: timing
+        )
+        let store = ScriptLibraryStore(
+            persistence: ScriptLibraryPersistence(fileURL: tempDir.appendingPathComponent("scripts.json")),
+            syncCoordinator: ScriptSyncCoordinator(transport: InMemoryScriptSyncTransport()),
+            notifyService: false,
+            localFileSync: coordinator
+        )
+        addTeardownBlock {
+            await coordinator.stopAllWatchers()
+        }
+
+        let enURL = tempDir.appendingPathComponent("launch-en.md")
+        let esURL = tempDir.appendingPathComponent("launch-es.md")
+        try "Hello from English Markdown".write(to: enURL, atomically: true, encoding: .utf8)
+        try "Hola desde Markdown".write(to: esURL, atomically: true, encoding: .utf8)
+
+        let en = store.createScript(title: "Launch", pages: ["Hello from English Markdown"])
+        _ = try await store.localFileSync.linkScript(en.id, to: enURL, writeBackEnabled: false)
+        XCTAssertEqual(store.localFileSync.activeWatcherCount, 1)
+
+        // Creating a new unlinked es-ES variant switches active script -> stops watcher on EN
+        guard case .created(let es, _) = store.createLanguageVariant(from: en.id, localeIdentifier: "es-ES") else {
+            return XCTFail("Expected created es-ES variant")
+        }
+        let stoppedAfterCreate = await waitUntilMainActor {
+            store.localFileSync.activeWatcherCount == 0
+        }
+        XCTAssertTrue(stoppedAfterCreate, "Expected localFileSync watcher to stop when switching to unlinked created variant")
+
+        // Link ES variant to es.md, unlink EN, switch back to EN (0 watchers),
+        // then trigger deduplicated .existing(es) branch -> must re-activate ES watcher.
+        _ = try await store.localFileSync.linkScript(es.id, to: esURL, writeBackEnabled: false)
+        XCTAssertEqual(store.localFileSync.activeWatcherCount, 1)
+        await store.localFileSync.unlinkScript(en.id)
+        store.selectScript(en)
+        let stoppedOnUnlinkedEN = await waitUntilMainActor {
+            store.localFileSync.activeWatcherCount == 0
+        }
+        XCTAssertTrue(stoppedOnUnlinkedEN)
+
+        guard case .existing(let deduplicatedES) = store.createLanguageVariant(from: en.id, localeIdentifier: "es-ES") else {
+            return XCTFail("Expected deduplicated existing es-ES variant")
+        }
+        XCTAssertEqual(deduplicatedES.id, es.id)
+        let resumedAfterExisting = await waitUntilMainActor {
+            store.localFileSync.activeWatcherCount == 1
+        }
+        XCTAssertTrue(resumedAfterExisting, "Expected localFileSync watcher to activate when selecting deduplicated existing variant")
+    }
+
+    @MainActor
+    private func waitUntilMainActor(
+        timeout: TimeInterval = 5.0,
+        pollIntervalNs: UInt64 = 15_000_000,
+        condition: @MainActor () -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: pollIntervalNs)
+        }
+        return condition()
+    }
 }
