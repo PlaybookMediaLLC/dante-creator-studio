@@ -242,7 +242,16 @@ struct ContentView: View {
     }
 
     private var activeMetrics: ScriptMetrics {
-        activeSectionBreakdown.aggregateMetrics
+        if service.currentFileURL == nil,
+           let activeHook = service.activeHookText,
+           activeHook.contains(where: { !$0.isWhitespace }) {
+            return ScriptMetrics.measure(
+                activeHook: activeHook,
+                pages: service.pages,
+                wordsPerMinute: activeTargetWPM
+            )
+        }
+        return activeSectionBreakdown.aggregateMetrics
     }
 
     private var setupChecklist: CreatorSetupChecklistState {
@@ -279,7 +288,7 @@ struct ContentView: View {
     }
 
     private var hasAnyContent: Bool {
-        service.pages.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        service.hasPlayableContent
     }
 
     private var isRecording: Bool {
@@ -937,12 +946,18 @@ struct ContentView: View {
         pendingRemoteReload = false
         guard service.currentFileURL == nil,
               let active = library.activeScript else { return }
+        let switchingScripts = service.activeScriptID != active.id
         service.activeScriptID = active.id
         service.activeScriptTitle = active.displayTitle
         service.activeTargetWPM = active.targetWPM
         service.pages = active.pages
         service.pageTitles = active.pageTitles
         service.savedPages = active.pages
+        service.hookVariants = active.hookVariants
+        service.activeHookVariantIndex = active.clampedActiveHookVariantIndex
+        if switchingScripts || service.nonEmptyHookVariantCount < 2 {
+            service.filmAllHookVariants = false
+        }
         if service.currentPageIndex >= active.pages.count {
             service.currentPageIndex = max(0, active.pages.count - 1)
         }
@@ -983,11 +998,15 @@ struct ContentView: View {
                 service.activeScriptID = active.id
                 service.activeScriptTitle = active.displayTitle
                 service.activeTargetWPM = active.targetWPM
+                service.hookVariants = active.hookVariants
+                service.activeHookVariantIndex = active.clampedActiveHookVariantIndex
             } else if service.activeScriptID == nil && service.pages == active.pages {
                 service.pageTitles = active.pageTitles
                 service.activeScriptID = active.id
                 service.activeScriptTitle = active.displayTitle
                 service.activeTargetWPM = active.targetWPM
+                service.hookVariants = active.hookVariants
+                service.activeHookVariantIndex = active.clampedActiveHookVariantIndex
             }
         }
         service.canAutoStartPrompterFromOBS = { [self] in
@@ -2500,6 +2519,81 @@ struct ContentView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
+            if service.currentFileURL == nil {
+                HookVariantsStripView(
+                    variants: service.hookVariants,
+                    activeIndex: service.activeHookVariantIndex,
+                    targetWPM: activeTargetWPM,
+                    filmAllHookVariants: $service.filmAllHookVariants,
+                    isDisabled: isRunning || isRecording,
+                    palette: palette,
+                    reduceMotion: reduceMotion,
+                    onSelectVariant: { index in
+                        guard service.hookVariants.indices.contains(index) else { return }
+                        service.activeHookVariantIndex = index
+                        library.updateActiveHookVariants(
+                            service.hookVariants,
+                            activeIndex: index,
+                            immediateDiskWrite: true
+                        )
+                    },
+                    onAddVariant: {
+                        guard service.hookVariants.count < DanteScript.maxHookVariantsCount else { return }
+                        var candidate = service.hookVariants
+                        candidate.append("")
+                        let newIndex = candidate.count - 1
+                        guard library.updateActiveHookVariants(
+                            candidate,
+                            activeIndex: newIndex,
+                            immediateDiskWrite: true
+                        ) else { return }
+                        service.hookVariants = candidate
+                        service.activeHookVariantIndex = newIndex
+                    },
+                    onUpdateVariant: { index, newValue in
+                        guard service.hookVariants.indices.contains(index) else { return }
+                        var candidate = service.hookVariants
+                        candidate[index] = newValue
+                        guard library.updateActiveHookVariants(
+                            candidate,
+                            activeIndex: service.activeHookVariantIndex,
+                            immediateDiskWrite: false
+                        ) else { return }
+                        service.hookVariants = candidate
+                        if service.nonEmptyHookVariantCount < 2 && service.filmAllHookVariants {
+                            service.filmAllHookVariants = false
+                        }
+                    },
+                    onRemoveVariant: { index in
+                        guard service.hookVariants.indices.contains(index) else { return }
+                        var candidate = service.hookVariants
+                        candidate.remove(at: index)
+                        let nextIndex: Int
+                        if candidate.isEmpty {
+                            nextIndex = 0
+                        } else if service.activeHookVariantIndex > index {
+                            nextIndex = service.activeHookVariantIndex - 1
+                        } else {
+                            nextIndex = DanteScript.clampedHookVariantIndex(
+                                service.activeHookVariantIndex,
+                                count: candidate.count
+                            )
+                        }
+                        guard library.updateActiveHookVariants(
+                            candidate,
+                            activeIndex: nextIndex,
+                            immediateDiskWrite: true
+                        ) else { return }
+                        service.hookVariants = candidate
+                        service.activeHookVariantIndex = nextIndex
+                        if service.nonEmptyHookVariantCount < 2 {
+                            service.filmAllHookVariants = false
+                        }
+                    }
+                )
+                .id(activeScript?.id)
+            }
+
             if breakdown.shouldDisplayBar {
                 HStack {
                     Spacer(minLength: 0)
@@ -2968,14 +3062,15 @@ struct ContentView: View {
             .help("Apply a Creator Format Preset")
 
             // Target duration pill (e.g., 60s Shorts target)
+            let targetPillMetrics = activeMetrics
             if let targetSeconds = activeTargetDurationSeconds,
-               activeMetrics.spokenWordCount > 0 {
-                let isWithinTarget = activeMetrics.estimatedSeconds <= targetSeconds
+               targetPillMetrics.spokenWordCount > 0 {
+                let isWithinTarget = targetPillMetrics.estimatedSeconds <= targetSeconds
                 let tint = isWithinTarget ? palette.statusSuccess : palette.statusWarningText
                 Label(
                     isWithinTarget
                         ? "Fits \(targetSeconds)s"
-                        : "+\(activeMetrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s",
+                        : "+\(targetPillMetrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s",
                     systemImage: isWithinTarget ? "checkmark.circle.fill" : "clock.badge.exclamationmark"
                 )
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -4335,10 +4430,16 @@ struct ContentView: View {
     }
 
     private func loadScriptIntoEditor(_ script: DanteScript, preservePageIndex: Bool = false) {
+        library.flushPendingDiskSave()
         pendingRemoteReload = false
         service.pages = script.pages
         service.pageTitles = script.pageTitles
         service.savedPages = script.pages
+        service.hookVariants = script.hookVariants
+        service.activeHookVariantIndex = script.clampedActiveHookVariantIndex
+        if !preservePageIndex || service.nonEmptyHookVariantCount < 2 {
+            service.filmAllHookVariants = false
+        }
         if preservePageIndex {
             service.currentPageIndex = min(max(0, service.currentPageIndex), max(0, script.pages.count - 1))
         } else {
@@ -4388,6 +4489,7 @@ struct ContentView: View {
             return
         }
         guard hasAnyContent else { return }
+        library.flushPendingDiskSave()
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false

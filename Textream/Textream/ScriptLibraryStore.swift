@@ -40,6 +40,7 @@ final class ScriptLibraryStore {
     @ObservationIgnored private var isSyncing = false
     @ObservationIgnored private var needsFollowUpSync = false
     @ObservationIgnored private var lanBroadcastTask: Task<Void, Never>?
+    @ObservationIgnored private var diskSaveTask: Task<Void, Never>?
     @ObservationIgnored private let baselineWPMProvider: () -> Int?
     @ObservationIgnored private let paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator
     @ObservationIgnored private let paceCalibrationPreferenceProvider: () -> SyncedPaceCalibration?
@@ -711,7 +712,9 @@ final class ScriptLibraryStore {
             if previousActive?.pages != active.pages
                 || previousActive?.pageTitles != active.pageTitles
                 || previousActive?.title != active.title
-                || previousActive?.targetWPM != active.targetWPM {
+                || previousActive?.targetWPM != active.targetWPM
+                || previousActive?.hookVariants != active.hookVariants
+                || previousActive?.clampedActiveHookVariantIndex != active.clampedActiveHookVariantIndex {
                 remoteReloadRevision &+= 1
                 onActiveScriptUpdatedRemotely?(active)
             }
@@ -829,8 +832,102 @@ final class ScriptLibraryStore {
     }
 
     func selectScript(_ script: DanteScript) {
+        flushPendingDiskSave()
         selectedScriptID = script.id
         syncActiveScriptToService(script)
+    }
+
+    func flushPendingDiskSave() {
+        guard diskSaveTask != nil else { return }
+        diskSaveTask?.cancel()
+        diskSaveTask = nil
+        persistence.save(allScripts)
+    }
+
+    private func persistScripts(immediateDiskWrite: Bool) {
+        if immediateDiskWrite {
+            diskSaveTask?.cancel()
+            diskSaveTask = nil
+            persistence.save(allScripts)
+        } else {
+            diskSaveTask?.cancel()
+            diskSaveTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, let self else { return }
+                self.diskSaveTask = nil
+                self.persistence.save(self.allScripts)
+            }
+        }
+    }
+
+    /// Updates hook variants and active hook selection on the active script, enforcing the 5-variant cap
+    /// and combined CloudKit/LAN 512 KB byte budget while debouncing disk writes during typing.
+    @discardableResult
+    func updateActiveHookVariants(
+        _ hookVariants: [String],
+        activeIndex: Int,
+        immediateDiskWrite: Bool = false
+    ) -> Bool {
+        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return false }
+        let boundedHooks = Array(hookVariants.prefix(DanteScript.maxHookVariantsCount))
+        let clampedIndex = DanteScript.clampedHookVariantIndex(activeIndex, count: boundedHooks.count)
+
+        var candidate = allScripts[idx]
+        candidate.hookVariants = boundedHooks
+        candidate.activeHookVariantIndex = clampedIndex
+        guard candidate.estimatedPayloadUTF8Bytes <= StudioBonjour.maxSingleScriptBytes else { return false }
+
+        guard allScripts[idx].hookVariants != boundedHooks
+            || allScripts[idx].clampedActiveHookVariantIndex != clampedIndex else {
+            return true
+        }
+        if let fid = candidate.folderID, !validFolderIDs.contains(fid) {
+            candidate.folderID = nil
+        }
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
+        if immediateDiskWrite {
+            allScripts = ScriptLibraryPersistence.sorted(allScripts)
+            scripts = allScripts.filter { !$0.isDeleted }
+        } else if let visibleIdx = scripts.firstIndex(where: { $0.id == candidate.id }) {
+            // Update in place during debounced typing to avoid O(N log N) library resort on every keystroke.
+            scripts[visibleIdx] = candidate
+        } else {
+            allScripts = ScriptLibraryPersistence.sorted(allScripts)
+            scripts = allScripts.filter { !$0.isDeleted }
+        }
+        persistScripts(immediateDiskWrite: immediateDiskWrite)
+        scheduleSync()
+        scheduleLANBroadcast()
+        return true
+    }
+
+    /// Targeted single-hook update for mid-take inline edits so remote edits to other hooks/pages are never clobbered.
+    @discardableResult
+    func updateHookVariant(
+        scriptID: UUID,
+        at variantIndex: Int,
+        replacing expectedText: String,
+        with newText: String
+    ) -> Bool {
+        guard let idx = allScripts.firstIndex(where: { $0.id == scriptID && !$0.isDeleted }),
+              allScripts[idx].hookVariants.indices.contains(variantIndex),
+              allScripts[idx].hookVariants[variantIndex] == expectedText else {
+            return false
+        }
+        guard expectedText != newText else { return true }
+        var candidate = allScripts[idx]
+        candidate.hookVariants[variantIndex] = newText
+        guard candidate.estimatedPayloadUTF8Bytes <= StudioBonjour.maxSingleScriptBytes else { return false }
+
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
+        allScripts = ScriptLibraryPersistence.sorted(allScripts)
+        scripts = allScripts.filter { !$0.isDeleted }
+        persistScripts(immediateDiskWrite: true)
+        scheduleSync()
+        scheduleLANBroadcast()
+        return true
     }
 
     func updateActivePages(_ pages: [String], pageTitles: [String]? = nil) {
@@ -847,7 +944,7 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
-        persistence.save(allScripts)
+        persistScripts(immediateDiskWrite: true)
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -980,7 +1077,9 @@ final class ScriptLibraryStore {
             tags: existing.tags,
             pageTitles: existing.pageTitles,
             localeIdentifier: existing.localeIdentifier,
-            speakerVoiceAssignments: existing.speakerVoiceAssignments
+            speakerVoiceAssignments: existing.speakerVoiceAssignments,
+            hookVariants: existing.hookVariants,
+            activeHookVariantIndex: existing.clampedActiveHookVariantIndex
         )
         allScripts.insert(copy, at: 0)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)

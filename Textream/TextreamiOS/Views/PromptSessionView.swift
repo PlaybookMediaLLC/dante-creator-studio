@@ -43,6 +43,8 @@ struct PromptSessionView: View {
     private let onDisplaySettingsChanged: (PromptDisplaySettings) -> Void
     private let onCaptureSettingsChanged: (CaptureRigSettings) -> Void
     private let onPagesDidUpdate: ([String], UUID?) -> Void
+    private let onHookVariantsDidUpdate: ([String], UUID?) -> Void
+    private let onHookVariantDidUpdate: (UUID?, Int, String, String) -> Void
     #if DEBUG
     private let usesCameraRigPreviewFixture: Bool
     #endif
@@ -58,12 +60,16 @@ struct PromptSessionView: View {
         onScrollSpeedChanged: @escaping (Double) -> Void = { _ in },
         onDisplaySettingsChanged: @escaping (PromptDisplaySettings) -> Void = { _ in },
         onCaptureSettingsChanged: @escaping (CaptureRigSettings) -> Void = { _ in },
-        onPagesDidUpdate: @escaping ([String], UUID?) -> Void = { _, _ in }
+        onPagesDidUpdate: @escaping ([String], UUID?) -> Void = { _, _ in },
+        onHookVariantsDidUpdate: @escaping ([String], UUID?) -> Void = { _, _ in },
+        onHookVariantDidUpdate: @escaping (UUID?, Int, String, String) -> Void = { _, _, _, _ in }
     ) {
         self.onScrollSpeedChanged = onScrollSpeedChanged
         self.onDisplaySettingsChanged = onDisplaySettingsChanged
         self.onCaptureSettingsChanged = onCaptureSettingsChanged
         self.onPagesDidUpdate = onPagesDidUpdate
+        self.onHookVariantsDidUpdate = onHookVariantsDidUpdate
+        self.onHookVariantDidUpdate = onHookVariantDidUpdate
         #if DEBUG
         self.usesCameraRigPreviewFixture = false
         #endif
@@ -82,6 +88,8 @@ struct PromptSessionView: View {
         self.onDisplaySettingsChanged = { _ in }
         self.onCaptureSettingsChanged = { _ in }
         self.onPagesDidUpdate = { _, _ in }
+        self.onHookVariantsDidUpdate = { _, _ in }
+        self.onHookVariantDidUpdate = { _, _, _, _ in }
         self.usesCameraRigPreviewFixture = usesCameraRigPreviewFixture
         let sessionController = PromptSessionController(configuration: configuration)
         if usesCameraRigPreviewFixture {
@@ -472,8 +480,12 @@ struct PromptSessionView: View {
                         mirrorAxis: displaySettings.mirrorAxis,
                         showsControls: !(isMirrorActive && !showsSessionControls),
                         reduceMotion: accessibilityReduceMotion,
+                        headlineOverride: controller.hookResetCueHeadline,
+                        skipTitleOverride: controller.isHookResetCueActive ? "Next Now" : nil,
+                        suppressVoiceOverAnnouncements: controller.isHookResetCueActive
+                            && (controller.captureController.isRecording || controller.configuration.followMode.requiresMicrophone),
                         onSkip: { controller.skipPreRoll() },
-                        onCancel: { controller.cancelPreRoll() }
+                        onCancel: { controller.cancelPreRollOrStopRecording() }
                     )
                     .padding(.top, safeAreaTopClearance + 8)
                     .padding(
@@ -755,6 +767,8 @@ struct PromptSessionView: View {
         .onAppear {
             isPromptSessionVisible = true
             controller.onPagesDidUpdate = onPagesDidUpdate
+            controller.onHookVariantsDidUpdate = onHookVariantsDidUpdate
+            controller.onHookVariantDidUpdate = onHookVariantDidUpdate
             controller.onRequestOpenInlineEdit = {
                 openInlineEditSheet()
             }
@@ -882,9 +896,10 @@ struct PromptSessionView: View {
                 isShowingMirrorSettings = false
                 isShowingCameraRigSettings = false
                 isShowingSmartFitPanel = false
+                guard !controller.isHookResetCueActive else { return }
                 Task { @MainActor in
                     await Task.yield()
-                    if controller.isPreRollActive {
+                    if controller.isPreRollActive && !controller.isHookResetCueActive {
                         isPreRollFocused = true
                     }
                 }
@@ -982,6 +997,7 @@ struct PromptSessionView: View {
         let showsTelemetryRow = (controller.showsCamera && controller.captureController.isCameraAvailable)
             || controller.captureController.isAudioAvailable
             || (controller.paceSnapshot?.rollingWPM ?? 0) > 0
+            || controller.hookStageBadge != nil
         let telemetryWidth = foldLayout?.posture == .book ? stageWidth : geometry.size.width
         let topSafePadding = max(geometry.safeAreaInsets.top, 12)
 
@@ -1007,47 +1023,83 @@ struct PromptSessionView: View {
             .padding(.trailing, 16)
 
             if showsTelemetryRow {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        if controller.showsCamera, controller.captureController.isCameraAvailable {
-                            formatStatusPill
-                            focusLockStatusPill
+                HStack(spacing: 8) {
+                    if let badge = controller.hookStageBadge {
+                        let isHook = controller.isOnHookStage
+                        let accentTint = isHook
+                            ? Color(red: 196.0 / 255.0, green: 148.0 / 255.0, blue: 1.0)
+                            : Color(red: 74.0 / 255.0, green: 222.0 / 255.0, blue: 128.0 / 255.0)
+                        HStack(spacing: 5) {
+                            Image(systemName: isHook ? "bolt.horizontal.fill" : "doc.text.fill")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(accentTint)
+                            Text(badge)
+                                .font(.caption2.monospacedDigit().weight(.heavy))
+                                .tracking(0.6)
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
                         }
-
-                        if controller.captureController.isAudioAvailable {
-                            AudioRigHUDChip(
-                                meterStore: controller.captureController.audioMeterStore,
-                                activeInput: controller.captureController.activeAudioInput,
-                                showsMicName: telemetryWidth >= 360,
-                                onTap: {
-                                    guard !isPreRollOrLaunching else { return }
-                                    if controller.captureController.audioMeterStore.snapshot.isClippingLatched {
-                                        controller.resetAudioMeterClipLatch()
-                                    }
-                                    openCameraRigSettings()
-                                }
-                            )
-                            .disabled(isPreRollOrLaunching)
-                            .opacity(isPreRollOrLaunching ? 0.45 : 1)
-                        }
-
-                        if let snapshot = controller.paceSnapshot, snapshot.rollingWPM > 0 {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(iosPaceIndicatorColor(for: snapshot.status))
-                                    .frame(width: 6, height: 6)
-                                Text(snapshot.compactReadout)
-                                    .font(.caption2.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.94))
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 30)
-                            .background(.black.opacity(0.46), in: Capsule())
-                            .glassEffect(.regular.tint(.black.opacity(0.24)), in: .capsule)
-                        }
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 30)
+                        .background(Color.black.opacity(0.64), in: Capsule())
+                        .glassEffect(.regular.tint(.black.opacity(0.28)), in: .capsule)
+                        .overlay(
+                            Capsule()
+                                .stroke(accentTint.opacity(0.65), lineWidth: 1)
+                        )
+                        .scaleEffect(
+                            x: isMirrorActive ? displaySettings.mirrorAxis.scaleX : 1,
+                            y: isMirrorActive ? displaySettings.mirrorAxis.scaleY : 1
+                        )
+                        .padding(.leading, 18)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(controller.hookStageAccessibilityBadge ?? badge)
+                        .accessibilityIdentifier("iosHookStageBadge")
                     }
-                    .padding(.horizontal, 18)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            if controller.showsCamera, controller.captureController.isCameraAvailable {
+                                formatStatusPill
+                                focusLockStatusPill
+                            }
+
+                            if controller.captureController.isAudioAvailable {
+                                AudioRigHUDChip(
+                                    meterStore: controller.captureController.audioMeterStore,
+                                    activeInput: controller.captureController.activeAudioInput,
+                                    showsMicName: telemetryWidth >= 360,
+                                    onTap: {
+                                        guard !isPreRollOrLaunching else { return }
+                                        if controller.captureController.audioMeterStore.snapshot.isClippingLatched {
+                                            controller.resetAudioMeterClipLatch()
+                                        }
+                                        openCameraRigSettings()
+                                    }
+                                )
+                                .disabled(isPreRollOrLaunching)
+                                .opacity(isPreRollOrLaunching ? 0.45 : 1)
+                            }
+
+                            if let snapshot = controller.paceSnapshot, snapshot.rollingWPM > 0 {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(iosPaceIndicatorColor(for: snapshot.status))
+                                        .frame(width: 6, height: 6)
+                                    Text(snapshot.compactReadout)
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(.white.opacity(0.94))
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 30)
+                                .background(.black.opacity(0.46), in: Capsule())
+                                .glassEffect(.regular.tint(.black.opacity(0.24)), in: .capsule)
+                            }
+                        }
+                        .padding(.leading, controller.hookStageBadge == nil ? 18 : 0)
+                        .padding(.trailing, 18)
+                    }
                 }
                 .frame(minHeight: 44)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1990,7 +2042,7 @@ struct PromptSessionView: View {
                 RecordButton(
                     recordingState: controller.captureController.recordingState,
                     canStartRecording: controller.canRecord,
-                    isCountingDown: controller.isPreRollActive,
+                    isCountingDown: controller.isPreRollActive && !controller.isHookResetCueActive,
                     countdownRemaining: controller.preRollRemaining,
                     isLaunchingRecording: controller.isLaunchingRecording,
                     reduceMotion: accessibilityReduceMotion,
@@ -2855,7 +2907,7 @@ struct RecordControlPresentation: Equatable {
         countdownRemaining: Int = 0,
         isLaunchingRecording: Bool = false
     ) {
-        if isCountingDown {
+        if isCountingDown && recordingState == .idle {
             showsStopShape = false
             showsActivity = false
             isEnabled = true
@@ -3004,8 +3056,15 @@ private struct IOSPreRollOverlayView: View {
     let mirrorAxis: PromptMirrorAxis
     let showsControls: Bool
     let reduceMotion: Bool
+    var headlineOverride: String? = nil
+    var skipTitleOverride: String? = nil
+    var suppressVoiceOverAnnouncements: Bool = false
     let onSkip: () -> Void
     let onCancel: () -> Void
+
+    private var resolvedHeadline: String {
+        headlineOverride?.uppercased() ?? "GET READY"
+    }
 
     private var progress: Double {
         guard total > 0 else { return 0 }
@@ -3028,7 +3087,10 @@ private struct IOSPreRollOverlayView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Starting in \(remaining) \(remaining == 1 ? "second" : "seconds")")
+        .accessibilityLabel(
+            headlineOverride.map { "\($0), starting in \(remaining) \(remaining == 1 ? "second" : "seconds")" }
+                ?? "Starting in \(remaining) \(remaining == 1 ? "second" : "seconds")"
+        )
         .accessibilityIdentifier("iosPreRollOverlay")
         .onAppear {
             announceRemaining(remaining)
@@ -3039,9 +3101,9 @@ private struct IOSPreRollOverlayView: View {
     }
 
     private func announceRemaining(_ value: Int) {
-        // Announce positive countdown beats only; stay silent at t=0 so VoiceOver
-        // never bleeds into the start of a Record take.
-        guard value > 0 else { return }
+        // Announce positive countdown beats only; stay silent at t=0 and during
+        // live inter-hook reset cues so VoiceOver never bleeds into an open microphone.
+        guard !suppressVoiceOverAnnouncements, value > 0 else { return }
         AccessibilityNotification.Announcement("\(value)").post()
     }
 
@@ -3051,20 +3113,25 @@ private struct IOSPreRollOverlayView: View {
                 countdownRing(diameter: 44, lineWidth: 3.5, fontSize: 22)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("GET READY")
+                    Text(resolvedHeadline)
                         .font(.caption2.weight(.bold))
                         .tracking(1.1)
                         .foregroundStyle(.white.opacity(0.76))
                         .lineLimit(1)
-                    Text(isRecordMode ? "Recording soon" : "Starting in \(remaining)s")
+                    Text(
+                        headlineOverride != nil
+                            ? "Next hook in \(remaining)s"
+                            : (isRecordMode ? "Recording soon" : "Starting in \(remaining)s")
+                    )
                         .font(.footnote.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .accessibilityLabel(
-                            isRecordMode
-                                ? "Recording in \(remaining) \(remaining == 1 ? "second" : "seconds")"
-                                : "Starting in \(remaining) \(remaining == 1 ? "second" : "seconds")"
+                            headlineOverride.map { "\($0) in \(remaining) \(remaining == 1 ? "second" : "seconds")" }
+                                ?? (isRecordMode
+                                    ? "Recording in \(remaining) \(remaining == 1 ? "second" : "seconds")"
+                                    : "Starting in \(remaining) \(remaining == 1 ? "second" : "seconds")")
                         )
                 }
             }
@@ -3090,7 +3157,7 @@ private struct IOSPreRollOverlayView: View {
 
         return VStack(spacing: 14) {
             VStack(spacing: 12) {
-                Text("GET READY")
+                Text(resolvedHeadline)
                     .font(.caption.weight(.bold))
                     .tracking(1.6)
                     .foregroundStyle(.white.opacity(0.76))
@@ -3123,7 +3190,12 @@ private struct IOSPreRollOverlayView: View {
     private var actionControls: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                if !isRecordMode {
+                if let skipTitleOverride {
+                    Button(skipTitleOverride, action: onSkip)
+                        .buttonStyle(.glassProminent)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("skipPreRollButton")
+                } else if !isRecordMode {
                     Button("Start Now", action: onSkip)
                         .buttonStyle(.glassProminent)
                         .tint(Color.accentColor)
@@ -3141,9 +3213,9 @@ private struct IOSPreRollOverlayView: View {
             }
 
             HStack(spacing: 8) {
-                Button("Skip", action: onSkip)
+                Button(skipTitleOverride ?? "Skip", action: onSkip)
                     .buttonStyle(.glassProminent)
-                    .tint(isRecordMode ? .red : Color.accentColor)
+                    .tint((skipTitleOverride == nil && isRecordMode) ? .red : Color.accentColor)
                     .accessibilityIdentifier("skipPreRollButton")
 
                 Button(action: onCancel) {

@@ -166,10 +166,30 @@ class OverlayContent {
     var hotkeyMonitorStatus: GlobalHotkeyMonitorStatus = .globalActive
     var isAccessibilityBannerDismissed: Bool = false
 
-    func resetForNewSession(bannerDismissedForLaunch: Bool = false) {
-        isClassicPaused = false
+    // A/B Hook Variants live stage badge & inter-hook reset cue state
+    var hookStageBadge: String? = nil
+    var hookStageCompactBadge: String? = nil
+    var hookStageAccessibilityBadge: String? = nil
+    var isHookStageAutoAdvance: Bool = false
+    var isHookResetCueActive: Bool = false
+    var preRollHeadlineOverride: String? = nil
+    var preRollSkipTitleOverride: String? = nil
+
+    func resetTransientHookAndPreRollState() {
         preRollRemaining = 0
         preRollTotal = 0
+        hookStageBadge = nil
+        hookStageCompactBadge = nil
+        hookStageAccessibilityBadge = nil
+        isHookStageAutoAdvance = false
+        isHookResetCueActive = false
+        preRollHeadlineOverride = nil
+        preRollSkipTitleOverride = nil
+    }
+
+    func resetForNewSession(bannerDismissedForLaunch: Bool = false) {
+        isClassicPaused = false
+        resetTransientHookAndPreRollState()
         showPagePicker = false
         showSmartFitPopover = false
         jumpToPageIndex = nil
@@ -317,6 +337,9 @@ class NotchOverlayController: NSObject {
         pendingTakeText = nil
         overlayContent.preRollRemaining = 0
         overlayContent.preRollTotal = 0
+        overlayContent.isHookResetCueActive = false
+        overlayContent.preRollHeadlineOverride = nil
+        overlayContent.preRollSkipTitleOverride = nil
     }
 
     func requestAccessibilityFromOverlay() {
@@ -443,7 +466,13 @@ class NotchOverlayController: NSObject {
         awaitingOBSStart: Bool = false,
         bypassPreRoll: Bool = false,
         onSessionEnding: ((UUID?) -> Void)? = nil,
-        onComplete: (() -> Void)? = nil
+        onComplete: (() -> Void)? = nil,
+        timelineStageIndex: Int? = nil,
+        initialMarkerKind: TakeMarkerKind = .chapter,
+        hookStageBadge: String? = nil,
+        hookStageCompactBadge: String? = nil,
+        hookStageAccessibilityBadge: String? = nil,
+        isHookStageAutoAdvance: Bool = false
     ) {
         dismissGeneration &+= 1
         pendingDismissWorkItem?.cancel()
@@ -476,6 +505,10 @@ class NotchOverlayController: NSObject {
         overlayContent.hasNextPage = hasNextPage
         overlayContent.targetWPM = clampedWPM
         overlayContent.currentPageIndex = pageIndex
+        overlayContent.hookStageBadge = hookStageBadge
+        overlayContent.hookStageCompactBadge = hookStageCompactBadge
+        overlayContent.hookStageAccessibilityBadge = hookStageAccessibilityBadge
+        overlayContent.isHookStageAutoAdvance = isHookStageAutoAdvance
         overlayContent.sessionRevision &+= 1
         overlayContent.scriptTitle = resolvedTitle
         overlayContent.liveEffectiveCharCount = 0
@@ -499,7 +532,7 @@ class NotchOverlayController: NSObject {
 
         takeSession.beginSession(
             script: promptScript,
-            pageIndex: pageIndex,
+            pageIndex: timelineStageIndex ?? pageIndex,
             chapterTitle: chapterTitle,
             scriptID: scriptID,
             scriptTitle: resolvedTitle,
@@ -507,7 +540,8 @@ class NotchOverlayController: NSObject {
             anchorTimestamp: anchorTimestamp,
             obsAnchored: obsAnchored,
             awaitingOBSStart: awaitingOBSStart,
-            awaitingPreRoll: preRollDuration.isEnabled
+            awaitingPreRoll: preRollDuration.isEnabled,
+            initialMarkerKind: initialMarkerKind
         )
 
         let screen: NSScreen
@@ -636,7 +670,7 @@ class NotchOverlayController: NSObject {
         }
     }
 
-    private func beginActiveTake() {
+    private func beginActiveTake(markLiveStart: Bool = true) {
         guard !isDismissing, !speechRecognizer.shouldDismiss, panel != nil, !takeSession.isAwaitingOBSStart else {
             pendingTakeText = nil
             return
@@ -644,7 +678,9 @@ class NotchOverlayController: NSObject {
         guard let takeText = pendingTakeText else { return }
         pendingTakeText = nil
 
-        takeSession.markLiveStart()
+        if markLiveStart {
+            takeSession.markLiveStart()
+        }
 
         // Word tracking & silence-paused need the microphone; classic does not
         if NotchSettings.shared.listeningMode != .classic {
@@ -697,7 +733,15 @@ class NotchOverlayController: NSObject {
         pageIndex: Int,
         chapterTitle: String? = nil,
         hasNextPage: Bool,
-        startAtLastCard: Bool = false
+        startAtLastCard: Bool = false,
+        timelineStageIndex: Int? = nil,
+        markerKind: TakeMarkerKind? = nil,
+        hookStageBadge: String? = nil,
+        hookStageCompactBadge: String? = nil,
+        hookStageAccessibilityBadge: String? = nil,
+        isHookStageAutoAdvance: Bool = false,
+        hookResetCueSeconds: Int = 0,
+        hookResetCueNextLabel: String? = nil
     ) {
         if overlayContent.isInlineEditing {
             exitInlineEdit(reactivatePreviousApp: false)
@@ -705,7 +749,7 @@ class NotchOverlayController: NSObject {
         cancelPreRoll()
         activePromptText = text
 
-        // Fully reset speech state for new page (sessionRevision is NOT incremented on page flips)
+        // Fully reset speech state for new stage (sessionRevision is NOT incremented on stage flips)
         speechRecognizer.recognizedCharCount = 0
         speechRecognizer.shouldDismiss = false
         speechRecognizer.shouldAdvancePage = false
@@ -718,19 +762,78 @@ class NotchOverlayController: NSObject {
         )
         overlayContent.hasNextPage = hasNextPage
         overlayContent.currentPageIndex = pageIndex
+        overlayContent.hookStageBadge = hookStageBadge
+        overlayContent.hookStageCompactBadge = hookStageCompactBadge
+        overlayContent.hookStageAccessibilityBadge = hookStageAccessibilityBadge
+        overlayContent.isHookStageAutoAdvance = isHookStageAutoAdvance
         overlayContent.showPagePicker = false
         overlayContent.showSmartFitPopover = false
         overlayContent.jumpToPageIndex = nil
         overlayContent.contentResetRevision &+= 1
 
+        let effectiveTimelineSlot = timelineStageIndex ?? pageIndex
+        let resolvedChapterTitle = chapterTitle ?? overlayContent.currentPageTitle
+        let settings = NotchSettings.shared
+
+        if hookResetCueSeconds > 0 && !takeSession.isAwaitingOBSStart {
+            // Pause live recognition during the 2-second inter-hook reset cue while preloading the next hook behind the scrim.
+            speechRecognizer.stop()
+            pendingTakeText = recognitionText
+            overlayContent.isHookResetCueActive = true
+            overlayContent.preRollHeadlineOverride = hookResetCueNextLabel ?? "NEXT HOOK"
+            overlayContent.preRollSkipTitleOverride = "Next Hook"
+            overlayContent.isEffectivelyListening = false
+
+            let expectedSessionGeneration = sessionGeneration
+            MainActor.assumeIsolated {
+                resolvePreRollCoordinator().start(
+                    seconds: hookResetCueSeconds,
+                    initialRevealDelay: .zero,
+                    onStateChange: { [weak self] state in
+                        guard let self, self.sessionGeneration == expectedSessionGeneration else { return }
+                        self.overlayContent.preRollRemaining = state.remainingSeconds
+                        self.overlayContent.preRollTotal = state.totalSeconds
+                    },
+                    onTick: { [weak self] remaining in
+                        guard let self,
+                              self.sessionGeneration == expectedSessionGeneration,
+                              !self.takeSession.isOBSAnchored,
+                              NotchSettings.shared.preRollAudioCueEnabled else { return }
+                        self.resolvePreRollCuePlayer().playBeat(remaining: remaining)
+                    },
+                    onComplete: { [weak self] _ in
+                        guard let self,
+                              self.sessionGeneration == expectedSessionGeneration,
+                              !self.isDismissing,
+                              self.panel != nil else { return }
+                        self.overlayContent.isHookResetCueActive = false
+                        self.overlayContent.preRollHeadlineOverride = nil
+                        self.overlayContent.preRollSkipTitleOverride = nil
+                        self.takeSession.switchToPage(
+                            index: effectiveTimelineSlot,
+                            script: promptScript,
+                            chapterTitle: resolvedChapterTitle,
+                            markerKind: markerKind,
+                            at: ProcessInfo.processInfo.systemUptime
+                        )
+                        self.overlayContent.isEffectivelyListening = !self.takeSession.isAwaitingOBSStart
+                            && NotchSettings.shared.listeningMode == .classic
+                        self.beginActiveTake(markLiveStart: false)
+                    }
+                )
+            }
+            updateTalkingPointsTimerLifecycle()
+            return
+        }
+
         takeSession.switchToPage(
-            index: pageIndex,
+            index: effectiveTimelineSlot,
             script: promptScript,
-            chapterTitle: chapterTitle ?? overlayContent.currentPageTitle,
+            chapterTitle: resolvedChapterTitle,
+            markerKind: markerKind,
             at: ProcessInfo.processInfo.systemUptime
         )
 
-        let settings = NotchSettings.shared
         if !takeSession.isAwaitingOBSStart && settings.listeningMode != .classic {
             startSpeechRecognition(with: recognitionText)
             if settings.displayMode == .talkingPoints,
@@ -758,7 +861,13 @@ class NotchOverlayController: NSObject {
         hasNextPage: Bool,
         chapterTitle: String? = nil,
         anchorTimestamp: TimeInterval? = nil,
-        obsAnchored: Bool = false
+        obsAnchored: Bool = false,
+        timelineStageIndex: Int? = nil,
+        initialMarkerKind: TakeMarkerKind = .chapter,
+        hookStageBadge: String? = nil,
+        hookStageCompactBadge: String? = nil,
+        hookStageAccessibilityBadge: String? = nil,
+        isHookStageAutoAdvance: Bool = false
     ) {
         if overlayContent.isInlineEditing {
             exitInlineEdit(reactivatePreviousApp: false)
@@ -796,6 +905,10 @@ class NotchOverlayController: NSObject {
             startAtLastCard: false
         )
         overlayContent.hasNextPage = hasNextPage
+        overlayContent.hookStageBadge = hookStageBadge
+        overlayContent.hookStageCompactBadge = hookStageCompactBadge
+        overlayContent.hookStageAccessibilityBadge = hookStageAccessibilityBadge
+        overlayContent.isHookStageAutoAdvance = isHookStageAutoAdvance
         overlayContent.showPagePicker = false
         overlayContent.showSmartFitPopover = false
         overlayContent.jumpToPageIndex = nil
@@ -810,13 +923,14 @@ class NotchOverlayController: NSObject {
 
         takeSession.beginSession(
             script: promptScript,
-            pageIndex: overlayContent.currentPageIndex,
+            pageIndex: timelineStageIndex ?? overlayContent.currentPageIndex,
             chapterTitle: chapterTitle,
             scriptID: takeSession.scriptID,
             scriptTitle: takeSession.scriptTitle,
             targetWPM: takeSession.targetWPM,
             anchorTimestamp: anchorTimestamp,
-            obsAnchored: obsAnchored
+            obsAnchored: obsAnchored,
+            initialMarkerKind: initialMarkerKind
         )
 
         if settings.listeningMode != .classic {
@@ -1607,8 +1721,10 @@ class NotchOverlayController: NSObject {
         talkingPointsTimer = nil
         overlayContent.showSmartFitPopover = false
 
-        // Synchronously stop pre-roll, global/local key monitors, and speech capture
+        // Synchronously stop pre-roll/reset-cue, global/local key monitors, and speech capture
         cancelPreRoll()
+        overlayContent.resetTransientHookAndPreRollState()
+        TextreamService.shared.clearActiveHookSessionPlan()
         removeKeyMonitor()
         MainActor.assumeIsolated {
             AccessibilityPermissionMonitor.shared.stopPolling()
@@ -1743,9 +1859,13 @@ class NotchOverlayController: NSObject {
             switch action {
             case .togglePause:
                 skipPreRoll()
+            case .nextPage:
+                if overlayContent.isHookResetCueActive {
+                    skipPreRoll()
+                }
             case .stop:
                 dismiss()
-            case .rewindSentence, .nextPage, .previousPage, .speedUp, .speedDown, .dropMarker, .editCurrentLine:
+            case .rewindSentence, .previousPage, .speedUp, .speedDown, .dropMarker, .editCurrentLine:
                 break
             }
             return
@@ -1820,6 +1940,7 @@ class NotchOverlayController: NSObject {
         pendingDismissWorkItem = nil
         overlayContent.showSmartFitPopover = false
         cancelPreRoll()
+        overlayContent.resetTransientHookAndPreRollState()
         talkingPointsTimer?.cancel()
         talkingPointsTimer = nil
         MainActor.assumeIsolated {
@@ -2342,10 +2463,24 @@ struct StudioPreRollOverlayView: View {
     let palette: DantePalette
     var showsControls: Bool = true
     var announcesBeats: Bool = true
+    var headlineOverride: String? = nil
+    var skipTitleOverride: String? = nil
     var onSkip: (() -> Void)? = nil
     var onCancel: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var resolvedHeadline: String {
+        headlineOverride ?? "GET READY"
+    }
+
+    private var resolvedSkipTitle: String {
+        skipTitleOverride ?? "Start Now"
+    }
+
+    private var resolvedCompactSkipTitle: String {
+        skipTitleOverride != nil ? "Next" : "Start"
+    }
 
     private var progress: CGFloat {
         guard total > 0 else { return 0 }
@@ -2371,7 +2506,7 @@ struct StudioPreRollOverlayView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Starting in \(remaining) \(remaining == 1 ? "second" : "seconds")")
+        .accessibilityLabel("\(resolvedHeadline), \(remaining) \(remaining == 1 ? "second" : "seconds")")
         .onAppear {
             announceRemaining(remaining)
         }
@@ -2390,24 +2525,24 @@ struct StudioPreRollOverlayView: View {
         return HStack(spacing: 8) {
             progressRing(diameter: ringDiameter, lineWidth: 2, fontSize: max(10, ringDiameter * 0.52))
 
-            Text("Starting in \(remaining)s")
+            Text(headlineOverride != nil ? "\(resolvedHeadline) · \(remaining)s" : "Starting in \(remaining)s")
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(palette.textPrimary)
                 .monospacedDigit()
                 .lineLimit(1)
-                .accessibilityLabel("Starting in \(remaining) \(remaining == 1 ? "second" : "seconds")")
+                .accessibilityLabel("\(resolvedHeadline), \(remaining) \(remaining == 1 ? "second" : "seconds")")
 
             if showsControls {
                 HStack(spacing: 5) {
                     if let onSkip {
-                        Button("Start", action: onSkip)
+                        Button(resolvedCompactSkipTitle, action: onSkip)
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(palette.accent, in: Capsule())
                             .buttonStyle(.plain)
-                            .accessibilityLabel("Start now")
+                            .accessibilityLabel(resolvedSkipTitle)
                             .help("Skip countdown and start immediately (Space)")
                     }
                     if let onCancel {
@@ -2443,10 +2578,11 @@ struct StudioPreRollOverlayView: View {
             progressRing(diameter: 32, lineWidth: 2.5, fontSize: 15)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("GET READY")
+                Text(resolvedHeadline)
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .foregroundStyle(palette.textSecondary)
                     .tracking(0.8)
+                    .lineLimit(1)
                 Text("Starting in \(remaining)s")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
@@ -2457,7 +2593,7 @@ struct StudioPreRollOverlayView: View {
             if showsControls {
                 HStack(spacing: 6) {
                     if let onSkip {
-                        Button("Start Now", action: onSkip)
+                        Button(resolvedSkipTitle, action: onSkip)
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 8)
@@ -2497,17 +2633,18 @@ struct StudioPreRollOverlayView: View {
 
     private var mediumVerticalCard: some View {
         VStack(spacing: 8) {
-            Text("GET READY")
+            Text(resolvedHeadline)
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                 .foregroundStyle(palette.textSecondary)
                 .tracking(1.1)
+                .lineLimit(1)
 
             progressRing(diameter: 62, lineWidth: 3.5, fontSize: 28)
 
             if showsControls {
                 HStack(spacing: 8) {
                     if let onSkip {
-                        Button("Start Now", action: onSkip)
+                        Button(resolvedSkipTitle, action: onSkip)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 10)
@@ -2549,10 +2686,11 @@ struct StudioPreRollOverlayView: View {
         let numeralSize = max(36, ringSize * 0.46)
 
         return VStack(spacing: 14) {
-            Text("GET READY")
+            Text(resolvedHeadline)
                 .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .foregroundStyle(palette.textSecondary)
                 .tracking(1.5)
+                .lineLimit(1)
 
             progressRing(diameter: ringSize, lineWidth: 5, fontSize: numeralSize)
 
@@ -2562,7 +2700,7 @@ struct StudioPreRollOverlayView: View {
                         Button {
                             onSkip()
                         } label: {
-                            Label("Start Now", systemImage: "play.fill")
+                            Label(resolvedSkipTitle, systemImage: "play.fill")
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 14)
@@ -2874,6 +3012,7 @@ struct NotchOverlayView: View {
     @State private var isMenuTracking: Bool = false
     @State private var lastHandledRestartRevision: Int = 0
     @State private var lastHandledInlineEditRevision: Int = 0
+    @State private var lastHandledContentResetRevision: Int = 0
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
     @State private var suppressedTelemetryOffset: Int? = nil
     @State private var showRetakeBadge: Bool = false
@@ -3010,6 +3149,7 @@ struct NotchOverlayView: View {
             && !takeSession.isAwaitingOBSStart
             && !content.isClassicPaused
             && !content.isPreRollActive
+            && !isDone
             && !content.isInlineEditing
     }
 
@@ -3027,10 +3167,34 @@ struct NotchOverlayView: View {
                     VStack(spacing: 0) {
                         notchTopEarBar
 
+                        if let badge = content.hookStageBadge, NotchSettings.shared.notchWidth >= 350 {
+                            let isMainBody = badge == "MAIN BODY"
+                            HStack {
+                                Text(badge)
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.white)
+                                    .tracking(0.6)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        isMainBody ? Color.white.opacity(0.16) : palette.accent,
+                                        in: Capsule()
+                                    )
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(Color.white.opacity(0.2), lineWidth: 1)
+                                    )
+                                    .accessibilityLabel(content.hookStageAccessibilityBadge ?? badge)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.top, 2)
+                        }
+
                         ZStack {
                             if content.showPagePicker {
                                 pagePickerView
-                            } else if isDone && (listeningMode == .wordTracking || hasNextPage) {
+                            } else if isDone && !content.isHookStageAutoAdvance && (listeningMode == .wordTracking || hasNextPage) {
                                 doneView
                             } else {
                                 prompterView
@@ -3068,6 +3232,7 @@ struct NotchOverlayView: View {
         }
         .onAppear {
             lastHandledInlineEditRevision = content.inlineEditRevision
+            lastHandledContentResetRevision = content.contentResetRevision
             content.liveEffectiveCharCount = effectiveCharCount
             content.isEffectivelyListening = isEffectivelyListening
             guard !startExpanded else { return }
@@ -3103,6 +3268,19 @@ struct NotchOverlayView: View {
                 // In word tracking mode, stop listening when page is done
                 if listeningMode == .wordTracking {
                     speechRecognizer.stop()
+                }
+                if content.isHookStageAutoAdvance {
+                    if !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing {
+                        takeSession.recordProgress(
+                            characterOffset: content.promptScript.characterCount,
+                            at: ProcessInfo.processInfo.systemUptime,
+                            isRetake: false,
+                            overlayContent: content
+                        )
+                    }
+                    timerWordProgress = 0
+                    TextreamService.shared.handleHookStageCompleted()
+                    return
                 }
                 if !hasNextPage {
                     if let result = takeSession.finalizeAndPersist(
@@ -3161,7 +3339,8 @@ struct NotchOverlayView: View {
                     }
                 }
             }
-            .onChange(of: content.contentResetRevision) { _, _ in
+            .onChange(of: content.contentResetRevision) { _, newRevision in
+                lastHandledContentResetRevision = newRevision
                 timerWordProgress = 0
                 isUserScrolling = false
                 cancelCountdown()
@@ -3213,7 +3392,8 @@ struct NotchOverlayView: View {
             }
             .onChange(of: effectiveCharCount) { _, newOffset in
                 content.liveEffectiveCharCount = newOffset
-                if content.inlineEditRevision != lastHandledInlineEditRevision {
+                if content.inlineEditRevision != lastHandledInlineEditRevision
+                    || content.contentResetRevision != lastHandledContentResetRevision {
                     return
                 }
                 if let suppressed = suppressedTelemetryOffset {
@@ -3396,6 +3576,18 @@ struct NotchOverlayView: View {
                     .tracking(isCompactEar ? 0 : 0.6)
                     .monospacedDigit()
                     .lineLimit(1)
+                if let compactBadge = content.hookStageCompactBadge, isCompactEar {
+                    Text(compactBadge)
+                        .font(.system(size: 8, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(
+                            compactBadge == "BODY" ? Color.white.opacity(0.18) : palette.accent,
+                            in: Capsule()
+                        )
+                        .accessibilityLabel(content.hookStageAccessibilityBadge ?? compactBadge)
+                }
             }
             .padding(.leading, outerPadding)
 
@@ -3579,6 +3771,9 @@ struct NotchOverlayView: View {
                             total: content.preRollTotal,
                             palette: palette,
                             showsControls: true,
+                            announcesBeats: !content.isHookResetCueActive,
+                            headlineOverride: content.preRollHeadlineOverride,
+                            skipTitleOverride: content.preRollSkipTitleOverride,
                             onSkip: onSkipPreRoll,
                             onCancel: onDismiss
                         )
@@ -4200,6 +4395,7 @@ struct FloatingOverlayView: View {
     @State private var isMenuTracking: Bool = false
     @State private var lastHandledRestartRevision: Int = 0
     @State private var lastHandledInlineEditRevision: Int = 0
+    @State private var lastHandledContentResetRevision: Int = 0
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
     @State private var suppressedTelemetryOffset: Int? = nil
 
@@ -4361,6 +4557,7 @@ struct FloatingOverlayView: View {
             && !takeSession.isAwaitingOBSStart
             && !content.isClassicPaused
             && !content.isPreRollActive
+            && !isDone
             && !content.isInlineEditing
     }
 
@@ -4371,7 +4568,7 @@ struct FloatingOverlayView: View {
             ZStack {
                 if content.showPagePicker {
                     floatingPagePickerView
-                } else if isDone && (listeningMode == .wordTracking || hasNextPage) {
+                } else if isDone && !content.isHookStageAutoAdvance && (listeningMode == .wordTracking || hasNextPage) {
                     floatingDoneView
                 } else {
                     floatingPrompterView
@@ -4403,6 +4600,7 @@ struct FloatingOverlayView: View {
         .scaleEffect(appeared ? 1 : 0.94)
         .onAppear {
             lastHandledInlineEditRevision = content.inlineEditRevision
+            lastHandledContentResetRevision = content.contentResetRevision
             content.liveEffectiveCharCount = effectiveCharCount
             content.isEffectivelyListening = isEffectivelyListening
             guard !startExpanded else { return }
@@ -4423,6 +4621,19 @@ struct FloatingOverlayView: View {
             if done {
                 if listeningMode == .wordTracking {
                     speechRecognizer.stop()
+                }
+                if content.isHookStageAutoAdvance {
+                    if !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing {
+                        takeSession.recordProgress(
+                            characterOffset: content.promptScript.characterCount,
+                            at: ProcessInfo.processInfo.systemUptime,
+                            isRetake: false,
+                            overlayContent: content
+                        )
+                    }
+                    timerWordProgress = 0
+                    TextreamService.shared.handleHookStageCompleted()
+                    return
                 }
                 if !hasNextPage {
                     if let result = takeSession.finalizeAndPersist(
@@ -4478,7 +4689,8 @@ struct FloatingOverlayView: View {
                     }
                 }
             }
-            .onChange(of: content.contentResetRevision) { _, _ in
+            .onChange(of: content.contentResetRevision) { _, newRevision in
+                lastHandledContentResetRevision = newRevision
                 timerWordProgress = 0
                 isUserScrolling = false
                 cancelCountdown()
@@ -4530,7 +4742,8 @@ struct FloatingOverlayView: View {
             }
             .onChange(of: effectiveCharCount) { _, newOffset in
                 content.liveEffectiveCharCount = newOffset
-                if content.inlineEditRevision != lastHandledInlineEditRevision {
+                if content.inlineEditRevision != lastHandledInlineEditRevision
+                    || content.contentResetRevision != lastHandledContentResetRevision {
                     return
                 }
                 if let suppressed = suppressedTelemetryOffset {
@@ -4701,7 +4914,25 @@ struct FloatingOverlayView: View {
                         .lineLimit(1)
                 }
 
-                if content.pageCount > 1 {
+                if let hookBadge = content.hookStageBadge {
+                    let isMainBody = hookBadge == "MAIN BODY"
+                    Text(hookBadge)
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .tracking(0.5)
+                        .lineLimit(1)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(isMainBody ? Color.black.opacity(0.62) : palette.accent)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.2), lineWidth: 1)
+                        )
+                        .accessibilityLabel(content.hookStageAccessibilityBadge ?? hookBadge)
+                } else if content.pageCount > 1 {
                     let badgeTitle: String = {
                         if let title = content.currentPageTitle {
                             return "P\(content.currentPageIndex + 1)/\(content.pageCount) · \(title)"
@@ -4885,6 +5116,9 @@ struct FloatingOverlayView: View {
                             total: content.preRollTotal,
                             palette: palette,
                             showsControls: !followingCursor,
+                            announcesBeats: !content.isHookResetCueActive,
+                            headlineOverride: content.preRollHeadlineOverride,
+                            skipTitleOverride: content.preRollSkipTitleOverride,
                             onSkip: onSkipPreRoll,
                             onCancel: onDismiss
                         )
