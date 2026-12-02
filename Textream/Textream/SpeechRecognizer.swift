@@ -127,6 +127,8 @@ class SpeechRecognizer {
     private var voiceActivityDetector = VoiceActivityDetector()
     /// Shared with iOS (Shared/PromptMatcher.swift); benchmarked by benchmarks/speech-tracking.
     private var matcher = PromptMatcher(source: PromptScript(""))
+    private(set) var activeSpeechAliases: [String: [String]] = [:]
+    private(set) var activeContextualTerms: [String] = []
     private var retryCount: Int = 0
     private let maxRetries: Int = 10
     private var configurationChangeObserver: Any?
@@ -163,7 +165,18 @@ class SpeechRecognizer {
 
     /// Update the source text while preserving the current recognized char count.
     /// Used by Director Mode and mid-take inline editing without resetting read progress.
-    func updateText(_ text: String, preservingCharCount: Int) {
+    func updateText(
+        _ text: String,
+        preservingCharCount: Int,
+        speechAliases: [String: [String]]? = nil,
+        contextualTerms: [String]? = nil
+    ) {
+        if let speechAliases {
+            activeSpeechAliases = speechAliases
+        }
+        if let contextualTerms {
+            activeContextualTerms = contextualTerms
+        }
         let prompt = PromptScript(text)
         let clamped = max(0, min(preservingCharCount, prompt.characterCount))
         let allowRetake = NotchSettings.shared.smartRetakeEnabled
@@ -172,7 +185,8 @@ class SpeechRecognizer {
         matcher = PromptMatcher(
             source: prompt,
             startingAt: clamped,
-            smartRetakeEnabled: allowRetake
+            smartRetakeEnabled: allowRetake,
+            speechAliases: activeSpeechAliases
         )
         recognizedCharCount = matcher.recognizedCharacterCount
         shouldDismiss = false
@@ -292,7 +306,11 @@ class SpeechRecognizer {
         }
     }
 
-    func start(with text: String) {
+    func start(
+        with text: String,
+        speechAliases: [String: [String]] = [:],
+        contextualTerms: [String] = []
+    ) {
         // Clean up any previous session immediately so pending restarts
         // and stale taps are removed before the async auth callback fires.
         cleanupRecognition()
@@ -308,10 +326,13 @@ class SpeechRecognizer {
         let prompt = PromptScript(text)
         let collapsed = prompt.text
         sourceText = collapsed
+        activeSpeechAliases = speechAliases
+        activeContextualTerms = contextualTerms
         matcher = PromptMatcher(
             source: prompt,
             smartRetakeEnabled: NotchSettings.shared.smartRetakeEnabled
-                && NotchSettings.shared.displayMode != .talkingPoints
+                && NotchSettings.shared.displayMode != .talkingPoints,
+            speechAliases: speechAliases
         )
         recognizedCharCount = matcher.recognizedCharacterCount
         lastMatchEvent = .unchanged
@@ -510,6 +531,8 @@ class SpeechRecognizer {
         isListening = false
         isStarting = false
         sourceText = ""
+        activeSpeechAliases = [:]
+        activeContextualTerms = []
         matcher = PromptMatcher(source: PromptScript(""))
         retryCount = maxRetries
         cleanupRecognition()
@@ -1099,9 +1122,19 @@ class SpeechRecognizer {
         LocalSpeechEngine.shared.feed(samples, sessionID: activeSessionID)
     }
 
-    private func upcomingContextualStrings(limit: Int = 50) -> [String] {
+    internal func upcomingContextualStrings(limit: Int = 50) -> [String] {
+        guard limit > 0 else { return [] }
         var seen = Set<String>()
         var words: [String] = []
+        for term in activeContextualTerms {
+            let cleaned = PronunciationEntryLimits.sanitizeText(
+                term,
+                maxLength: PronunciationEntryLimits.maxContextualStringLength
+            )
+            guard !cleaned.isEmpty, seen.insert(cleaned.lowercased()).inserted else { continue }
+            words.append(cleaned)
+            if words.count >= limit { return words }
+        }
         for word in matcher.source.words where !word.isAnnotation && word.characterRange.lowerBound >= matcher.matchStartOffset {
             let cleaned = word.text.lowercased().filter { $0.isLetter || $0.isNumber }
             guard cleaned.count >= 5, seen.insert(cleaned).inserted else { continue }

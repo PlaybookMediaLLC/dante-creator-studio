@@ -62,6 +62,12 @@ class TextreamService: NSObject, ObservableObject {
         overlayController.beginInlineEdit()
     }
 
+    func refreshPronunciationHintsForActiveSession() {
+        guard isPrompterActive else { return }
+        overlayController.refreshPronunciationHintsForCurrentContent()
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
+    }
+
     internal init(
         takeHistoryStore: TakeHistoryStore? = nil,
         obsClient: OBSWebSocketClient? = nil
@@ -394,6 +400,7 @@ class TextreamService: NSObject, ObservableObject {
             talkingPointsDeck: overlayController.overlayContent.talkingPointsDeck,
             targetPromptOffset: currentPromptOffset
         )
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
 
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
         if browserServer.isRunning {
@@ -451,6 +458,7 @@ class TextreamService: NSObject, ObservableObject {
             talkingPointsDeck: talkingPointsDeck,
             targetPromptOffset: preservedPromptOffset
         )
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
 
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
         if browserServer.isRunning {
@@ -566,6 +574,7 @@ class TextreamService: NSObject, ObservableObject {
         externalDisplayController.overlayContent.hasNextPage = hasNextPage
         externalDisplayController.overlayContent.contentRevision = OverlayContent.allocateContentRevision()
         externalDisplayController.overlayContent.contentResetRevision &+= 1
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
 
         if browserServer.isRunning {
             browserServer.updateContent(
@@ -1150,6 +1159,7 @@ class TextreamService: NSObject, ObservableObject {
             externalDisplayController.overlayContent.hasNextPage = hasNext
             externalDisplayController.overlayContent.contentRevision = OverlayContent.allocateContentRevision()
             externalDisplayController.overlayContent.takeRestartRevision &+= 1
+            externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
 
             if browserServer.isRunning {
                 browserServer.showContent(
@@ -1506,7 +1516,9 @@ class TextreamService: NSObject, ObservableObject {
 
         // Update overlay content without resetting speech progress or sessionRevision
         overlayController.overlayContent.applyScriptText(trimmed, hasNextPage: false)
+        overlayController.refreshPronunciationHintsForCurrentContent()
         externalDisplayController.overlayContent.applyScriptText(trimmed, hasNextPage: false)
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
         overlayController.updatePendingTakeText(trimmed)
 
         let promptScript = overlayController.overlayContent.promptScript
@@ -1534,7 +1546,7 @@ class TextreamService: NSObject, ObservableObject {
 
         // Update the speech recognizer with new full text once active take has begun
         if !overlayController.overlayContent.isPreRollActive {
-            overlayController.speechRecognizer.updateText(trimmed, preservingCharCount: preservedCharCount)
+            overlayController.updateSpeechRecognitionText(trimmed, preservingCharCount: preservedCharCount)
         }
 
         // Update director server

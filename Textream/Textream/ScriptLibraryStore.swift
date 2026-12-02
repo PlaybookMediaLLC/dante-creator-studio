@@ -13,6 +13,7 @@ final class ScriptLibraryStore {
 
     private let persistence: ScriptLibraryPersistence
     private let syncCoordinator: ScriptSyncCoordinator
+    private let pronunciationStore: PronunciationDictionaryStore
     private let notifyService: Bool
     private var allScripts: [DanteScript] = []
     private var allFolders: [DanteFolder] = []
@@ -26,6 +27,10 @@ final class ScriptLibraryStore {
     var selectedFolderFilter: ScriptFolderFilter = .all
     var selectedTagFilter: String? = nil
 
+    var pronunciationDictionary: PronunciationDictionary {
+        pronunciationStore.dictionary
+    }
+
     /// Notifies `ContentView` if the active script's pages or pageTitles changed via remote CloudKit sync.
     @ObservationIgnored var onActiveScriptUpdatedRemotely: ((DanteScript) -> Void)?
     @ObservationIgnored private var syncTask: Task<Void, Never>?
@@ -37,12 +42,43 @@ final class ScriptLibraryStore {
     init(
         persistence: ScriptLibraryPersistence = ScriptLibraryPersistence(),
         syncCoordinator: ScriptSyncCoordinator? = nil,
-        notifyService: Bool = true
+        notifyService: Bool = true,
+        pronunciationPersistence: PronunciationDictionaryPersistence? = nil,
+        pronunciationSyncCoordinator: PronunciationSyncCoordinator? = nil
     ) {
         self.persistence = persistence
         self.notifyService = notifyService
         let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
         self.syncCoordinator = coordinator
+
+        let defaultLibraryURL = ScriptLibraryPersistence().fileURL
+        let resolvedPronunciationPersistence: PronunciationDictionaryPersistence
+        if let pronunciationPersistence {
+            resolvedPronunciationPersistence = pronunciationPersistence
+        } else if persistence.fileURL != defaultLibraryURL || !notifyService {
+            let siblingURL = persistence.fileURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("pronunciations.json")
+            resolvedPronunciationPersistence = PronunciationDictionaryPersistence(fileURL: siblingURL)
+        } else {
+            resolvedPronunciationPersistence = PronunciationDictionaryPersistence()
+        }
+
+        let resolvedPronunciationSync: PronunciationSyncCoordinator
+        if let pronunciationSyncCoordinator {
+            resolvedPronunciationSync = pronunciationSyncCoordinator
+        } else if syncCoordinator != nil || CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() {
+            resolvedPronunciationSync = PronunciationSyncCoordinator(
+                transport: InMemoryPronunciationSyncTransport(available: false)
+            )
+        } else {
+            resolvedPronunciationSync = PronunciationSyncCoordinator.makeDefault()
+        }
+
+        self.pronunciationStore = PronunciationDictionaryStore(
+            persistence: resolvedPronunciationPersistence,
+            syncCoordinator: resolvedPronunciationSync
+        )
 
         let loadedFolders = persistence.loadFolders()
         self.allFolders = loadedFolders
@@ -65,6 +101,25 @@ final class ScriptLibraryStore {
         coordinator.onStatusChange = { [weak self] status in
             self?.syncStatus = status
         }
+    }
+
+    func savePronunciationDictionary(_ updated: PronunciationDictionary) {
+        pronunciationStore.save(updated)
+        scheduleSync()
+    }
+
+    func upsertPronunciationEntry(
+        _ entry: PronunciationEntry,
+        replacingID: UUID? = nil,
+        mergeAliasesOnly: Bool = false
+    ) {
+        pronunciationStore.upsert(entry, replacingID: replacingID, mergeAliasesOnly: mergeAliasesOnly)
+        scheduleSync()
+    }
+
+    func deletePronunciationEntry(id: UUID) {
+        pronunciationStore.deleteEntry(id: id)
+        scheduleSync()
     }
 
     var validFolderIDs: Set<UUID> {
@@ -174,7 +229,10 @@ final class ScriptLibraryStore {
                 notifyLANPeers: true
             )
             let localFolderEdited = applyMergedFolders(merged.folders)
-            if (localFolderEdited || (scriptsChanged && merged.scripts != allScripts))
+            let localPronunciationEdited = await pronunciationStore.syncWithCloud(
+                enabled: NotchSettings.shared.iCloudSyncEnabled
+            )
+            if (localFolderEdited || localPronunciationEdited || (scriptsChanged && merged.scripts != allScripts))
                 && NotchSettings.shared.iCloudSyncEnabled {
                 needsFollowUpSync = true
             }
@@ -195,10 +253,12 @@ final class ScriptLibraryStore {
             triggerCloudSync: false,
             notifyLANPeers: true
         )
+        _ = await pronunciationStore.pullRemoteChanges(enabled: true)
     }
 
     func handleCloudAccountChanged() async {
         await syncCoordinator.handleAccountChanged()
+        await pronunciationStore.handleCloudAccountChanged()
         await startCloudSyncOnLaunch()
     }
 

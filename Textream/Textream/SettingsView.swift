@@ -449,12 +449,14 @@ enum SettingsModalSheet: Identifiable {
     case guidanceTest(SpeechEngine)
     case modelManager
     case acknowledgements
+    case pronunciationDictionary
 
     var id: String {
         switch self {
         case .guidanceTest(let engine): return "guidanceTest.\(engine.rawValue)"
         case .modelManager:             return "modelManager"
         case .acknowledgements:         return "acknowledgements"
+        case .pronunciationDictionary:  return "pronunciationDictionary"
         }
     }
 }
@@ -666,6 +668,23 @@ struct SettingsView: View {
                     ModelManagerSheet(settings: settings)
                 case .acknowledgements:
                     OpenSourceLicensesView()
+                case .pronunciationDictionary:
+                    PronunciationEditorSheet(
+                        scriptID: library.selectedScriptID,
+                        rawScriptText: service.pages.joined(separator: "\n\n"),
+                        localeIdentifier: LocalizedNarrationCoordinator.effectiveLocale(
+                            scriptLocaleIdentifier: library.activeScript?.localeIdentifier,
+                            globalSpeechLocale: settings.speechLocale
+                        ),
+                        dictionary: Binding(
+                            get: { library.pronunciationDictionary },
+                            set: { _ in }
+                        ),
+                        onSave: { updated in
+                            library.savePronunciationDictionary(updated)
+                            service.refreshPronunciationHintsForActiveSession()
+                        }
+                    )
                 }
             }
             .preferredColorScheme(settings.appAppearance.colorScheme)
@@ -2067,6 +2086,33 @@ struct SettingsView: View {
                     isOn: $settings.showLastSpokenWords,
                     palette: palette
                 )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsToggleRow(
+                    title: "Show phonetic guides on teleprompter",
+                    subtitle: "Display subtle phonetic pronunciation guides above matched custom dictionary terms.",
+                    icon: "character.phonetic",
+                    isOn: $settings.showPhoneticHints,
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Pronunciation dictionary",
+                    subtitle: "Manage personal and per-script phonetic guides and Smart Follow speech aliases.",
+                    icon: "book.closed",
+                    palette: palette
+                ) {
+                    let entryCount = library.pronunciationDictionary.activeEntries.count
+                    Button("Manage (\(entryCount))…") {
+                        activeSheet = .pronunciationDictionary
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Manage Pronunciation Dictionary, \(entryCount) entries")
+                }
             }
 
             SettingsSection(title: "Reading ergonomics", palette: palette) {
