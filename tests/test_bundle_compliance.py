@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -103,11 +104,20 @@ class BundleComplianceTests(unittest.TestCase):
                 link.symlink_to(mock_script)
         return bin_dir
 
+    def _shim_env(self, bin_dir: Path, *, otool_output: str = "") -> dict[str, str]:
+        path_entries = [str(bin_dir)]
+        existing_path = os.environ.get("PATH", "")
+        if existing_path:
+            path_entries.append(existing_path)
+        return {
+            "PATH": os.pathsep.join(path_entries),
+            "MOCK_OTOOL_OUTPUT": otool_output,
+        }
+
     def _run_cli(self, args: list[str], *, bin_dir: Path | None = None, otool_output: str = "") -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         if bin_dir is not None:
-            env["PATH"] = f"{bin_dir}:{env['PATH']}"
-            env["MOCK_OTOOL_OUTPUT"] = otool_output
+            env.update(self._shim_env(bin_dir, otool_output=otool_output))
         return subprocess.run(
             [sys.executable, "-B", str(SCRIPTS / "verify_bundle_compliance.py"), *args],
             env=env,
@@ -254,6 +264,7 @@ class BundleComplianceTests(unittest.TestCase):
         self.assertIn("must not link Sparkle", joined)
 
     def test_entitlements_audit_blocks_forbidden_keys_and_missing_sandbox(self) -> None:
+        bin_dir = self._install_tool_shims()
         app = _make_macos_bundle(self.root / "ent_app", privacy_plist=self.macos_privacy)
         bad_ent = self.root / "bad.entitlements"
         bad_ent.write_bytes(
@@ -265,14 +276,6 @@ class BundleComplianceTests(unittest.TestCase):
                 }
             )
         )
-        res = vbc.verify_bundle(app, platform="macos", app_store=True, entitlements_path=bad_ent)
-        self.assertFalse(res.passed)
-        joined = "\n".join(res.errors)
-        self.assertIn("com.apple.security.cs.allow-jit", joined)
-        self.assertIn("com.apple.developer.background-tasks.continued-processing.inference", joined)
-        self.assertIn("com.apple.security.app-sandbox", joined)
-
-        # Explicitly allowlisted key is permitted
         ok_ent = self.root / "allow.entitlements"
         ok_ent.write_bytes(
             plistlib.dumps(
@@ -282,14 +285,54 @@ class BundleComplianceTests(unittest.TestCase):
                 }
             )
         )
-        res_allow = vbc.verify_bundle(
-            app,
-            platform="macos",
-            app_store=True,
-            entitlements_path=ok_ent,
-            allow_entitlements={"com.apple.developer.background-tasks.continued-processing.inference"},
+        with mock.patch.dict(
+            os.environ,
+            self._shim_env(bin_dir, otool_output="/usr/lib/libSystem.B.dylib"),
+        ):
+            res = vbc.verify_bundle(app, platform="macos", app_store=True, entitlements_path=bad_ent)
+            self.assertFalse(res.passed)
+            self.assertEqual(res.warnings, [])
+            self.assertEqual(len(res.errors), 3, res.errors)
+            joined = "\n".join(res.errors)
+            self.assertIn("com.apple.security.cs.allow-jit", joined)
+            self.assertIn("com.apple.developer.background-tasks.continued-processing.inference", joined)
+            self.assertIn("com.apple.security.app-sandbox", joined)
+
+            # Explicitly allowlisted key is permitted
+            res_allow = vbc.verify_bundle(
+                app,
+                platform="macos",
+                app_store=True,
+                entitlements_path=ok_ent,
+                allow_entitlements={"com.apple.developer.background-tasks.continued-processing.inference"},
+            )
+            self.assertTrue(res_allow.passed, res_allow.errors)
+            self.assertEqual(res_allow.warnings, [])
+
+    def test_macos_app_store_rejects_non_macho_binary_in_macos_dir(self) -> None:
+        bin_dir = self._install_tool_shims()
+        app = _make_macos_bundle(self.root / "non_macho_app", privacy_plist=self.macos_privacy)
+        (app / "Contents" / "MacOS" / "Dante").unlink()
+        (app / "Contents" / "MacOS" / "Dante.txt").write_text("not a Mach-O binary", encoding="utf-8")
+        # Include an unrelated non-Sparkle Mach-O under Contents/Frameworks to prove
+        # verification enforces a Mach-O executable specifically inside Contents/MacOS.
+        helper = app / "Contents" / "Frameworks" / "Helper.framework" / "Versions" / "A" / "Helper"
+        helper.parent.mkdir(parents=True, exist_ok=True)
+        helper.write_text("arm64 x86_64", encoding="utf-8")
+
+        res = self._run_cli(
+            ["--app-bundle", str(app), "--platform", "macos", "--app-store", "--json"],
+            bin_dir=bin_dir,
+            otool_output="/usr/lib/libSystem.B.dylib",
         )
-        self.assertTrue(res_allow.passed, res_allow.errors)
+        self.assertEqual(res.returncode, 1)
+        payload = json.loads(res.stdout)
+        self.assertFalse(payload["passed"])
+        self.assertEqual(payload["warnings"], [])
+        self.assertEqual(
+            payload["errors"],
+            ["No Mach-O executable binaries found inside Contents/MacOS for Sparkle link check."],
+        )
 
     def test_require_universal_catches_single_arch_macho_straggler(self) -> None:
         bin_dir = self._install_tool_shims()
