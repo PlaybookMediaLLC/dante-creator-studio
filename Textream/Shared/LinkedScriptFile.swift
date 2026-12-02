@@ -323,6 +323,9 @@ nonisolated struct LinkedScriptFileRecord: Codable, Equatable, Hashable, Sendabl
     /// Sanitized, `~`-abbreviated parent folder display string (never logged publicly).
     var lastKnownParentDisplay: String
     var writeBackEnabled: Bool
+    /// When true, top-level `# Heading` sections split into separate Dante pages on reload
+    /// and rejoin cleanly with `\n\n` on write-back (opt-in; default false).
+    var splitOnHeadings: Bool
     /// SHA-256 hex digest of the last raw file bytes cleanly synced between disk and Dante.
     var lastSyncedDiskHash: String
     /// SHA-256 hex digest of the canonical Dante `pages` content at the last clean sync.
@@ -339,6 +342,7 @@ nonisolated struct LinkedScriptFileRecord: Codable, Equatable, Hashable, Sendabl
         displayFileName: String,
         lastKnownParentDisplay: String,
         writeBackEnabled: Bool = false,
+        splitOnHeadings: Bool = false,
         lastSyncedDiskHash: String,
         lastSyncedLocalHash: String,
         linkedAt: Date = Date(),
@@ -350,6 +354,7 @@ nonisolated struct LinkedScriptFileRecord: Codable, Equatable, Hashable, Sendabl
         self.displayFileName = LinkedMarkdownCodec.sanitizeDisplayFileName(displayFileName)
         self.lastKnownParentDisplay = LinkedMarkdownCodec.sanitizeDisplayPath(lastKnownParentDisplay)
         self.writeBackEnabled = writeBackEnabled
+        self.splitOnHeadings = splitOnHeadings
         self.lastSyncedDiskHash = lastSyncedDiskHash
         self.lastSyncedLocalHash = lastSyncedLocalHash
         self.linkedAt = linkedAt
@@ -359,7 +364,7 @@ nonisolated struct LinkedScriptFileRecord: Codable, Equatable, Hashable, Sendabl
 
     private enum CodingKeys: String, CodingKey {
         case scriptID, bookmarkData, displayFileName, lastKnownParentDisplay
-        case writeBackEnabled, lastSyncedDiskHash, lastSyncedLocalHash
+        case writeBackEnabled, splitOnHeadings, lastSyncedDiskHash, lastSyncedLocalHash
         case linkedAt, lastSyncedAt, canonicalFileID
     }
 
@@ -377,6 +382,7 @@ nonisolated struct LinkedScriptFileRecord: Codable, Equatable, Hashable, Sendabl
         let rawName = (try? c.decodeIfPresent(String.self, forKey: .displayFileName)) ?? "Linked Script.md"
         let rawParent = (try? c.decodeIfPresent(String.self, forKey: .lastKnownParentDisplay)) ?? ""
         let writeBackEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .writeBackEnabled)) ?? false
+        let splitOnHeadings = (try? c.decodeIfPresent(Bool.self, forKey: .splitOnHeadings)) ?? false
         let lastSyncedDiskHash = (try? c.decodeIfPresent(String.self, forKey: .lastSyncedDiskHash)) ?? ""
         let lastSyncedLocalHash = (try? c.decodeIfPresent(String.self, forKey: .lastSyncedLocalHash)) ?? ""
         let linkedAt = (try? c.decodeIfPresent(Date.self, forKey: .linkedAt)) ?? Date()
@@ -388,6 +394,7 @@ nonisolated struct LinkedScriptFileRecord: Codable, Equatable, Hashable, Sendabl
             displayFileName: rawName,
             lastKnownParentDisplay: rawParent,
             writeBackEnabled: writeBackEnabled,
+            splitOnHeadings: splitOnHeadings,
             lastSyncedDiskHash: lastSyncedDiskHash,
             lastSyncedLocalHash: lastSyncedLocalHash,
             linkedAt: linkedAt,
@@ -423,6 +430,136 @@ nonisolated enum LinkedMarkdownCodec {
     nonisolated static func localPagesHash(pages: [String]) -> String {
         let canonical = canonicalBody(fromPages: pages)
         return sha256Hex(Data(canonical.utf8))
+    }
+
+    // MARK: Optional Bidirectional `# Heading` Multi-Page Split
+
+    /// Projects a normalized Markdown/text body into Dante `(pages, pageTitles)`.
+    /// When `splitOnHeadings == false`, returns single-page `([body], nil)` so manual page titles stay intact.
+    /// When `splitOnHeadings == true`, splits strictly on level-1 ATX `# Heading` lines outside fenced code blocks.
+    nonisolated static func projectBodyToPages(
+        _ body: String,
+        splitOnHeadings: Bool
+    ) -> (pages: [String], pageTitles: [String]?) {
+        guard splitOnHeadings else {
+            return ([body], nil)
+        }
+        let split = splitPagesByHeading(from: body)
+        return (split.pages, split.pageTitles)
+    }
+
+    /// Splits a Markdown body at top-level `# Heading` lines (outside ```` ``` ```` / `~~~` code fences),
+    /// stripping at most one blank separator line between consecutive sections so `canonicalBody(fromPages:)`
+    /// (`pages.joined(separator: "\n\n")`) round-trips cleanly.
+    nonisolated static func splitPagesByHeading(from body: String) -> (pages: [String], pageTitles: [String]) {
+        let normalized = normalizeLineEndings(body).text
+        guard !normalized.isEmpty else {
+            return ([""], [""])
+        }
+
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var sections: [(title: String, lines: [String])] = []
+        var currentTitle = ""
+        var currentLines: [String] = []
+        var activeFenceChar: Character? = nil
+        var activeFenceLength: Int = 0
+
+        for line in lines {
+            if let fence = parseCodeFenceDelimiter(line) {
+                if let active = activeFenceChar {
+                    if fence.char == active && fence.length >= activeFenceLength && fence.infoIsEmpty {
+                        activeFenceChar = nil
+                        activeFenceLength = 0
+                    }
+                } else {
+                    activeFenceChar = fence.char
+                    activeFenceLength = fence.length
+                }
+                currentLines.append(line)
+                continue
+            }
+
+            if activeFenceChar == nil, let headingTitle = parseTopLevelHeadingTitle(line) {
+                if !currentLines.isEmpty {
+                    // Strip the single blank-line separator preceding this heading so joining with "\n\n" is lossless.
+                    if currentLines.last?.isEmpty == true {
+                        currentLines.removeLast()
+                    }
+                    sections.append((title: currentTitle, lines: currentLines))
+                }
+                currentTitle = headingTitle
+                currentLines = [line]
+            } else {
+                currentLines.append(line)
+            }
+        }
+
+        if !currentLines.isEmpty {
+            sections.append((title: currentTitle, lines: currentLines))
+        }
+
+        guard !sections.isEmpty else {
+            return ([normalized], [""])
+        }
+
+        let pages = sections.map { $0.lines.joined(separator: "\n") }
+        let titles = sections.map(\.title)
+        return (pages, titles)
+    }
+
+    private nonisolated static func parseCodeFenceDelimiter(
+        _ line: String
+    ) -> (char: Character, length: Int, infoIsEmpty: Bool)? {
+        var idx = line.startIndex
+        var leadingSpaces = 0
+        while idx < line.endIndex && line[idx] == " " && leadingSpaces < 4 {
+            idx = line.index(after: idx)
+            leadingSpaces += 1
+        }
+        guard leadingSpaces <= 3, idx < line.endIndex else { return nil }
+        let ch = line[idx]
+        guard ch == "`" || ch == "~" else { return nil }
+        var count = 0
+        while idx < line.endIndex && line[idx] == ch {
+            count += 1
+            idx = line.index(after: idx)
+        }
+        guard count >= 3 else { return nil }
+        let remainder = line[idx...]
+        if ch == "`" && remainder.contains("`") {
+            return nil
+        }
+        let infoIsEmpty = remainder.allSatisfy { $0 == " " || $0 == "\t" }
+        return (ch, count, infoIsEmpty)
+    }
+
+    private nonisolated static func parseTopLevelHeadingTitle(_ line: String) -> String? {
+        var idx = line.startIndex
+        var leadingSpaces = 0
+        while idx < line.endIndex && line[idx] == " " && leadingSpaces < 4 {
+            idx = line.index(after: idx)
+            leadingSpaces += 1
+        }
+        guard leadingSpaces <= 3, idx < line.endIndex, line[idx] == "#" else { return nil }
+        let afterHash = line.index(after: idx)
+        // Strictly level-1 `# ` (never `##` or `#hashtag`).
+        guard afterHash < line.endIndex, line[afterHash] == " " || line[afterHash] == "\t" else {
+            return nil
+        }
+        var rawTitle = line[afterHash...].trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip optional CommonMark closing ` ###` sequence if preceded by whitespace.
+        if rawTitle.hasSuffix("#") {
+            let trimmedRight = rawTitle.reversed().drop(while: { $0 == "#" })
+            if let lastBeforeHashes = trimmedRight.first, lastBeforeHashes == " " || lastBeforeHashes == "\t" {
+                rawTitle = String(trimmedRight.reversed()).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        let cleaned = stripControlAndBidiScalars(rawTitle).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        if cleaned.count > 120 {
+            return String(cleaned.prefix(119)) + "…"
+        }
+        return cleaned
     }
 
     nonisolated static func sha256Hex(_ data: Data) -> String {
@@ -865,5 +1002,305 @@ nonisolated enum LinkedMarkdownCodec {
             out.append(scalar)
         }
         return String(out)
+    }
+}
+
+// MARK: - Bounded Line-Diff Engine (3-Way Conflict Diff Viewer)
+
+nonisolated enum LinkedFileDiffRowKind: String, Equatable, Hashable, Sendable {
+    case unchanged
+    case localOnly
+    case diskOnly
+    case modified
+}
+
+nonisolated struct LinkedFileDiffRow: Identifiable, Equatable, Hashable, Sendable {
+    let id: Int
+    let kind: LinkedFileDiffRowKind
+    let localLineNumber: Int?
+    let localText: String
+    let diskLineNumber: Int?
+    let diskText: String
+
+    nonisolated var isChange: Bool {
+        kind != .unchanged
+    }
+}
+
+nonisolated struct LinkedFileConflictDiffSnapshot: Equatable, Sendable {
+    let scriptID: UUID
+    let displayFileName: String
+    let localWordCount: Int
+    let diskWordCount: Int
+    let diskModifiedAt: Date?
+    let diskHash: String
+    let rows: [LinkedFileDiffRow]
+    let localOnlyCount: Int
+    let diskOnlyCount: Int
+    let modifiedCount: Int
+    let unchangedCount: Int
+    let wasTruncated: Bool
+    let omittedLocalLines: Int
+    let omittedDiskLines: Int
+
+    nonisolated var totalChangeCount: Int {
+        localOnlyCount + diskOnlyCount + modifiedCount
+    }
+}
+
+nonisolated enum LinkedScriptDiffEngine {
+    /// Bounds DP table memory (`maxLinesPerSide * maxLinesPerSide * 4` bytes max, and switches to
+    /// linear aligned comparison if total cell budget exceeds 1_500_000) so 4 MiB scripts stay instant.
+    nonisolated static let maxLinesPerSide = 1_200
+    private nonisolated static let maxLCSMatrixCells = 1_440_000
+
+    nonisolated static func makeSnapshot(
+        scriptID: UUID,
+        displayFileName: String,
+        localPages: [String],
+        diskBody: String,
+        diskHash: String,
+        diskModifiedAt: Date?
+    ) -> LinkedFileConflictDiffSnapshot {
+        let localBody = LinkedMarkdownCodec.canonicalBody(fromPages: localPages)
+        let localWords = ScriptMetrics.measure(text: localBody).spokenWordCount
+        let diskWords = ScriptMetrics.measure(text: diskBody).spokenWordCount
+
+        let allLocalLines = splitLines(localBody)
+        let allDiskLines = splitLines(diskBody)
+
+        let localTruncated = allLocalLines.count > maxLinesPerSide
+        let diskTruncated = allDiskLines.count > maxLinesPerSide
+        let localLines = localTruncated ? Array(allLocalLines.prefix(maxLinesPerSide)) : allLocalLines
+        let diskLines = diskTruncated ? Array(allDiskLines.prefix(maxLinesPerSide)) : allDiskLines
+
+        let rows = computeSideBySideRows(localLines: localLines, diskLines: diskLines)
+        var localOnly = 0
+        var diskOnly = 0
+        var modified = 0
+        var unchanged = 0
+        for row in rows {
+            switch row.kind {
+            case .unchanged: unchanged += 1
+            case .localOnly: localOnly += 1
+            case .diskOnly: diskOnly += 1
+            case .modified: modified += 1
+            }
+        }
+
+        return LinkedFileConflictDiffSnapshot(
+            scriptID: scriptID,
+            displayFileName: LinkedMarkdownCodec.sanitizeDisplayFileName(displayFileName),
+            localWordCount: localWords,
+            diskWordCount: diskWords,
+            diskModifiedAt: diskModifiedAt,
+            diskHash: diskHash,
+            rows: rows,
+            localOnlyCount: localOnly,
+            diskOnlyCount: diskOnly,
+            modifiedCount: modified,
+            unchangedCount: unchanged,
+            wasTruncated: localTruncated || diskTruncated,
+            omittedLocalLines: max(0, allLocalLines.count - localLines.count),
+            omittedDiskLines: max(0, allDiskLines.count - diskLines.count)
+        )
+    }
+
+    private nonisolated static func splitLines(_ text: String) -> [String] {
+        guard !text.isEmpty else { return [] }
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        return normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    }
+
+    private nonisolated enum RawOp {
+        case equal(localIdx: Int, diskIdx: Int)
+        case localOnly(localIdx: Int)
+        case diskOnly(diskIdx: Int)
+    }
+
+    nonisolated static func computeSideBySideRows(
+        localLines: [String],
+        diskLines: [String]
+    ) -> [LinkedFileDiffRow] {
+        // Trim shared prefix & suffix in O(N) to shrink the DP matrix dramatically for real edits.
+        var prefixCount = 0
+        let minLen = min(localLines.count, diskLines.count)
+        while prefixCount < minLen && localLines[prefixCount] == diskLines[prefixCount] {
+            prefixCount += 1
+        }
+
+        var suffixCount = 0
+        while suffixCount < (minLen - prefixCount)
+                && localLines[localLines.count - 1 - suffixCount] == diskLines[diskLines.count - 1 - suffixCount] {
+            suffixCount += 1
+        }
+
+        var ops: [RawOp] = []
+        ops.reserveCapacity(max(localLines.count, diskLines.count))
+        for i in 0..<prefixCount {
+            ops.append(.equal(localIdx: i, diskIdx: i))
+        }
+
+        let midLocalStart = prefixCount
+        let midLocalEnd = localLines.count - suffixCount
+        let midDiskStart = prefixCount
+        let midDiskEnd = diskLines.count - suffixCount
+        let m = midLocalEnd - midLocalStart
+        let n = midDiskEnd - midDiskStart
+
+        if m == 0 {
+            for j in midDiskStart..<midDiskEnd {
+                ops.append(.diskOnly(diskIdx: j))
+            }
+        } else if n == 0 {
+            for i in midLocalStart..<midLocalEnd {
+                ops.append(.localOnly(localIdx: i))
+            }
+        } else if m * n <= maxLCSMatrixCells {
+            // Standard LCS DP over the trimmed changed middle window.
+            let cols = n + 1
+            var dp = [Int32](repeating: 0, count: (m + 1) * cols)
+            for i in stride(from: m - 1, through: 0, by: -1) {
+                let rowOff = i * cols
+                let nextRowOff = (i + 1) * cols
+                let leftLine = localLines[midLocalStart + i]
+                for j in stride(from: n - 1, through: 0, by: -1) {
+                    if leftLine == diskLines[midDiskStart + j] {
+                        dp[rowOff + j] = dp[nextRowOff + j + 1] + 1
+                    } else {
+                        let down = dp[nextRowOff + j]
+                        let right = dp[rowOff + j + 1]
+                        dp[rowOff + j] = down >= right ? down : right
+                    }
+                }
+            }
+            var i = 0
+            var j = 0
+            while i < m && j < n {
+                if localLines[midLocalStart + i] == diskLines[midDiskStart + j] {
+                    ops.append(.equal(localIdx: midLocalStart + i, diskIdx: midDiskStart + j))
+                    i += 1
+                    j += 1
+                } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+                    ops.append(.localOnly(localIdx: midLocalStart + i))
+                    i += 1
+                } else {
+                    ops.append(.diskOnly(diskIdx: midDiskStart + j))
+                    j += 1
+                }
+            }
+            while i < m {
+                ops.append(.localOnly(localIdx: midLocalStart + i))
+                i += 1
+            }
+            while j < n {
+                ops.append(.diskOnly(diskIdx: midDiskStart + j))
+                j += 1
+            }
+        } else {
+            // Bounded linear fallback if both sides have >1,200 completely rewritten lines.
+            for i in midLocalStart..<midLocalEnd {
+                ops.append(.localOnly(localIdx: i))
+            }
+            for j in midDiskStart..<midDiskEnd {
+                ops.append(.diskOnly(diskIdx: j))
+            }
+        }
+
+        for k in 0..<suffixCount {
+            ops.append(.equal(
+                localIdx: localLines.count - suffixCount + k,
+                diskIdx: diskLines.count - suffixCount + k
+            ))
+        }
+
+        // Collapse adjacent runs of localOnly + diskOnly into paired `.modified` side-by-side rows.
+        var rows: [LinkedFileDiffRow] = []
+        rows.reserveCapacity(ops.count)
+        var rowID = 0
+        var idx = 0
+        while idx < ops.count {
+            switch ops[idx] {
+            case .equal(let li, let di):
+                rows.append(
+                    LinkedFileDiffRow(
+                        id: rowID,
+                        kind: .unchanged,
+                        localLineNumber: li + 1,
+                        localText: localLines[li],
+                        diskLineNumber: di + 1,
+                        diskText: diskLines[di]
+                    )
+                )
+                rowID += 1
+                idx += 1
+
+            case .localOnly, .diskOnly:
+                var localRun: [Int] = []
+                var diskRun: [Int] = []
+                while idx < ops.count {
+                    switch ops[idx] {
+                    case .localOnly(let li):
+                        localRun.append(li)
+                        idx += 1
+                    case .diskOnly(let di):
+                        diskRun.append(di)
+                        idx += 1
+                    case .equal:
+                        break
+                    }
+                    if idx < ops.count, case .equal = ops[idx] {
+                        break
+                    }
+                }
+                let pairCount = max(localRun.count, diskRun.count)
+                for p in 0..<pairCount {
+                    let hasLocal = p < localRun.count
+                    let hasDisk = p < diskRun.count
+                    if hasLocal && hasDisk {
+                        let li = localRun[p]
+                        let di = diskRun[p]
+                        rows.append(
+                            LinkedFileDiffRow(
+                                id: rowID,
+                                kind: .modified,
+                                localLineNumber: li + 1,
+                                localText: localLines[li],
+                                diskLineNumber: di + 1,
+                                diskText: diskLines[di]
+                            )
+                        )
+                    } else if hasLocal {
+                        let li = localRun[p]
+                        rows.append(
+                            LinkedFileDiffRow(
+                                id: rowID,
+                                kind: .localOnly,
+                                localLineNumber: li + 1,
+                                localText: localLines[li],
+                                diskLineNumber: nil,
+                                diskText: ""
+                            )
+                        )
+                    } else {
+                        let di = diskRun[p]
+                        rows.append(
+                            LinkedFileDiffRow(
+                                id: rowID,
+                                kind: .diskOnly,
+                                localLineNumber: nil,
+                                localText: "",
+                                diskLineNumber: di + 1,
+                                diskText: diskLines[di]
+                            )
+                        )
+                    }
+                    rowID += 1
+                }
+            }
+        }
+        return rows
     }
 }
