@@ -2471,6 +2471,7 @@ private struct ExpandedScriptEditor: View {
                                     commitDraft()
                                     initialScriptSnapshot = draft
                                     hasLocalEdits = false
+                                    model.localFileSync.setDeferralReason(.expandedDraft, active: false)
                                 }
                                 model.localFileSync.setSplitOnHeadings(enabled, for: model.selectedScriptID)
                                 initialScriptSnapshot = model.script
@@ -2481,7 +2482,8 @@ private struct ExpandedScriptEditor: View {
                                 let targetID = model.selectedScriptID
                                 Task { @MainActor in
                                     await model.localFileSync.reloadFromDiskNow(for: targetID)
-                                    if case .synced = model.localFileSync.status(for: targetID) {
+                                    if model.selectedScriptID == targetID,
+                                       case .synced = model.localFileSync.status(for: targetID) {
                                         initialScriptSnapshot = model.script
                                         draft = model.script
                                         hasLocalEdits = false
@@ -2501,7 +2503,8 @@ private struct ExpandedScriptEditor: View {
                                 let targetID = model.selectedScriptID
                                 Task { @MainActor in
                                     await model.localFileSync.resolveConflictUseExternal(for: targetID)
-                                    if case .synced = model.localFileSync.status(for: targetID) {
+                                    if model.selectedScriptID == targetID,
+                                       case .synced = model.localFileSync.status(for: targetID) {
                                         initialScriptSnapshot = model.script
                                         draft = model.script
                                         hasLocalEdits = false

@@ -434,8 +434,12 @@ nonisolated enum LinkedMarkdownCodec {
 
     // MARK: Optional Bidirectional `# Heading` Multi-Page Split
 
+    /// Upper bound on split sections so an adversarial 4 MiB file of `# x` lines
+    /// cannot generate tens of thousands of Dante pages; excess headings stay on the final page losslessly.
+    nonisolated static let maxHeadingSplitPages = 250
+
     /// Projects a normalized Markdown/text body into Dante `(pages, pageTitles)`.
-    /// When `splitOnHeadings == false`, returns single-page `([body], nil)` so manual page titles stay intact.
+    /// When `splitOnHeadings == false`, returns single-page `([body], nil)` (coordinators collapse heading titles).
     /// When `splitOnHeadings == true`, splits strictly on level-1 ATX `# Heading` lines outside fenced code blocks.
     nonisolated static func projectBodyToPages(
         _ body: String,
@@ -479,16 +483,26 @@ nonisolated enum LinkedMarkdownCodec {
                 continue
             }
 
-            if activeFenceChar == nil, let headingTitle = parseTopLevelHeadingTitle(line) {
-                if !currentLines.isEmpty {
-                    // Strip the single blank-line separator preceding this heading so joining with "\n\n" is lossless.
+            if activeFenceChar == nil,
+               sections.count + 1 < maxHeadingSplitPages,
+               let headingTitle = parseTopLevelHeadingTitle(line) {
+                if currentLines.isEmpty {
+                    currentTitle = headingTitle
+                    currentLines = [line]
+                } else if sections.isEmpty && currentLines.allSatisfy(\.isEmpty) {
+                    // Leading blank line(s) before the first `# Heading`: attach to the first heading page
+                    // instead of creating a phantom empty Page 1 and corrupting newline count on round-trip.
+                    currentTitle = headingTitle
+                    currentLines.append(line)
+                } else {
+                    // Strip at most one blank-line separator preceding this heading so joining with "\n\n" is lossless.
                     if currentLines.last?.isEmpty == true {
                         currentLines.removeLast()
                     }
                     sections.append((title: currentTitle, lines: currentLines))
+                    currentTitle = headingTitle
+                    currentLines = [line]
                 }
-                currentTitle = headingTitle
-                currentLines = [line]
             } else {
                 currentLines.append(line)
             }
@@ -1050,9 +1064,11 @@ nonisolated struct LinkedFileConflictDiffSnapshot: Equatable, Sendable {
 
 nonisolated enum LinkedScriptDiffEngine {
     /// Bounds DP table memory (`maxLinesPerSide * maxLinesPerSide * 4` bytes max, and switches to
-    /// linear aligned comparison if total cell budget exceeds 1_500_000) so 4 MiB scripts stay instant.
+    /// linear aligned comparison if total cell budget exceeds `maxLCSMatrixCells`) so 4 MiB scripts stay instant.
     nonisolated static let maxLinesPerSide = 1_200
+    nonisolated static let maxDisplayCharsPerLine = 2_000
     private nonisolated static let maxLCSMatrixCells = 1_440_000
+    private nonisolated static let leadingContextLinesOnSeek = 6
 
     nonisolated static func makeSnapshot(
         scriptID: UUID,
@@ -1069,12 +1085,35 @@ nonisolated enum LinkedScriptDiffEngine {
         let allLocalLines = splitLines(localBody)
         let allDiskLines = splitLines(diskBody)
 
-        let localTruncated = allLocalLines.count > maxLinesPerSide
-        let diskTruncated = allDiskLines.count > maxLinesPerSide
-        let localLines = localTruncated ? Array(allLocalLines.prefix(maxLinesPerSide)) : allLocalLines
-        let diskLines = diskTruncated ? Array(allDiskLines.prefix(maxLinesPerSide)) : allDiskLines
+        let needsWindow = allLocalLines.count > maxLinesPerSide || allDiskLines.count > maxLinesPerSide
+        let windowStart: Int
+        if needsWindow {
+            var sharedPrefix = 0
+            let minLen = min(allLocalLines.count, allDiskLines.count)
+            while sharedPrefix < minLen && allLocalLines[sharedPrefix] == allDiskLines[sharedPrefix] {
+                sharedPrefix += 1
+            }
+            // If the first divergence lies far down a large script (past half the window),
+            // seek the display window near the first change so late-file conflicts are never hidden.
+            if sharedPrefix > (maxLinesPerSide / 2) && sharedPrefix < max(allLocalLines.count, allDiskLines.count) {
+                windowStart = max(0, sharedPrefix - leadingContextLinesOnSeek)
+            } else {
+                windowStart = 0
+            }
+        } else {
+            windowStart = 0
+        }
 
-        let rows = computeSideBySideRows(localLines: localLines, diskLines: diskLines)
+        let localEnd = min(allLocalLines.count, windowStart + maxLinesPerSide)
+        let diskEnd = min(allDiskLines.count, windowStart + maxLinesPerSide)
+        let localLines = windowStart < allLocalLines.count ? Array(allLocalLines[windowStart..<localEnd]) : []
+        let diskLines = windowStart < allDiskLines.count ? Array(allDiskLines[windowStart..<diskEnd]) : []
+
+        let rows = computeSideBySideRows(
+            localLines: localLines,
+            diskLines: diskLines,
+            baseLineOffset: windowStart
+        )
         var localOnly = 0
         var diskOnly = 0
         var modified = 0
@@ -1088,6 +1127,9 @@ nonisolated enum LinkedScriptDiffEngine {
             }
         }
 
+        let omittedLocal = max(0, allLocalLines.count - localLines.count)
+        let omittedDisk = max(0, allDiskLines.count - diskLines.count)
+
         return LinkedFileConflictDiffSnapshot(
             scriptID: scriptID,
             displayFileName: LinkedMarkdownCodec.sanitizeDisplayFileName(displayFileName),
@@ -1100,9 +1142,9 @@ nonisolated enum LinkedScriptDiffEngine {
             diskOnlyCount: diskOnly,
             modifiedCount: modified,
             unchangedCount: unchanged,
-            wasTruncated: localTruncated || diskTruncated,
-            omittedLocalLines: max(0, allLocalLines.count - localLines.count),
-            omittedDiskLines: max(0, allDiskLines.count - diskLines.count)
+            wasTruncated: omittedLocal > 0 || omittedDisk > 0,
+            omittedLocalLines: omittedLocal,
+            omittedDiskLines: omittedDisk
         )
     }
 
@@ -1114,6 +1156,35 @@ nonisolated enum LinkedScriptDiffEngine {
         return normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     }
 
+    /// Strips BiDi override/isolate scalars (preventing Trojan-Source spoofing) and bounds
+    /// single-line preview length so multi-megabyte single-line files never stall SwiftUI layout.
+    private nonisolated static func sanitizePreviewLine(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        var filtered = String()
+        filtered.reserveCapacity(min(raw.utf8.count, maxDisplayCharsPerLine))
+        var scalarCount = 0
+        var wasClipped = false
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if v == 0x061C
+                || (v >= 0x200E && v <= 0x200F)
+                || (v >= 0x202A && v <= 0x202E)
+                || (v >= 0x2066 && v <= 0x2069) {
+                continue
+            }
+            if scalarCount >= maxDisplayCharsPerLine {
+                wasClipped = true
+                break
+            }
+            filtered.unicodeScalars.append(scalar)
+            scalarCount += 1
+        }
+        if wasClipped {
+            filtered.append("… (line truncated for preview)")
+        }
+        return filtered
+    }
+
     private nonisolated enum RawOp {
         case equal(localIdx: Int, diskIdx: Int)
         case localOnly(localIdx: Int)
@@ -1122,7 +1193,8 @@ nonisolated enum LinkedScriptDiffEngine {
 
     nonisolated static func computeSideBySideRows(
         localLines: [String],
-        diskLines: [String]
+        diskLines: [String],
+        baseLineOffset: Int = 0
     ) -> [LinkedFileDiffRow] {
         // Trim shared prefix & suffix in O(N) to shrink the DP matrix dramatically for real edits.
         var prefixCount = 0
@@ -1149,6 +1221,7 @@ nonisolated enum LinkedScriptDiffEngine {
         let midDiskEnd = diskLines.count - suffixCount
         let m = midLocalEnd - midLocalStart
         let n = midDiskEnd - midDiskStart
+        let (cellProduct, cellOverflow) = m.multipliedReportingOverflow(by: n)
 
         if m == 0 {
             for j in midDiskStart..<midDiskEnd {
@@ -1158,16 +1231,21 @@ nonisolated enum LinkedScriptDiffEngine {
             for i in midLocalStart..<midLocalEnd {
                 ops.append(.localOnly(localIdx: i))
             }
-        } else if m * n <= maxLCSMatrixCells {
+        } else if !cellOverflow && cellProduct <= maxLCSMatrixCells {
+            // Pre-hash middle lines so mismatched comparisons stay O(1) even on long 4 MiB paragraphs.
+            let localHashes = (midLocalStart..<midLocalEnd).map { localLines[$0].hashValue }
+            let diskHashes = (midDiskStart..<midDiskEnd).map { diskLines[$0].hashValue }
+
             // Standard LCS DP over the trimmed changed middle window.
             let cols = n + 1
             var dp = [Int32](repeating: 0, count: (m + 1) * cols)
             for i in stride(from: m - 1, through: 0, by: -1) {
                 let rowOff = i * cols
                 let nextRowOff = (i + 1) * cols
+                let leftHash = localHashes[i]
                 let leftLine = localLines[midLocalStart + i]
                 for j in stride(from: n - 1, through: 0, by: -1) {
-                    if leftLine == diskLines[midDiskStart + j] {
+                    if leftHash == diskHashes[j] && leftLine == diskLines[midDiskStart + j] {
                         dp[rowOff + j] = dp[nextRowOff + j + 1] + 1
                     } else {
                         let down = dp[nextRowOff + j]
@@ -1179,7 +1257,8 @@ nonisolated enum LinkedScriptDiffEngine {
             var i = 0
             var j = 0
             while i < m && j < n {
-                if localLines[midLocalStart + i] == diskLines[midDiskStart + j] {
+                if localHashes[i] == diskHashes[j]
+                    && localLines[midLocalStart + i] == diskLines[midDiskStart + j] {
                     ops.append(.equal(localIdx: midLocalStart + i, diskIdx: midDiskStart + j))
                     i += 1
                     j += 1
@@ -1200,7 +1279,7 @@ nonisolated enum LinkedScriptDiffEngine {
                 j += 1
             }
         } else {
-            // Bounded linear fallback if both sides have >1,200 completely rewritten lines.
+            // Bounded linear fallback if both sides exceed the DP cell budget.
             for i in midLocalStart..<midLocalEnd {
                 ops.append(.localOnly(localIdx: i))
             }
@@ -1228,10 +1307,10 @@ nonisolated enum LinkedScriptDiffEngine {
                     LinkedFileDiffRow(
                         id: rowID,
                         kind: .unchanged,
-                        localLineNumber: li + 1,
-                        localText: localLines[li],
-                        diskLineNumber: di + 1,
-                        diskText: diskLines[di]
+                        localLineNumber: baseLineOffset + li + 1,
+                        localText: sanitizePreviewLine(localLines[li]),
+                        diskLineNumber: baseLineOffset + di + 1,
+                        diskText: sanitizePreviewLine(diskLines[di])
                     )
                 )
                 rowID += 1
@@ -1266,10 +1345,10 @@ nonisolated enum LinkedScriptDiffEngine {
                             LinkedFileDiffRow(
                                 id: rowID,
                                 kind: .modified,
-                                localLineNumber: li + 1,
-                                localText: localLines[li],
-                                diskLineNumber: di + 1,
-                                diskText: diskLines[di]
+                                localLineNumber: baseLineOffset + li + 1,
+                                localText: sanitizePreviewLine(localLines[li]),
+                                diskLineNumber: baseLineOffset + di + 1,
+                                diskText: sanitizePreviewLine(diskLines[di])
                             )
                         )
                     } else if hasLocal {
@@ -1278,8 +1357,8 @@ nonisolated enum LinkedScriptDiffEngine {
                             LinkedFileDiffRow(
                                 id: rowID,
                                 kind: .localOnly,
-                                localLineNumber: li + 1,
-                                localText: localLines[li],
+                                localLineNumber: baseLineOffset + li + 1,
+                                localText: sanitizePreviewLine(localLines[li]),
                                 diskLineNumber: nil,
                                 diskText: ""
                             )
@@ -1292,8 +1371,8 @@ nonisolated enum LinkedScriptDiffEngine {
                                 kind: .diskOnly,
                                 localLineNumber: nil,
                                 localText: "",
-                                diskLineNumber: di + 1,
-                                diskText: diskLines[di]
+                                diskLineNumber: baseLineOffset + di + 1,
+                                diskText: sanitizePreviewLine(diskLines[di])
                             )
                         )
                     }

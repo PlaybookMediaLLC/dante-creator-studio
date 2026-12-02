@@ -109,9 +109,16 @@ struct LinkedFileEditorChrome: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: presentation.status)
         .sheet(isPresented: $isShowingConflictDiff) {
             if let loadDiff = actions.onLoadConflictDiff {
+                let conflictHash: String? = {
+                    if case .conflict(let c) = presentation.status {
+                        return c.diskHash
+                    }
+                    return nil
+                }()
                 let sheet = LinkedFileConflictDiffSheet(
                     displayFileName: presentation.displayFileName,
                     compact: compact,
+                    conflictDiskHash: conflictHash,
                     loadSnapshot: loadDiff,
                     onUseDisk: {
                         isShowingConflictDiff = false
@@ -297,7 +304,9 @@ struct LinkedFileSubBar: View, Equatable {
                                 actions.onRelocate()
                             } else if pendingConflictDiffAfterDismiss {
                                 pendingConflictDiffAfterDismiss = false
-                                onOpenConflictDiff?()
+                                if state.status.isConflict {
+                                    onOpenConflictDiff?()
+                                }
                             }
                         }
                     ) {
@@ -877,6 +886,7 @@ enum LinkedFileDiffCompactMode: String, CaseIterable, Identifiable {
 struct LinkedFileConflictDiffSheet: View {
     let displayFileName: String
     let compact: Bool
+    let conflictDiskHash: String?
     let loadSnapshot: () async -> LinkedFileConflictDiffSnapshot?
     let onUseDisk: () -> Void
     let onKeepLocal: () -> Void
@@ -893,10 +903,14 @@ struct LinkedFileConflictDiffSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     init(
         displayFileName: String,
         compact: Bool,
+        conflictDiskHash: String? = nil,
         loadSnapshot: @escaping () async -> LinkedFileConflictDiffSnapshot?,
         onUseDisk: @escaping () -> Void,
         onKeepLocal: @escaping () -> Void,
@@ -905,6 +919,7 @@ struct LinkedFileConflictDiffSheet: View {
     ) {
         self.displayFileName = displayFileName
         self.compact = compact
+        self.conflictDiskHash = conflictDiskHash
         self.loadSnapshot = loadSnapshot
         self.onUseDisk = onUseDisk
         self.onKeepLocal = onKeepLocal
@@ -918,23 +933,53 @@ struct LinkedFileConflictDiffSheet: View {
         DantePalette(colorScheme: colorScheme)
     }
 
+    /// Uses wide 2-column side-by-side layout on macOS and regular-width iPadOS,
+    /// while preserving >= 44pt touch targets on all touch (`compact == true`) surfaces.
+    private var usesCompactDiffLayout: Bool {
+        #if os(iOS)
+        return compact && horizontalSizeClass != .regular
+        #else
+        return compact
+        #endif
+    }
+
+    private var activeDividerColor: Color {
+        colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle
+    }
+
+    private var loadTaskID: String {
+        "\(reloadToken)-\(conflictDiskHash ?? "")"
+    }
+
     private var visibleRows: [LinkedFileDiffRow] {
         guard let snapshot else { return [] }
-        if showChangesOnly {
-            return snapshot.rows.filter { $0.kind != .unchanged }
+        let baseRows = showChangesOnly
+            ? snapshot.rows.filter { $0.kind != .unchanged }
+            : snapshot.rows
+        guard usesCompactDiffLayout else { return baseRows }
+        switch compactMode {
+        case .unified, .sideBySide:
+            return baseRows
+        case .localOnly:
+            return baseRows.filter { $0.localLineNumber != nil }
+        case .diskOnly:
+            return baseRows.filter { $0.diskLineNumber != nil }
         }
-        return snapshot.rows
     }
 
     var body: some View {
         VStack(spacing: 0) {
             headerSection
 
-            Divider()
+            Rectangle()
+                .fill(activeDividerColor)
+                .frame(height: 1)
 
             diffBodySection
 
-            Divider()
+            Rectangle()
+                .fill(activeDividerColor)
+                .frame(height: 1)
 
             footerSection
         }
@@ -947,8 +992,9 @@ struct LinkedFileConflictDiffSheet: View {
             idealHeight: compact ? nil : 640,
             maxHeight: compact ? .infinity : 780
         )
-        .task(id: reloadToken) {
-            if reloadToken == 0, preloadedSnapshot != nil {
+        .task(id: loadTaskID) {
+            if reloadToken == 0, preloadedSnapshot != nil,
+               conflictDiskHash == nil || conflictDiskHash == preloadedSnapshot?.diskHash {
                 isLoading = false
                 loadFailed = false
                 return
@@ -975,6 +1021,8 @@ struct LinkedFileConflictDiffSheet: View {
                     Text("Compare Changes")
                         .font(compact ? .headline : .title3.weight(.semibold))
                         .foregroundStyle(palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
                     Text(displayFileName)
                         .font(compact ? .caption : .footnote)
                         .foregroundStyle(palette.textSecondary)
@@ -1008,30 +1056,15 @@ struct LinkedFileConflictDiffSheet: View {
                 .accessibilityLabel("Close comparison")
             }
 
-            if let snapshot {
+            if !dynamicTypeSize.isAccessibilitySize, let snapshot {
                 summaryControlsBar(snapshot: snapshot)
 
                 if snapshot.wasTruncated {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "info.circle.fill")
-                            .foregroundStyle(palette.statusWarningText)
-                            .accessibilityHidden(true)
-                        Text(
-                            "Showing the first \(LinkedScriptDiffEngine.maxLinesPerSide) lines per side "
-                                + "(+\(snapshot.omittedLocalLines) Dante / +\(snapshot.omittedDiskLines) disk lines omitted). "
-                                + "Resolving still applies the complete file."
-                        )
-                        .font(.caption)
-                        .foregroundStyle(palette.statusWarningText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.statusWarning.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    truncationNoticeBanner(snapshot: snapshot)
                 }
             }
 
-            if compact {
+            if usesCompactDiffLayout {
                 Picker("View Mode", selection: $compactMode) {
                     ForEach(LinkedFileDiffCompactMode.allCases) { mode in
                         Text(mode.rawValue).tag(mode)
@@ -1042,31 +1075,77 @@ struct LinkedFileConflictDiffSheet: View {
             }
         }
         .padding(.horizontal, compact ? 16 : 20)
-        .padding(.vertical, compact ? 14 : 14)
+        .padding(.vertical, compact ? 12 : 14)
         .background(palette.surface)
+    }
+
+    private func truncationNoticeBanner(snapshot: LinkedFileConflictDiffSnapshot) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(palette.statusWarningText)
+                .accessibilityHidden(true)
+            Text(
+                "Showing a bounded window of up to \(LinkedScriptDiffEngine.maxLinesPerSide) lines per side "
+                    + "(+\(snapshot.omittedLocalLines) Dante / +\(snapshot.omittedDiskLines) disk lines omitted). "
+                    + "Resolving still applies the complete file."
+            )
+            .font(.caption)
+            .foregroundStyle(palette.statusWarningText)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.statusWarning.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(
+                    colorSchemeContrast == .increased ? palette.statusWarningText.opacity(0.85) : Color.clear,
+                    lineWidth: 1.5
+                )
+        )
     }
 
     @ViewBuilder
     private func summaryControlsBar(snapshot: LinkedFileConflictDiffSnapshot) -> some View {
-        let statsPills = HStack(spacing: 6) {
+        let statsPillsContent = Group {
             diffStatPill(
                 symbol: "~",
                 label: "\(snapshot.modifiedCount) changed",
+                accessibilityText: "\(snapshot.modifiedCount) changed lines",
                 tint: palette.statusWarningText,
                 bg: palette.statusWarning.opacity(0.14)
             )
             diffStatPill(
                 symbol: "−",
                 label: "\(snapshot.localOnlyCount) Dante",
+                accessibilityText: "\(snapshot.localOnlyCount) Dante-only lines",
                 tint: palette.accentText,
                 bg: palette.accentSubtle
             )
             diffStatPill(
                 symbol: "+",
                 label: "\(snapshot.diskOnlyCount) Disk",
+                accessibilityText: "\(snapshot.diskOnlyCount) disk-only lines",
                 tint: palette.statusSuccess,
                 bg: palette.statusSuccess.opacity(0.14)
             )
+        }
+
+        let statsPills = Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    statsPillsContent
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        statsPillsContent
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        statsPillsContent
+                    }
+                }
+            }
         }
 
         let wordSummary: String = {
@@ -1080,43 +1159,82 @@ struct LinkedFileConflictDiffSheet: View {
 
         let changesToggle = Toggle("Changes Only", isOn: $showChangesOnly)
             .toggleStyle(.switch)
-            .controlSize(compact ? .small : .mini)
+            .controlSize(compact ? .regular : .mini)
             .font(.caption.weight(.medium))
+            .frame(minHeight: compact ? 44 : nil)
             .fixedSize()
 
-        if compact || dynamicTypeSize.isAccessibilitySize {
+        if usesCompactDiffLayout || dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 8) {
                 Text(wordSummary)
                     .font(.caption)
                     .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
+                if dynamicTypeSize.isAccessibilitySize {
                     statsPills
-                    Spacer(minLength: 4)
                     changesToggle
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            statsPills
+                            Spacer(minLength: 4)
+                            changesToggle
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            statsPills
+                            changesToggle
+                        }
+                    }
                 }
             }
         } else {
-            HStack(spacing: 10) {
-                statsPills
-                Text(wordSummary)
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                changesToggle
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    statsPills
+                    Text(wordSummary)
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    changesToggle
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        statsPills
+                        Spacer(minLength: 8)
+                        changesToggle
+                    }
+                    Text(wordSummary)
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
 
-    private func diffStatPill(symbol: String, label: String, tint: Color, bg: Color) -> some View {
+    private func diffStatPill(
+        symbol: String,
+        label: String,
+        accessibilityText: String,
+        tint: Color,
+        bg: Color
+    ) -> some View {
         Text("\(symbol) \(label)")
             .font(.caption2.monospacedDigit().weight(.semibold))
             .foregroundStyle(tint)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(bg, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        colorSchemeContrast == .increased ? tint.opacity(0.85) : Color.clear,
+                        lineWidth: 1.5
+                    )
+            )
             .fixedSize()
+            .accessibilityLabel(accessibilityText)
     }
 
     @ViewBuilder
@@ -1139,46 +1257,112 @@ struct LinkedFileConflictDiffSheet: View {
                 Text("Could not read \(displayFileName) from disk")
                     .font(.headline)
                     .foregroundStyle(palette.textPrimary)
+                    .multilineTextAlignment(.center)
                 Text("The file may be moved, offline, or temporarily locked. Retry reading or keep your Dante version.")
                     .font(.footnote)
                     .foregroundStyle(palette.textSecondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
-                Button("Retry Reading File") {
+                Button {
                     reloadToken += 1
+                } label: {
+                    Text("Retry Reading File")
+                        .frame(minHeight: compact ? 44 : nil)
                 }
                 .buttonStyle(.bordered)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(32)
-        } else if visibleRows.isEmpty {
-            VStack(spacing: 10) {
-                Image(systemName: "checkmark.circle")
-                    .font(.title)
-                    .foregroundStyle(palette.statusSuccess)
-                    .accessibilityHidden(true)
-                Text(showChangesOnly ? "No line differences detected." : "Both versions are empty.")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(palette.textPrimary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(32)
-        } else {
+        } else if visibleRows.isEmpty, let snapshot {
+            emptyDiffStateView(snapshot: snapshot)
+        } else if let snapshot {
             VStack(spacing: 0) {
-                if !compact || compactMode == .sideBySide {
+                if !usesCompactDiffLayout || compactMode == .sideBySide {
                     sideBySideColumnHeaders
-                    Divider()
+                    Rectangle()
+                        .fill(activeDividerColor)
+                        .frame(height: 1)
                 }
                 ScrollView {
-                    LinkedFileConflictDiffRowsView(
-                        rows: visibleRows,
-                        compact: compact,
-                        compactMode: compactMode
-                    )
-                    .padding(.vertical, 6)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 8) {
+                                summaryControlsBar(snapshot: snapshot)
+                                if snapshot.wasTruncated {
+                                    truncationNoticeBanner(snapshot: snapshot)
+                                }
+                            }
+                            .padding(.horizontal, compact ? 16 : 20)
+                            .padding(.vertical, 10)
+                            Rectangle()
+                                .fill(activeDividerColor)
+                                .frame(height: 1)
+                        }
+
+                        LinkedFileConflictDiffRowsView(
+                            rows: visibleRows,
+                            compact: usesCompactDiffLayout,
+                            compactMode: compactMode
+                        )
+                        .padding(.vertical, 6)
+                    }
                 }
             }
         }
+    }
+
+    private func emptyDiffStateView(snapshot: LinkedFileConflictDiffSnapshot) -> some View {
+        let isTruncatedEmpty = showChangesOnly && snapshot.wasTruncated && snapshot.totalChangeCount == 0
+        let iconName: String = isTruncatedEmpty ? "info.circle.fill" : "checkmark.circle"
+        let iconTint: Color = isTruncatedEmpty ? palette.statusWarningText : palette.statusSuccess
+        let headline: String = {
+            if isTruncatedEmpty {
+                return "No line differences in the displayed window."
+            }
+            if showChangesOnly {
+                if usesCompactDiffLayout && compactMode == .localOnly {
+                    return "No Dante-side line changes in this view."
+                }
+                if usesCompactDiffLayout && compactMode == .diskOnly {
+                    return "No disk-side line changes in this view."
+                }
+                return "No line differences detected."
+            }
+            return "Both versions are empty."
+        }()
+
+        return ScrollView {
+            VStack(spacing: 12) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        summaryControlsBar(snapshot: snapshot)
+                        if snapshot.wasTruncated {
+                            truncationNoticeBanner(snapshot: snapshot)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Image(systemName: iconName)
+                    .font(.title)
+                    .foregroundStyle(iconTint)
+                    .accessibilityHidden(true)
+                Text(headline)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.textPrimary)
+                    .multilineTextAlignment(.center)
+                if isTruncatedEmpty {
+                    Text("Differences occur in omitted lines outside the preview window. Resolve using the full files below.")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 420)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(32)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var sideBySideColumnHeaders: some View {
@@ -1191,13 +1375,14 @@ struct LinkedFileConflictDiffSheet: View {
                 Text("Dante (Local)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Rectangle()
-                .fill(palette.borderSubtle)
+                .fill(activeDividerColor)
                 .frame(width: 1)
 
             HStack(spacing: 6) {
@@ -1210,22 +1395,26 @@ struct LinkedFileConflictDiffSheet: View {
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .accessibilityAddTraits(.isHeader)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .background(palette.sectionHeaderBackground)
     }
 
     private var footerSection: some View {
         Group {
-            if compact || dynamicTypeSize.isAccessibilitySize {
+            if usesCompactDiffLayout || dynamicTypeSize.isAccessibilitySize {
                 VStack(spacing: 8) {
                     Button {
                         onKeepLocal()
                     } label: {
                         Text("Keep Dante & Overwrite Disk")
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
@@ -1235,21 +1424,29 @@ struct LinkedFileConflictDiffSheet: View {
                         onUseDisk()
                     } label: {
                         Text("Use Disk Version")
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.bordered)
                     .disabled(loadFailed)
                     .accessibilityLabel("Use disk version from \(displayFileName)")
 
-                    Button("Cancel", role: .cancel) {
+                    Button(role: .cancel) {
                         onDismiss()
+                    } label: {
+                        Text("Cancel")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
             } else {
                 HStack(spacing: 10) {
-                    Button("Cancel", role: .cancel) {
+                    Button(role: .cancel) {
                         onDismiss()
+                    } label: {
+                        Text("Cancel")
+                            .frame(minHeight: compact ? 44 : nil)
                     }
                     .keyboardShortcut(.cancelAction)
 
@@ -1259,6 +1456,7 @@ struct LinkedFileConflictDiffSheet: View {
                         onUseDisk()
                     } label: {
                         Text("Use Disk Version")
+                            .frame(minHeight: compact ? 44 : nil)
                     }
                     .buttonStyle(.bordered)
                     .disabled(loadFailed)
@@ -1268,6 +1466,7 @@ struct LinkedFileConflictDiffSheet: View {
                         onKeepLocal()
                     } label: {
                         Text("Keep Dante & Overwrite Disk")
+                            .frame(minHeight: compact ? 44 : nil)
                     }
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel("Keep Dante version and overwrite \(displayFileName)")
@@ -1289,6 +1488,8 @@ struct LinkedFileConflictDiffRowsView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @ScaledMetric(relativeTo: .caption2) private var lineNumberGutterWidth: CGFloat = 34
+    @ScaledMetric(relativeTo: .caption) private var markerGutterWidth: CGFloat = 14
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -1311,7 +1512,8 @@ struct LinkedFileConflictDiffRowsView: View {
                                 text: row.localText,
                                 tint: row.kind == .unchanged ? palette.textTertiary : (row.kind == .modified ? palette.statusWarningText : palette.accentText),
                                 background: rowBackground(for: row.kind, isLocalSide: true),
-                                accessibilityPrefix: row.kind == .unchanged ? "Unchanged" : "Dante"
+                                isTinted: row.kind != .unchanged,
+                                accessibilityPrefix: row.kind == .unchanged ? "Unchanged" : (row.kind == .modified ? "Modified in Dante" : "Dante only")
                             )
                         }
                     case .diskOnly:
@@ -1322,7 +1524,8 @@ struct LinkedFileConflictDiffRowsView: View {
                                 text: row.diskText,
                                 tint: row.kind == .unchanged ? palette.textTertiary : (row.kind == .modified ? palette.statusWarningText : palette.statusSuccess),
                                 background: rowBackground(for: row.kind, isLocalSide: false),
-                                accessibilityPrefix: row.kind == .unchanged ? "Unchanged" : "Disk"
+                                isTinted: row.kind != .unchanged,
+                                accessibilityPrefix: row.kind == .unchanged ? "Unchanged" : (row.kind == .modified ? "Modified on Disk" : "Disk only")
                             )
                         }
                     case .sideBySide:
@@ -1342,6 +1545,8 @@ struct LinkedFileConflictDiffRowsView: View {
                 markerTint: localTint(for: row.kind),
                 text: row.localLineNumber != nil ? row.localText : nil,
                 background: rowBackground(for: row.kind, isLocalSide: true),
+                isTinted: row.kind != .unchanged,
+                kind: row.kind,
                 sideLabel: "Dante"
             )
 
@@ -1355,12 +1560,15 @@ struct LinkedFileConflictDiffRowsView: View {
                 markerTint: diskTint(for: row.kind),
                 text: row.diskLineNumber != nil ? row.diskText : nil,
                 background: rowBackground(for: row.kind, isLocalSide: false),
+                isTinted: row.kind != .unchanged,
+                kind: row.kind,
                 sideLabel: "Disk"
             )
         }
+        .fixedSize(horizontal: false, vertical: true)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(palette.borderSubtle.opacity(0.6))
+                .fill(dividerColor.opacity(0.6))
                 .frame(height: 0.5)
         }
     }
@@ -1371,23 +1579,39 @@ struct LinkedFileConflictDiffRowsView: View {
         markerTint: Color,
         text: String?,
         background: Color,
+        isTinted: Bool,
+        kind: LinkedFileDiffRowKind,
         sideLabel: String
     ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        let lineNumColor: Color = (colorSchemeContrast == .increased && isTinted)
+            ? palette.textPrimary
+            : palette.textTertiary
+        let kindDescription: String = {
+            switch kind {
+            case .unchanged: return "Unchanged"
+            case .modified: return "Modified"
+            case .localOnly: return "Dante only"
+            case .diskOnly: return "Disk only"
+            }
+        }()
+
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(lineNumber.map { "\($0)" } ?? "")
-                .font(.system(size: compact ? 10 : 11, design: .monospaced).monospacedDigit())
-                .foregroundStyle(palette.textTertiary)
-                .frame(width: compact ? 26 : 34, alignment: .trailing)
+                .font(.caption2.monospaced().monospacedDigit())
+                .foregroundStyle(lineNumColor)
+                .frame(minWidth: max(26, lineNumberGutterWidth), alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
                 .accessibilityHidden(true)
 
             Text(marker)
-                .font(.system(size: compact ? 10.5 : 11.5, weight: .bold, design: .monospaced))
+                .font(.caption.monospaced().weight(.bold))
                 .foregroundStyle(markerTint)
-                .frame(width: 12, alignment: .center)
+                .frame(minWidth: max(12, markerGutterWidth), alignment: .center)
+                .fixedSize(horizontal: true, vertical: false)
                 .accessibilityHidden(true)
 
             Text(text ?? "")
-                .font(.system(size: compact ? 11.5 : 12, design: .monospaced))
+                .font(.footnote.monospaced())
                 .foregroundStyle(text == nil ? palette.textTertiary : palette.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1398,8 +1622,8 @@ struct LinkedFileConflictDiffRowsView: View {
         .background(background)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
-            text.map { "\(sideLabel) line \(lineNumber ?? 0): \($0)" }
-                ?? "\(sideLabel): no matching line"
+            text.map { "\(kindDescription), \(sideLabel) line \(lineNumber ?? 0): \($0)" }
+                ?? "\(kindDescription), \(sideLabel): no matching line"
         )
     }
 
@@ -1413,6 +1637,7 @@ struct LinkedFileConflictDiffRowsView: View {
                 text: row.localText,
                 tint: palette.textTertiary,
                 background: Color.clear,
+                isTinted: false,
                 accessibilityPrefix: "Unchanged"
             )
         case .localOnly:
@@ -1421,7 +1646,8 @@ struct LinkedFileConflictDiffRowsView: View {
                 symbol: "−",
                 text: row.localText,
                 tint: palette.accentText,
-                background: palette.accentSubtle,
+                background: rowBackground(for: .localOnly, isLocalSide: true),
+                isTinted: true,
                 accessibilityPrefix: "Dante only"
             )
         case .diskOnly:
@@ -1430,7 +1656,8 @@ struct LinkedFileConflictDiffRowsView: View {
                 symbol: "+",
                 text: row.diskText,
                 tint: palette.statusSuccess,
-                background: palette.statusSuccess.opacity(0.14),
+                background: rowBackground(for: .diskOnly, isLocalSide: false),
+                isTinted: true,
                 accessibilityPrefix: "Disk only"
             )
         case .modified:
@@ -1440,16 +1667,18 @@ struct LinkedFileConflictDiffRowsView: View {
                     symbol: "−",
                     text: row.localText,
                     tint: palette.accentText,
-                    background: palette.accentSubtle,
-                    accessibilityPrefix: "Dante version"
+                    background: rowBackground(for: .localOnly, isLocalSide: true),
+                    isTinted: true,
+                    accessibilityPrefix: "Modified, Dante version"
                 )
                 singleSideRow(
                     lineNumber: row.diskLineNumber,
                     symbol: "+",
                     text: row.diskText,
                     tint: palette.statusSuccess,
-                    background: palette.statusSuccess.opacity(0.14),
-                    accessibilityPrefix: "Disk version"
+                    background: rowBackground(for: .diskOnly, isLocalSide: false),
+                    isTinted: true,
+                    accessibilityPrefix: "Modified, Disk version"
                 )
             }
             .overlay(alignment: .leading) {
@@ -1466,19 +1695,27 @@ struct LinkedFileConflictDiffRowsView: View {
         text: String,
         tint: Color,
         background: Color,
+        isTinted: Bool,
         accessibilityPrefix: String
     ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let lineNumColor: Color = (colorSchemeContrast == .increased && isTinted)
+            ? palette.textPrimary
+            : palette.textTertiary
+        let dividerColor = colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle
+
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(lineNumber.map { "\($0)" } ?? "")
                 .font(.caption2.monospaced().monospacedDigit())
-                .foregroundStyle(palette.textTertiary)
-                .frame(width: 28, alignment: .trailing)
+                .foregroundStyle(lineNumColor)
+                .frame(minWidth: max(28, lineNumberGutterWidth), alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
                 .accessibilityHidden(true)
 
             Text(symbol)
                 .font(.caption.monospaced().weight(.bold))
                 .foregroundStyle(tint)
-                .frame(width: 12, alignment: .center)
+                .frame(minWidth: max(12, markerGutterWidth), alignment: .center)
+                .fixedSize(horizontal: true, vertical: false)
                 .accessibilityHidden(true)
 
             Text(text)
@@ -1492,7 +1729,7 @@ struct LinkedFileConflictDiffRowsView: View {
         .background(background)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(palette.borderSubtle.opacity(0.5))
+                .fill(dividerColor.opacity(0.5))
                 .frame(height: 0.5)
         }
         .accessibilityElement(children: .combine)

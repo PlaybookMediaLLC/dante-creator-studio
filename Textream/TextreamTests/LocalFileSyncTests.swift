@@ -940,6 +940,19 @@ final class LocalFileSyncTests: XCTestCase {
 
         // Lossless round-trip back to canonical body
         XCTAssertEqual(LinkedMarkdownCodec.canonicalBody(fromPages: split.pages), body)
+
+        // Leading blank line(s) before first `# Heading` must NOT create a phantom empty Page 1
+        let leadingBlank = "\n# Hook\nHello creators."
+        let leadingSplit = LinkedMarkdownCodec.projectBodyToPages(leadingBlank, splitOnHeadings: true)
+        XCTAssertEqual(leadingSplit.pages, ["\n# Hook\nHello creators."])
+        XCTAssertEqual(leadingSplit.pageTitles, ["Hook"])
+        XCTAssertEqual(LinkedMarkdownCodec.canonicalBody(fromPages: leadingSplit.pages), leadingBlank)
+
+        // Cap at maxHeadingSplitPages stays lossless even on adversarial heading floods
+        let manyHeadings = (1...270).map { "# Section \($0)\nLine \($0)." }.joined(separator: "\n\n")
+        let cappedSplit = LinkedMarkdownCodec.projectBodyToPages(manyHeadings, splitOnHeadings: true)
+        XCTAssertEqual(cappedSplit.pages.count, LinkedMarkdownCodec.maxHeadingSplitPages)
+        XCTAssertEqual(LinkedMarkdownCodec.canonicalBody(fromPages: cappedSplit.pages), manyHeadings)
     }
 
     func testHeadingSplitBidirectionalSyncToggleDeferralAndSidecarBackwardCompatibility() async throws {
@@ -1028,6 +1041,34 @@ final class LocalFileSyncTests: XCTestCase {
         XCTAssertTrue(projectedAfterDeferral, "Deferred splitOnHeadings re-projection must apply when deferral ends")
         XCTAssertEqual(store.activeScript?.pageTitles, ["Hook", "Core", "Outro", "CTA"])
 
+        // 4b. Regression: deferred toggle ON -> OFF on tight single-\n headings must NEVER corrupt lastSyncedLocalHash
+        let tightURL = dir.appendingPathComponent("tight-headings.md")
+        try Data("# A\nLine one.\n# B\nLine two.\n".utf8).write(to: tightURL)
+        let tightScript = store.createScript(title: "Tight", pages: [""])
+        _ = try await store.localFileSync.linkScript(tightScript.id, to: tightURL, writeBackEnabled: true, splitOnHeadings: false)
+        let writesBeforeTight = store.localFileSync.completedWriteBackCount
+        store.localFileSync.setDeferralReason(.prompterSession, active: true)
+        store.localFileSync.setSplitOnHeadings(true, for: tightScript.id)
+        await store.localFileSync.recheckActiveLinkAndWait()
+        if case .synced = store.localFileSync.status(for: tightScript.id) {
+            // Expected: hash remained aligned with host pages while deferred
+        } else {
+            XCTFail("Recheck while deferred must not dirty untouched script; got \(String(describing: store.localFileSync.status(for: tightScript.id)))")
+        }
+        store.localFileSync.setSplitOnHeadings(false, for: tightScript.id)
+        store.localFileSync.setDeferralReason(.prompterSession, active: false)
+        await store.localFileSync.recheckActiveLinkAndWait()
+        if case .synced = store.localFileSync.status(for: tightScript.id) {
+            // Expected
+        } else {
+            XCTFail("Toggling splitOnHeadings ON then OFF while deferred must stay .synced")
+        }
+        XCTAssertEqual(store.localFileSync.completedWriteBackCount, writesBeforeTight)
+        // Re-select original script for persistence check below
+        if let original = store.scripts.first(where: { $0.id == script.id }) {
+            store.selectScript(original)
+        }
+
         // 5. Persistence round-trip + backward-compatible decoding of legacy records without `splitOnHeadings`
         await store.localFileSync.stopAllWatchers()
         let reloadedStore = makeIsolatedStore(in: dir)
@@ -1104,13 +1145,25 @@ final class LocalFileSyncTests: XCTestCase {
 
         // 4. relinquishPresentedItem(toWriter:) suppresses mid-write events and fires on reacquire
         eventsLock.withLock { $0.removeAll() }
-        await presenter.triggerRelinquishToWriterForTesting {
-            // Writer block executes while presenter is relinquished
+        let suppressedDuringWrite = OSAllocatedUnfairLock(initialState: false)
+        await presenter.triggerRelinquishToWriterForTesting(triggerChangeDuringWrite: true) {
+            // `presentedItemDidChange()` was just invoked synchronously while relinquished -> must be suppressed
+            suppressedDuringWrite.withLock { $0 = eventsLock.withLock { $0.isEmpty } }
         }
+        XCTAssertTrue(suppressedDuringWrite.withLock { $0 }, "Events must be suppressed while relinquished to writer")
         let gotReacquireChange = await waitUntil {
             eventsLock.withLock { $0.contains(.contentChanged) }
         }
         XCTAssertTrue(gotReacquireChange)
+
+        // 4b. Double-start guard prevents leaking a second presenter registration
+        let secondStart = await presenter.start(
+            url: mdURL,
+            debounce: .milliseconds(25),
+            maxWait: .milliseconds(100),
+            onEvent: { _ in }
+        )
+        XCTAssertFalse(secondStart, "Double-start on active presenter must return false")
 
         // 5. stop() unregisters cleanly (0xdead10cc safety)
         await presenter.stop()
@@ -1173,6 +1226,21 @@ final class LocalFileSyncTests: XCTestCase {
             let latestFP = capturedPresenterBox.withLock { $0 } ?? activeFP
             let regAfterBG = await latestFP.isActivelyRegistered
             XCTAssertFalse(regAfterBG)
+
+            // 7. Regression: fast background -> foreground bounce during flush must NOT destroy foreground watcher
+            await coordinator.recheckActiveLinkAndWait()
+            XCTAssertEqual(coordinator.activeWatcherCount, 1)
+            let bgTask = Task { @MainActor in
+                await coordinator.handleEnterBackground()
+            }
+            // Yield so `handleEnterBackground()` enters and begins detaching/flushing before foreground return
+            await Task.yield()
+            coordinator.recheckActiveLink()
+            await bgTask.value
+            let foregroundWatcherAlive = await waitUntil(timeout: 2.0) {
+                coordinator.activeWatcherCount == 1
+            }
+            XCTAssertTrue(foregroundWatcherAlive, "Foreground return during background flush must keep watcher attached")
         }
     }
 
@@ -1219,6 +1287,39 @@ final class LocalFileSyncTests: XCTestCase {
         XCTAssertTrue(truncated.wasTruncated)
         XCTAssertEqual(truncated.omittedLocalLines, 250)
         XCTAssertEqual(truncated.omittedDiskLines, 300)
+
+        // 2b. Late-file conflict past line 1,200 seeks to the first divergence so edits are never hidden
+        let sharedLines = (1...1_500).map { "Shared line \($0)" }
+        var lateLocal = sharedLines
+        var lateDisk = sharedLines
+        lateLocal[1_399] = "Dante edit at line 1400\u{202E}"
+        lateDisk[1_399] = "Disk edit at line 1400"
+        let lateSnapshot = LinkedScriptDiffEngine.makeSnapshot(
+            scriptID: UUID(),
+            displayFileName: "late-conflict.md",
+            localPages: [lateLocal.joined(separator: "\n")],
+            diskBody: lateDisk.joined(separator: "\n"),
+            diskHash: "late-hash",
+            diskModifiedAt: nil
+        )
+        XCTAssertTrue(lateSnapshot.wasTruncated)
+        XCTAssertEqual(lateSnapshot.modifiedCount, 1, "Late-file conflict at line 1400 must remain visible")
+        let lateModRow = lateSnapshot.rows.first(where: { $0.kind == .modified })
+        XCTAssertEqual(lateModRow?.localLineNumber, 1_400)
+        XCTAssertEqual(lateModRow?.diskLineNumber, 1_400)
+        XCTAssertEqual(lateModRow?.localText, "Dante edit at line 1400", "BiDi override must be stripped from preview")
+
+        // 2c. Long single-line preview is clipped safely for UI layout without modifying file data
+        let hugeLine = String(repeating: "a", count: 5_000)
+        let clippedSnap = LinkedScriptDiffEngine.makeSnapshot(
+            scriptID: UUID(),
+            displayFileName: "wide.md",
+            localPages: [hugeLine],
+            diskBody: hugeLine + "b",
+            diskHash: "wide-hash",
+            diskModifiedAt: nil
+        )
+        XCTAssertTrue(clippedSnap.rows.first?.localText.contains("line truncated for preview") == true)
 
         // 3. Live coordinator.loadConflictDiffSnapshot(for:) during a real .conflict state
         let store = makeIsolatedStore(in: dir)

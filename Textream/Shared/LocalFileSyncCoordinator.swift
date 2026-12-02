@@ -111,7 +111,7 @@ nonisolated actor LocalFileWatchHandle: LocalFileWatchHandling {
         maxWait: Duration,
         onEvent: @escaping @Sendable (LocalFileWatchEvent) -> Void
     ) -> Bool {
-        guard !isStopped else { return false }
+        guard !isStopped, source == nil else { return false }
         self.debounceDuration = debounce
         self.maxWaitDuration = maxWait
         self.eventCallback = onEvent
@@ -324,12 +324,18 @@ private nonisolated final class LinkedFilePresenterProxy: NSObject, NSFilePresen
         presenterQueue.cancelAllOperations()
     }
 
-    nonisolated func presentedItemDidChange() {
+    private nonisolated static func dispatchContentChange(
+        using state: OSAllocatedUnfairLock<ProxyState>
+    ) {
         let callback: (@Sendable (LocalFileWatchEvent) -> Void)? = state.withLock { s in
             guard !s.isStopped, !s.isRelinquishedToWriter else { return nil }
             return s.onEvent
         }
         callback?(.contentChanged)
+    }
+
+    nonisolated func presentedItemDidChange() {
+        Self.dispatchContentChange(using: state)
     }
 
     nonisolated func presentedItemDidMove(to newURL: URL) {
@@ -351,6 +357,24 @@ private nonisolated final class LinkedFilePresenterProxy: NSObject, NSFilePresen
         // Always complete deletion accommodation immediately so iCloud / File Provider never deadlocks.
         completionHandler(nil)
         callback?(.inodeReplacedOrRemoved)
+    }
+
+    nonisolated func presentedItemDidChangeUbiquityAttributes(_ attributes: Set<URLResourceKey>) {
+        Self.dispatchContentChange(using: state)
+    }
+
+    nonisolated func simulateRelinquishToWriterForTesting(
+        triggerChangeDuringWrite: Bool,
+        duringWrite: (@Sendable () -> Void)?
+    ) {
+        let lock = state
+        relinquishPresentedItem { reacquire in
+            if triggerChangeDuringWrite {
+                Self.dispatchContentChange(using: lock)
+            }
+            duringWrite?()
+            reacquire?()
+        }
     }
 
     nonisolated func relinquishPresentedItem(
@@ -416,7 +440,7 @@ nonisolated actor LocalFilePresenterHandle: LocalFileWatchHandling {
         registerWithCoordinator: Bool = true,
         onEvent: @escaping @Sendable (LocalFileWatchEvent) -> Void
     ) -> Bool {
-        guard !isStopped else { return false }
+        guard !isStopped, proxy == nil else { return false }
         debounceDuration = debounce
         maxWaitDuration = maxWait
         eventCallback = onEvent
@@ -516,15 +540,15 @@ nonisolated actor LocalFilePresenterHandle: LocalFileWatchHandling {
         }
     }
 
-    func triggerRelinquishToWriterForTesting(duringWrite: @escaping @Sendable () -> Void) async {
+    func triggerRelinquishToWriterForTesting(
+        triggerChangeDuringWrite: Bool = true,
+        duringWrite: (@Sendable () -> Void)? = nil
+    ) async {
         guard let activeProxy = proxy else { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            activeProxy.relinquishPresentedItem { reacquire in
-                duringWrite()
-                reacquire?()
-                continuation.resume()
-            }
-        }
+        activeProxy.simulateRelinquishToWriterForTesting(
+            triggerChangeDuringWrite: triggerChangeDuringWrite,
+            duringWrite: duringWrite
+        )
     }
 }
 
@@ -1016,6 +1040,8 @@ final class LocalFileSyncCoordinator {
         inFlightWriteHashByID.removeValue(forKey: scriptID)
         pendingDirtyWriteScriptIDs.remove(scriptID)
         remoteDivergedScriptIDs.remove(scriptID)
+        deferredReloadScriptIDs.remove(scriptID)
+        pendingReprojectScriptIDs.remove(scriptID)
 
         let record = LinkedScriptFileRecord(
             scriptID: scriptID,
@@ -1054,6 +1080,7 @@ final class LocalFileSyncCoordinator {
     }
 
     func relocateLink(for scriptID: UUID, to newURL: URL) async throws {
+        isInBackground = false
         var result: Result<Void, Error> = .success(())
         await enqueueSerializedAndWait(for: scriptID) { [weak self] in
             guard let self else { return }
@@ -1089,6 +1116,8 @@ final class LocalFileSyncCoordinator {
         inFlightWriteHashByID.removeValue(forKey: scriptID)
         pendingDirtyWriteScriptIDs.remove(scriptID)
         remoteDivergedScriptIDs.remove(scriptID)
+        deferredReloadScriptIDs.remove(scriptID)
+        pendingReprojectScriptIDs.remove(scriptID)
 
         latest.bookmarkData = bookmarkData
         latest.displayFileName = inspection.displayFileName
@@ -1097,14 +1126,21 @@ final class LocalFileSyncCoordinator {
 
         let localPages = host?.currentScriptContent(for: scriptID)?.pages ?? [""]
         let localHash = LinkedMarkdownCodec.localPagesHash(pages: localPages)
-        let projectedRelocatePages = LinkedMarkdownCodec.projectBodyToPages(
-            inspection.body,
-            splitOnHeadings: latest.splitOnHeadings
-        ).pages
-        let projectedRelocateHash = LinkedMarkdownCodec.localPagesHash(pages: projectedRelocatePages)
+        let matchesDiskBody: Bool
+        if localHash == inspection.bodyHash {
+            matchesDiskBody = true
+        } else if latest.splitOnHeadings {
+            let projectedRelocatePages = LinkedMarkdownCodec.projectBodyToPages(
+                inspection.body,
+                splitOnHeadings: true
+            ).pages
+            matchesDiskBody = (localHash == LinkedMarkdownCodec.localPagesHash(pages: projectedRelocatePages))
+        } else {
+            matchesDiskBody = false
+        }
 
         let nextStatus: LinkedFileSyncStatus
-        if localHash == inspection.bodyHash || localHash == projectedRelocateHash {
+        if matchesDiskBody {
             let now = Date()
             latest.lastSyncedDiskHash = inspection.diskHash
             latest.lastSyncedLocalHash = localHash
@@ -1216,44 +1252,49 @@ final class LocalFileSyncCoordinator {
     }
 
     /// Toggles opt-in `# Heading` multi-page split mode for a linked script.
-    /// Re-projects the in-memory pages immediately without modifying disk or spuriously dirtying a synced file.
+    /// Re-projects in-memory pages without modifying disk or spuriously dirtying a synced file.
+    /// When deferred during an active session, preserves `lastSyncedLocalHash` until re-projection applies.
     func setSplitOnHeadings(_ enabled: Bool, for scriptID: UUID) {
         guard var record = recordsByID[scriptID], record.splitOnHeadings != enabled else { return }
 
-        let currentPages = host?.currentScriptContent(for: scriptID)?.pages ?? [""]
-        let wasCleanlySynced: Bool
-        if let status = viewStatesByID[scriptID]?.status, case .synced = status {
-            wasCleanlySynced = LinkedMarkdownCodec.localPagesHash(pages: currentPages) == record.lastSyncedLocalHash
-        } else {
-            wasCleanlySynced = false
-        }
-
         record.splitOnHeadings = enabled
-        let canonical = LinkedMarkdownCodec.canonicalBody(fromPages: currentPages)
-        let projected = LinkedMarkdownCodec.projectBodyToPages(canonical, splitOnHeadings: enabled)
-        if wasCleanlySynced {
-            record.lastSyncedLocalHash = LinkedMarkdownCodec.localPagesHash(pages: projected.pages)
-        }
-        recordsByID[scriptID] = record
-        viewStatesByID[scriptID]?.splitOnHeadings = enabled
-        persistSidecar(immediate: true)
+        let shouldDefer = isDeferringExternalReloads && (scriptID == activeScriptID)
 
-        if !isDeferringExternalReloads {
+        if !shouldDefer {
+            let currentPages = host?.currentScriptContent(for: scriptID)?.pages ?? [""]
+            let wasCleanlySynced: Bool
+            if let status = viewStatesByID[scriptID]?.status, case .synced = status {
+                wasCleanlySynced = LinkedMarkdownCodec.localPagesHash(pages: currentPages) == record.lastSyncedLocalHash
+            } else {
+                wasCleanlySynced = false
+            }
+
+            let canonical = LinkedMarkdownCodec.canonicalBody(fromPages: currentPages)
+            let projected = LinkedMarkdownCodec.projectBodyToPages(canonical, splitOnHeadings: enabled)
+            if wasCleanlySynced {
+                record.lastSyncedLocalHash = LinkedMarkdownCodec.localPagesHash(pages: projected.pages)
+            }
+            recordsByID[scriptID] = record
+            viewStatesByID[scriptID]?.splitOnHeadings = enabled
             pendingReprojectScriptIDs.remove(scriptID)
+            persistSidecar(immediate: true)
+
             host?.applyExternalLinkedFileUpdate(
                 scriptID: scriptID,
                 pages: projected.pages,
                 pageTitles: projected.pageTitles ?? []
             )
         } else {
+            recordsByID[scriptID] = record
+            viewStatesByID[scriptID]?.splitOnHeadings = enabled
             pendingReprojectScriptIDs.insert(scriptID)
-            if scriptID == activeScriptID {
-                viewStatesByID[scriptID]?.isDeferredDuringSession = true
-            }
+            viewStatesByID[scriptID]?.isDeferredDuringSession = true
+            persistSidecar(immediate: true)
         }
     }
 
     /// Loads an on-demand bounded line-by-line conflict diff snapshot off `@MainActor`
+    /// (and computes the diff off the serial `ioExecutor` queue so large diffs never block I/O)
     /// without retaining multi-megabyte document strings in persistent view state.
     func loadConflictDiffSnapshot(
         for scriptID: UUID,
@@ -1265,20 +1306,28 @@ final class LocalFileSyncCoordinator {
         let bookmark = record.bookmarkData
         let io = fileIO
 
-        return await ioExecutor.run {
+        let readResult: LinkedFileReadResult? = await ioExecutor.run {
             guard let resolved = try? io.resolveBookmark(bookmark),
-                  let readResult = try? io.readFile(at: resolved.url, previouslyNonEmpty: false) else {
+                  let res = try? io.readFile(at: resolved.url, previouslyNonEmpty: false) else {
                 return nil
             }
-            return LinkedScriptDiffEngine.makeSnapshot(
+            return res
+        }
+        guard let readResult else { return nil }
+
+        let diskBody = readResult.document.body
+        let diskHash = readResult.document.diskHash
+        let diskModifiedAt = readResult.stat.modifiedAt
+        return await Task.detached(priority: .userInitiated) {
+            LinkedScriptDiffEngine.makeSnapshot(
                 scriptID: scriptID,
                 displayFileName: displayName,
                 localPages: localPages,
-                diskBody: readResult.document.body,
-                diskHash: readResult.document.diskHash,
-                diskModifiedAt: readResult.stat.modifiedAt
+                diskBody: diskBody,
+                diskHash: diskHash,
+                diskModifiedAt: diskModifiedAt
             )
-        }
+        }.value
     }
 
     // MARK: - Local Edit Notification (Strictly O(1) Hot Path)
@@ -1369,6 +1418,7 @@ final class LocalFileSyncCoordinator {
     // MARK: - Explicit Manual Actions & Conflict Resolution
 
     func reloadFromDiskNow(for scriptID: UUID) async {
+        isInBackground = false
         guard recordsByID[scriptID] != nil else { return }
         writeBackTasksByID[scriptID]?.cancel()
         writeBackTasksByID.removeValue(forKey: scriptID)
@@ -1391,6 +1441,7 @@ final class LocalFileSyncCoordinator {
     }
 
     func resolveConflictUseExternal(for scriptID: UUID) async {
+        isInBackground = false
         guard recordsByID[scriptID] != nil else { return }
         writeBackTasksByID[scriptID]?.cancel()
         writeBackTasksByID.removeValue(forKey: scriptID)
@@ -1545,7 +1596,11 @@ final class LocalFileSyncCoordinator {
         activeSwitchTask = nil
         await detachActiveWatcher()
         await flushPendingWriteBacks()
-        await detachActiveWatcher()
+        // Only perform the post-flush safety detach if still backgrounded so a fast
+        // background -> foreground bounce never tears down a freshly attached foreground watcher.
+        if isInBackground {
+            await detachActiveWatcher()
+        }
     }
 
     func stopAllWatchers() async {
@@ -1744,14 +1799,21 @@ final class LocalFileSyncCoordinator {
         let localHash = LinkedMarkdownCodec.localPagesHash(pages: localPages)
         let localDiverged = (localHash != latestRecord.lastSyncedLocalHash)
         let diskBodyHash = readResult.document.bodyHash
-        let projectedDiskPages = LinkedMarkdownCodec.projectBodyToPages(
-            readResult.document.body,
-            splitOnHeadings: latestRecord.splitOnHeadings
-        ).pages
-        let projectedDiskLocalHash = LinkedMarkdownCodec.localPagesHash(pages: projectedDiskPages)
+        let bodyMatchesLocal: Bool
+        if diskBodyHash == localHash {
+            bodyMatchesLocal = true
+        } else if latestRecord.splitOnHeadings {
+            let projectedDiskPages = LinkedMarkdownCodec.projectBodyToPages(
+                readResult.document.body,
+                splitOnHeadings: true
+            ).pages
+            bodyMatchesLocal = (LinkedMarkdownCodec.localPagesHash(pages: projectedDiskPages) == localHash)
+        } else {
+            bodyMatchesLocal = false
+        }
 
         // Case A: Only YAML frontmatter / formatting changed on disk (body identical to Dante).
-        if diskBodyHash == localHash || projectedDiskLocalHash == localHash {
+        if bodyMatchesLocal {
             let now = Date()
             latestRecord.lastSyncedDiskHash = diskHash
             latestRecord.lastSyncedLocalHash = localHash
@@ -1847,6 +1909,8 @@ final class LocalFileSyncCoordinator {
         inFlightWriteHashByID.removeValue(forKey: scriptID)
         pendingDirtyWriteScriptIDs.remove(scriptID)
         remoteDivergedScriptIDs.remove(scriptID)
+        deferredReloadScriptIDs.remove(scriptID)
+        pendingReprojectScriptIDs.remove(scriptID)
 
         host?.applyExternalLinkedFileUpdate(
             scriptID: scriptID,
@@ -2013,6 +2077,13 @@ final class LocalFileSyncCoordinator {
         if let existing = activeWatcher {
             activeWatcher = nil
             await existing.stop()
+            guard !isInBackground,
+                  generation == watcherGeneration,
+                  activeScriptID == scriptID,
+                  recordsByID[scriptID] != nil else {
+                await handle?.stop()
+                return
+            }
         }
         activeWatcher = handle
         activeWatchedURL = handle == nil ? nil : url
@@ -2039,17 +2110,35 @@ final class LocalFileSyncCoordinator {
     private func flushDeferredReloadIfNeeded() {
         let reproject = pendingReprojectScriptIDs
         pendingReprojectScriptIDs.removeAll()
+        var didUpdateSidecarHashes = false
         for id in reproject {
-            guard let record = recordsByID[id],
+            guard var record = recordsByID[id],
                   let currentPages = host?.currentScriptContent(for: id)?.pages else { continue }
+            let wasCleanlySynced: Bool
+            if let status = viewStatesByID[id]?.status, case .synced = status {
+                wasCleanlySynced = LinkedMarkdownCodec.localPagesHash(pages: currentPages) == record.lastSyncedLocalHash
+            } else {
+                wasCleanlySynced = false
+            }
             let canonical = LinkedMarkdownCodec.canonicalBody(fromPages: currentPages)
             let projected = LinkedMarkdownCodec.projectBodyToPages(canonical, splitOnHeadings: record.splitOnHeadings)
+            if wasCleanlySynced {
+                let projectedHash = LinkedMarkdownCodec.localPagesHash(pages: projected.pages)
+                if record.lastSyncedLocalHash != projectedHash {
+                    record.lastSyncedLocalHash = projectedHash
+                    recordsByID[id] = record
+                    didUpdateSidecarHashes = true
+                }
+            }
             host?.applyExternalLinkedFileUpdate(
                 scriptID: id,
                 pages: projected.pages,
                 pageTitles: projected.pageTitles ?? []
             )
             viewStatesByID[id]?.isDeferredDuringSession = false
+        }
+        if didUpdateSidecarHashes {
+            persistSidecar(immediate: true)
         }
 
         let pending = deferredReloadScriptIDs
