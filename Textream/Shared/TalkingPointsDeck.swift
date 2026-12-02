@@ -982,6 +982,9 @@ nonisolated enum TalkingPointsParser {
         // 2. Strip Markdown images `![alt](url)` -> "" and convert links `[label](url)` -> `label`.
         working = stripMarkdownImagesAndLinks(working)
 
+        // 2b. Unwrap balanced `[LOCKED: ...]` delimiters so locked sponsor copy remains visible and spoken.
+        working = unwrapLockedBlockDelimiters(in: working)
+
         // 3. Extract `[duration]` tags and `[stage cues]`.
         var explicitDuration: Int?
         var stageCues: [String] = []
@@ -1031,6 +1034,34 @@ nonisolated enum TalkingPointsParser {
             explicitDurationSeconds: explicitDuration,
             stageCues: stageCues
         )
+    }
+
+    /// Replaces balanced `[LOCKED:` / `]` delimiters with spaces so inner sponsor copy
+    /// stays visible and spoken while nested `[stage cues]` remain intact for downstream extraction.
+    private static func unwrapLockedBlockDelimiters(in text: String) -> String {
+        guard StageCueParser.containsLockedPrefix(in: text) else { return text }
+        let scan = StageCueParser.scanBracketStructure(in: text)
+        guard !scan.lockedBlocks.isEmpty else { return text }
+        let ns = text as NSString
+        var output = ""
+        output.reserveCapacity(text.count)
+        var cursor = 0
+        for block in scan.lockedBlocks {
+            let openLoc = block.openUTF16Range.location
+            if openLoc > cursor {
+                output.append(ns.substring(with: NSRange(location: cursor, length: openLoc - cursor)))
+            }
+            output.append(" ")
+            if block.innerUTF16Range.length > 0 {
+                output.append(ns.substring(with: block.innerUTF16Range))
+            }
+            output.append(" ")
+            cursor = block.closeUTF16Range.location + block.closeUTF16Range.length
+        }
+        if cursor < ns.length {
+            output.append(ns.substring(from: cursor))
+        }
+        return output
     }
 
     private static let durationClockRegex = try? NSRegularExpression(
@@ -1115,9 +1146,10 @@ nonisolated enum TalkingPointsParser {
     /// open an annotation spanning into downstream cards, and normalizes `&` / word-internal `/`
     /// (e.g., `"Q&A"` -> `"Q and A"`, `"Pro/Con"` -> `"Pro Con"`).
     static func sanitizeForSpeech(_ text: String) -> String {
+        let source = unwrapLockedBlockDelimiters(in: text)
         var result = ""
-        result.reserveCapacity(text.count)
-        let chars = Array(text)
+        result.reserveCapacity(source.count)
+        let chars = Array(source)
         var i = 0
         while i < chars.count {
             let c = chars[i]

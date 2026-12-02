@@ -925,6 +925,24 @@ enum BracketCueTextStyling {
             .font: headingFont,
             .foregroundColor: headingColor
         ]
+        let lockedDelimiterColor = UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let highContrast = increaseContrast || traits.accessibilityContrast == .high
+            return DanteLockedBlockStyle.editor(isDark: isDark, increaseContrast: highContrast).delimiterColor.uiColor
+        }
+        let lockedContentWash = UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let highContrast = increaseContrast || traits.accessibilityContrast == .high
+            return DanteLockedBlockStyle.editor(isDark: isDark, increaseContrast: highContrast).contentBackground.uiColor
+        }
+        let lockedDelimiterAttributes: [NSAttributedString.Key: Any] = [
+            .font: boldFont,
+            .foregroundColor: lockedDelimiterColor,
+            .backgroundColor: lockedContentWash
+        ]
+        let lockedContentAttributes: [NSAttributedString.Key: Any] = [
+            .backgroundColor: lockedContentWash
+        ]
 
         let totalLength = text.length
         let fullRange = NSRange(location: 0, length: totalLength)
@@ -956,6 +974,10 @@ enum BracketCueTextStyling {
                 text.addAttributes(emphasisAttributes, range: globalRange)
             case .headingContent:
                 text.addAttributes(headingContentAttributes, range: globalRange)
+            case .lockedDelimiter:
+                text.addAttributes(lockedDelimiterAttributes, range: globalRange)
+            case .lockedContent:
+                text.addAttributes(lockedContentAttributes, range: globalRange)
             }
         }
 

@@ -828,6 +828,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
 
             let delimiterColor: NSColor = increaseContrast ? .secondaryLabelColor : .tertiaryLabelColor
+            let lockedStyle = DanteLockedBlockStyle.editor(isDark: isDark, increaseContrast: increaseContrast)
+            let lockedDelimiterColor = lockedStyle.delimiterColor.nsColor
+            let lockedContentWash = lockedStyle.contentBackground.nsColor
 
             for token in markupTokens {
                 let globalRange = NSRange(
@@ -858,6 +861,19 @@ struct HighlightingTextEditor: NSViewRepresentable {
                     textStorage.addAttributes([
                         .font: derived.heading,
                         .foregroundColor: headingTint,
+                        .paragraphStyle: paragraphStyle
+                    ], range: globalRange)
+                case .lockedDelimiter:
+                    textStorage.addAttributes([
+                        .font: derived.bold,
+                        .foregroundColor: lockedDelimiterColor,
+                        .backgroundColor: lockedContentWash,
+                        .paragraphStyle: paragraphStyle
+                    ], range: globalRange)
+                case .lockedContent:
+                    // Keep body text in primary labelColor for >= 12:1 contrast & no collision with amber Speakability underlines.
+                    textStorage.addAttributes([
+                        .backgroundColor: lockedContentWash,
                         .paragraphStyle: paragraphStyle
                     ], range: globalRange)
                 }

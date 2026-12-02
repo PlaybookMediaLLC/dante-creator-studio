@@ -334,8 +334,18 @@ nonisolated enum PromptInlineEditor {
         context: PromptInlineEditContext
     ) throws -> PromptInlineEditResult {
         let normalizedRaw = normalizeLineEndings(rawText)
+        let segmentToSplice: String
+        if isRangeInsideLockedBlock(
+            context.rawSegmentStartOffset..<context.rawSegmentEndOffset,
+            in: normalizedRaw
+        ) {
+            segmentToSplice = StudioSnippet.escapeForLockedBlock(editedSegment)
+        } else {
+            segmentToSplice = editedSegment
+        }
+
         guard let updatedRaw = spliceSegment(
-            editedSegment,
+            segmentToSplice,
             into: normalizedRaw,
             characterRange: context.rawSegmentStartOffset..<context.rawSegmentEndOffset
         ) else {
@@ -348,6 +358,9 @@ nonisolated enum PromptInlineEditor {
 
         let oldPrompt = PromptScript(normalizedRaw)
         let updatedPrompt = PromptScript(updatedRaw)
+        if updatedPrompt.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw PromptInlineEditError.emptyScriptNotAllowed
+        }
 
         let globalCommonPrefix = zip(oldPrompt.text, updatedPrompt.text)
             .prefix(while: { $0 == $1 })
@@ -456,6 +469,37 @@ nonisolated enum PromptInlineEditor {
     }
 
     // MARK: - Helpers
+
+    private static func isRangeInsideLockedBlock(
+        _ charRange: Range<Int>,
+        in normalizedRaw: String
+    ) -> Bool {
+        guard StageCueParser.containsLockedPrefix(in: normalizedRaw) else { return false }
+        guard charRange.lowerBound >= 0,
+              charRange.upperBound >= charRange.lowerBound,
+              let startIdx = normalizedRaw.index(
+                normalizedRaw.startIndex,
+                offsetBy: charRange.lowerBound,
+                limitedBy: normalizedRaw.endIndex
+              ),
+              let endIdx = normalizedRaw.index(
+                normalizedRaw.startIndex,
+                offsetBy: charRange.upperBound,
+                limitedBy: normalizedRaw.endIndex
+              ) else {
+            return false
+        }
+        let utf16Range = NSRange(startIdx..<endIdx, in: normalizedRaw)
+        let utf16End = utf16Range.location + utf16Range.length
+        for block in StageCueParser.scanBracketStructure(in: normalizedRaw).lockedBlocks {
+            let innerStart = block.innerUTF16Range.location
+            let innerEnd = innerStart + block.innerUTF16Range.length
+            if utf16Range.location >= innerStart && utf16End <= innerEnd {
+                return true
+            }
+        }
+        return false
+    }
 
     private static func containsBlankLine(_ gap: String) -> Bool {
         var newlineCount = 0
