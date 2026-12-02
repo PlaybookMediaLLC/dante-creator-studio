@@ -643,6 +643,9 @@ class NotchSettings {
             if isApplyingSyncedCalibration {
                 return
             }
+            if calibratedBaselineWPM == nil && oldValue == nil {
+                return
+            }
             let nextTimestamp = SyncedPaceCalibration.nextMonotonicTimestamp(after: calibratedBaselineUpdatedAt)
             calibratedBaselineUpdatedAt = nextTimestamp
             PaceCalibrationPolicy.storePreference(
@@ -703,7 +706,7 @@ class NotchSettings {
         activePresetID: CreatorPresetID?
     ) -> (changed: Bool, previousBaselineWPM: Int?) {
         let merged = SyncedPaceCalibration.merge(local: paceCalibrationPreference, remote: synced)
-        guard let merged, merged != paceCalibrationPreference else {
+        guard let merged, !SyncedPaceCalibration.isSyncEquivalent(merged, paceCalibrationPreference) else {
             return (false, calibratedBaselineWPM)
         }
         let previous = calibratedBaselineWPM
@@ -1447,7 +1450,9 @@ class NotchSettings {
         hasDismissedSetupChecklist = false
         smartRetakeEnabled = true
         showPacingCoach = true
-        calibratedBaselineWPM = nil
+        if calibratedBaselineWPM != nil {
+            calibratedBaselineWPM = nil
+        }
         iCloudSyncEnabled = true
         lanScriptSyncEnabled = false
         obsWebSocketEnabled = false

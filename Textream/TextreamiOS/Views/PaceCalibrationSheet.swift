@@ -74,12 +74,14 @@ private struct IOSPaceCalibrationWaveformView: View {
 /// unnecessary AttributedString rebuilds on unchanged ASR partials.
 private struct IOSPaceCalibrationPassageView: View, Equatable {
     let script: PromptScript
+    let languageCode: String
     let recognizedCharacterCount: Int
     let palette: DantePalette
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.recognizedCharacterCount == rhs.recognizedCharacterCount
             && lhs.script.text == rhs.script.text
+            && lhs.languageCode == rhs.languageCode
             && lhs.palette.colorScheme == rhs.palette.colorScheme
     }
 
@@ -96,8 +98,14 @@ private struct IOSPaceCalibrationPassageView: View, Equatable {
             )
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Calibration reading passage")
-            .accessibilityValue(script.text)
+            .accessibilityValue(localizedAccessibilityPassage)
             .accessibilityIdentifier("iosPaceCalibrationPassage")
+    }
+
+    private var localizedAccessibilityPassage: AttributedString {
+        var value = AttributedString(script.text)
+        value.accessibilitySpeechLanguage = Locale.Language(identifier: languageCode)
+        return value
     }
 
     private func buildAttributedPassage() -> AttributedString {
@@ -235,6 +243,7 @@ struct PaceCalibrationSheet: View {
     @Bindable var model: AppModel
 
     @State private var capture = IOSPaceCalibrationCaptureController()
+    @State private var activeSelection: PaceCalibrationPassageSelection
     @State private var engine: PaceCalibrationEngine
     @State private var snapshot: PaceCalibrationSnapshot
     @State private var phase: IOSPaceCalibrationPhase = .ready
@@ -246,7 +255,9 @@ struct PaceCalibrationSheet: View {
 
     init(model: AppModel) {
         self.model = model
-        let initialEngine = PaceCalibrationEngine(preferredLocaleIdentifier: model.speechLocaleIdentifier)
+        let selection = PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: model.speechLocaleIdentifier)
+        let initialEngine = PaceCalibrationEngine(passage: selection.passage)
+        _activeSelection = State(initialValue: selection)
         _engine = State(initialValue: initialEngine)
         _snapshot = State(initialValue: initialEngine.currentSnapshot())
     }
@@ -255,16 +266,12 @@ struct PaceCalibrationSheet: View {
         DantePalette(colorScheme: colorScheme)
     }
 
-    private var passageSelection: PaceCalibrationPassageSelection {
-        PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: model.speechLocaleIdentifier)
-    }
-
     private var calibrationLocale: String {
-        passageSelection.recognitionLocaleIdentifier
+        activeSelection.recognitionLocaleIdentifier
     }
 
     private var usesEnglishFallback: Bool {
-        passageSelection.usedEnglishFallback
+        activeSelection.usedEnglishFallback
     }
 
     private var remainingSeconds: Int {
@@ -301,6 +308,7 @@ struct PaceCalibrationSheet: View {
 
                         IOSPaceCalibrationPassageView(
                             script: engine.script,
+                            languageCode: activeSelection.languageCode,
                             recognizedCharacterCount: snapshot.recognizedCharacterCount,
                             palette: palette
                         )
@@ -355,13 +363,15 @@ struct PaceCalibrationSheet: View {
             )
         }
         .onChange(of: model.speechLocaleIdentifier) { _, newLocale in
-            preflightOnDeviceSupported = IOSPaceCalibrationCaptureController.supportsOnDeviceRecognition(
-                localeIdentifier: PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: newLocale)
-            )
             if phase == .ready {
-                let updatedEngine = PaceCalibrationEngine(preferredLocaleIdentifier: newLocale)
+                let updatedSelection = PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: newLocale)
+                activeSelection = updatedSelection
+                let updatedEngine = PaceCalibrationEngine(passage: updatedSelection.passage)
                 engine = updatedEngine
                 snapshot = updatedEngine.currentSnapshot()
+                preflightOnDeviceSupported = IOSPaceCalibrationCaptureController.supportsOnDeviceRecognition(
+                    localeIdentifier: updatedSelection.recognitionLocaleIdentifier
+                )
             }
         }
         .onChange(of: capture.state) { _, newState in
@@ -530,7 +540,7 @@ struct PaceCalibrationSheet: View {
                     : ""
                 infoBanner(
                     icon: "checkmark.circle.fill",
-                    text: "Measured natural pace: \(wpm) WPM across \(snapshot.metrics.measuredWords) words\(pauseNote). Save to update default script runtimes and Pacing Coach targets.",
+                    text: "Measured natural pace: \(wpm) WPM across \(snapshot.metrics.measuredWords) words\(pauseNote). Save to update default script runtimes, Pacing Coach targets, and Classic auto-scroll speed.",
                     isWarning: false
                 )
             }
@@ -566,6 +576,7 @@ struct PaceCalibrationSheet: View {
             Image(systemName: icon)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(isWarning ? palette.statusWarningText : palette.accentText)
+                .accessibilityHidden(true)
             Text(text)
                 .font(.caption)
                 .foregroundStyle(isWarning ? palette.statusWarningText : palette.textSecondary)
@@ -581,6 +592,7 @@ struct PaceCalibrationSheet: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
         )
+        .accessibilityElement(children: .combine)
     }
 
     private var footerSection: some View {
@@ -714,7 +726,18 @@ struct PaceCalibrationSheet: View {
     private func startCalibration() {
         lifecycleTask?.cancel()
         stopCountdownOnly()
-        engine.reset()
+        let latestSelection = PaceCalibrationPolicy.resolvedPassage(
+            forPreferredLocale: model.speechLocaleIdentifier
+        )
+        if latestSelection != activeSelection || engine.script.text != latestSelection.passage {
+            activeSelection = latestSelection
+            engine = PaceCalibrationEngine(passage: latestSelection.passage)
+            preflightOnDeviceSupported = IOSPaceCalibrationCaptureController.supportsOnDeviceRecognition(
+                localeIdentifier: latestSelection.recognitionLocaleIdentifier
+            )
+        } else {
+            engine.reset()
+        }
         snapshot = engine.currentSnapshot()
         elapsedSeconds = 0
         recordingStartedUptime = nil
@@ -901,7 +924,7 @@ struct PaceCalibrationSettingsSection: View {
         } header: {
             Text("Personal Speaking Pace")
         } footer: {
-            Text("Complete a guided 30-second read-aloud so Dante calibrates default script duration estimates and Pacing Coach targets to your natural speed. Resetting reverts default-target scripts while keeping manually customized targets.")
+            Text("Complete a guided 30-second read-aloud so Dante calibrates default script duration estimates, Pacing Coach targets, and Classic auto-scroll speed to your natural voice. Resetting reverts default script targets and Classic scroll speed while keeping manually customized overrides.")
         }
     }
 }

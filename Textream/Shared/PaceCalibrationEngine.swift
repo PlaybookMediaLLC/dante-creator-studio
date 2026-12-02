@@ -162,23 +162,41 @@ nonisolated enum PaceCalibrationPolicy {
         }
     }
 
+    private static let canonicalRegionalLocales: [String: String] = [
+        "en": "en-US",
+        "es": "es-ES",
+        "fr": "fr-FR",
+        "de": "de-DE",
+        "pt": "pt-BR",
+        "it": "it-IT",
+    ]
+
     /// Resolves the best built-in 80-word calibration passage and recognition locale for the user's
     /// preferred `speechLocale`, falling back to English (`en-US`) only for languages without a
     /// built-in space-delimited calibration passage (e.g., CJK scripts) without mutating `speechLocale`.
+    /// Strips ICU `@keyword` suffixes and maps bare supported language codes (`"es"`, `"fr"`, etc.)
+    /// to canonical regional locales (`"es-ES"`, `"fr-FR"`, etc.) for `SFSpeechRecognizer`.
     static func resolvedPassage(forPreferredLocale preferredLocaleIdentifier: String) -> PaceCalibrationPassageSelection {
-        let normalized = preferredLocaleIdentifier
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "_", with: "-")
-        let primaryCode = normalized
-            .split(separator: "-")
+        let trimmed = preferredLocaleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        let withoutKeywords = trimmed
+            .split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
             .first
-            .map { String($0).lowercased() } ?? ""
+            .map(String.init) ?? ""
+        let normalized = withoutKeywords.replacingOccurrences(of: "_", with: "-")
+        let subtags = normalized.split(separator: "-").map(String.init)
+        let primaryCode = subtags.first?.lowercased() ?? ""
 
         if !primaryCode.isEmpty, let localizedPassage = passage(forLanguageCode: primaryCode) {
+            let recognitionLocale: String
+            if subtags.count >= 2 {
+                recognitionLocale = subtags.joined(separator: "-")
+            } else {
+                recognitionLocale = canonicalRegionalLocales[primaryCode] ?? "en-US"
+            }
             return PaceCalibrationPassageSelection(
                 languageCode: primaryCode,
                 passage: localizedPassage,
-                recognitionLocaleIdentifier: normalized,
+                recognitionLocaleIdentifier: recognitionLocale,
                 usedEnglishFallback: false
             )
         }
@@ -204,13 +222,15 @@ nonisolated enum PaceCalibrationPolicy {
     static func isNonEnglishPreferredLocale(_ localeIdentifier: String) -> Bool {
         let normalized = localeIdentifier
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "_", with: "-")
-            .lowercased()
+            .split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+            .first
+            .map { String($0).replacingOccurrences(of: "_", with: "-").lowercased() } ?? ""
         return !(normalized == "en" || normalized.hasPrefix("en-"))
     }
 
     /// Updates Classic auto-scroll speed only if the user's current speed still matches the
-    /// factory default (`3.0`) or previous baseline's effective speed, preserving manual slider edits.
+    /// previous baseline's effective speed (or untouched factory `3.0` prior to first calibration),
+    /// preserving manual slider overrides including an intentional manual `3.0` wps edit.
     static func updatedScrollSpeed(
         current: Double,
         activePresetID: CreatorPresetID?,
@@ -223,9 +243,10 @@ nonisolated enum PaceCalibrationPolicy {
             baseline: previousBaselineWPM,
             defaultScrollSpeed: factoryDefaultSpeed
         )
-        let matchesDefault = abs(current - factoryDefaultSpeed) < 0.01
-            || abs(current - previousEffective) < 0.01
-        guard matchesDefault else { return current }
+        let matchesFactoryDefault = previousBaselineWPM == nil
+            && abs(current - factoryDefaultSpeed) < 0.001
+        let matchesPrevious = abs(current - previousEffective) < 0.001
+        guard matchesFactoryDefault || matchesPrevious else { return current }
         return CreatorPreset.effectiveScrollWordsPerSecond(
             for: activePresetID,
             baseline: newBaselineWPM,

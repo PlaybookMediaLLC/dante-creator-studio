@@ -764,13 +764,25 @@ final class PaceCalibrationTests: XCTestCase {
         _ = settings.applyCalibratedBaselineWPM(210, activePresetID: .youtubeStudio)
         XCTAssertEqual(settings.scrollSpeed, 3.5)
 
-        // Applying Shorts preset while calibrated at 210 WPM maps 225 WPM -> 4.0 wps
+        // Resetting back to nil reverts default Classic scrollSpeed from 3.5 -> 2.5 wps
+        _ = settings.applyCalibratedBaselineWPM(nil, activePresetID: .youtubeStudio)
+        XCTAssertEqual(settings.scrollSpeed, 2.5)
+
+        // Re-calibrate to 210 WPM (3.5 wps), then manually drag slider to 3.0 wps (equals factory default!).
+        // A subsequent recalibration must preserve the user's intentional manual 3.0 wps override.
+        _ = settings.applyCalibratedBaselineWPM(210, activePresetID: .youtubeStudio)
+        XCTAssertEqual(settings.scrollSpeed, 3.5)
+        settings.scrollSpeed = 3.0
+        _ = settings.applyCalibratedBaselineWPM(120, activePresetID: .youtubeStudio)
+        XCTAssertEqual(settings.scrollSpeed, 3.0)
+
+        // Applying Shorts preset while calibrated at 120 WPM maps 135 WPM -> 2.5 wps
         settings.apply(preset: CreatorPreset.preset(for: .shortsReels))
-        XCTAssertEqual(settings.scrollSpeed, 4.0)
+        XCTAssertEqual(settings.scrollSpeed, 2.5)
 
         // Manual slider customization (e.g., 5.5 wps) must be preserved across recalibration
         settings.scrollSpeed = 5.5
-        _ = settings.applyCalibratedBaselineWPM(120, activePresetID: .shortsReels)
+        _ = settings.applyCalibratedBaselineWPM(180, activePresetID: .shortsReels)
         XCTAssertEqual(settings.scrollSpeed, 5.5)
     }
 
@@ -786,6 +798,17 @@ final class PaceCalibrationTests: XCTestCase {
             XCTAssertEqual(metrics.spokenWordCount, 80, "Language '\(lang)' ScriptMetrics spokenWordCount must be 80")
             XCTAssertEqual(tokens.count, 80, "Language '\(lang)' PromptMatcher canonicalTokens count must be 80")
         }
+
+        // Bare primary codes and ICU @keyword suffixes resolve cleanly to SFSpeechRecognizer-compatible locales
+        XCTAssertEqual(PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "es").recognitionLocaleIdentifier, "es-ES")
+        XCTAssertEqual(PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "fr").recognitionLocaleIdentifier, "fr-FR")
+        XCTAssertEqual(PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "de").recognitionLocaleIdentifier, "de-DE")
+        XCTAssertEqual(PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "pt").recognitionLocaleIdentifier, "pt-BR")
+        XCTAssertEqual(PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "it").recognitionLocaleIdentifier, "it-IT")
+        XCTAssertEqual(PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "es@calendar=gregorian").recognitionLocaleIdentifier, "es-ES")
+        XCTAssertFalse(PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "es@calendar=gregorian").usedEnglishFallback)
+        XCTAssertEqual(PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "fr_CA@rg=cazzzz").recognitionLocaleIdentifier, "fr-CA")
+        XCTAssertEqual(PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "es-419").recognitionLocaleIdentifier, "es-419")
 
         // End-to-end Spanish calibration tracks natively at 150 WPM (2 words every 0.8s)
         var spanishEngine = PaceCalibrationEngine(preferredLocaleIdentifier: "es-MX")
@@ -806,11 +829,11 @@ final class PaceCalibrationTests: XCTestCase {
     }
 
     func testCloudKitPaceCalibrationSyncLWWConvergesSavesAndResets() async throws {
-        let t1 = Date(timeIntervalSince1970: 1_000)
-        let t2 = Date(timeIntervalSince1970: 2_000)
-        let t3 = Date(timeIntervalSince1970: 3_000)
+        let t1 = Date(timeIntervalSince1970: 1_000.250)
+        let t2 = Date(timeIntervalSince1970: 1_000.400)
+        let t3 = SyncedPaceCalibration.nextMonotonicTimestamp(after: t2, now: t2)
 
-        // Deterministic commutative LWW merge
+        // Deterministic commutative LWW merge including sub-second monotonic reset
         let p1 = SyncedPaceCalibration(baselineWPM: 165, updatedAt: t1)
         let p2 = SyncedPaceCalibration(baselineWPM: 130, updatedAt: t2)
         let pReset = SyncedPaceCalibration(baselineWPM: nil, updatedAt: t3)
@@ -819,7 +842,30 @@ final class PaceCalibrationTests: XCTestCase {
         XCTAssertEqual(SyncedPaceCalibration.merge(local: p2, remote: pReset), pReset)
         XCTAssertEqual(SyncedPaceCalibration.merge(local: pReset, remote: p2), pReset)
 
-        // End-to-end coordinator + NotchSettings sync
+        // Sub-second JSON payload round-trip preserves fractional seconds and tolerance equivalence
+        let encoded = try SyncedPaceCalibration.encodePayload(pReset)
+        let decoded = try XCTUnwrap(SyncedPaceCalibration.decodePayload(encoded))
+        XCTAssertTrue(decoded.isSyncEquivalent(to: pReset))
+        XCTAssertEqual(SyncedPaceCalibration.merge(local: p2, remote: decoded)?.baselineWPM, nil)
+
+        // Within-tolerance tie-breakers are commutative (calibrated > nil, higher WPM > lower WPM)
+        let tieNil = SyncedPaceCalibration(baselineWPM: nil, updatedAt: t1)
+        let tieLow = SyncedPaceCalibration(baselineWPM: 140, updatedAt: t1.addingTimeInterval(0.001))
+        let tieHigh = SyncedPaceCalibration(baselineWPM: 175, updatedAt: t1.addingTimeInterval(0.0005))
+        XCTAssertEqual(SyncedPaceCalibration.merge(local: tieNil, remote: tieLow)?.baselineWPM, 140)
+        XCTAssertEqual(SyncedPaceCalibration.merge(local: tieLow, remote: tieNil)?.baselineWPM, 140)
+        XCTAssertEqual(SyncedPaceCalibration.merge(local: tieLow, remote: tieHigh)?.baselineWPM, 175)
+        XCTAssertEqual(SyncedPaceCalibration.merge(local: tieHigh, remote: tieLow)?.baselineWPM, 175)
+
+        // Corrupt JSON, oversized JSON, out-of-bounds epochs, and out-of-range WPMs are handled safely
+        XCTAssertNil(SyncedPaceCalibration.decodePayload(Data("not-json".utf8)))
+        XCTAssertNil(SyncedPaceCalibration.decodePayload(Data(repeating: 0x20, count: 5_000)))
+        let outOfRangeWPMJSON = Data(#"{"baselineWPM":999,"updatedAt":"2026-01-01T12:00:00.500Z"}"#.utf8)
+        XCTAssertEqual(SyncedPaceCalibration.decodePayload(outOfRangeWPMJSON)?.baselineWPM, ScriptMetrics.maxWPM)
+        let futureEpochJSON = Data(#"{"baselineWPM":160,"updatedAt":99999999999}"#.utf8)
+        XCTAssertNil(SyncedPaceCalibration.decodePayload(futureEpochJSON))
+
+        // End-to-end coordinator + NotchSettings sync with idempotent pushCount verification
         let suiteName = "com.dante.tests.paceCloudSync.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -828,19 +874,43 @@ final class PaceCalibrationTests: XCTestCase {
         let coordinator = PaceCalibrationSyncCoordinator(transport: transport)
         let settings = NotchSettings(defaults: defaults, notifyServices: false)
 
-        // Local Mac saves 185 WPM -> pushes to CloudKit
+        // Resetting an uncalibrated Mac must NOT fabricate a reset tombstone
+        settings.resetToDefaults()
+        XCTAssertNil(settings.paceCalibrationPreference)
+
+        // Local Mac saves 185 WPM -> pushes once to CloudKit; repeated syncs do NOT re-push
         _ = settings.applyCalibratedBaselineWPM(185, activePresetID: .youtubeStudio)
         let pushed = await coordinator.synchronize(local: settings.paceCalibrationPreference, enabled: true)
         XCTAssertEqual(pushed?.baselineWPM, 185)
-        let storedInCloud = await transport.currentStored()
-        XCTAssertEqual(storedInCloud?.baselineWPM, 185)
+        XCTAssertEqual(transport.currentStored()?.baselineWPM, 185)
+        XCTAssertEqual(transport.pushCount, 1)
+
+        _ = await coordinator.synchronize(local: settings.paceCalibrationPreference, enabled: true)
+        XCTAssertEqual(transport.pushCount, 1, "Idempotent sync must not re-push equivalent fractional timestamps")
+
+        // Corrupt remote payload is self-healed by valid local state
+        transport.seedRawPayload(Data("corrupt".utf8))
+        let healed = await coordinator.synchronize(local: settings.paceCalibrationPreference, enabled: true)
+        XCTAssertEqual(healed?.baselineWPM, 185)
+        XCTAssertEqual(transport.currentStored()?.baselineWPM, 185)
+        XCTAssertEqual(transport.pushCount, 2)
+
+        // Disabled / offline / throwing transport preserves local state without pushing
+        let disabledResult = await coordinator.synchronize(local: settings.paceCalibrationPreference, enabled: false)
+        XCTAssertEqual(disabledResult?.baselineWPM, 185)
+        XCTAssertEqual(transport.pushCount, 2)
+
+        transport.shouldThrowOnFetch = true
+        let errorResult = await coordinator.synchronize(local: settings.paceCalibrationPreference, enabled: true)
+        XCTAssertEqual(errorResult?.baselineWPM, 185)
+        transport.shouldThrowOnFetch = false
 
         // Remote iPhone calibrates newer 130 WPM -> Mac pulls & updates baseline + scrollSpeed
         let remoteNewer = SyncedPaceCalibration(
             baselineWPM: 130,
             updatedAt: Date().addingTimeInterval(60)
         )
-        await transport.seed(remoteNewer)
+        transport.seed(remoteNewer)
         let pulled = await coordinator.synchronize(local: settings.paceCalibrationPreference, enabled: true)
         let unwrappedPulled = try XCTUnwrap(pulled)
         let applyResult = settings.applySyncedPaceCalibration(unwrappedPulled, activePresetID: .youtubeStudio)
@@ -854,7 +924,7 @@ final class PaceCalibrationTests: XCTestCase {
             baselineWPM: nil,
             updatedAt: Date().addingTimeInterval(120)
         )
-        await transport.seed(remoteReset)
+        transport.seed(remoteReset)
         let pulledReset = try XCTUnwrap(
             await coordinator.synchronize(local: settings.paceCalibrationPreference, enabled: true)
         )
@@ -862,5 +932,70 @@ final class PaceCalibrationTests: XCTestCase {
         XCTAssertTrue(resetResult.changed)
         XCTAssertNil(settings.calibratedBaselineWPM)
         XCTAssertEqual(settings.scrollSpeed, 2.5)
+    }
+
+    func testCorruptUpdatedAtAndLegacyBaselineUpgradeAndMacScriptLibraryStoreSync() async throws {
+        let suiteName = "com.dante.tests.paceLegacyMacStore.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Legacy upgrade: baseline stored without updatedAt loads with legacyBaselineTimestamp
+        defaults.set(172, forKey: NotchSettings.calibratedBaselineWPMKey)
+        let legacyLoaded = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertEqual(legacyLoaded.calibratedBaselineWPM, 172)
+        XCTAssertEqual(legacyLoaded.calibratedBaselineUpdatedAt, PaceCalibrationPolicy.legacyBaselineTimestamp)
+
+        // Corrupt updatedAt values are rejected cleanly
+        let corruptTimestamps: [Any] = [true, false, -5.0, 0.0, Double.nan, Double.infinity, Double.greatestFiniteMagnitude, "not-a-date"]
+        for corrupt in corruptTimestamps {
+            defaults.removeObject(forKey: NotchSettings.calibratedBaselineWPMKey)
+            defaults.set(corrupt, forKey: NotchSettings.calibratedBaselineUpdatedAtKey)
+            let check = NotchSettings(defaults: defaults, notifyServices: false)
+            XCTAssertNil(check.paceCalibrationPreference, "Corrupt timestamp \(corrupt) must be ignored")
+        }
+
+        // End-to-end macOS ScriptLibraryStore.syncWithCloud() + handleRemoteCloudKitNotification()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PaceCalibrationMacSync-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+        let paceTransport = InMemoryPaceCalibrationSyncTransport()
+        let scriptTransport = InMemoryScriptSyncTransport()
+        let store = ScriptLibraryStore(
+            persistence: ScriptLibraryPersistence(directoryURL: tempDir),
+            syncCoordinator: ScriptSyncCoordinator(transport: scriptTransport),
+            notifyService: false,
+            baselineWPMProvider: { settings.calibratedBaselineWPM },
+            paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator(transport: paceTransport),
+            paceCalibrationPreferenceProvider: { settings.paceCalibrationPreference },
+            applySyncedPaceCalibrationHandler: { synced, presetID in
+                settings.applySyncedPaceCalibration(synced, activePresetID: presetID)
+            },
+            iCloudSyncEnabledProvider: { true }
+        )
+
+        // Create one default-target script and one manually customized active script
+        let defaultScript = store.createScript(title: "Default Target", presetID: .youtubeStudio)
+        let customActive = store.createScript(title: "Custom Active", presetID: .youtubeStudio, targetWPM: 195)
+        store.selectScript(customActive)
+
+        // Seed remote 180 WPM calibration -> syncWithCloud updates default script, preserves custom active script
+        paceTransport.seed(SyncedPaceCalibration(baselineWPM: 180, updatedAt: Date().addingTimeInterval(30)))
+        await store.syncWithCloud()
+
+        XCTAssertEqual(settings.calibratedBaselineWPM, 180)
+        XCTAssertEqual(store.scripts.first(where: { $0.id == defaultScript.id })?.targetWPM, 180)
+        XCTAssertEqual(store.scripts.first(where: { $0.id == customActive.id })?.targetWPM, 195)
+        XCTAssertEqual(paceTransport.pushCount, 0)
+
+        // Silent CloudKit push notification pulls a newer remote baseline without echoing a push
+        paceTransport.seed(SyncedPaceCalibration(baselineWPM: 135, updatedAt: Date().addingTimeInterval(90)))
+        await store.handleRemoteCloudKitNotification()
+        XCTAssertEqual(settings.calibratedBaselineWPM, 135)
+        XCTAssertEqual(store.scripts.first(where: { $0.id == defaultScript.id })?.targetWPM, 135)
+        XCTAssertEqual(store.scripts.first(where: { $0.id == customActive.id })?.targetWPM, 195)
+        XCTAssertEqual(paceTransport.pushCount, 0)
     }
 }

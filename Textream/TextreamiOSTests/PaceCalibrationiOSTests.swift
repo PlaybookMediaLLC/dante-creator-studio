@@ -269,12 +269,21 @@ struct PaceCalibrationiOSTests {
             paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator(transport: sharedPaceTransport)
         )
 
-        // Device A calibrates to 210 WPM -> updates Classic scrollSpeed & syncs to CloudKit
+        // Uncalibrated Device B calling applyCalibratedBaselineWPM(nil) must NOT mint a tombstone
+        deviceB.applyCalibratedBaselineWPM(nil)
+        #expect(deviceB.paceCalibrationPreference == nil)
+
+        // Device A calibrates to 210 WPM -> updates Classic scrollSpeed & pushes once to CloudKit
         deviceA.apply(preset: CreatorPreset.preset(for: .youtubeStudio))
         #expect(deviceA.scrollSpeed == 2.5)
         deviceA.applyCalibratedBaselineWPM(210)
         #expect(deviceA.scrollSpeed == 3.5)
         await deviceA.syncWithCloud()
+        #expect(sharedPaceTransport.pushCount == 1)
+
+        // Repeated sync on Device A is idempotent (no fractional-second re-push storm)
+        await deviceA.syncWithCloud()
+        #expect(sharedPaceTransport.pushCount == 1)
 
         // Device B syncs from CloudKit -> pulls 210 WPM baseline, scrollSpeed, and default script target
         deviceB.apply(preset: CreatorPreset.preset(for: .youtubeStudio))
@@ -282,14 +291,24 @@ struct PaceCalibrationiOSTests {
         #expect(deviceB.calibratedBaselineWPM == 210)
         #expect(deviceB.scrollSpeed == 3.5)
         #expect(deviceB.activeTargetWPM == 210)
+        #expect(sharedPaceTransport.pushCount == 1)
+
+        // Manually customized active script on Device B must NOT be clobbered by a silent remote pull
+        deviceB.setActiveTargetWPM(195)
+        #expect(deviceB.activeTargetWPM == 195)
 
         // Manual scrollSpeed override on Device B is preserved when Device A resets to default
         deviceB.scrollSpeed = 6.0
         deviceA.applyCalibratedBaselineWPM(nil)
         await deviceA.syncWithCloud()
-        await deviceB.syncWithCloud()
+        #expect(sharedPaceTransport.pushCount == 2)
+
+        let pullResult = await deviceB.handleRemoteCloudKitNotification()
+        #expect(pullResult == .newData)
         #expect(deviceB.calibratedBaselineWPM == nil)
         #expect(deviceB.scrollSpeed == 6.0)
+        #expect(deviceB.activeTargetWPM == 195)
+        #expect(sharedPaceTransport.pushCount == 2)
     }
 
     @MainActor
@@ -301,6 +320,11 @@ struct PaceCalibrationiOSTests {
             #expect(!selection.usedEnglishFallback)
             #expect(PromptScript(selection.passage).words.count == 80)
         }
+
+        // Bare codes and ICU keywords map to canonical regional locales
+        #expect(PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "es").recognitionLocaleIdentifier == "es-ES")
+        #expect(PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "de@calendar=gregorian").recognitionLocaleIdentifier == "de-DE")
+        #expect(!PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "de@calendar=gregorian").usedEnglishFallback)
 
         let japanese = PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "ja-JP")
         #expect(japanese.languageCode == "en")

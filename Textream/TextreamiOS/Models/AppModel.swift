@@ -261,6 +261,9 @@ final class AppModel {
             if isApplyingSyncedCalibration {
                 return
             }
+            if calibratedBaselineWPM == nil && oldValue == nil {
+                return
+            }
             let nextTimestamp = SyncedPaceCalibration.nextMonotonicTimestamp(after: calibratedBaselineUpdatedAt)
             calibratedBaselineUpdatedAt = nextTimestamp
             PaceCalibrationPolicy.storePreference(
@@ -752,7 +755,9 @@ final class AppModel {
     @discardableResult
     private func applySyncedPaceCalibration(_ synced: SyncedPaceCalibration) -> Bool {
         let merged = SyncedPaceCalibration.merge(local: paceCalibrationPreference, remote: synced)
-        guard let merged, merged != paceCalibrationPreference else { return false }
+        guard let merged, !SyncedPaceCalibration.isSyncEquivalent(merged, paceCalibrationPreference) else {
+            return false
+        }
         let previousBaseline = calibratedBaselineWPM
         isApplyingSyncedCalibration = true
         calibratedBaselineWPM = merged.baselineWPM
@@ -773,7 +778,7 @@ final class AppModel {
         )
         let update = PaceCalibrationPolicy.applyingBaselineChange(
             to: allScripts,
-            activeScriptID: selectedScriptID,
+            activeScriptID: nil,
             previousBaselineWPM: previousBaseline,
             newBaselineWPM: calibratedBaselineWPM
         )
@@ -842,6 +847,12 @@ final class AppModel {
         repeat {
             needsFollowUpSync = false
             lastCloudSyncAttemptAt = Date()
+            if let syncedPace = await paceCalibrationSyncCoordinator.synchronize(
+                local: paceCalibrationPreference,
+                enabled: iCloudSyncEnabled
+            ) {
+                _ = applySyncedPaceCalibration(syncedPace)
+            }
             let merged = await syncCoordinator.synchronize(
                 localScripts: allScripts,
                 localFolders: allFolders,
@@ -852,12 +863,6 @@ final class AppModel {
                 hardDeletedIDs: syncCoordinator.lastHardDeletedIDs
             )
             let localFolderEdited = applyMergedFolders(merged.folders)
-            if let syncedPace = await paceCalibrationSyncCoordinator.synchronize(
-                local: paceCalibrationPreference,
-                enabled: iCloudSyncEnabled
-            ) {
-                _ = applySyncedPaceCalibration(syncedPace)
-            }
             if (localFolderEdited || (scriptsChanged && merged.scripts != allScripts))
                 && iCloudSyncEnabled {
                 needsFollowUpSync = true
@@ -868,6 +873,13 @@ final class AppModel {
     func handleRemoteCloudKitNotification() async -> BackgroundPullResult {
         guard iCloudSyncEnabled else { return .noData }
         lastCloudSyncAttemptAt = Date()
+        var paceDidChange = false
+        if let syncedPace = await paceCalibrationSyncCoordinator.pullRemote(
+            local: paceCalibrationPreference,
+            enabled: true
+        ) {
+            paceDidChange = applySyncedPaceCalibration(syncedPace)
+        }
         let outcome = await syncCoordinator.pullRemoteChanges(
             snapshotProvider: { [weak self] in self?.allScripts ?? [] },
             enabled: true
@@ -876,13 +888,14 @@ final class AppModel {
             outcome.scripts,
             hardDeletedIDs: syncCoordinator.lastHardDeletedIDs
         )
-        if didChange && lanSyncEnabled && lanSyncBridge.isLANSyncReady {
+        if (didChange || paceDidChange) && lanSyncEnabled && lanSyncBridge.isLANSyncReady {
             scheduleLANSync(delayMilliseconds: 300)
         }
-        return outcome.result
+        return paceDidChange ? .newData : outcome.result
     }
 
     func handleCloudAccountChanged() async {
+        await paceCalibrationSyncCoordinator.handleAccountChanged()
         await syncCoordinator.handleAccountChanged()
         await startCloudSyncOnLaunch()
     }

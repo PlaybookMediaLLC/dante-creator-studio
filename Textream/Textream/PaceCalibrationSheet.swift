@@ -89,34 +89,40 @@ private struct PaceCalibrationMacWaveformView: View {
 /// unchanged ASR partials never trigger CoreText/AttributedString rebuilds.
 private struct PaceCalibrationPassageView: View, Equatable {
     let script: PromptScript
+    let languageCode: String
     let recognizedCharacterCount: Int
     let palette: DantePalette
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.recognizedCharacterCount == rhs.recognizedCharacterCount
             && lhs.script.text == rhs.script.text
+            && lhs.languageCode == rhs.languageCode
             && lhs.palette.colorScheme == rhs.palette.colorScheme
     }
 
     var body: some View {
         let rendered = buildAttributedPassage()
-        ScrollView {
-            Text(rendered)
-                .font(.system(size: 16, weight: .regular))
-                .lineSpacing(6)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .padding(14)
-        }
-        .frame(minHeight: 168, maxHeight: 220)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-        )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Calibration reading passage")
-        .accessibilityValue(script.text)
-        .accessibilityIdentifier("macPaceCalibrationPassage")
+        Text(rendered)
+            .font(.system(size: 16, weight: .regular))
+            .lineSpacing(6)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 168, alignment: .topLeading)
+            .padding(14)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Calibration reading passage")
+            .accessibilityValue(localizedAccessibilityPassage)
+            .accessibilityIdentifier("macPaceCalibrationPassage")
+    }
+
+    private var localizedAccessibilityPassage: AttributedString {
+        var value = AttributedString(script.text)
+        value.accessibilitySpeechLanguage = Locale.Language(identifier: languageCode)
+        return value
     }
 
     private func buildAttributedPassage() -> AttributedString {
@@ -237,6 +243,7 @@ struct PaceCalibrationSheet: View {
     var onSaveBaselineWPM: (Int) -> Void
 
     @State private var dictation = DictationManager()
+    @State private var activeSelection: PaceCalibrationPassageSelection
     @State private var engine: PaceCalibrationEngine
     @State private var snapshot: PaceCalibrationSnapshot
     @State private var phase: MacPaceCalibrationPhase = .ready
@@ -253,7 +260,9 @@ struct PaceCalibrationSheet: View {
     init(settings: NotchSettings, onSaveBaselineWPM: @escaping (Int) -> Void) {
         self.settings = settings
         self.onSaveBaselineWPM = onSaveBaselineWPM
-        let initialEngine = PaceCalibrationEngine(preferredLocaleIdentifier: settings.speechLocale)
+        let selection = PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: settings.speechLocale)
+        let initialEngine = PaceCalibrationEngine(passage: selection.passage)
+        _activeSelection = State(initialValue: selection)
         _engine = State(initialValue: initialEngine)
         _snapshot = State(initialValue: initialEngine.currentSnapshot())
     }
@@ -262,16 +271,12 @@ struct PaceCalibrationSheet: View {
         DantePalette(colorScheme: colorScheme)
     }
 
-    private var passageSelection: PaceCalibrationPassageSelection {
-        PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: settings.speechLocale)
-    }
-
     private var calibrationLocale: String {
-        passageSelection.recognitionLocaleIdentifier
+        activeSelection.recognitionLocaleIdentifier
     }
 
     private var usesEnglishFallback: Bool {
-        passageSelection.usedEnglishFallback
+        activeSelection.usedEnglishFallback
     }
 
     private func computeEnginePlan() -> MacCalibrationEnginePlan {
@@ -373,6 +378,7 @@ struct PaceCalibrationSheet: View {
 
                     PaceCalibrationPassageView(
                         script: engine.script,
+                        languageCode: activeSelection.languageCode,
                         recognizedCharacterCount: snapshot.recognizedCharacterCount,
                         palette: palette
                     )
@@ -425,11 +431,15 @@ struct PaceCalibrationSheet: View {
             cachedPlan = computeEnginePlan()
         }
         .onChange(of: settings.speechLocale) { _, _ in
-            cachedPlan = computeEnginePlan()
             if phase == .ready {
-                let updatedEngine = PaceCalibrationEngine(preferredLocaleIdentifier: settings.speechLocale)
+                let updatedSelection = PaceCalibrationPolicy.resolvedPassage(
+                    forPreferredLocale: settings.speechLocale
+                )
+                activeSelection = updatedSelection
+                let updatedEngine = PaceCalibrationEngine(passage: updatedSelection.passage)
                 engine = updatedEngine
                 snapshot = updatedEngine.currentSnapshot()
+                cachedPlan = computeEnginePlan()
             }
         }
         .onChange(of: dictation.isRecording) { _, recording in
@@ -604,7 +614,7 @@ struct PaceCalibrationSheet: View {
                     : ""
                 infoBanner(
                     icon: "checkmark.circle.fill",
-                    text: "Measured natural pace: \(wpm) WPM across \(snapshot.metrics.measuredWords) words\(pauseNote). Save to update default script runtimes and Pacing Coach targets.",
+                    text: "Measured natural pace: \(wpm) WPM across \(snapshot.metrics.measuredWords) words\(pauseNote). Save to update default script runtimes, Pacing Coach targets, and Classic auto-scroll speed.",
                     isWarning: false
                 )
             }
@@ -642,6 +652,7 @@ struct PaceCalibrationSheet: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(isWarning ? palette.statusWarningText : palette.accentText)
                 .padding(.top, 1)
+                .accessibilityHidden(true)
             Text(text)
                 .font(.caption)
                 .foregroundStyle(isWarning ? palette.statusWarningText : palette.textSecondary)
@@ -658,6 +669,7 @@ struct PaceCalibrationSheet: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
         )
+        .accessibilityElement(children: .combine)
     }
 
     private var footerBar: some View {
@@ -729,7 +741,13 @@ struct PaceCalibrationSheet: View {
     private func startCalibration() {
         stopTimersOnly()
         DictationManager.stopAllActive()
-        engine.reset()
+        let latestSelection = PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: settings.speechLocale)
+        if latestSelection != activeSelection || engine.script.text != latestSelection.passage {
+            activeSelection = latestSelection
+            engine = PaceCalibrationEngine(passage: latestSelection.passage)
+        } else {
+            engine.reset()
+        }
         snapshot = engine.currentSnapshot()
         elapsedSeconds = 0
         recordingStartedUptime = nil
@@ -868,9 +886,9 @@ struct PaceCalibrationSettingsRow: View {
             if let calibrated = settings.calibratedBaselineWPM {
                 let shorts = CreatorPreset.preset(for: .shortsReels).targetWPM(forBaseline: calibrated)
                 let podcast = CreatorPreset.preset(for: .podcastInterview).targetWPM(forBaseline: calibrated)
-                return "Calibrated baseline: \(calibrated) WPM (Shorts \(shorts), Podcast \(podcast)). Resetting reverts default-target scripts while preserving custom WPM overrides."
+                return "Calibrated baseline: \(calibrated) WPM (Shorts \(shorts), Podcast \(podcast)). Resetting reverts default script targets and Classic auto-scroll speed while preserving custom overrides."
             }
-            return "Using generic 150 WPM default. Complete a 30-second read-aloud to calibrate script duration estimates and Pacing Coach targets."
+            return "Using generic 150 WPM default. Complete a 30-second read-aloud to calibrate script duration estimates, Pacing Coach targets, and Classic auto-scroll speed."
         }()
 
         SettingsRow(

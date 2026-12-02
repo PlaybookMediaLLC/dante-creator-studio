@@ -36,6 +36,7 @@ final class ScriptLibraryStore {
     @ObservationIgnored private let paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator
     @ObservationIgnored private let paceCalibrationPreferenceProvider: () -> SyncedPaceCalibration?
     @ObservationIgnored private let applySyncedPaceCalibrationHandler: (SyncedPaceCalibration, CreatorPresetID?) -> (changed: Bool, previousBaselineWPM: Int?)
+    @ObservationIgnored private let iCloudSyncEnabledProvider: () -> Bool
     @ObservationIgnored private var lastCloudSyncAttemptAt: Date?
 
     init(
@@ -45,7 +46,8 @@ final class ScriptLibraryStore {
         baselineWPMProvider: @escaping () -> Int? = { NotchSettings.shared.calibratedBaselineWPM },
         paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator? = nil,
         paceCalibrationPreferenceProvider: (() -> SyncedPaceCalibration?)? = nil,
-        applySyncedPaceCalibrationHandler: ((SyncedPaceCalibration, CreatorPresetID?) -> (changed: Bool, previousBaselineWPM: Int?))? = nil
+        applySyncedPaceCalibrationHandler: ((SyncedPaceCalibration, CreatorPresetID?) -> (changed: Bool, previousBaselineWPM: Int?))? = nil,
+        iCloudSyncEnabledProvider: (() -> Bool)? = nil
     ) {
         self.persistence = persistence
         self.notifyService = notifyService
@@ -58,6 +60,9 @@ final class ScriptLibraryStore {
         self.applySyncedPaceCalibrationHandler = applySyncedPaceCalibrationHandler ?? { synced, presetID in
             guard notifyService else { return (false, nil) }
             return NotchSettings.shared.applySyncedPaceCalibration(synced, activePresetID: presetID)
+        }
+        self.iCloudSyncEnabledProvider = iCloudSyncEnabledProvider ?? {
+            NotchSettings.shared.iCloudSyncEnabled
         }
         let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
         self.syncCoordinator = coordinator
@@ -179,10 +184,26 @@ final class ScriptLibraryStore {
         repeat {
             needsFollowUpSync = false
             lastCloudSyncAttemptAt = Date()
+            let syncEnabled = iCloudSyncEnabledProvider()
+            let localPace = paceCalibrationPreferenceProvider()
+            if let syncedPace = await paceCalibrationSyncCoordinator.synchronize(
+                local: localPace,
+                enabled: syncEnabled
+            ) {
+                let outcome = applySyncedPaceCalibrationHandler(syncedPace, activeScript?.presetID)
+                if outcome.changed {
+                    _ = applyCalibratedBaselineWPM(
+                        syncedPace.baselineWPM,
+                        previousBaselineWPM: outcome.previousBaselineWPM,
+                        includeActiveScript: false,
+                        triggerCloudSync: false
+                    )
+                }
+            }
             let merged = await syncCoordinator.synchronize(
                 localScripts: allScripts,
                 localFolders: allFolders,
-                enabled: NotchSettings.shared.iCloudSyncEnabled
+                enabled: syncEnabled
             )
             let scriptsChanged = applyMergedScripts(
                 merged.scripts,
@@ -192,30 +213,31 @@ final class ScriptLibraryStore {
                 notifyLANPeers: true
             )
             let localFolderEdited = applyMergedFolders(merged.folders)
-            let localPace = paceCalibrationPreferenceProvider()
-            if let syncedPace = await paceCalibrationSyncCoordinator.synchronize(
-                local: localPace,
-                enabled: NotchSettings.shared.iCloudSyncEnabled
-            ) {
-                let outcome = applySyncedPaceCalibrationHandler(syncedPace, activeScript?.presetID)
-                if outcome.changed {
-                    _ = applyCalibratedBaselineWPM(
-                        syncedPace.baselineWPM,
-                        previousBaselineWPM: outcome.previousBaselineWPM,
-                        triggerCloudSync: false
-                    )
-                }
-            }
             if (localFolderEdited || (scriptsChanged && merged.scripts != allScripts))
-                && NotchSettings.shared.iCloudSyncEnabled {
+                && syncEnabled {
                 needsFollowUpSync = true
             }
         } while needsFollowUpSync
     }
 
     func handleRemoteCloudKitNotification() async {
-        guard NotchSettings.shared.iCloudSyncEnabled else { return }
+        guard iCloudSyncEnabledProvider() else { return }
         lastCloudSyncAttemptAt = Date()
+        let localPace = paceCalibrationPreferenceProvider()
+        if let syncedPace = await paceCalibrationSyncCoordinator.pullRemote(
+            local: localPace,
+            enabled: true
+        ) {
+            let outcome = applySyncedPaceCalibrationHandler(syncedPace, activeScript?.presetID)
+            if outcome.changed {
+                _ = applyCalibratedBaselineWPM(
+                    syncedPace.baselineWPM,
+                    previousBaselineWPM: outcome.previousBaselineWPM,
+                    includeActiveScript: false,
+                    triggerCloudSync: false
+                )
+            }
+        }
         let outcome = await syncCoordinator.pullRemoteChanges(
             snapshotProvider: { [weak self] in self?.allScripts ?? [] },
             enabled: true
@@ -230,6 +252,7 @@ final class ScriptLibraryStore {
     }
 
     func handleCloudAccountChanged() async {
+        await paceCalibrationSyncCoordinator.handleAccountChanged()
         await syncCoordinator.handleAccountChanged()
         await startCloudSyncOnLaunch()
     }
@@ -499,11 +522,12 @@ final class ScriptLibraryStore {
     func applyCalibratedBaselineWPM(
         _ newBaselineWPM: Int?,
         previousBaselineWPM: Int?,
+        includeActiveScript: Bool = true,
         triggerCloudSync: Bool = true
     ) -> Set<UUID> {
         let update = PaceCalibrationPolicy.applyingBaselineChange(
             to: allScripts,
-            activeScriptID: selectedScriptID,
+            activeScriptID: includeActiveScript ? selectedScriptID : nil,
             previousBaselineWPM: previousBaselineWPM,
             newBaselineWPM: newBaselineWPM
         )
@@ -520,7 +544,7 @@ final class ScriptLibraryStore {
             scheduleLANBroadcast()
         }
 
-        if triggerCloudSync && !didScheduleSync && notifyService && NotchSettings.shared.iCloudSyncEnabled {
+        if triggerCloudSync && !didScheduleSync && notifyService && iCloudSyncEnabledProvider() {
             scheduleSync()
         }
 
