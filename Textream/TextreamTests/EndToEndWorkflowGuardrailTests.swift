@@ -237,4 +237,95 @@ final class EndToEndWorkflowGuardrailTests: XCTestCase {
         }
         XCTAssertEqual(recoveredEntries.map(\.id), [validID])
     }
+
+    @MainActor
+    func testMultiHookShootAllVariantsSyncTrackAndExportNLEMarkers() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteHookE2E-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Create script with 3 Hook Variants + Main Body and verify disk persistence + sync
+        let script = DanteScript(
+            title: "Hook A/B/C E2E Episode",
+            pages: ["Here is the main body script that every hook leads into cleanly."],
+            targetWPM: 160,
+            hookVariants: [
+                "Hook A asks a sharp curiosity question right away.",
+                "Hook B opens with a bold contrarian stat.",
+                "Hook C delivers a quick story opener."
+            ],
+            activeHookVariantIndex: 0
+        )
+
+        let persistence = ScriptLibraryPersistence(fileURL: tempDir.appendingPathComponent("scripts.json"))
+        XCTAssertTrue(persistence.save([script]))
+        let reloaded = persistence.load()
+        XCTAssertEqual(reloaded.first?.hookVariants.count, 3)
+
+        let cloud = InMemoryScriptSyncTransport()
+        let macSync = ScriptSyncCoordinator(transport: cloud)
+        let iosSync = ScriptSyncCoordinator(transport: cloud)
+        _ = await macSync.synchronize(localScripts: reloaded, enabled: true)
+        let syncedOnIOS = await iosSync.synchronize(localScripts: [], enabled: true)
+        let syncedScript = try XCTUnwrap(syncedOnIOS.first { $0.id == script.id })
+        XCTAssertEqual(syncedScript.hookVariants, script.hookVariants)
+        XCTAssertEqual(syncedScript.activeHookVariantIndex, 0)
+
+        // 2. Build Film All Hook Variants plan and run timeline recording across all 4 stages
+        let plan = HookVariantSessionPlan.build(
+            hookVariants: syncedScript.hookVariants,
+            activeHookVariantIndex: syncedScript.activeHookVariantIndex,
+            pages: syncedScript.pages,
+            pageTitles: syncedScript.pageTitles,
+            filmAllHookVariants: true,
+            initialBodyPageIndex: 0
+        )
+        XCTAssertEqual(plan.stages.count, 4)
+
+        let stage0 = try XCTUnwrap(plan.stage(at: 0))
+        let stage0Prompt = PromptScript(stage0.resolveText(hookVariants: syncedScript.hookVariants, pages: syncedScript.pages))
+        var recorder = TakeTimelineRecorder(
+            script: stage0Prompt,
+            initialPageIndex: stage0.timelineSlot,
+            initialChapterTitle: stage0.markerLabel,
+            initialMarkerKind: stage0.markerKind
+        )
+        var clock: TimeInterval = 500.0
+        recorder.markStart(at: clock, chapterTitle: stage0.markerLabel, initialMarkerKind: stage0.markerKind)
+
+        for (stageIdx, stage) in plan.stages.enumerated() {
+            let prompt = PromptScript(stage.resolveText(hookVariants: syncedScript.hookVariants, pages: syncedScript.pages))
+            if stageIdx > 0 {
+                recorder.switchPage(
+                    to: prompt,
+                    pageIndex: stage.timelineSlot,
+                    chapterTitle: stage.markerLabel,
+                    markerKind: stage.markerKind,
+                    at: clock
+                )
+            }
+            clock += 3.0
+            recorder.recordProgress(characterOffset: prompt.characterCount, at: clock)
+            // Account for 2-second inter-hook reset cue between hooks (0s into Main Body)
+            clock += TimeInterval(stage.resetCueSecondsAfter)
+        }
+
+        let record = recorder.makeRecord(
+            at: clock + 0.5,
+            scriptTitle: syncedScript.displayTitle,
+            targetWPM: syncedScript.targetWPM
+        )
+
+        // 3. Export .FCPXML, .EDL, and .CSV and verify every filmed hook + Main Body marker
+        let fcpxml = NLEMarkerExporter.exportFCPXML(from: record, timebase: .fps30)
+        let edl = NLEMarkerExporter.exportDaVinciEDL(from: record, timebase: .fps30)
+        let csv = NLEMarkerExporter.exportPremiereCSV(from: record, timebase: .fps30)
+
+        for expectedLabel in ["Hook A", "Hook B", "Hook C", "Main Body"] {
+            XCTAssertTrue(fcpxml.contains("value=\"\(expectedLabel)\""), "Missing \(expectedLabel) in FCPXML")
+            XCTAssertTrue(edl.contains("|M:\(expectedLabel)"), "Missing \(expectedLabel) in EDL")
+            XCTAssertTrue(csv.contains(expectedLabel), "Missing \(expectedLabel) in Premiere CSV")
+        }
+    }
 }
+
