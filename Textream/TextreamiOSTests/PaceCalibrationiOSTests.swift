@@ -293,7 +293,9 @@ struct PaceCalibrationiOSTests {
         #expect(deviceB.activeTargetWPM == 210)
         #expect(sharedPaceTransport.pushCount == 1)
 
-        // Manually customized active script on Device B must NOT be clobbered by a silent remote pull
+        // Manually customized active script on Device B (distinct UUID from Welcome) must NOT
+        // be clobbered by a silent remote pace pull or Device A's Welcome reset.
+        _ = deviceB.createScriptFromTemplate(CreatorPreset.preset(for: .youtubeStudio))
         deviceB.setActiveTargetWPM(195)
         #expect(deviceB.activeTargetWPM == 195)
 

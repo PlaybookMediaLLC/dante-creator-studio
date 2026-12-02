@@ -115,13 +115,13 @@ private struct PaceCalibrationPassageView: View, Equatable {
             )
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Calibration reading passage")
-            .accessibilityValue(localizedAccessibilityPassage)
+            .accessibilityValue(Text(localizedAccessibilityPassage))
             .accessibilityIdentifier("macPaceCalibrationPassage")
     }
 
     private var localizedAccessibilityPassage: AttributedString {
         var value = AttributedString(script.text)
-        value.accessibilitySpeechLanguage = Locale.Language(identifier: languageCode)
+        value.languageIdentifier = languageCode
         return value
     }
 
