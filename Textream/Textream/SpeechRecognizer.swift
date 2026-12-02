@@ -113,6 +113,16 @@ class SpeechRecognizer {
     var retakeCount: Int = 0
     var retakeBannerRevision: Int = 0
     var rewindSentenceRevision: Int = 0
+    /// Per-session speech locale override from the active script variant (`#43`).
+    /// Never mutates `NotchSettings.shared.speechLocale`.
+    private(set) var activeLocaleIdentifier: String? = nil
+
+    var effectiveSessionLocaleIdentifier: String {
+        LocalizedNarrationCoordinator.effectiveLocale(
+            scriptLocaleIdentifier: activeLocaleIdentifier,
+            globalSpeechLocale: NotchSettings.shared.speechLocale
+        )
+    }
 
     /// True when recent audio levels indicate the user is actively speaking
     var isSpeaking: Bool {
@@ -292,10 +302,12 @@ class SpeechRecognizer {
         }
     }
 
-    func start(with text: String) {
+    func start(with text: String, localeIdentifier: String? = nil) {
         // Clean up any previous session immediately so pending restarts
         // and stale taps are removed before the async auth callback fires.
         cleanupRecognition()
+        // Unconditionally overwrite per-session locale so warm-model handoffs never inherit stale overrides.
+        activeLocaleIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier)
 
         #if !BENCHMARK
         guard AudioRoutingCoordinator.shared.isMicCaptureAllowed else {
@@ -513,6 +525,7 @@ class SpeechRecognizer {
         matcher = PromptMatcher(source: PromptScript(""))
         retryCount = maxRetries
         cleanupRecognition()
+        activeLocaleIdentifier = nil
         releaseLocalModel()
         releaseLiveASRLease()
     }
@@ -698,7 +711,11 @@ class SpeechRecognizer {
             speechRecognizer = nil
             recognitionRequest = nil
         } else if requiresSpeechRecognition {
-            speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: NotchSettings.shared.speechLocale))
+            let resolved = SpeechLocaleSupport.makeSpeechRecognizer(
+                forSessionLocale: effectiveSessionLocaleIdentifier,
+                fallbackGlobalLocale: NotchSettings.shared.speechLocale
+            )
+            speechRecognizer = resolved?.recognizer
             guard let speechRecognizer else {
                 // nil means the locale isn't supported for speech recognition —
                 // that's permanent, so fail immediately instead of retrying.
@@ -978,7 +995,7 @@ class SpeechRecognizer {
         let generation = sessionGeneration
         let language = Self.localLanguageHint(
             for: info,
-            preferredLocale: NotchSettings.shared.speechLocale
+            preferredLocale: effectiveSessionLocaleIdentifier
         )
         let prompt = localInitialPrompt()
 
@@ -1129,7 +1146,7 @@ class SpeechRecognizer {
         return words.isEmpty ? nil : words.joined(separator: ", ")
     }
 
-    private static func localLanguageHint(
+    internal static func localLanguageHint(
         for info: LocalSpeechEngineInfo,
         preferredLocale: String
     ) -> String? {
@@ -1138,29 +1155,27 @@ class SpeechRecognizer {
         // (Nemotron wants "en-US", not "en"); let the model auto-detect when
         // it can, and pin a fallback when it can't.
         guard !info.languages.isEmpty else { return nil }
-        let preferred = baseLanguageCode(preferredLocale)
+        let normalizedPreferred = ScriptLanguageVariants.normalizeLocaleIdentifier(preferredLocale)
+            ?? preferredLocale.replacingOccurrences(of: "_", with: "-")
+        let preferred = ScriptLanguageVariants.primaryLanguageCode(normalizedPreferred)
         if !preferred.isEmpty {
             if let exact = info.languages.first(where: {
-                $0.caseInsensitiveCompare(preferredLocale) == .orderedSame
+                $0.replacingOccurrences(of: "_", with: "-")
+                    .caseInsensitiveCompare(normalizedPreferred) == .orderedSame
             }) {
                 return exact
             }
-            if let sameLanguage = info.languages.first(where: { baseLanguageCode($0) == preferred }) {
+            if let sameLanguage = info.languages.first(where: {
+                ScriptLanguageVariants.primaryLanguageCode($0) == preferred
+            }) {
                 return sameLanguage
             }
         }
         if info.supportsLanguageDetection { return nil }
-        if let english = info.languages.first(where: { baseLanguageCode($0) == "en" }) {
+        if let english = info.languages.first(where: { ScriptLanguageVariants.primaryLanguageCode($0) == "en" }) {
             return english
         }
         return info.languages.first
-    }
-
-    private static func baseLanguageCode(_ identifier: String) -> String {
-        identifier
-            .split(whereSeparator: { $0 == "-" || $0 == "_" })
-            .first
-            .map { String($0).lowercased() } ?? ""
     }
 
     // MARK: - Soft restart (task only, keeps audio engine running)

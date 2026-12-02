@@ -63,6 +63,7 @@ final class SpeechFollower {
     @ObservationIgnored private(set) var smartRetakeEnabled = true
     @ObservationIgnored private var mode: FollowMode = .classic
     @ObservationIgnored private var localeIdentifier = "en-US"
+    @ObservationIgnored private(set) var activeLocaleIdentifier = "en-US"
     @ObservationIgnored private var recognizer: SFSpeechRecognizer?
     @ObservationIgnored private var recognitionTask: SFSpeechRecognitionTask?
     @ObservationIgnored private var voiceActivityDetector = VoiceActivityDetector()
@@ -101,6 +102,32 @@ final class SpeechFollower {
         return (SpeechFollower(audioRoutingCoordinator: coordinator), coordinator)
     }
 
+    /// Resolves an Apple `SFSpeechRecognizer` for `localeIdentifier`, trying direct O(1) initialization
+    /// first and falling back to the closest supported locale (preserving script/region) for cross-device
+    /// synced variants (`#43`).
+    internal static func makeSpeechRecognizer(
+        for localeIdentifier: String,
+        supportedLocalesProvider: () -> [Locale] = {
+            SFSpeechRecognizer.supportedLocales().sorted { $0.identifier < $1.identifier }
+        }
+    ) -> (recognizer: SFSpeechRecognizer, resolvedLocale: String)? {
+        let normalized = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier) ?? localeIdentifier
+        if let direct = SFSpeechRecognizer(locale: Locale(identifier: normalized)) {
+            return (direct, direct.locale.identifier)
+        }
+        let targetLanguage = Locale.Language(identifier: normalized)
+        let preferredRegion = Locale(identifier: normalized).region ?? Locale.current.region
+        if let closest = SpeechLocaleSupport.closestSupportedLocale(
+            for: targetLanguage,
+            preferredRegion: preferredRegion,
+            supportedLocales: supportedLocalesProvider()
+        ),
+        let resolved = SFSpeechRecognizer(locale: closest) {
+            return (resolved, resolved.locale.identifier)
+        }
+        return nil
+    }
+
     func prepare(
         source: PromptScript,
         mode: FollowMode,
@@ -112,7 +139,9 @@ final class SpeechFollower {
         self.smartRetakeEnabled = smartRetakeEnabled
         self.matcher = PromptMatcher(source: source, smartRetakeEnabled: smartRetakeEnabled)
         self.mode = mode
-        self.localeIdentifier = localeIdentifier
+        let normalizedLocale = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier) ?? localeIdentifier
+        self.localeIdentifier = normalizedLocale
+        self.activeLocaleIdentifier = normalizedLocale
         recognizedCharacterCount = matcher.recognizedCharacterCount
         lastMatchEvent = .unchanged
         retakeCount = 0
@@ -124,11 +153,12 @@ final class SpeechFollower {
             errorMessage = "Speech Recognition access is required for Word Tracking."
             return false
         }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)) else {
+        guard let resolved = Self.makeSpeechRecognizer(for: normalizedLocale) else {
             errorMessage = "Speech recognition is not supported for the selected language."
             return false
         }
-        self.recognizer = recognizer
+        self.recognizer = resolved.recognizer
+        self.activeLocaleIdentifier = resolved.resolvedLocale
         return true
     }
 
@@ -418,12 +448,13 @@ final class SpeechFollower {
         isStarting = true
         isListening = false
 
-        let activeRecognizer = recognizer ?? SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))
-        guard let activeRecognizer else {
+        let resolvedPair = recognizer.map { ($0, activeLocaleIdentifier) } ?? Self.makeSpeechRecognizer(for: localeIdentifier)
+        guard let (activeRecognizer, resolvedLocale) = resolvedPair else {
             fail("Speech recognition is not supported for the selected language.")
             return
         }
         recognizer = activeRecognizer
+        activeLocaleIdentifier = resolvedLocale
         guard activeRecognizer.isAvailable else {
             scheduleRestart(message: "Speech recognizer is temporarily unavailable.")
             return

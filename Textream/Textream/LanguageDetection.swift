@@ -23,26 +23,34 @@ enum SpeechLocaleSupport {
     static let supportedLocales = SFSpeechRecognizer.supportedLocales()
         .sorted { $0.identifier < $1.identifier }
 
-    static func closestSupportedLocale(to identifier: String) -> Locale? {
+    static func closestSupportedLocale(
+        to identifier: String,
+        supportedLocales: [Locale]? = nil
+    ) -> Locale? {
+        let candidates = supportedLocales ?? Self.supportedLocales
         let normalizedIdentifier = normalized(identifier)
-        if let exact = supportedLocales.first(where: { normalized($0.identifier) == normalizedIdentifier }) {
+        if let exact = candidates.first(where: { normalized($0.identifier) == normalizedIdentifier }) {
             return exact
         }
 
         let locale = Locale(identifier: identifier)
-        guard let languageCode = locale.language.languageCode?.identifier else { return nil }
+        let fullLanguage = Locale.Language(identifier: identifier)
+        guard fullLanguage.languageCode?.identifier != nil else { return nil }
         return closestSupportedLocale(
-            for: Locale.Language(identifier: languageCode),
-            preferredRegion: locale.region ?? Locale.current.region
+            for: fullLanguage,
+            preferredRegion: locale.region ?? Locale.current.region,
+            supportedLocales: candidates
         )
     }
 
     static func closestSupportedLocale(
         for language: Locale.Language,
-        preferredRegion: Locale.Region? = Locale.current.region
+        preferredRegion: Locale.Region? = Locale.current.region,
+        supportedLocales: [Locale]? = nil
     ) -> Locale? {
         guard let languageCode = language.languageCode?.identifier else { return nil }
-        let candidates = supportedLocales.filter {
+        let pool = supportedLocales ?? Self.supportedLocales
+        let candidates = pool.filter {
             $0.language.languageCode?.identifier == languageCode
         }
         guard !candidates.isEmpty else { return nil }
@@ -56,6 +64,33 @@ enum SpeechLocaleSupport {
             }
             return lhsScore > rhsScore
         }.first
+    }
+
+    /// Resolves an Apple `SFSpeechRecognizer` for a session locale without blocking MainActor
+    /// on `SFSpeechRecognizer.supportedLocales()` in the common O(1) direct-match path (`#43`).
+    static func makeSpeechRecognizer(
+        forSessionLocale sessionLocale: String,
+        fallbackGlobalLocale: String
+    ) -> (recognizer: SFSpeechRecognizer, resolvedLocale: String)? {
+        let normalizedSession = ScriptLanguageVariants.normalizeLocaleIdentifier(sessionLocale) ?? sessionLocale
+        if let direct = SFSpeechRecognizer(locale: Locale(identifier: normalizedSession)) {
+            return (direct, direct.locale.identifier)
+        }
+        if let closest = closestSupportedLocale(to: normalizedSession),
+           let resolved = SFSpeechRecognizer(locale: closest) {
+            return (resolved, resolved.locale.identifier)
+        }
+        let normalizedGlobal = ScriptLanguageVariants.normalizeLocaleIdentifier(fallbackGlobalLocale) ?? fallbackGlobalLocale
+        if normalizedGlobal.caseInsensitiveCompare(normalizedSession) != .orderedSame {
+            if let fallbackDirect = SFSpeechRecognizer(locale: Locale(identifier: normalizedGlobal)) {
+                return (fallbackDirect, fallbackDirect.locale.identifier)
+            }
+            if let fallbackClosest = closestSupportedLocale(to: normalizedGlobal),
+               let fallbackResolved = SFSpeechRecognizer(locale: fallbackClosest) {
+                return (fallbackResolved, fallbackResolved.locale.identifier)
+            }
+        }
+        return nil
     }
 
     static func matches(language: Locale.Language, localeIdentifier: String) -> Bool {
@@ -100,7 +135,8 @@ enum SpeechLanguageDetector {
         for text: String,
         currentLocaleIdentifier: String
     ) -> SpeechLanguageSuggestion? {
-        let scrubbed = text.replacingOccurrences(
+        let bounded = String(text.prefix(12_000))
+        let scrubbed = bounded.replacingOccurrences(
             of: "\\[[^\\]]*\\]",
             with: " ",
             options: .regularExpression

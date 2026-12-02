@@ -314,6 +314,13 @@ class NotchOverlayController: NSObject {
         panel != nil && !isDismissing
     }
 
+    /// Per-session speech locale override from the launched script variant (`#43`).
+    private(set) var activeSessionSpeechLocaleIdentifier: String? = nil
+
+    private func startSpeechRecognition(with text: String) {
+        speechRecognizer.start(with: text, localeIdentifier: activeSessionSpeechLocaleIdentifier)
+    }
+
     func show(
         text: String,
         pageIndex: Int = 0,
@@ -326,6 +333,7 @@ class NotchOverlayController: NSObject {
         obsAnchored: Bool = false,
         awaitingOBSStart: Bool = false,
         bypassPreRoll: Bool = false,
+        speechLocaleIdentifier: String? = nil,
         onSessionEnding: ((UUID?) -> Void)? = nil,
         onComplete: (() -> Void)? = nil
     ) {
@@ -339,6 +347,7 @@ class NotchOverlayController: NSObject {
         forceClose(releaseLocalModel: !keepWarmLocalModel)
 
         sessionGeneration &+= 1
+        self.activeSessionSpeechLocaleIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(speechLocaleIdentifier)
         self.isDismissing = false
         self.hasNotifiedSessionEnding = false
         self.onComplete = onComplete
@@ -529,7 +538,7 @@ class NotchOverlayController: NSObject {
 
         // Word tracking & silence-paused need the microphone; classic does not
         if NotchSettings.shared.listeningMode != .classic {
-            speechRecognizer.start(with: takeText)
+            startSpeechRecognition(with: takeText)
         }
     }
 
@@ -556,7 +565,7 @@ class NotchOverlayController: NSObject {
            !recognitionText.isEmpty,
            !speechRecognizer.isListening,
            !speechRecognizer.isStarting {
-            speechRecognizer.start(with: recognitionText)
+            startSpeechRecognition(with: recognitionText)
         }
     }
 
@@ -613,7 +622,7 @@ class NotchOverlayController: NSObject {
 
         let settings = NotchSettings.shared
         if !takeSession.isAwaitingOBSStart && settings.listeningMode != .classic {
-            speechRecognizer.start(with: recognitionText)
+            startSpeechRecognition(with: recognitionText)
             if settings.displayMode == .talkingPoints,
                startAtLastCard,
                let deck = overlayContent.talkingPointsDeck,
@@ -701,7 +710,7 @@ class NotchOverlayController: NSObject {
         )
 
         if settings.listeningMode != .classic {
-            speechRecognizer.start(with: recognitionText)
+            startSpeechRecognition(with: recognitionText)
         }
         updateTalkingPointsTimerLifecycle()
     }
@@ -1484,6 +1493,7 @@ class NotchOverlayController: NSObject {
         )
 
         // Trigger the shrink animation
+        activeSessionSpeechLocaleIdentifier = nil
         speechRecognizer.shouldDismiss = true
         speechRecognizer.forceStop()
 
@@ -1697,6 +1707,7 @@ class NotchOverlayController: NSObject {
         removeStopButton()
         removeKeyMonitor()
         cancellables.removeAll()
+        activeSessionSpeechLocaleIdentifier = nil
         if releaseLocalModel {
             speechRecognizer.forceStop()
         } else {
