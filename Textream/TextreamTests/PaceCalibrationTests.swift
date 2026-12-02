@@ -559,8 +559,14 @@ final class PaceCalibrationTests: XCTestCase {
         XCTAssertFalse(SettingsModalSheet.paceCalibration.id.isEmpty)
 
         XCTAssertEqual(PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: "en-GB"), "en-GB")
-        XCTAssertEqual(PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: "es-ES"), "en-US")
+        XCTAssertEqual(PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: "es-ES"), "es-ES")
+        XCTAssertEqual(PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: "fr-CA"), "fr-CA")
+        XCTAssertEqual(PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: "de-DE"), "de-DE")
+        XCTAssertEqual(PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: "pt_BR"), "pt-BR")
+        XCTAssertEqual(PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: "it-IT"), "it-IT")
         XCTAssertEqual(PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: "ja_JP"), "en-US")
+        XCTAssertFalse(PaceCalibrationPolicy.usesEnglishFallback(forPreferredLocale: "es-MX"))
+        XCTAssertTrue(PaceCalibrationPolicy.usesEnglishFallback(forPreferredLocale: "ja_JP"))
         XCTAssertFalse(PaceCalibrationPolicy.isNonEnglishPreferredLocale("en-AU"))
         XCTAssertTrue(PaceCalibrationPolicy.isNonEnglishPreferredLocale("fr-FR"))
     }
@@ -730,5 +736,131 @@ final class PaceCalibrationTests: XCTestCase {
         )
         session.selectPreset(.keynoteLive, baselineWPM: 180)
         XCTAssertEqual(session.format.targetWPM, 165) // 180 - 15
+    }
+
+    // MARK: - Follow-Ups: Classic Auto-Scroll Speed, Localized Passages & CloudKit Sync
+
+    func testClassicAutoScrollSpeedMappingAndManualOverridePreservation() throws {
+        // Uncalibrated preserves exact factory preset scroll speeds
+        XCTAssertEqual(CreatorPreset.preset(for: .youtubeStudio).recommendedScrollWordsPerSecond(forBaseline: nil), 2.5)
+        XCTAssertEqual(CreatorPreset.preset(for: .shortsReels).recommendedScrollWordsPerSecond(forBaseline: nil), 3.0)
+
+        // Calibrated baselines map cleanly onto 0.5 wps steps within 0.5...8.0
+        XCTAssertEqual(CreatorPreset.preset(for: .youtubeStudio).recommendedScrollWordsPerSecond(forBaseline: 120), 2.0)
+        XCTAssertEqual(CreatorPreset.preset(for: .youtubeStudio).recommendedScrollWordsPerSecond(forBaseline: 180), 3.0)
+        XCTAssertEqual(CreatorPreset.preset(for: .youtubeStudio).recommendedScrollWordsPerSecond(forBaseline: 240), 4.0)
+        XCTAssertEqual(CreatorPreset.preset(for: .shortsReels).recommendedScrollWordsPerSecond(forBaseline: 195), 3.5) // 210 WPM -> 3.5 wps
+        XCTAssertEqual(CreatorPreset.preset(for: .keynoteLive).recommendedScrollWordsPerSecond(forBaseline: 90), 1.5)
+
+        let suiteName = "com.dante.tests.paceScrollSpeed.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+        settings.apply(preset: CreatorPreset.preset(for: .youtubeStudio))
+        XCTAssertEqual(settings.scrollSpeed, 2.5)
+
+        // Calibrating to 210 WPM updates Classic scrollSpeed from 2.5 -> 3.5 wps
+        _ = settings.applyCalibratedBaselineWPM(210, activePresetID: .youtubeStudio)
+        XCTAssertEqual(settings.scrollSpeed, 3.5)
+
+        // Applying Shorts preset while calibrated at 210 WPM maps 225 WPM -> 4.0 wps
+        settings.apply(preset: CreatorPreset.preset(for: .shortsReels))
+        XCTAssertEqual(settings.scrollSpeed, 4.0)
+
+        // Manual slider customization (e.g., 5.5 wps) must be preserved across recalibration
+        settings.scrollSpeed = 5.5
+        _ = settings.applyCalibratedBaselineWPM(120, activePresetID: .shortsReels)
+        XCTAssertEqual(settings.scrollSpeed, 5.5)
+    }
+
+    func testAllLocalizedCalibrationPassagesHaveExact80WordParityAndEndToEndSpanishTracking() throws {
+        for lang in PaceCalibrationPolicy.supportedPassageLanguageCodes {
+            let passage = try XCTUnwrap(PaceCalibrationPolicy.passage(forLanguageCode: lang))
+            let prompt = PromptScript(passage)
+            let metrics = ScriptMetrics.measure(text: passage, wordsPerMinute: ScriptMetrics.defaultWPM)
+            let tokens = PromptMatcher.canonicalTokens(passage)
+
+            XCTAssertEqual(prompt.words.count, 80, "Language '\(lang)' PromptScript word count must be 80")
+            XCTAssertEqual(prompt.words.filter { $0.isAnnotation }.count, 0, "Language '\(lang)' must have zero annotations")
+            XCTAssertEqual(metrics.spokenWordCount, 80, "Language '\(lang)' ScriptMetrics spokenWordCount must be 80")
+            XCTAssertEqual(tokens.count, 80, "Language '\(lang)' PromptMatcher canonicalTokens count must be 80")
+        }
+
+        // End-to-end Spanish calibration tracks natively at 150 WPM (2 words every 0.8s)
+        var spanishEngine = PaceCalibrationEngine(preferredLocaleIdentifier: "es-MX")
+        let spanishWords = spanishEngine.script.text.split(separator: " ").map(String.init)
+        XCTAssertEqual(spanishWords.count, 80)
+
+        var spoken: [String] = []
+        var t: TimeInterval = 1.0
+        var snapshot = spanishEngine.currentSnapshot()
+        for startIdx in stride(from: 0, to: spanishWords.count, by: 2) {
+            if startIdx > 0 { t += 0.8 }
+            spoken.append(contentsOf: spanishWords[startIdx..<(startIdx + 2)])
+            snapshot = spanishEngine.processTranscript(spoken.joined(separator: " "), at: t)
+        }
+        XCTAssertTrue(snapshot.isPassageComplete)
+        XCTAssertTrue(snapshot.canSave)
+        XCTAssertTrue((145...155).contains(snapshot.displayWPM ?? 0))
+    }
+
+    func testCloudKitPaceCalibrationSyncLWWConvergesSavesAndResets() async throws {
+        let t1 = Date(timeIntervalSince1970: 1_000)
+        let t2 = Date(timeIntervalSince1970: 2_000)
+        let t3 = Date(timeIntervalSince1970: 3_000)
+
+        // Deterministic commutative LWW merge
+        let p1 = SyncedPaceCalibration(baselineWPM: 165, updatedAt: t1)
+        let p2 = SyncedPaceCalibration(baselineWPM: 130, updatedAt: t2)
+        let pReset = SyncedPaceCalibration(baselineWPM: nil, updatedAt: t3)
+        XCTAssertEqual(SyncedPaceCalibration.merge(local: p1, remote: p2), p2)
+        XCTAssertEqual(SyncedPaceCalibration.merge(local: p2, remote: p1), p2)
+        XCTAssertEqual(SyncedPaceCalibration.merge(local: p2, remote: pReset), pReset)
+        XCTAssertEqual(SyncedPaceCalibration.merge(local: pReset, remote: p2), pReset)
+
+        // End-to-end coordinator + NotchSettings sync
+        let suiteName = "com.dante.tests.paceCloudSync.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let transport = InMemoryPaceCalibrationSyncTransport()
+        let coordinator = PaceCalibrationSyncCoordinator(transport: transport)
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+
+        // Local Mac saves 185 WPM -> pushes to CloudKit
+        _ = settings.applyCalibratedBaselineWPM(185, activePresetID: .youtubeStudio)
+        let pushed = await coordinator.synchronize(local: settings.paceCalibrationPreference, enabled: true)
+        XCTAssertEqual(pushed?.baselineWPM, 185)
+        let storedInCloud = await transport.currentStored()
+        XCTAssertEqual(storedInCloud?.baselineWPM, 185)
+
+        // Remote iPhone calibrates newer 130 WPM -> Mac pulls & updates baseline + scrollSpeed
+        let remoteNewer = SyncedPaceCalibration(
+            baselineWPM: 130,
+            updatedAt: Date().addingTimeInterval(60)
+        )
+        await transport.seed(remoteNewer)
+        let pulled = await coordinator.synchronize(local: settings.paceCalibrationPreference, enabled: true)
+        let unwrappedPulled = try XCTUnwrap(pulled)
+        let applyResult = settings.applySyncedPaceCalibration(unwrappedPulled, activePresetID: .youtubeStudio)
+        XCTAssertTrue(applyResult.changed)
+        XCTAssertEqual(applyResult.previousBaselineWPM, 185)
+        XCTAssertEqual(settings.calibratedBaselineWPM, 130)
+        XCTAssertEqual(settings.scrollSpeed, 2.0)
+
+        // Remote iPhone explicitly resets to default (nil) -> Mac pulls & clears baseline cleanly
+        let remoteReset = SyncedPaceCalibration(
+            baselineWPM: nil,
+            updatedAt: Date().addingTimeInterval(120)
+        )
+        await transport.seed(remoteReset)
+        let pulledReset = try XCTUnwrap(
+            await coordinator.synchronize(local: settings.paceCalibrationPreference, enabled: true)
+        )
+        let resetResult = settings.applySyncedPaceCalibration(pulledReset, activePresetID: .youtubeStudio)
+        XCTAssertTrue(resetResult.changed)
+        XCTAssertNil(settings.calibratedBaselineWPM)
+        XCTAssertEqual(settings.scrollSpeed, 2.5)
     }
 }

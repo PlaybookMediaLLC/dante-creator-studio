@@ -242,4 +242,69 @@ struct PaceCalibrationiOSTests {
         defer { tpController.shutdown() }
         #expect(tpController.takeSummary.targetWPM == 195)
     }
+
+    @MainActor
+    @Test
+    func appModelUpdatesClassicScrollSpeedAndSyncsCalibratedBaselineAcrossDevices() async throws {
+        let suiteA = "PaceCalibrationiOSTests.SyncA.\(UUID().uuidString)"
+        let suiteB = "PaceCalibrationiOSTests.SyncB.\(UUID().uuidString)"
+        let defaultsA = try #require(UserDefaults(suiteName: suiteA))
+        let defaultsB = try #require(UserDefaults(suiteName: suiteB))
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+
+        let sharedPaceTransport = InMemoryPaceCalibrationSyncTransport()
+        let scriptTransport = InMemoryScriptSyncTransport()
+
+        let deviceA = AppModel(
+            defaults: defaultsA,
+            syncCoordinator: ScriptSyncCoordinator(transport: scriptTransport),
+            paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator(transport: sharedPaceTransport)
+        )
+        let deviceB = AppModel(
+            defaults: defaultsB,
+            syncCoordinator: ScriptSyncCoordinator(transport: scriptTransport),
+            paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator(transport: sharedPaceTransport)
+        )
+
+        // Device A calibrates to 210 WPM -> updates Classic scrollSpeed & syncs to CloudKit
+        deviceA.apply(preset: CreatorPreset.preset(for: .youtubeStudio))
+        #expect(deviceA.scrollSpeed == 2.5)
+        deviceA.applyCalibratedBaselineWPM(210)
+        #expect(deviceA.scrollSpeed == 3.5)
+        await deviceA.syncWithCloud()
+
+        // Device B syncs from CloudKit -> pulls 210 WPM baseline, scrollSpeed, and default script target
+        deviceB.apply(preset: CreatorPreset.preset(for: .youtubeStudio))
+        await deviceB.syncWithCloud()
+        #expect(deviceB.calibratedBaselineWPM == 210)
+        #expect(deviceB.scrollSpeed == 3.5)
+        #expect(deviceB.activeTargetWPM == 210)
+
+        // Manual scrollSpeed override on Device B is preserved when Device A resets to default
+        deviceB.scrollSpeed = 6.0
+        deviceA.applyCalibratedBaselineWPM(nil)
+        await deviceA.syncWithCloud()
+        await deviceB.syncWithCloud()
+        #expect(deviceB.calibratedBaselineWPM == nil)
+        #expect(deviceB.scrollSpeed == 6.0)
+    }
+
+    @MainActor
+    @Test
+    func localizedCalibrationPassagesResolveNativelyAndFallbackCleanlyForCJK() {
+        for lang in PaceCalibrationPolicy.supportedPassageLanguageCodes {
+            let selection = PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "\(lang)-XX")
+            #expect(selection.languageCode == lang)
+            #expect(!selection.usedEnglishFallback)
+            #expect(PromptScript(selection.passage).words.count == 80)
+        }
+
+        let japanese = PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: "ja-JP")
+        #expect(japanese.languageCode == "en")
+        #expect(japanese.recognitionLocaleIdentifier == "en-US")
+        #expect(japanese.usedEnglishFallback)
+    }
 }
