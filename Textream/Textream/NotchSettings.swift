@@ -850,6 +850,58 @@ class NotchSettings {
         }
     }
 
+    // MARK: - Auto-Rough-Cut Export Settings
+
+    /// Minimum silence duration (in seconds) removed during Auto-Rough-Cut export (`0.1...30.0`, default `1.2`).
+    var roughCutMinSilenceSeconds: Double {
+        didSet {
+            let clamped = RoughCutOptions.clampedMinSilence(roughCutMinSilenceSeconds)
+            if clamped != roughCutMinSilenceSeconds {
+                roughCutMinSilenceSeconds = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.roughCutMinSilenceSeconds")
+        }
+    }
+
+    /// Pre-word breath padding (in seconds) preserved before each kept rough-cut segment (`0.0...2.0`, default `0.12`).
+    var roughCutPrePadSeconds: Double {
+        didSet {
+            let clamped = RoughCutOptions.clampedPad(roughCutPrePadSeconds, fallback: RoughCutOptions.defaultPrePadSeconds)
+            if clamped != roughCutPrePadSeconds {
+                roughCutPrePadSeconds = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.roughCutPrePadSeconds")
+        }
+    }
+
+    /// Post-word breath padding (in seconds) preserved after each kept rough-cut segment (`0.0...2.0`, default `0.18`).
+    var roughCutPostPadSeconds: Double {
+        didSet {
+            let clamped = RoughCutOptions.clampedPad(roughCutPostPadSeconds, fallback: RoughCutOptions.defaultPostPadSeconds)
+            if clamped != roughCutPostPadSeconds {
+                roughCutPostPadSeconds = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "dante.mac.roughCutPostPadSeconds")
+        }
+    }
+
+    var roughCutOptions: RoughCutOptions {
+        RoughCutOptions(
+            minSilenceToCutSeconds: roughCutMinSilenceSeconds,
+            prePadSeconds: roughCutPrePadSeconds,
+            postPadSeconds: roughCutPostPadSeconds
+        )
+    }
+
+    func resetRoughCutDefaults() {
+        roughCutMinSilenceSeconds = RoughCutOptions.defaultMinSilenceSeconds
+        roughCutPrePadSeconds = RoughCutOptions.defaultPrePadSeconds
+        roughCutPostPadSeconds = RoughCutOptions.defaultPostPadSeconds
+    }
+
     // MARK: - Reading Ergonomics & Import Settings
 
     /// Extra horizontal text margin per side as a fraction of viewport width (`0.0...0.35`).
@@ -1329,6 +1381,29 @@ class NotchSettings {
         } else {
             self.takeExportFrameRate = 30
         }
+        if defaults.object(forKey: "dante.mac.roughCutMinSilenceSeconds") != nil {
+            self.roughCutMinSilenceSeconds = RoughCutOptions.clampedMinSilence(
+                defaults.double(forKey: "dante.mac.roughCutMinSilenceSeconds")
+            )
+        } else {
+            self.roughCutMinSilenceSeconds = RoughCutOptions.defaultMinSilenceSeconds
+        }
+        if defaults.object(forKey: "dante.mac.roughCutPrePadSeconds") != nil {
+            self.roughCutPrePadSeconds = RoughCutOptions.clampedPad(
+                defaults.double(forKey: "dante.mac.roughCutPrePadSeconds"),
+                fallback: RoughCutOptions.defaultPrePadSeconds
+            )
+        } else {
+            self.roughCutPrePadSeconds = RoughCutOptions.defaultPrePadSeconds
+        }
+        if defaults.object(forKey: "dante.mac.roughCutPostPadSeconds") != nil {
+            self.roughCutPostPadSeconds = RoughCutOptions.clampedPad(
+                defaults.double(forKey: "dante.mac.roughCutPostPadSeconds"),
+                fallback: RoughCutOptions.defaultPostPadSeconds
+            )
+        } else {
+            self.roughCutPostPadSeconds = RoughCutOptions.defaultPostPadSeconds
+        }
         if defaults.object(forKey: "dante.mac.readingMarginPercent") != nil {
             self.readingMarginPercent = ReadingErgonomicsBounds.clampMargin(
                 defaults.double(forKey: "dante.mac.readingMarginPercent")
@@ -1477,6 +1552,7 @@ class NotchSettings {
         obsTriggerRecordingOnStart = false
         obsStopRecordingOnStop = true
         takeExportFrameRate = 30
+        resetRoughCutDefaults()
         readingMarginPercent = ReadingErgonomicsBounds.defaultMargin
         lineSpacingMultiplier = ReadingErgonomicsBounds.defaultLineSpacing
         eyeLineIndicatorStyle = .off

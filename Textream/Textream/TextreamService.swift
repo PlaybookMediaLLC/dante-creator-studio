@@ -1923,11 +1923,13 @@ class TextreamService: NSObject, ObservableObject {
         format: TakeExportFormat,
         frameRate: Int? = nil,
         suggestedBaseTitle: String? = nil,
-        takeNumber: Int? = nil
+        takeNumber: Int? = nil,
+        roughCutOptions: RoughCutOptions? = nil
     ) {
         let normalizedFPS = TakeExportFormat.normalizedFrameRate(
             frameRate ?? NotchSettings.shared.takeExportFrameRate
         )
+        let resolvedRoughCutOptions = roughCutOptions ?? NotchSettings.shared.roughCutOptions
         let resolvedTitle: String
         if let suggestedBaseTitle, !suggestedBaseTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             resolvedTitle = suggestedBaseTitle
@@ -1955,7 +1957,11 @@ class TextreamService: NSObject, ObservableObject {
 
             let handleSaveResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
                 guard response == .OK, let url = panel.url else { return }
-                let content = format.render(record: exportRecord, frameRate: normalizedFPS)
+                let content = format.render(
+                    record: exportRecord,
+                    frameRate: normalizedFPS,
+                    roughCutOptions: resolvedRoughCutOptions
+                )
                 let didAccess = url.startAccessingSecurityScopedResource()
                 defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
                 do {

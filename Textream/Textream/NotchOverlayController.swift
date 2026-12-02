@@ -1692,7 +1692,8 @@ class NotchOverlayController: NSObject {
         let result = takeSession.finalizeAndPersist(
             at: ProcessInfo.processInfo.systemUptime,
             store: takeHistoryStore,
-            isCompletionFreeze: false
+            isCompletionFreeze: false,
+            roughCutOptions: NotchSettings.shared.roughCutOptions
         )
         if let result {
             TextreamService.shared.recordLastTake(result.record)
@@ -2263,7 +2264,10 @@ struct StudioTakeSummaryView: View {
         self.compact = compact
         self.interactive = interactive
         if roughCutSummary == nil, let record = takeRecord, !record.wordTimings.isEmpty {
-            let built = RoughCutBuilder.build(from: record).summary
+            let built = RoughCutBuilder.build(
+                from: record,
+                options: NotchSettings.shared.roughCutOptions
+            ).summary
             _computedRoughCut = State(initialValue: built.isAvailable ? built : nil)
             _computedRecordID = State(initialValue: record.id)
         } else {
@@ -2414,7 +2418,10 @@ struct StudioTakeSummaryView: View {
         guard computedRecordID != takeRecord?.id else { return }
         computedRecordID = takeRecord?.id
         if let record = takeRecord, !record.wordTimings.isEmpty {
-            let built = RoughCutBuilder.build(from: record).summary
+            let built = RoughCutBuilder.build(
+                from: record,
+                options: NotchSettings.shared.roughCutOptions
+            ).summary
             computedRoughCut = built.isAvailable ? built : nil
         } else {
             computedRoughCut = nil
@@ -3286,7 +3293,8 @@ struct NotchOverlayView: View {
                     if let result = takeSession.finalizeAndPersist(
                         at: ProcessInfo.processInfo.systemUptime,
                         store: takeHistoryStore,
-                        isCompletionFreeze: true
+                        isCompletionFreeze: true,
+                        roughCutOptions: NotchSettings.shared.roughCutOptions
                     ) {
                         TextreamService.shared.recordLastTake(result.record)
                     }
@@ -4639,7 +4647,8 @@ struct FloatingOverlayView: View {
                     if let result = takeSession.finalizeAndPersist(
                         at: ProcessInfo.processInfo.systemUptime,
                         store: takeHistoryStore,
-                        isCompletionFreeze: true
+                        isCompletionFreeze: true,
+                        roughCutOptions: NotchSettings.shared.roughCutOptions
                     ) {
                         TextreamService.shared.recordLastTake(result.record)
                     }
