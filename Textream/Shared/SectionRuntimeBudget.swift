@@ -860,6 +860,49 @@ nonisolated struct SectionBreakdownCache: Equatable, Sendable {
     }
 }
 
+/// Reference-type `@MainActor` memoization box wrapping `SectionBreakdownCache` for
+/// SwiftUI `View.body` reads without triggering `"Modifying state during view update"`.
+@MainActor
+final class SectionBreakdownCacheBox {
+    private var cache = SectionBreakdownCache()
+    private var lastPages: [String] = []
+    private var lastPageTitles: [String] = []
+    private var lastWPM: Int = -1
+    private var lastTargetDurationSeconds: Int? = nil
+    private var lastBreakdown: SectionDurationBreakdown? = nil
+
+    init() {}
+
+    func breakdown(
+        pages: [String],
+        pageTitles: [String] = [],
+        wordsPerMinute: Int = ScriptMetrics.defaultWPM,
+        targetDurationSeconds: Int? = nil
+    ) -> SectionDurationBreakdown {
+        let safeWPM = ScriptMetrics.clampedWPM(wordsPerMinute)
+        let normalizedTarget = targetDurationSeconds.flatMap { $0 > 0 ? $0 : nil }
+        if let cached = lastBreakdown,
+           lastWPM == safeWPM,
+           lastTargetDurationSeconds == normalizedTarget,
+           lastPages == pages,
+           lastPageTitles == pageTitles {
+            return cached
+        }
+        let computed = cache.breakdown(
+            pages: pages,
+            pageTitles: pageTitles,
+            wordsPerMinute: safeWPM,
+            targetDurationSeconds: normalizedTarget
+        )
+        lastPages = pages
+        lastPageTitles = pageTitles
+        lastWPM = safeWPM
+        lastTargetDurationSeconds = normalizedTarget
+        lastBreakdown = computed
+        return computed
+    }
+}
+
 // MARK: - ScriptMetrics Extension
 
 extension ScriptMetrics {

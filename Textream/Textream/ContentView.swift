@@ -116,6 +116,7 @@ struct ContentView: View {
     @State private var speakabilityAnalysisTask: Task<Void, Never>?
     @State private var speakabilityFormatRequest: SpeakabilityFormatCommand? = nil
     @State private var speakabilityFocusRequest: SpeakabilityFocusRequest? = nil
+    @State private var sectionBreakdownCache = SectionBreakdownCacheBox()
     @State private var editorHasSelection = false
     @State private var formatFeedbackBanner: String? = nil
     @State private var formatFeedbackTask: Task<Void, Never>? = nil
@@ -209,13 +210,31 @@ struct ContentView: View {
         library.activeScript
     }
 
-    private var activeMetrics: ScriptMetrics {
-        let wpm = activeScript?.targetWPM ?? ScriptMetrics.defaultWPM
-        return ScriptMetrics.measure(pages: service.pages, wordsPerMinute: wpm)
+    private var activeTargetWPM: Int {
+        ScriptMetrics.clampedWPM(
+            (service.currentFileURL == nil ? activeScript?.targetWPM : nil) ?? ScriptMetrics.defaultWPM
+        )
     }
 
     private var activePreset: CreatorPreset? {
         activeScript?.presetID.map { CreatorPreset.preset(for: $0) }
+    }
+
+    private var activeTargetDurationSeconds: Int? {
+        service.currentFileURL == nil ? activePreset?.targetDurationSeconds : nil
+    }
+
+    private var activeSectionBreakdown: SectionDurationBreakdown {
+        sectionBreakdownCache.breakdown(
+            pages: service.pages,
+            pageTitles: service.pageTitles,
+            wordsPerMinute: activeTargetWPM,
+            targetDurationSeconds: activeTargetDurationSeconds
+        )
+    }
+
+    private var activeMetrics: ScriptMetrics {
+        activeSectionBreakdown.aggregateMetrics
     }
 
     private var setupChecklist: CreatorSetupChecklistState {
@@ -813,12 +832,14 @@ struct ContentView: View {
                 scheduleLanguageDetection(for: text)
                 scheduleSpeakabilityAnalysis(for: text, immediate: false)
             }
-            .onChange(of: service.currentPageIndex) { _, _ in
+            .onChange(of: service.currentPageIndex) { _, newIndex in
                 if isRecording {
                     stopRecording()
                 }
                 speakabilityFormatRequest = nil
-                speakabilityFocusRequest = nil
+                if speakabilityFocusRequest?.targetPageIndex != newIndex {
+                    speakabilityFocusRequest = nil
+                }
                 dismissFormatFeedbackBanner()
                 ignoredLanguageIdentifier = nil
                 scheduleLanguageDetection(for: service.currentPageText)
@@ -2323,8 +2344,49 @@ struct ContentView: View {
 
     // MARK: - Studio Editor Canvas
 
+    private func jumpToSection(_ segment: SectionDurationSegment) {
+        guard service.pages.indices.contains(segment.pageIndex) else { return }
+        tableRead.stop()
+        let performJump = {
+            guard service.pages.indices.contains(segment.pageIndex) else { return }
+            dictationCaretPosition = nil
+            dictationHighlightRange = nil
+            let base = service.activeScriptID?.uuidString ?? service.currentFileURL?.absoluteString ?? "adhoc"
+            let targetDocIdentity = "\(base):\(segment.pageIndex)"
+            speakabilityFocusRequest = SpeakabilityFocusRequest(
+                utf16Range: segment.utf16Range,
+                diagnosticHeadline: segment.title,
+                selectRange: false,
+                targetPageIndex: segment.pageIndex,
+                documentIdentity: targetDocIdentity
+            )
+            if service.currentPageIndex != segment.pageIndex {
+                service.currentPageIndex = segment.pageIndex
+            }
+            if let element: Any = NSApp?.mainWindow ?? NSApp {
+                let announcement = "Jumped to \(segment.title), \(segment.spokenAccessibilityDuration)"
+                NSAccessibility.post(
+                    element: element,
+                    notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: announcement,
+                        .priority: NSAccessibilityPriorityLevel.medium.rawValue
+                    ]
+                )
+            }
+        }
+        if isRecording {
+            stopRecording(followFinalText: false) {
+                performJump()
+            }
+        } else {
+            performJump()
+        }
+    }
+
     private var editorCanvas: some View {
-        VStack(spacing: 0) {
+        let breakdown = activeSectionBreakdown
+        return VStack(spacing: 0) {
             editorHeaderBar
 
             Rectangle()
@@ -2334,6 +2396,34 @@ struct ContentView: View {
             if let languageSuggestion {
                 languageSuggestionBanner(languageSuggestion)
                     .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            if breakdown.shouldDisplayBar {
+                HStack {
+                    Spacer(minLength: 0)
+                    SectionRuntimeBudgetBar(
+                        breakdown: breakdown,
+                        activeSegmentID: breakdown.activeSegmentID(
+                            pageIndex: service.currentPageIndex,
+                            caretUTF16Offset: editorCaretPosition
+                        ),
+                        showOverBudgetBadge: false,
+                        compact: false,
+                        onSelectSegment: { segment in
+                            jumpToSection(segment)
+                        }
+                    )
+                    .equatable()
+                    .frame(maxWidth: 820)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 6)
+                    Spacer(minLength: 0)
+                }
+                .background(palette.canvasBackground)
+
+                Rectangle()
+                    .fill(palette.borderSubtle)
+                    .frame(height: 1)
             }
 
             ZStack {
@@ -2688,7 +2778,7 @@ struct ContentView: View {
             .help("Apply a Creator Format Preset")
 
             // Target duration pill (e.g., 60s Shorts target)
-            if let targetSeconds = activePreset?.targetDurationSeconds,
+            if let targetSeconds = activeTargetDurationSeconds,
                activeMetrics.spokenWordCount > 0 {
                 let isWithinTarget = activeMetrics.estimatedSeconds <= targetSeconds
                 let tint = isWithinTarget ? palette.statusSuccess : palette.statusWarningText
