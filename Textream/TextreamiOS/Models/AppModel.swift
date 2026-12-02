@@ -58,11 +58,14 @@ final class AppModel {
         static let speakabilityLinterEnabled = "ios.speakabilityLinterEnabled"
         static let speakabilityMaxWordsPerSentence = "ios.speakabilityMaxWordsPerSentence"
         static let speakabilityIncludePronunciationHints = "ios.speakabilityIncludePronunciationHints"
+        static let showPhoneticHints = "ios.showPhoneticHints"
+        static let pronunciationDictionary = "ios.pronunciationDictionary"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let filePersistence: ScriptLibraryPersistence?
     @ObservationIgnored private let syncCoordinator: ScriptSyncCoordinator
+    @ObservationIgnored private let pronunciationStore: PronunciationDictionaryStore
     @ObservationIgnored private let lanSyncBridge: any LANScriptSyncBridge
     @ObservationIgnored private var allScripts: [DanteScript]
     @ObservationIgnored private var allFolders: [DanteFolder]
@@ -178,6 +181,12 @@ final class AppModel {
     var speakabilityIncludePronunciationHints: Bool {
         didSet { defaults.set(speakabilityIncludePronunciationHints, forKey: Key.speakabilityIncludePronunciationHints) }
     }
+    var showPhoneticHints: Bool {
+        didSet { defaults.set(showPhoneticHints, forKey: Key.showPhoneticHints) }
+    }
+    var pronunciationDictionary: PronunciationDictionary {
+        pronunciationStore.dictionary
+    }
     var speakabilityConfiguration: SpeakabilityConfiguration {
         SpeakabilityConfiguration(
             maxWordsPerSentence: speakabilityMaxWordsPerSentence,
@@ -260,7 +269,9 @@ final class AppModel {
         defaults: UserDefaults = .standard,
         filePersistence: ScriptLibraryPersistence? = nil,
         syncCoordinator: ScriptSyncCoordinator? = nil,
-        lanSyncBridge: (any LANScriptSyncBridge)? = nil
+        lanSyncBridge: (any LANScriptSyncBridge)? = nil,
+        pronunciationPersistence: PronunciationDictionaryPersistence? = nil,
+        pronunciationSyncCoordinator: PronunciationSyncCoordinator? = nil
     ) {
         self.defaults = defaults
         let resolvedPersistence: ScriptLibraryPersistence? =
@@ -268,6 +279,38 @@ final class AppModel {
         self.filePersistence = resolvedPersistence
         let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
         self.syncCoordinator = coordinator
+
+        let resolvedPronunciationPersistence: PronunciationDictionaryPersistence?
+        if let pronunciationPersistence {
+            resolvedPronunciationPersistence = pronunciationPersistence
+        } else if let filePersistence {
+            let siblingURL = filePersistence.fileURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("pronunciations.json")
+            resolvedPronunciationPersistence = PronunciationDictionaryPersistence(fileURL: siblingURL)
+        } else if resolvedPersistence != nil {
+            resolvedPronunciationPersistence = PronunciationDictionaryPersistence()
+        } else {
+            resolvedPronunciationPersistence = nil
+        }
+
+        let resolvedPronunciationSync: PronunciationSyncCoordinator
+        if let pronunciationSyncCoordinator {
+            resolvedPronunciationSync = pronunciationSyncCoordinator
+        } else if syncCoordinator != nil || resolvedPersistence == nil {
+            resolvedPronunciationSync = PronunciationSyncCoordinator(
+                transport: InMemoryPronunciationSyncTransport(available: false)
+            )
+        } else {
+            resolvedPronunciationSync = PronunciationSyncCoordinator.makeDefault()
+        }
+
+        self.pronunciationStore = PronunciationDictionaryStore(
+            persistence: resolvedPronunciationPersistence,
+            defaultsFallback: resolvedPronunciationPersistence == nil ? defaults : nil,
+            defaultsFallbackKey: Key.pronunciationDictionary,
+            syncCoordinator: resolvedPronunciationSync
+        )
         self.lanSyncBridge = lanSyncBridge ?? self.studioRemoteClient
 
         let loadedFolders = Self.loadInitialFolders(
@@ -369,6 +412,7 @@ final class AppModel {
             speakabilityMaxWordsPerSentence = SpeakabilityConfiguration.defaultMaxWordsPerSentence
         }
         speakabilityIncludePronunciationHints = defaults.object(forKey: Key.speakabilityIncludePronunciationHints) as? Bool ?? false
+        showPhoneticHints = defaults.object(forKey: Key.showPhoneticHints) as? Bool ?? true
         iCloudSyncEnabled = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
         lanSyncEnabled = defaults.object(forKey: Key.lanSyncEnabled) as? Bool ?? true
         preRollCountdown = PreRollCountdownDuration(
@@ -660,6 +704,37 @@ final class AppModel {
         showRuleOfThirdsGrid = settings.showRuleOfThirdsGrid
     }
 
+    // MARK: - Pronunciation Dictionary CRUD & Sync
+
+    func savePronunciationDictionary(_ updated: PronunciationDictionary) {
+        pronunciationStore.save(updated)
+        if iCloudSyncEnabled {
+            scheduleSync()
+        }
+    }
+
+    func upsertPronunciationEntry(
+        _ entry: PronunciationEntry,
+        replacingID: UUID? = nil,
+        mergeAliasesOnly: Bool = false
+    ) {
+        pronunciationStore.upsert(
+            entry,
+            replacingID: replacingID,
+            mergeAliasesOnly: mergeAliasesOnly
+        )
+        if iCloudSyncEnabled {
+            scheduleSync()
+        }
+    }
+
+    func deletePronunciationEntry(id: UUID) {
+        pronunciationStore.deleteEntry(id: id)
+        if iCloudSyncEnabled {
+            scheduleSync()
+        }
+    }
+
     // MARK: - Composite CloudKit & Bonjour LAN Sync
 
     func startCloudSyncOnLaunch() async {
@@ -715,7 +790,8 @@ final class AppModel {
                 hardDeletedIDs: syncCoordinator.lastHardDeletedIDs
             )
             let localFolderEdited = applyMergedFolders(merged.folders)
-            if (localFolderEdited || (scriptsChanged && merged.scripts != allScripts))
+            let pronunciationLocalWon = await pronunciationStore.syncWithCloud(enabled: iCloudSyncEnabled)
+            if (localFolderEdited || (scriptsChanged && merged.scripts != allScripts) || pronunciationLocalWon)
                 && iCloudSyncEnabled {
                 needsFollowUpSync = true
             }
@@ -733,14 +809,22 @@ final class AppModel {
             outcome.scripts,
             hardDeletedIDs: syncCoordinator.lastHardDeletedIDs
         )
+        let pronResult = await pronunciationStore.pullRemoteChanges(enabled: true)
         if didChange && lanSyncEnabled && lanSyncBridge.isLANSyncReady {
             scheduleLANSync(delayMilliseconds: 300)
         }
-        return outcome.result
+        if outcome.result == .newData || pronResult == .newData {
+            return .newData
+        }
+        if outcome.result == .failed || pronResult == .failed {
+            return .failed
+        }
+        return .noData
     }
 
     func handleCloudAccountChanged() async {
         await syncCoordinator.handleAccountChanged()
+        await pronunciationStore.handleCloudAccountChanged()
         await startCloudSyncOnLaunch()
     }
 
@@ -1377,7 +1461,9 @@ final class AppModel {
             displayMode: displayMode,
             talkingPointsDefaultCardSeconds: talkingPointsDefaultCardSeconds,
             multiTakeEnabled: sessionMode == .record && multiTakeEnabled,
-            smartTextFit: smartTextFit
+            smartTextFit: smartTextFit,
+            showPhoneticHints: showPhoneticHints,
+            pronunciationDictionary: pronunciationDictionary
         )
     }
 

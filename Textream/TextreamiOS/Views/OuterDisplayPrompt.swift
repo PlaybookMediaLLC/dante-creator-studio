@@ -151,7 +151,10 @@ struct OuterDisplayPromptView: View {
                             emphasizedFont: configuration.fontFamily.emphasizedUIFont(size: activeFontPt),
                             emphasisColor: configuration.resolvedEmphasisUIColor,
                             isDyslexiaFont: configuration.fontFamily == .dyslexia,
-                            lineSpacingMultiplier: settings.lineSpacingMultiplier
+                            lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                            phoneticHints: settings.showPhoneticHints ? controller.phoneticHints : [:],
+                            phoneticHintsRevision: controller.phoneticHintsRevision,
+                            isCameraBackdrop: false
                         )
                         .opacity(controller.isPreRollActive ? 0.25 : 1)
                         .mask {

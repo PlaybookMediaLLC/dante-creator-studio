@@ -181,6 +181,9 @@ struct PromptTextView: UIViewRepresentable {
     var allowsCameraFocusGestures: Bool = false
     var onCameraFocusWindowTap: ((CGPoint) -> Void)? = nil
     var onCameraFocusLockWindowLongPress: ((CGPoint) -> Void)? = nil
+    var phoneticHints: [Int: String] = [:]
+    var phoneticHintsRevision: Int = 0
+    var isCameraBackdrop: Bool = false
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -261,7 +264,8 @@ struct PromptTextView: UIViewRepresentable {
                 String(format: "%.3f", parent.lineSpacingMultiplier),
                 parent.lineSpacingOverride.map { String(format: "%.2f", $0) } ?? "d",
                 parent.paragraphSpacingOverride.map { String(format: "%.2f", $0) } ?? "d",
-                String(parent.centerText)
+                String(parent.centerText),
+                String(!parent.phoneticHints.isEmpty)
             ].joined(separator: "|")
             let promptChanged = lastPrompt != parent.prompt
             let textChanged = lastPrompt?.text != parent.prompt.text
@@ -294,6 +298,23 @@ struct PromptTextView: UIViewRepresentable {
                 applyProgressColors(to: textView.textStorage)
                 textView.textStorage.endEditing()
             }
+
+            textView.syncPhoneticHints(
+                prompt: parent.prompt,
+                hints: parent.phoneticHints,
+                revision: parent.phoneticHintsRevision,
+                bodyFontPointSize: parent.font.pointSize,
+                isCameraBackdrop: parent.isCameraBackdrop
+            )
+            let activeWordID: Int? = parent.wordTracking && parent.highlightedCharacterCount > 0
+                ? parent.prompt.activeWord(atCharacterOffset: parent.highlightedCharacterCount)?.id
+                : nil
+            textView.updatePhoneticHintProgress(
+                highlightedCharacterCount: parent.highlightedCharacterCount,
+                wordTracking: parent.wordTracking,
+                activeWordID: activeWordID
+            )
+
             lastProgress = parent.highlightedCharacterCount
             lastContinuousProgress = parent.continuousWordProgress
             lastReadingPosition = parent.readingPosition
@@ -506,11 +527,15 @@ struct PromptTextView: UIViewRepresentable {
             paragraph.baseWritingDirection = parent.prompt.direction == .rightToLeft
                 ? .rightToLeft
                 : .leftToRight
-            paragraph.lineSpacing = parent.lineSpacingOverride.flatMap { $0.isFinite ? max(0, $0) : nil }
+            let resolvedBaseLineSpacing = parent.lineSpacingOverride.flatMap { $0.isFinite ? max(0, $0) : nil }
                 ?? ReadingErgonomicsLayout.iOSLineSpacing(
                     fontPointSize: parent.font.pointSize,
                     multiplier: parent.lineSpacingMultiplier
                 )
+            let rubyLineSpacingFloor: CGFloat = parent.phoneticHints.isEmpty
+                ? 0
+                : PhoneticHintTypography.headroom(forBodyPointSize: parent.font.pointSize)
+            paragraph.lineSpacing = max(resolvedBaseLineSpacing, rubyLineSpacingFloor)
             paragraph.paragraphSpacing = parent.paragraphSpacingOverride.flatMap { $0.isFinite ? max(0, $0) : nil }
                 ?? (parent.font.pointSize * 0.22)
             paragraph.hyphenationFactor = 0
@@ -735,12 +760,46 @@ final class PromptUITextView: UITextView {
         }
     }
     private(set) var effectiveAnchorY: CGFloat = 0
+    internal let phoneticHintOverlay = PromptPhoneticHintOverlayManager()
     private var lineAnchors: [LineAnchor] = []
     private var lineAnchorTextLength = -1
     private var lineAnchorWidth: CGFloat = -1
     private var scrollAnimation: PromptScrollAnimation?
     private var scrollDisplayLink: CADisplayLink?
     private lazy var scrollDisplayLinkTarget = PromptScrollDisplayLinkTarget(textView: self)
+
+    func syncPhoneticHints(
+        prompt: PromptScript,
+        hints: [Int: String],
+        revision: Int,
+        bodyFontPointSize: CGFloat,
+        isCameraBackdrop: Bool
+    ) {
+        let hadHints = phoneticHintOverlay.hasHints
+        phoneticHintOverlay.configure(
+            prompt: prompt,
+            hints: hints,
+            revision: revision,
+            bodyFontPointSize: bodyFontPointSize,
+            isCameraBackdrop: isCameraBackdrop,
+            in: self
+        )
+        if hadHints != phoneticHintOverlay.hasHints {
+            setNeedsLayout()
+        }
+    }
+
+    func updatePhoneticHintProgress(
+        highlightedCharacterCount: Int,
+        wordTracking: Bool,
+        activeWordID: Int?
+    ) {
+        phoneticHintOverlay.updateReadProgress(
+            highlightedCharacterCount: highlightedCharacterCount,
+            wordTracking: wordTracking,
+            activeWordID: activeWordID
+        )
+    }
 
     private struct LineAnchor {
         let wordProgress: Double
@@ -770,11 +829,15 @@ final class PromptUITextView: UITextView {
         // space, rather than SwiftUI view padding, lets the first and final
         // lines reach a readable anchor without clipping the scrolling canvas.
         let halfLineHeight = lineHeight * 0.5
+        let effectiveTopClearance = max(
+            topOverlayClearance,
+            phoneticHintOverlay.requiredLineZeroTopClearance(in: self)
+        )
         effectiveAnchorY = PromptReadingAnchorLayout.effectiveAnchorY(
             viewportHeight: bounds.height,
             lineHeight: lineHeight,
             position: readingPosition,
-            topOverlayClearance: topOverlayClearance,
+            topOverlayClearance: effectiveTopClearance,
             bottomOverlayClearance: bottomOverlayClearance
         )
         let topPadding = max(0, effectiveAnchorY - halfLineHeight)
@@ -796,12 +859,14 @@ final class PromptUITextView: UITextView {
             layoutManager.ensureLayout(for: textContainer)
         }
         if abs(lineAnchorWidth - availableTextWidth) > 0.5 { invalidateScrollGeometry() }
+        phoneticHintOverlay.updateVisibleHints(in: self)
     }
 
     func invalidateScrollGeometry() {
         lineAnchors = []
         lineAnchorTextLength = -1
         lineAnchorWidth = -1
+        phoneticHintOverlay.invalidateLayout()
     }
 
     func cancelProgrammaticScrollAnimation() {

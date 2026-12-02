@@ -21,7 +21,6 @@ struct RootView: View {
     @State private var languageSuggestions = SpeechLanguageSuggestionCoordinator()
     @State private var foldLayout: PromptFoldLayout?
     @State private var tableRead = TableReadController()
-    @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
 
     // View-local Speakability state (independent from ExpandedScriptEditor)
     @State private var speakabilityReport: SpeakabilityReport = .empty()
@@ -214,6 +213,7 @@ struct RootView: View {
                         model.lineSpacingMultiplier = settings.lineSpacingMultiplier
                         model.eyeLineIndicatorStyle = settings.eyeLineIndicatorStyle
                         model.smartTextFit = settings.smartTextFit
+                        model.showPhoneticHints = settings.showPhoneticHints
                     },
                     onCaptureSettingsChanged: { rigSettings in
                         model.applyCaptureRigSettings(rigSettings)
@@ -260,12 +260,9 @@ struct RootView: View {
                     scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
                     pages: model.activePages,
                     targetWPM: model.activeTargetWPM,
-                    dictionary: pronunciationDictionary,
+                    dictionary: model.pronunciationDictionary,
                     onAddPronunciationAlias: { entry in
-                        var updated = pronunciationDictionary
-                        updated.upsert(entry, mergeAliasesOnly: true)
-                        pronunciationDictionary = updated
-                        PronunciationDictionaryPersistence().save(updated)
+                        model.upsertPronunciationEntry(entry, mergeAliasesOnly: true)
                     },
                     onStartProductionShoot: { handoff in
                         model.setActiveTargetWPM(handoff.targetWPM)
@@ -279,9 +276,12 @@ struct RootView: View {
                     scriptID: model.selectedScriptID,
                     rawScriptText: model.activePages.joined(separator: "\n\n"),
                     localeIdentifier: model.effectiveSpeechLocaleIdentifier,
-                    dictionary: $pronunciationDictionary,
+                    dictionary: Binding(
+                        get: { model.pronunciationDictionary },
+                        set: { _ in }
+                    ),
                     onSave: { updated in
-                        PronunciationDictionaryPersistence().save(updated)
+                        model.savePronunciationDictionary(updated)
                     }
                 )
                 .preferredColorScheme(model.appAppearance.colorScheme)
@@ -292,7 +292,7 @@ struct RootView: View {
                     scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
                     pages: model.activePages,
                     localeIdentifier: model.effectiveSpeechLocaleIdentifier,
-                    dictionary: pronunciationDictionary,
+                    dictionary: model.pronunciationDictionary,
                     speakerAssignments: model.activeScript?.speakerVoiceAssignments,
                     installedModelRevision: "kokoro-v3",
                     onExportCompleted: nil
@@ -924,7 +924,7 @@ struct RootView: View {
         tableRead.startTableRead(
             scriptID: model.selectedScriptID,
             pages: model.activePages,
-            dictionary: pronunciationDictionary
+            dictionary: model.pronunciationDictionary
         )
         UIAccessibility.post(notification: .announcement, argument: "Started Table Read")
     }
