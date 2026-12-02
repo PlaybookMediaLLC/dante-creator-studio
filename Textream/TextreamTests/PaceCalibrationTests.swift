@@ -1,0 +1,562 @@
+//
+//  PaceCalibrationTests.swift
+//  TextreamTests
+//
+//  Unit tests for Issue #38 (30-Second Personal WPM Calibration Test):
+//  - Balanced 80-word calibration passage integrity
+//  - Unbiased calibration WPM math & > 2.0s outlier pause filtering
+//  - Boundary, heartbeat, post-pause batch, retake, duplicate/out-of-order/non-finite timestamp edge cases
+//  - Minimum speech evidence gate & clamping
+//  - End-to-end PaceCalibrationEngine.processTranscript alignment
+//  - PacingCoachEngine live-take non-regression & reset() isolation
+//  - CreatorPreset baseline offsets, NotchSettings persistence/sanitization/reset
+//  - PaceCalibrationPolicy multi-step library propagation (Welcome seed & tombstone safety)
+//  - Non-tautological TakeSessionController Pacing Coach target behavior
+//  - CreatorSetupChecklistState 4/5-step compatibility, SettingsModalSheet & SettingsSearchIndex
+//
+
+import XCTest
+@testable import Textream
+
+@MainActor
+final class PaceCalibrationTests: XCTestCase {
+
+    // MARK: - Passage Integrity
+
+    func testDefaultCalibrationPassageIsBalanced80SpokenWordsWithExactTokenParity() {
+        let passage = PaceCalibrationEngine.defaultPassage
+        let prompt = PromptScript(passage)
+        let metrics = ScriptMetrics.measure(text: passage, wordsPerMinute: ScriptMetrics.defaultWPM)
+        let tokens = PromptMatcher.canonicalTokens(passage)
+
+        XCTAssertEqual(prompt.words.count, 80)
+        XCTAssertEqual(prompt.words.filter { $0.isAnnotation }.count, 0)
+        XCTAssertEqual(metrics.spokenWordCount, 80)
+        XCTAssertEqual(tokens.count, 80)
+        XCTAssertTrue((28...36).contains(metrics.estimatedSeconds))
+    }
+
+    // MARK: - Unbiased WPM Math & Outlier Pause Filtering
+
+    func testSteady125And185WPMMeasureAccuratelyWithout150WPMSeedingBias() {
+        let script = PromptScript(PaceCalibrationEngine.defaultPassage)
+        let offsets = script.words.map { $0.characterRange.upperBound }
+
+        // Calm explainer: 125 WPM (1 word every 0.48s)
+        var slowCoach = PacingCoachEngine(script: script, targetWPM: 150)
+        for idx in 0..<40 {
+            _ = slowCoach.recordProgress(characterOffset: offsets[idx], at: Double(idx + 1) * 0.48)
+        }
+        let slowMetrics = slowCoach.calibrationMetrics()
+        XCTAssertTrue(slowMetrics.isReadyToSave)
+        XCTAssertEqual(slowMetrics.measuredWords, 39) // First word anchors without targetWPM bias
+        XCTAssertEqual(slowMetrics.excludedPauseCount, 0)
+        XCTAssertEqual(slowMetrics.clampedWPM, 125)
+        XCTAssertEqual(slowMetrics.rawWPM ?? 0, 125.0, accuracy: 0.5)
+
+        // Energetic Shorts: 185 WPM (3 words every 0.97297s)
+        var fastCoach = PacingCoachEngine(script: script, targetWPM: 150)
+        let stepDuration = 3.0 / (185.0 / 60.0)
+        for step in 1...15 {
+            let wordIdx = step * 3 - 1
+            _ = fastCoach.recordProgress(characterOffset: offsets[wordIdx], at: Double(step) * stepDuration)
+        }
+        let fastMetrics = fastCoach.calibrationMetrics()
+        XCTAssertTrue(fastMetrics.isReadyToSave)
+        XCTAssertEqual(fastMetrics.excludedPauseCount, 0)
+        XCTAssertEqual(fastMetrics.clampedWPM, 185)
+        XCTAssertEqual(fastMetrics.rawWPM ?? 0, 185.0, accuracy: 0.5)
+    }
+
+    func testOutlierPauseThresholdBoundaryAndPostPauseMultiWordReAnchor() {
+        let script = PromptScript(PaceCalibrationEngine.defaultPassage)
+        let offsets = script.words.map { $0.characterRange.upperBound }
+
+        // Exact boundary: dt == 2.0s included; dt == 2.001s excluded
+        var boundaryCoach = PacingCoachEngine(script: script, targetWPM: 150, calibrationPauseThresholdSeconds: 2.0)
+        _ = boundaryCoach.recordProgress(characterOffset: offsets[0], at: 10.0) // anchor
+        _ = boundaryCoach.recordProgress(characterOffset: offsets[4], at: 12.0) // dt = 2.0s (4 words -> 120 WPM)
+        XCTAssertEqual(boundaryCoach.calibrationMetrics().excludedPauseCount, 0)
+        XCTAssertEqual(boundaryCoach.calibrationMetrics().measuredWords, 4)
+
+        _ = boundaryCoach.recordProgress(characterOffset: offsets[6], at: 14.001) // dt = 2.001s -> excluded!
+        let afterBoundary = boundaryCoach.calibrationMetrics()
+        XCTAssertEqual(afterBoundary.excludedPauseCount, 1)
+        XCTAssertEqual(afterBoundary.excludedPauseSeconds, 2.001, accuracy: 0.001)
+        // Boundary words after >2s pause must not inflate measuredWords without time
+        XCTAssertEqual(afterBoundary.measuredWords, 4)
+
+        // Full 140 WPM read with a 5.0s pause followed by a 6-word resume jump
+        var steadyCoach = PacingCoachEngine(script: script, targetWPM: 150)
+        let secPer2Words = 2.0 / (140.0 / 60.0)
+        var t = 1.0
+        _ = steadyCoach.recordProgress(characterOffset: offsets[1], at: t) // anchor at word 2
+        for idx in stride(from: 3, through: 21, by: 2) {
+            t += secPer2Words
+            _ = steadyCoach.recordProgress(characterOffset: offsets[idx], at: t)
+        }
+        // 5.0s outlier pause, then ASR resumes with a 6-word batch jump
+        t += 5.0
+        _ = steadyCoach.recordProgress(characterOffset: offsets[27], at: t)
+        // Continue at steady 140 WPM
+        for idx in stride(from: 29, through: 49, by: 2) {
+            t += secPer2Words
+            _ = steadyCoach.recordProgress(characterOffset: offsets[idx], at: t)
+        }
+
+        let metrics = steadyCoach.calibrationMetrics()
+        XCTAssertTrue(metrics.isReadyToSave)
+        XCTAssertEqual(metrics.excludedPauseCount, 1)
+        XCTAssertEqual(metrics.excludedPauseSeconds, 5.0, accuracy: 0.01)
+        XCTAssertEqual(metrics.clampedWPM, 140)
+    }
+
+    func testZeroWordHeartbeatsPreSpeechLeadInAndTrailingSilenceDoNotDistortWPM() {
+        let script = PromptScript(PaceCalibrationEngine.defaultPassage)
+        let offsets = script.words.map { $0.characterRange.upperBound }
+        var coach = PacingCoachEngine(script: script, targetWPM: 150)
+
+        // 10s pre-speech lead-in before first word batch (6 words)
+        coach.anchorStart(at: 0.0)
+        var t = 10.0
+        _ = coach.recordProgress(characterOffset: offsets[5], at: t) // anchor only
+        XCTAssertEqual(coach.calibrationMetrics().excludedPauseCount, 0)
+        XCTAssertEqual(coach.calibrationMetrics().measuredWords, 0)
+
+        // Speak 10 words at 160 WPM (2 words every 0.75s)
+        for idx in stride(from: 7, through: 15, by: 2) {
+            t += 0.75
+            _ = coach.recordProgress(characterOffset: offsets[idx], at: t)
+        }
+
+        // Emit repeated wordsDelta == 0 heartbeat callbacks every 0.5s across a 4.0s pause
+        let pauseStartOffset = offsets[15]
+        for _ in 1...7 {
+            t += 0.5
+            _ = coach.recordProgress(characterOffset: pauseStartOffset, at: t)
+        }
+        // Next word arrives after 4.0s total silence
+        t += 0.5
+        _ = coach.recordProgress(characterOffset: offsets[17], at: t)
+        XCTAssertEqual(coach.calibrationMetrics().excludedPauseCount, 1)
+        XCTAssertEqual(coach.calibrationMetrics().excludedPauseSeconds, 4.0, accuracy: 0.01)
+
+        // Resume at 160 WPM for 12 more words
+        for idx in stride(from: 19, through: 29, by: 2) {
+            t += 0.75
+            _ = coach.recordProgress(characterOffset: offsets[idx], at: t)
+        }
+
+        let beforeTrailingSilence = coach.calibrationMetrics()
+        // Wait 10s of trailing silence after final word
+        _ = coach.recordProgress(characterOffset: offsets[29], at: t + 10.0)
+        let afterTrailingSilence = coach.calibrationMetrics()
+
+        XCTAssertEqual(beforeTrailingSilence, afterTrailingSilence)
+        XCTAssertTrue(afterTrailingSilence.isReadyToSave)
+        XCTAssertEqual(afterTrailingSilence.clampedWPM, 160)
+    }
+
+    func testRetakesReReadsDuplicateOutOfOrderAndNonFiniteTimestampsRemainSafe() {
+        let script = PromptScript(PaceCalibrationEngine.defaultPassage)
+        let offsets = script.words.map { $0.characterRange.upperBound }
+        var coach = PacingCoachEngine(script: script, targetWPM: 150)
+
+        // Non-finite timestamp at entry must be ignored safely
+        _ = coach.recordProgress(characterOffset: offsets[3], at: .nan)
+        _ = coach.recordProgress(characterOffset: offsets[3], at: .infinity)
+        XCTAssertEqual(coach.calibrationMetrics().measuredWords, 0)
+
+        // Speak words 1..6 (5 measured words)
+        _ = coach.recordProgress(characterOffset: offsets[0], at: 1.0)
+        for idx in 1...5 {
+            _ = coach.recordProgress(characterOffset: offsets[idx], at: 1.0 + Double(idx) * 0.4)
+        }
+        XCTAssertEqual(coach.calibrationMetrics().measuredWords, 5)
+
+        // Implicit backward offset (isRetake: false) + re-reading words 1..6 three times
+        // must NOT inflate measuredWords to bypass the 15-word minimum gate.
+        for round in 0..<3 {
+            let base = 5.0 + Double(round) * 4.0
+            _ = coach.recordProgress(characterOffset: offsets[1], at: base, isRetake: false)
+            for idx in 2...5 {
+                _ = coach.recordProgress(characterOffset: offsets[idx], at: base + Double(idx) * 0.4)
+            }
+        }
+        XCTAssertEqual(coach.calibrationMetrics().measuredWords, 5)
+        XCTAssertFalse(coach.calibrationMetrics().isReadyToSave)
+
+        // Duplicate timestamp (dt == 0) & out-of-order timestamp must not credit free words
+        _ = coach.recordProgress(characterOffset: offsets[6], at: 20.0) // advances past high-water
+        let afterAdvance = coach.calibrationMetrics().measuredWords
+        _ = coach.recordProgress(characterOffset: offsets[9], at: 20.0) // dt == 0 -> absorbed into anchor
+        _ = coach.recordProgress(characterOffset: offsets[12], at: 19.5) // out-of-order -> ignored
+        XCTAssertEqual(coach.calibrationMetrics().measuredWords, afterAdvance)
+        XCTAssertTrue(coach.calibrationMetrics().activeSpeakingSeconds.isFinite)
+    }
+
+    func testMinimumEvidenceCornersAndWPMClamping() {
+        let script = PromptScript(PaceCalibrationEngine.defaultPassage)
+        let offsets = script.words.map { $0.characterRange.upperBound }
+
+        // Corner 1: 14 words over 6.0s -> not ready
+        var c1 = PacingCoachEngine(script: script)
+        _ = c1.recordProgress(characterOffset: offsets[0], at: 1.0)
+        for i in 1...14 {
+            _ = c1.recordProgress(characterOffset: offsets[i], at: 1.0 + Double(i) * (6.0 / 14.0))
+        }
+        XCTAssertEqual(c1.calibrationMetrics().measuredWords, 14)
+        XCTAssertFalse(c1.calibrationMetrics().isReadyToSave)
+
+        // Corner 2: 15 words over 4.95s -> not ready (< 5.0s active)
+        var c2 = PacingCoachEngine(script: script)
+        _ = c2.recordProgress(characterOffset: offsets[0], at: 1.0)
+        for i in 1...15 {
+            _ = c2.recordProgress(characterOffset: offsets[i], at: 1.0 + Double(i) * 0.33)
+        }
+        XCTAssertEqual(c2.calibrationMetrics().measuredWords, 15)
+        XCTAssertLessThan(c2.calibrationMetrics().activeSpeakingSeconds, 5.0)
+        XCTAssertFalse(c2.calibrationMetrics().isReadyToSave)
+
+        // Corner 3: 15 words over 5.0s -> ready (180 WPM)
+        var c3 = PacingCoachEngine(script: script)
+        _ = c3.recordProgress(characterOffset: offsets[0], at: 1.0)
+        for i in 1...15 {
+            _ = c3.recordProgress(characterOffset: offsets[i], at: 1.0 + Double(i) * (5.0 / 15.0))
+        }
+        XCTAssertTrue(c3.calibrationMetrics().isReadyToSave)
+        XCTAssertEqual(c3.calibrationMetrics().clampedWPM, 180)
+
+        // Corner 4: >30s wall clock filled with >2s pauses -> active < 5.0s -> not ready
+        var c4 = PacingCoachEngine(script: script)
+        for i in 0..<12 {
+            _ = c4.recordProgress(characterOffset: offsets[i], at: Double(i) * 3.0)
+        }
+        XCTAssertFalse(c4.calibrationMetrics().isReadyToSave)
+        XCTAssertGreaterThanOrEqual(c4.calibrationMetrics().excludedPauseCount, 10)
+
+        // Clamping extremes: ultra-slow (~60 WPM -> 90) and ultra-fast (~320 WPM -> 240)
+        var ultraSlow = PacingCoachEngine(script: script)
+        _ = ultraSlow.recordProgress(characterOffset: offsets[0], at: 1.0)
+        for i in 1...16 {
+            _ = ultraSlow.recordProgress(characterOffset: offsets[i], at: 1.0 + Double(i) * 1.0)
+        }
+        XCTAssertEqual(ultraSlow.calibrationMetrics().clampedWPM, ScriptMetrics.minWPM)
+
+        var ultraFast = PacingCoachEngine(script: script)
+        _ = ultraFast.recordProgress(characterOffset: offsets[0], at: 1.0)
+        for i in 1...30 {
+            _ = ultraFast.recordProgress(characterOffset: offsets[i], at: 1.0 + Double(i) * 0.1875)
+        }
+        XCTAssertEqual(ultraFast.calibrationMetrics().clampedWPM, ScriptMetrics.maxWPM)
+    }
+
+    func testEndToEndPaceCalibrationEngineProcessTranscriptWithPauseReachesCompletion() {
+        var engine = PaceCalibrationEngine()
+        let words = PaceCalibrationEngine.defaultPassage.split(separator: " ").map(String.init)
+        XCTAssertEqual(words.count, 80)
+
+        // Simulate incremental ASR transcript at 160 WPM (2 words every 0.75s) with one 3.5s pause
+        var spoken: [String] = []
+        var t: TimeInterval = 1.0
+        var latest = engine.currentSnapshot()
+        for startIdx in stride(from: 0, to: words.count, by: 2) {
+            if startIdx == 30 {
+                t += 3.5 // 3.5s natural cough/drink pause
+            } else if startIdx > 0 {
+                t += 0.75
+            }
+            let endIdx = min(words.count, startIdx + 2)
+            spoken.append(contentsOf: words[startIdx..<endIdx])
+            latest = engine.processTranscript(spoken.joined(separator: " "), at: t)
+        }
+
+        XCTAssertTrue(latest.isPassageComplete)
+        XCTAssertEqual(latest.progress, 1.0, accuracy: 0.001)
+        XCTAssertTrue(latest.canSave)
+        XCTAssertEqual(latest.metrics.excludedPauseCount, 1)
+        if let wpm = latest.displayWPM {
+            XCTAssertTrue((152...168).contains(wpm), "Expected ~160 WPM, got \(wpm)")
+        } else {
+            XCTFail("Expected displayWPM to be present after full 80-word passage")
+        }
+
+        // Verify reset zeroes all state cleanly for Try Again
+        engine.reset()
+        let afterReset = engine.currentSnapshot()
+        XCTAssertEqual(afterReset.recognizedCharacterCount, 0)
+        XCTAssertEqual(afterReset.spokenWordsCompleted, 0)
+        XCTAssertEqual(afterReset.metrics.measuredWords, 0)
+        XCTAssertEqual(afterReset.metrics.excludedPauseCount, 0)
+        XCTAssertFalse(afterReset.canSave)
+    }
+
+    func testPacingCoachEngineResetClearsCalibrationAndPreservesLiveTakeBehavior() {
+        let script = PromptScript((1...30).map { "word\($0)" }.joined(separator: " "))
+        var coach = PacingCoachEngine(script: script, targetWPM: 150)
+
+        // Live take behavior at 150 WPM (5 words every 2.0s) remains intact
+        var snap = coach.snapshot(at: 0)
+        for step in 1...6 {
+            let offset = script.words[step * 5 - 1].characterRange.upperBound
+            snap = coach.recordProgress(characterOffset: offset, at: Double(step) * 2.0)
+        }
+        XCTAssertEqual(snap.status, .onPace)
+        XCTAssertEqual(coach.calibrationMetrics().measuredWords, 25)
+        XCTAssertEqual(coach.calibrationMetrics().clampedWPM, 150)
+
+        // In-place reset zeroes calibration accumulators
+        coach.reset()
+        XCTAssertEqual(coach.calibrationMetrics().measuredWords, 0)
+        XCTAssertEqual(coach.calibrationMetrics().activeSpeakingSeconds, 0)
+        XCTAssertEqual(coach.calibrationMetrics().excludedPauseCount, 0)
+    }
+
+    // MARK: - Preset Offsets, Persistence, Library Propagation & Pacing Coach Target
+
+    func testCreatorPresetBaselineOffsetsAndClamping() {
+        // Uncalibrated returns factory defaults verbatim
+        XCTAssertEqual(CreatorPreset.preset(for: .youtubeStudio).targetWPM(forBaseline: nil), 150)
+        XCTAssertEqual(CreatorPreset.preset(for: .shortsReels).targetWPM(forBaseline: nil), 165)
+        XCTAssertEqual(CreatorPreset.preset(for: .podcastInterview).targetWPM(forBaseline: nil), 140)
+        XCTAssertEqual(CreatorPreset.preset(for: .keynoteLive).targetWPM(forBaseline: nil), 135)
+
+        // 125 WPM calm explainer
+        XCTAssertEqual(CreatorPreset.preset(for: .youtubeStudio).targetWPM(forBaseline: 125), 125)
+        XCTAssertEqual(CreatorPreset.preset(for: .shortsReels).targetWPM(forBaseline: 125), 140)
+        XCTAssertEqual(CreatorPreset.preset(for: .podcastInterview).targetWPM(forBaseline: 125), 115)
+        XCTAssertEqual(CreatorPreset.preset(for: .keynoteLive).targetWPM(forBaseline: 125), 110)
+
+        // 185 WPM energetic Shorts creator
+        XCTAssertEqual(CreatorPreset.preset(for: .youtubeStudio).targetWPM(forBaseline: 185), 185)
+        XCTAssertEqual(CreatorPreset.preset(for: .shortsReels).targetWPM(forBaseline: 185), 200)
+        XCTAssertEqual(CreatorPreset.preset(for: .podcastInterview).targetWPM(forBaseline: 185), 175)
+        XCTAssertEqual(CreatorPreset.preset(for: .keynoteLive).targetWPM(forBaseline: 185), 170)
+
+        // Clamping at bounds (90 & 240)
+        XCTAssertEqual(CreatorPreset.preset(for: .keynoteLive).targetWPM(forBaseline: 90), 90)
+        XCTAssertEqual(CreatorPreset.preset(for: .shortsReels).targetWPM(forBaseline: 240), 240)
+        XCTAssertEqual(CreatorPreset.preset(for: .keynoteLive).targetWPM(forBaseline: 300), 225)
+        XCTAssertTrue(CreatorPreset.preset(for: .shortsReels).badgeLabel(forBaseline: 185).contains("200 WPM"))
+    }
+
+    func testNotchSettingsCalibratedBaselinePersistenceSanitizationAndReloadAfterReset() throws {
+        let suiteName = "com.dante.tests.paceCalibration.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Default uncalibrated state
+        let initial = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertNil(initial.calibratedBaselineWPM)
+        XCTAssertFalse(initial.hasCalibratedPace)
+        XCTAssertEqual(initial.effectiveBaselineWPM, 150)
+
+        // Save calibrated value & reload
+        initial.calibratedBaselineWPM = 178
+        let reloaded = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertEqual(reloaded.calibratedBaselineWPM, 178)
+        XCTAssertTrue(reloaded.hasCalibratedPace)
+        XCTAssertEqual(reloaded.effectiveBaselineWPM, 178)
+
+        // Out-of-bounds write clamps
+        reloaded.calibratedBaselineWPM = 320
+        XCTAssertEqual(reloaded.calibratedBaselineWPM, 240)
+
+        // Reset removes key cleanly across reload
+        reloaded.calibratedBaselineWPM = nil
+        let afterClear = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertNil(afterClear.calibratedBaselineWPM)
+        XCTAssertFalse(afterClear.hasCalibratedPace)
+        XCTAssertEqual(afterClear.effectiveBaselineWPM, 150)
+
+        // Corrupt / wrong-type / boolean / out-of-range stored values decode strictly as nil
+        for corrupt: Any in [0, -10, 50, 400, "fast", true, 155.5] {
+            defaults.set(corrupt, forKey: NotchSettings.calibratedBaselineWPMKey)
+            let check = NotchSettings(defaults: defaults, notifyServices: false)
+            XCTAssertNil(check.calibratedBaselineWPM, "Corrupt value \(corrupt) must decode as nil")
+        }
+    }
+
+    func testMultiStepLibraryPropagationProtectsCustomTargetsTombstonesAndWelcomeSeed() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DantePaceLibrary-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let persistence = ScriptLibraryPersistence(fileURL: tempDir.appendingPathComponent("scripts.json"))
+
+        let welcome = DanteScript.welcomeScript(forMac: true)
+        let activeNoPreset = DanteScript(
+            title: "Active Explainer",
+            pages: [Array(repeating: "word", count: 150).joined(separator: " ")],
+            presetID: nil,
+            targetWPM: 150
+        )
+        let defaultShorts = DanteScript(
+            title: "Default Shorts",
+            pages: ["Quick vertical tip"],
+            presetID: .shortsReels,
+            targetWPM: 165,
+            createdAt: Date(timeIntervalSince1970: 500),
+            updatedAt: Date(timeIntervalSince1970: 500)
+        )
+        let customNonActive = DanteScript(
+            title: "Custom Rapid Read",
+            pages: ["Fast ad read"],
+            presetID: .youtubeStudio,
+            targetWPM: 205,
+            createdAt: Date(timeIntervalSince1970: 400),
+            updatedAt: Date(timeIntervalSince1970: 400)
+        )
+        let tombstone = DanteScript(
+            title: "Deleted Script",
+            pages: ["Gone"],
+            presetID: .podcastInterview,
+            targetWPM: 140,
+            deletedAt: Date(timeIntervalSince1970: 300)
+        )
+        XCTAssertTrue(persistence.save([activeNoPreset, defaultShorts, customNonActive, welcome, tombstone]))
+
+        var currentBaseline: Int? = nil
+        let store = ScriptLibraryStore(
+            persistence: persistence,
+            notifyService: false,
+            baselineWPMProvider: { currentBaseline }
+        )
+        store.selectScript(activeNoPreset)
+
+        // Step 1: Calibrate 150 -> 180 WPM
+        currentBaseline = 180
+        _ = store.applyCalibratedBaselineWPM(180, previousBaselineWPM: nil)
+
+        let activeAfter180 = try XCTUnwrap(store.scripts.first { $0.id == activeNoPreset.id })
+        let shortsAfter180 = try XCTUnwrap(store.scripts.first { $0.id == defaultShorts.id })
+        let customAfter180 = try XCTUnwrap(store.scripts.first { $0.id == customNonActive.id })
+        let welcomeAfter180 = try XCTUnwrap(store.scripts.first { $0.id == welcome.id })
+
+        XCTAssertEqual(activeAfter180.targetWPM, 180)
+        XCTAssertEqual(ScriptMetrics.measure(pages: activeAfter180.pages, wordsPerMinute: activeAfter180.targetWPM).estimatedSeconds, 50)
+        XCTAssertEqual(shortsAfter180.targetWPM, 195) // 180 + 15
+        XCTAssertEqual(shortsAfter180.updatedAt, defaultShorts.updatedAt, "Non-active scripts keep updatedAt to preserve sort/LWW")
+        XCTAssertEqual(customAfter180.targetWPM, 205, "Custom non-active target must be preserved")
+        XCTAssertEqual(welcomeAfter180.syncTimestamp, DanteScript.welcomeSeedEpoch, "Untouched Welcome seed must keep welcomeSeedEpoch")
+
+        // Creating a new script picks up calibrated baseline + preset offset
+        let createdPodcast = store.createScript(title: "Calibrated Podcast", pages: ["Hello"], presetID: .podcastInterview)
+        XCTAssertEqual(createdPodcast.targetWPM, 170) // 180 - 10
+
+        // Step 2: Re-calibrate 180 -> 120 WPM
+        store.selectScript(activeAfter180)
+        currentBaseline = 120
+        _ = store.applyCalibratedBaselineWPM(120, previousBaselineWPM: 180)
+        XCTAssertEqual(store.scripts.first { $0.id == activeNoPreset.id }?.targetWPM, 120)
+        XCTAssertEqual(store.scripts.first { $0.id == defaultShorts.id }?.targetWPM, 135) // 120 + 15
+        XCTAssertEqual(store.scripts.first { $0.id == customNonActive.id }?.targetWPM, 205)
+
+        // Step 3: Reset back to factory default (nil -> 150)
+        currentBaseline = nil
+        _ = store.applyCalibratedBaselineWPM(nil, previousBaselineWPM: 120)
+        XCTAssertEqual(store.scripts.first { $0.id == activeNoPreset.id }?.targetWPM, 150)
+        XCTAssertEqual(store.scripts.first { $0.id == defaultShorts.id }?.targetWPM, 165)
+        XCTAssertEqual(store.scripts.first { $0.id == customNonActive.id }?.targetWPM, 205)
+
+        // Soft-deleted tombstone remained deleted and untouched on disk
+        let persistedAll = persistence.load()
+        let persistedTombstone = try XCTUnwrap(persistedAll.first { $0.id == tombstone.id })
+        XCTAssertTrue(persistedTombstone.isDeleted)
+        XCTAssertEqual(persistedTombstone.targetWPM, 140)
+    }
+
+    func testTakeSessionControllerReflectsCalibratedTargetInLivePacingCoachStatus() {
+        let words = (1...30).map { "word\($0)" }.joined(separator: " ")
+        let script = PromptScript(words)
+        let offsets = script.words.map { $0.characterRange.upperBound }
+
+        // Default 150 WPM target -> speaking at 150 WPM reports .onPace
+        let defaultController = TakeSessionController()
+        defaultController.beginSession(
+            script: script,
+            scriptID: UUID(),
+            scriptTitle: "Default Target",
+            targetWPM: 150
+        )
+        for step in 1...6 {
+            defaultController.recordProgress(characterOffset: offsets[step * 5 - 1], at: Double(step) * 2.0)
+        }
+        XCTAssertEqual(defaultController.targetWPM, 150)
+        XCTAssertEqual(defaultController.paceSnapshot?.targetWPM, 150)
+        XCTAssertEqual(defaultController.paceSnapshot?.status, .onPace)
+
+        // Calibrated 185 WPM target -> exact same 150 WPM stream reports .slow
+        let calibratedController = TakeSessionController()
+        calibratedController.beginSession(
+            script: script,
+            scriptID: UUID(),
+            scriptTitle: "Calibrated Target",
+            targetWPM: 185
+        )
+        for step in 1...6 {
+            calibratedController.recordProgress(characterOffset: offsets[step * 5 - 1], at: Double(step) * 2.0)
+        }
+        XCTAssertEqual(calibratedController.targetWPM, 185)
+        XCTAssertEqual(calibratedController.paceSnapshot?.targetWPM, 185)
+        XCTAssertEqual(calibratedController.paceSnapshot?.status, .slow)
+        XCTAssertEqual(calibratedController.currentSummary(at: 12.0).targetWPM, 185)
+    }
+
+    // MARK: - Checklist, Settings Search, Locale Resolution & Wire Compatibility
+
+    func testSetupChecklist5StepCalibrationAnd4StepBackwardsCompatibility() {
+        let legacy4 = CreatorSetupChecklistState.evaluate(
+            hasChosenPreset: true,
+            hasConfiguredGuidance: true,
+            hasCustomScript: true,
+            hasRunSession: true
+        )
+        XCTAssertEqual(legacy4.totalCount, 4)
+        XCTAssertTrue(legacy4.isAllComplete)
+
+        let incomplete5 = CreatorSetupChecklistState.evaluate(
+            hasChosenPreset: true,
+            hasConfiguredGuidance: true,
+            hasCustomScript: true,
+            hasRunSession: true,
+            hasCalibratedPace: false
+        )
+        XCTAssertEqual(incomplete5.totalCount, 5)
+        XCTAssertEqual(incomplete5.completedCount, 4)
+        XCTAssertEqual(incomplete5.progressLabel, "4 of 5")
+        XCTAssertFalse(incomplete5.isAllComplete)
+        XCTAssertEqual(incomplete5.steps.last?.id, CreatorSetupChecklistState.calibratePaceStepID)
+
+        let complete5 = CreatorSetupChecklistState.evaluate(
+            hasChosenPreset: true,
+            hasConfiguredGuidance: true,
+            hasCustomScript: true,
+            hasRunSession: true,
+            hasCalibratedPace: true
+        )
+        XCTAssertEqual(complete5.totalCount, 5)
+        XCTAssertTrue(complete5.isAllComplete)
+    }
+
+    func testSettingsSearchIndexAndModalSheetIdentityAndLocaleResolution() {
+        XCTAssertTrue(SettingsSearchIndex.search("calibrate pace").contains { $0.id == "general.calibratePace" && $0.tab == .general })
+        XCTAssertTrue(SettingsSearchIndex.search("30-second wpm").contains { $0.id == "general.calibratePace" })
+        XCTAssertTrue(SettingsSearchIndex.search("pacing coach").contains { $0.id == "general.calibratePace" })
+
+        let modalIDs = [
+            SettingsModalSheet.guidanceTest(.apple).id,
+            SettingsModalSheet.guidanceTest(.local).id,
+            SettingsModalSheet.paceCalibration.id,
+            SettingsModalSheet.modelManager.id,
+            SettingsModalSheet.acknowledgements.id
+        ]
+        XCTAssertEqual(Set(modalIDs).count, modalIDs.count)
+        XCTAssertFalse(SettingsModalSheet.paceCalibration.id.isEmpty)
+
+        XCTAssertEqual(PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: "en-GB"), "en-GB")
+        XCTAssertEqual(PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: "es-ES"), "en-US")
+        XCTAssertEqual(PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: "ja_JP"), "en-US")
+        XCTAssertFalse(PaceCalibrationPolicy.isNonEnglishPreferredLocale("en-AU"))
+        XCTAssertTrue(PaceCalibrationPolicy.isNonEnglishPreferredLocale("fr-FR"))
+    }
+}

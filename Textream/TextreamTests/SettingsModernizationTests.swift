@@ -276,6 +276,7 @@ final class SettingsModernizationTests: XCTestCase {
         settings.rambleLocalLLMAllowLAN = true
         settings.rambleLocalLLMEndpoint = "http://192.168.1.44:11434/v1/chat/completions"
         settings.rambleLocalLLMModel = "qwen2.5:7b"
+        settings.calibratedBaselineWPM = 176
 
         // Verify custom sizes & max OBS port 65535 round-trip across reload before reset
         let reloadedBeforeReset = NotchSettings(defaults: defaults, notifyServices: false)
@@ -297,6 +298,7 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(reloadedBeforeReset.rambleLocalLLMAllowLAN)
         XCTAssertEqual(reloadedBeforeReset.rambleLocalLLMEndpoint, "http://192.168.1.44:11434/v1/chat/completions")
         XCTAssertEqual(reloadedBeforeReset.rambleLocalLLMModel, "qwen2.5:7b")
+        XCTAssertEqual(reloadedBeforeReset.calibratedBaselineWPM, 176)
 
         settings.resetToDefaults()
 
@@ -344,6 +346,7 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(settings.hasCompletedFirstSession, "Lifetime session milestone should be preserved")
         XCTAssertTrue(settings.smartRetakeEnabled)
         XCTAssertTrue(settings.showPacingCoach)
+        XCTAssertNil(settings.calibratedBaselineWPM)
         XCTAssertTrue(settings.iCloudSyncEnabled)
         XCTAssertFalse(settings.lanScriptSyncEnabled)
         XCTAssertFalse(settings.obsWebSocketEnabled)
@@ -372,6 +375,10 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertFalse(settings.rambleLocalLLMAllowLAN)
         XCTAssertEqual(settings.rambleLocalLLMEndpoint, NotchSettings.defaultRambleLocalLLMEndpoint)
         XCTAssertEqual(settings.rambleLocalLLMModel, NotchSettings.defaultRambleLocalLLMModel)
+
+        let reloadedAfterReset = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertNil(reloadedAfterReset.calibratedBaselineWPM)
+        XCTAssertEqual(reloadedAfterReset.effectiveBaselineWPM, ScriptMetrics.defaultWPM)
     }
 
     func testSpeakabilitySettingsClampingAndDefaultGuard() throws {
