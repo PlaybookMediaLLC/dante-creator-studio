@@ -104,6 +104,10 @@ final class SettingsModernizationTests: XCTestCase {
         let pronunciationResults = SettingsSearchIndex.search("pronunciation hints")
         XCTAssertTrue(pronunciationResults.contains(where: { $0.id == "reading.pronunciationHints" }))
 
+        let phoneticGuideResults = SettingsSearchIndex.search("phonetic ruby guides dictionary")
+        XCTAssertTrue(phoneticGuideResults.contains(where: { $0.id == "reading.showPhoneticHints" && $0.tab == .reading }))
+        XCTAssertNotEqual("reading.showPhoneticHints", "reading.pronunciationHints")
+
         let formatShortcutResults = SettingsSearchIndex.search("format teleprompter")
         XCTAssertTrue(formatShortcutResults.contains(where: { $0.id == "shortcuts.formatTeleprompter" }))
 
@@ -268,6 +272,7 @@ final class SettingsModernizationTests: XCTestCase {
         settings.speakabilityLinterEnabled = false
         settings.speakabilityMaxWordsPerSentence = 30
         settings.speakabilityIncludePronunciationHints = true
+        settings.showPhoneticHints = false
         settings.displayMode = .talkingPoints
         settings.talkingPointsDefaultCardSeconds = 45
         settings.talkingPointsShowNextPreview = false
@@ -289,6 +294,7 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertFalse(reloadedBeforeReset.speakabilityLinterEnabled)
         XCTAssertEqual(reloadedBeforeReset.speakabilityMaxWordsPerSentence, 30)
         XCTAssertTrue(reloadedBeforeReset.speakabilityIncludePronunciationHints)
+        XCTAssertFalse(reloadedBeforeReset.showPhoneticHints)
         XCTAssertEqual(reloadedBeforeReset.displayMode, .talkingPoints)
         XCTAssertEqual(reloadedBeforeReset.talkingPointsDefaultCardSeconds, 45)
         XCTAssertFalse(reloadedBeforeReset.talkingPointsShowNextPreview)
@@ -364,6 +370,7 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(settings.speakabilityLinterEnabled)
         XCTAssertEqual(settings.speakabilityMaxWordsPerSentence, SpeakabilityConfiguration.defaultMaxWordsPerSentence)
         XCTAssertFalse(settings.speakabilityIncludePronunciationHints)
+        XCTAssertTrue(settings.showPhoneticHints)
         XCTAssertEqual(settings.displayMode, .teleprompter)
         XCTAssertEqual(settings.talkingPointsDefaultCardSeconds, 20)
         XCTAssertTrue(settings.talkingPointsShowNextPreview)

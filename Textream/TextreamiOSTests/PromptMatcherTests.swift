@@ -216,4 +216,63 @@ struct PromptMatcherTests {
         )
         #expect(finalPos >= script.characterCount - 4)
     }
+
+    @Test
+    func speechAliasesMatchSingleShortMultiWordAndPossessiveTermsWithoutFalseStartsOver() {
+        let aliasScript = PromptScript(
+            "Today we deploy k8s and Kubernetes's clusters with PostgreSQL, API, and San Jose edge nodes. "
+            + "Then we check SQL queries before launch."
+        )
+        let aliases: [String: [String]] = [
+            "k8s": ["kates"],
+            "Kubernetes": ["kuber net ease"],
+            "PostgreSQL": ["postgres"],
+            "API": ["a p i"],
+            "San Jose": ["sanhosay"],
+            "SQL": ["sequel"]
+        ]
+        var matcher = PromptMatcher(source: aliasScript, speechAliases: aliases)
+        let spoken = "today we deploy kates and kuber net ease clusters with postgres a p i and sanhosay edge nodes "
+            + "then we check sequel queries before launch"
+
+        // Feed word-by-word partials to verify partial alias prefixes ("kuber", "kuber net", "kuber net ease")
+        // never false-trigger startsOver or stall forward progress.
+        let reached = speak(spoken, into: &matcher)
+        #expect(reached >= aliasScript.characterCount - 2)
+
+        // Smart Retake & Far Jump with aliases
+        let retake = speak("deploy kates and kuber net ease clusters", into: &matcher, after: spoken)
+        #expect(retake < reached)
+        #expect(retake > 10)
+
+        let jumped = speak(
+            "then we check sequel queries before launch",
+            into: &matcher,
+            after: spoken + " deploy kates and kuber net ease clusters"
+        )
+        #expect(jumped >= aliasScript.characterCount - 2)
+
+        // reset(source:) keeps speechAliases active
+        matcher.reset(source: aliasScript)
+        #expect(matcher.recognizedCharacterCount == 0)
+        let postReset = speak("today we deploy kates and kuber net ease clusters", into: &matcher)
+        #expect(postReset > 30)
+    }
+
+    @Test
+    func speechAliasesRespectLiteralCollisionAndScriptAbsenceNonInterference() {
+        let literalScript = PromptScript("Watch the sequel before writing SQL queries.")
+        var matcher = PromptMatcher(source: literalScript, speechAliases: ["SQL": ["sequel"]])
+        let afterLiteral = speak("watch the sequel", into: &matcher)
+        let beforeOffset = literalScript.text.range(of: "before").map {
+            literalScript.text.distance(from: literalScript.text.startIndex, to: $0.lowerBound)
+        }!
+        #expect(afterLiteral > 8)
+        #expect(afterLiteral <= beforeOffset + 1)
+
+        // Unrelated script must not be disrupted by aliases for absent terms
+        let plain = PromptScript("Welcome back to our creator studio today.")
+        var plainMatcher = PromptMatcher(source: plain, speechAliases: ["Kubernetes": ["welcome", "back"]])
+        #expect(speak("welcome back to our creator studio today", into: &plainMatcher) == plain.characterCount)
+    }
 }
