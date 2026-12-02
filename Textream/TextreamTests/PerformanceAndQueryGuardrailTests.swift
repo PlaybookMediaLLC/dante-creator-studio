@@ -390,4 +390,93 @@ final class PerformanceAndQueryGuardrailTests: XCTestCase {
         #endif
         XCTAssertLessThan(elapsed, exportBudget, "Exporting 3,000-word take across all 5 formats regressed: \(elapsed * 1000)ms")
     }
+
+    // MARK: - 7. RoughCutBuilder O(N log N) Throughput & Scaling Guardrail (2k vs 20k Words)
+
+    @MainActor
+    func testRoughCutBuilderThroughputAndLinearScaling() {
+        func makeDenseRetakeRecord(wordCount: Int) -> TakeTranscriptRecord {
+            var timings: [WordTimingSample] = []
+            timings.reserveCapacity(wordCount + wordCount / 5)
+            var t: Double = 0.5
+            var pass = 0
+            for i in 0..<wordCount {
+                // Inject periodic 2.0s dead-air silence every 40 words
+                if i > 0 && i % 40 == 0 {
+                    t += 2.0
+                }
+                // Inject stumbled retake pass every 25 words
+                if i > 0 && i % 25 == 0 {
+                    timings.append(WordTimingSample(
+                        wordIndex: i,
+                        text: "stumble\(i)",
+                        startSeconds: t,
+                        endSeconds: t + 0.35,
+                        passIndex: pass
+                    ))
+                    t += 0.6
+                    pass += 1
+                }
+                timings.append(WordTimingSample(
+                    wordIndex: i,
+                    text: "word\(i % 100)",
+                    startSeconds: t,
+                    endSeconds: t + 0.32,
+                    passIndex: pass
+                ))
+                t += 0.35
+            }
+            let markers: [TakeMarker] = (0..<min(80, wordCount / 50)).map { idx in
+                TakeMarker(
+                    kind: idx == 0 ? .chapter : .manual,
+                    timestampSeconds: Double(idx) * 20.0,
+                    label: "Marker \(idx)",
+                    wordIndex: idx * 50
+                )
+            }
+            return TakeTranscriptRecord(
+                id: UUID(),
+                scriptTitle: "Long-Form Rough Cut \(wordCount)w",
+                createdAt: Date(timeIntervalSince1970: 1_760_000_000),
+                durationSeconds: t + 2.0,
+                targetWPM: 150,
+                wordTimings: timings,
+                markers: markers,
+                obsOutputFilename: "longform_take.mov"
+            )
+        }
+
+        let smallRecord = makeDenseRetakeRecord(wordCount: 2_000)
+        let largeRecord = makeDenseRetakeRecord(wordCount: 20_000)
+        let options = RoughCutOptions(keepRetakesAsDisabledClips: true)
+
+        let smallStart = CFAbsoluteTimeGetCurrent()
+        let smallPlan = RoughCutBuilder.build(from: smallRecord, options: options)
+        let smallFCP = RoughCutBuilder.exportFCPXML(from: smallRecord, plan: smallPlan, timebase: .fps30)
+        let smallEDL = RoughCutBuilder.exportEDL(from: smallRecord, plan: smallPlan, timebase: .fps30)
+        let smallElapsed = max(0.001, CFAbsoluteTimeGetCurrent() - smallStart)
+
+        let largeStart = CFAbsoluteTimeGetCurrent()
+        let largePlan = RoughCutBuilder.build(from: largeRecord, options: options)
+        let largeFCP = RoughCutBuilder.exportFCPXML(from: largeRecord, plan: largePlan, timebase: .fps30)
+        let largeEDL = RoughCutBuilder.exportEDL(from: largeRecord, plan: largePlan, timebase: .fps30)
+        let largeElapsed = CFAbsoluteTimeGetCurrent() - largeStart
+
+        XCTAssertTrue(smallPlan.isAvailable && largePlan.isAvailable)
+        XCTAssertTrue(smallFCP.contains("enabled=\"0\"") && largeFCP.contains("enabled=\"0\""))
+        XCTAssertTrue(smallEDL.contains("AA/V") && largeEDL.contains("AA/V"))
+
+        #if DEBUG
+        let largeBudget = 2.50
+        #else
+        let largeBudget = 0.80
+        #endif
+        XCTAssertLessThan(largeElapsed, largeBudget, "20k-word RoughCutBuilder + FCPXML/EDL regressed: \(largeElapsed * 1000)ms")
+        // 10x input growth must stay well below quadratic (100x); include 50ms CI jitter floor
+        XCTAssertLessThan(
+            largeElapsed,
+            max(0.050, smallElapsed * 30.0),
+            "RoughCutBuilder scaling appears super-linear: 2k=\(smallElapsed * 1000)ms vs 20k=\(largeElapsed * 1000)ms"
+        )
+    }
 }

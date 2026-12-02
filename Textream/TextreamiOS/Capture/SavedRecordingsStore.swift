@@ -1,7 +1,9 @@
 @preconcurrency import Photos
 @preconcurrency import AVFoundation
+import CoreTransferable
 import Observation
 import UIKit
+import UniformTypeIdentifiers
 
 struct SavedRecording: Identifiable {
     let assetIdentifier: String
@@ -10,6 +12,88 @@ struct SavedRecording: Identifiable {
     let duration: TimeInterval
 
     var id: String { assetIdentifier }
+}
+
+nonisolated struct SidecarBadgeMetadata: Equatable, Sendable {
+    let hasSidecar: Bool
+    let hasWordTimings: Bool
+    let hasMarkers: Bool
+    let scriptTitle: String
+    let roughCutSummary: RoughCutSummary?
+
+    static let missing = SidecarBadgeMetadata(
+        hasSidecar: false,
+        hasWordTimings: false,
+        hasMarkers: false,
+        scriptTitle: "",
+        roughCutSummary: nil
+    )
+
+    static func from(record: TakeTranscriptRecord) -> SidecarBadgeMetadata {
+        let hasWords = !record.wordTimings.isEmpty
+        let roughCut: RoughCutSummary?
+        if hasWords {
+            let built = RoughCutBuilder.build(from: record).summary
+            roughCut = built.isAvailable ? built : nil
+        } else {
+            roughCut = nil
+        }
+        return SidecarBadgeMetadata(
+            hasSidecar: true,
+            hasWordTimings: hasWords,
+            hasMarkers: !record.markers.isEmpty,
+            scriptTitle: record.scriptTitle,
+            roughCutSummary: roughCut
+        )
+    }
+}
+
+/// Lazy `Transferable` wrapper that renders and writes a temporary export file ONLY when
+/// the user actually activates a `ShareLink`, avoiding main-thread I/O inside `.contextMenu`.
+nonisolated struct TakeExportTransferable: Transferable, Sendable {
+    static let fcpxmlContentType: UTType = UTType(filenameExtension: "fcpxml", conformingTo: .xml) ?? .xml
+
+    let assetIdentifier: String
+    let format: TakeExportFormat
+    let frameRate: Int
+    let roughCutOptions: RoughCutOptions?
+    let sidecarPersistence: TakeSidecarPersistence
+
+    private func writeExportedFile() throws -> SentTransferredFile {
+        guard let record = sidecarPersistence.load(for: assetIdentifier),
+              let url = sidecarPersistence.writeTemporaryExport(
+                  record: record,
+                  format: format,
+                  frameRate: frameRate,
+                  roughCutOptions: roughCutOptions
+              ) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return SentTransferredFile(url, allowAccessingOriginalFile: false)
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: fcpxmlContentType) { item in
+            try item.writeExportedFile()
+        }
+        .exportingCondition { item in
+            item.format.fileExtension == "fcpxml"
+        }
+
+        FileRepresentation(exportedContentType: .commaSeparatedText) { item in
+            try item.writeExportedFile()
+        }
+        .exportingCondition { item in
+            item.format == .premiereCSV
+        }
+
+        FileRepresentation(exportedContentType: .data) { item in
+            try item.writeExportedFile()
+        }
+        .exportingCondition { item in
+            item.format.fileExtension != "fcpxml" && item.format != .premiereCSV
+        }
+    }
 }
 
 final class SavedRecordingVideoAsset: @unchecked Sendable {
@@ -148,28 +232,44 @@ final class SavedRecordingsStore {
     private(set) var isDeleting = false
     private(set) var isEditing = false
     private(set) var recordedAssetIdentifiers: [String]
+    private(set) var sidecarMetadataByAssetID: [String: SidecarBadgeMetadata] = [:]
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let defaultsKey: String
     @ObservationIgnored private let loadsFromPhotos: Bool
+    @ObservationIgnored let sidecarPersistence: TakeSidecarPersistence
+    @ObservationIgnored private let sidecarHydrationQueue = DispatchQueue(
+        label: "com.dante.ios.sidecarHydration",
+        qos: .utility
+    )
+    @ObservationIgnored private var hydrationInFlight: Set<String> = []
 
     init(
         defaults: UserDefaults = .standard,
-        defaultsKey: String = Constants.defaultsKey
+        defaultsKey: String = Constants.defaultsKey,
+        sidecarPersistence: TakeSidecarPersistence = TakeSidecarPersistence()
     ) {
         self.defaults = defaults
         self.defaultsKey = defaultsKey
+        self.sidecarPersistence = sidecarPersistence
         loadsFromPhotos = true
         recordedAssetIdentifiers = Self.normalizedIdentifiers(
             defaults.stringArray(forKey: defaultsKey) ?? [],
             limit: Constants.maximumRememberedRecordings
         )
+        Task.detached(priority: .background) {
+            TakeSidecarPersistence.pruneStaleTemporaryExports()
+        }
     }
 
     #if DEBUG
-    init(previewRecordings: [SavedRecording]) {
+    init(
+        previewRecordings: [SavedRecording],
+        sidecarPersistence: TakeSidecarPersistence = TakeSidecarPersistence()
+    ) {
         defaults = .standard
         defaultsKey = Constants.defaultsKey
+        self.sidecarPersistence = sidecarPersistence
         loadsFromPhotos = false
         recordings = previewRecordings
         recordedAssetIdentifiers = previewRecordings.map(\.assetIdentifier)
@@ -381,24 +481,112 @@ final class SavedRecordingsStore {
         recordedAssetIdentifiers.removeAll { assetIdentifiers.contains($0) }
         recordings.removeAll { assetIdentifiers.contains($0.assetIdentifier) }
         defaults.set(recordedAssetIdentifiers, forKey: defaultsKey)
-        let persistence = TakeSidecarPersistence()
         for identifier in assetIdentifiers {
-            persistence.delete(for: identifier)
+            sidecarPersistence.delete(for: identifier)
+            invalidateSidecarCache(for: identifier)
         }
     }
 
     func saveTakeRecord(_ record: TakeTranscriptRecord, for assetIdentifier: String) {
-        _ = TakeSidecarPersistence().save(record, for: assetIdentifier)
+        _ = sidecarPersistence.save(record, for: assetIdentifier)
+        hydrationInFlight.remove(assetIdentifier)
+        sidecarMetadataByAssetID[assetIdentifier] = SidecarBadgeMetadata.from(record: record)
     }
 
     func takeRecord(for assetIdentifier: String) -> TakeTranscriptRecord? {
-        TakeSidecarPersistence().load(for: assetIdentifier)
+        sidecarPersistence.load(for: assetIdentifier)
     }
 
-    func exportURL(for assetIdentifier: String, format: TakeExportFormat) -> URL? {
-        let persistence = TakeSidecarPersistence()
-        guard let record = persistence.load(for: assetIdentifier) else { return nil }
-        return persistence.writeTemporaryExport(record: record, format: format)
+    /// Pure O(1) in-memory metadata lookup with zero disk I/O (safe to call inside SwiftUI `body`).
+    func sidecarMetadata(for assetIdentifier: String) -> SidecarBadgeMetadata? {
+        sidecarMetadataByAssetID[assetIdentifier]
+    }
+
+    /// Lazily hydrates lightweight sidecar/rough-cut metadata off `@MainActor` on a dedicated serial queue
+    /// so scrolling a 250-recording gallery never spawns unbounded concurrent decodes or resurrects deleted items.
+    func hydrateSidecarMetadata(for assetIdentifier: String) async {
+        guard !assetIdentifier.isEmpty,
+              sidecarMetadataByAssetID[assetIdentifier] == nil,
+              hydrationInFlight.insert(assetIdentifier).inserted else {
+            return
+        }
+        let persistence = sidecarPersistence
+        let queue = sidecarHydrationQueue
+        let loadedMetadata: SidecarBadgeMetadata = await withCheckedContinuation { continuation in
+            queue.async {
+                guard let record = persistence.load(for: assetIdentifier) else {
+                    continuation.resume(returning: .missing)
+                    return
+                }
+                continuation.resume(returning: SidecarBadgeMetadata.from(record: record))
+            }
+        }
+
+        // Discard stale results if forget(), saveTakeRecord(), or Task cancellation invalidated this request.
+        guard hydrationInFlight.remove(assetIdentifier) != nil,
+              !Task.isCancelled,
+              sidecarMetadataByAssetID[assetIdentifier] == nil,
+              recordedAssetIdentifiers.contains(assetIdentifier)
+                || recordings.contains(where: { $0.assetIdentifier == assetIdentifier }) else {
+            return
+        }
+        sidecarMetadataByAssetID[assetIdentifier] = loadedMetadata
+    }
+
+    func roughCutSummary(
+        for assetIdentifier: String,
+        options: RoughCutOptions = .default
+    ) -> RoughCutSummary? {
+        if options == .default, let cached = sidecarMetadataByAssetID[assetIdentifier] {
+            return cached.roughCutSummary
+        }
+        guard let record = sidecarPersistence.load(for: assetIdentifier) else {
+            if options == .default {
+                sidecarMetadataByAssetID[assetIdentifier] = .missing
+            }
+            return nil
+        }
+        if options == .default {
+            let meta = SidecarBadgeMetadata.from(record: record)
+            sidecarMetadataByAssetID[assetIdentifier] = meta
+            return meta.roughCutSummary
+        }
+        guard !record.wordTimings.isEmpty else { return nil }
+        let summary = RoughCutBuilder.build(from: record, options: options).summary
+        return summary.isAvailable ? summary : nil
+    }
+
+    func exportTransferable(
+        for assetIdentifier: String,
+        format: TakeExportFormat,
+        frameRate: Int = 30,
+        roughCutOptions: RoughCutOptions? = nil
+    ) -> TakeExportTransferable {
+        TakeExportTransferable(
+            assetIdentifier: assetIdentifier,
+            format: format,
+            frameRate: frameRate,
+            roughCutOptions: roughCutOptions,
+            sidecarPersistence: sidecarPersistence
+        )
+    }
+
+    func exportURL(
+        for assetIdentifier: String,
+        format: TakeExportFormat,
+        roughCutOptions: RoughCutOptions? = nil
+    ) -> URL? {
+        guard let record = sidecarPersistence.load(for: assetIdentifier) else { return nil }
+        return sidecarPersistence.writeTemporaryExport(
+            record: record,
+            format: format,
+            roughCutOptions: roughCutOptions
+        )
+    }
+
+    private func invalidateSidecarCache(for assetIdentifier: String) {
+        sidecarMetadataByAssetID.removeValue(forKey: assetIdentifier)
+        hydrationInFlight.remove(assetIdentifier)
     }
 
     static func normalizedIdentifiers(_ identifiers: [String], limit: Int) -> [String] {

@@ -17,8 +17,13 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
     case fcpxml
     case edl
     case premiereCSV
+    case roughCutFCPXML
+    case roughCutFCPXMLKeepRetakes
+    case roughCutEDL
 
     static let supportedFrameRates: [Int] = [24, 25, 30, 60]
+    static let markerAndCaptionFormats: [TakeExportFormat] = [.srt, .vtt, .fcpxml, .edl, .premiereCSV]
+    static let roughCutFormats: [TakeExportFormat] = [.roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL]
 
     static func normalizedFrameRate(_ frameRate: Int) -> Int {
         supportedFrameRates.contains(frameRate) ? frameRate : 30
@@ -26,37 +31,76 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
 
     var id: String { rawValue }
 
+    var isRoughCutFormat: Bool {
+        switch self {
+        case .roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL:
+            return true
+        case .srt, .vtt, .fcpxml, .edl, .premiereCSV:
+            return false
+        }
+    }
+
+    var requiresWordTimings: Bool {
+        switch self {
+        case .srt, .vtt, .roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL:
+            return true
+        case .fcpxml, .edl, .premiereCSV:
+            return false
+        }
+    }
+
     var label: String {
         switch self {
-        case .srt:         return "SubRip Captions (.srt)"
-        case .vtt:         return "WebVTT Captions (.vtt)"
-        case .fcpxml:      return "Final Cut Pro Markers (.fcpxml)"
-        case .edl:         return "DaVinci Resolve Markers (.edl)"
-        case .premiereCSV: return "Premiere Pro Markers (.csv)"
+        case .srt:                       return "SubRip Captions (.srt)"
+        case .vtt:                       return "WebVTT Captions (.vtt)"
+        case .fcpxml:                    return "Final Cut Pro Markers (.fcpxml)"
+        case .edl:                       return "DaVinci Resolve Markers (.edl)"
+        case .premiereCSV:               return "Premiere Pro Markers (.csv)"
+        case .roughCutFCPXML:            return "Rough Cut Timeline (.fcpxml)"
+        case .roughCutFCPXMLKeepRetakes: return "Rough Cut + Disabled Retakes (.fcpxml)"
+        case .roughCutEDL:               return "Rough Cut Timeline (.edl)"
         }
     }
 
     var shortLabel: String {
         switch self {
-        case .srt:         return ".SRT"
-        case .vtt:         return ".VTT"
-        case .fcpxml:      return "FCPXML"
-        case .edl:         return "EDL"
-        case .premiereCSV: return "CSV"
+        case .srt:                       return ".SRT"
+        case .vtt:                       return ".VTT"
+        case .fcpxml:                    return "FCPXML"
+        case .edl:                       return "EDL"
+        case .premiereCSV:               return "CSV"
+        case .roughCutFCPXML:            return "Cut XML"
+        case .roughCutFCPXMLKeepRetakes: return "Cut XML +R"
+        case .roughCutEDL:               return "Cut EDL"
         }
     }
 
     var fileExtension: String {
         switch self {
-        case .srt:         return "srt"
-        case .vtt:         return "vtt"
-        case .fcpxml:      return "fcpxml"
-        case .edl:         return "edl"
-        case .premiereCSV: return "csv"
+        case .srt:                                      return "srt"
+        case .vtt:                                      return "vtt"
+        case .fcpxml, .roughCutFCPXML, .roughCutFCPXMLKeepRetakes:
+            return "fcpxml"
+        case .edl, .roughCutEDL:                        return "edl"
+        case .premiereCSV:                              return "csv"
         }
     }
 
-    func suggestedFilename(baseTitle: String, takeNumber: Int? = nil) -> String {
+    func isEnabled(hasCaptions: Bool, hasMarkers: Bool) -> Bool {
+        requiresWordTimings ? hasCaptions : hasMarkers
+    }
+
+    func disabledHelpText(hasCaptions: Bool, hasMarkers: Bool) -> String {
+        if requiresWordTimings && !hasCaptions {
+            return "No spoken word timings recorded for this take"
+        }
+        if !requiresWordTimings && !hasMarkers {
+            return "No timeline markers recorded for this take"
+        }
+        return "Export as \(label)"
+    }
+
+    static func sanitizedFilenameStem(from baseTitle: String) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ "))
         let filtered = baseTitle.unicodeScalars
             .map { allowed.contains($0) ? Character($0) : "-" }
@@ -78,17 +122,34 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
             }
         }
         let trimmed = collapsed.trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
-        let stem = trimmed.isEmpty ? "dante-take" : String(trimmed.prefix(48))
-        let suffix: String
-        if let takeNumber, takeNumber > 0 {
-            suffix = "-Take-\(takeNumber)"
-        } else {
-            suffix = ""
-        }
-        return "\(stem)\(suffix).\(fileExtension)"
+        return trimmed.isEmpty ? "dante-take" : String(trimmed.prefix(48))
     }
 
-    func render(record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
+    func suggestedFilename(baseTitle: String, takeNumber: Int? = nil) -> String {
+        let stem = Self.sanitizedFilenameStem(from: baseTitle)
+        let takeSuffix: String
+        if let takeNumber, takeNumber > 0 {
+            takeSuffix = "-Take-\(takeNumber)"
+        } else {
+            takeSuffix = ""
+        }
+        let variantSuffix: String
+        switch self {
+        case .roughCutFCPXML, .roughCutEDL:
+            variantSuffix = "-RoughCut"
+        case .roughCutFCPXMLKeepRetakes:
+            variantSuffix = "-RoughCut-WithRetakes"
+        case .srt, .vtt, .fcpxml, .edl, .premiereCSV:
+            variantSuffix = ""
+        }
+        return "\(stem)\(takeSuffix)\(variantSuffix).\(fileExtension)"
+    }
+
+    func render(
+        record: TakeTranscriptRecord,
+        frameRate: Int = 30,
+        roughCutOptions: RoughCutOptions? = nil
+    ) -> String {
         let safeFPS = Self.normalizedFrameRate(frameRate)
         switch self {
         case .srt:
@@ -101,6 +162,27 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
             return NLEMarkerExporter.exportDaVinciEDL(from: record, frameRate: safeFPS)
         case .premiereCSV:
             return NLEMarkerExporter.exportPremiereCSV(from: record, frameRate: safeFPS)
+        case .roughCutFCPXML:
+            let base = roughCutOptions ?? .default
+            let resolved = RoughCutOptions(
+                minSilenceToCutSeconds: base.minSilenceToCutSeconds,
+                prePadSeconds: base.prePadSeconds,
+                postPadSeconds: base.postPadSeconds,
+                keepRetakesAsDisabledClips: roughCutOptions?.keepRetakesAsDisabledClips ?? false
+            )
+            return RoughCutBuilder.exportFCPXML(from: record, options: resolved, frameRate: safeFPS)
+        case .roughCutFCPXMLKeepRetakes:
+            let base = roughCutOptions ?? .default
+            let resolved = RoughCutOptions(
+                minSilenceToCutSeconds: base.minSilenceToCutSeconds,
+                prePadSeconds: base.prePadSeconds,
+                postPadSeconds: base.postPadSeconds,
+                keepRetakesAsDisabledClips: true
+            )
+            return RoughCutBuilder.exportFCPXML(from: record, options: resolved, frameRate: safeFPS)
+        case .roughCutEDL:
+            let resolved = roughCutOptions ?? .default
+            return RoughCutBuilder.exportEDL(from: record, options: resolved, frameRate: safeFPS)
         }
     }
 }
@@ -640,7 +722,17 @@ nonisolated enum VideoTimebase: String, CaseIterable, Identifiable, Codable, Sen
         }
     }
 
-    private static let maxExportSeconds: Double = 86_400.0 * 365.0
+    static let maxExportSeconds: Double = 86_400.0 * 365.0
+
+    static func forIntegerFPS(_ frameRate: Int) -> VideoTimebase {
+        switch frameRate {
+        case 24: return .fps24
+        case 25: return .fps25
+        case 50: return .fps50
+        case 60: return .fps60
+        default: return .fps30
+        }
+    }
 
     func snappedFrameCount(seconds: Double) -> Int64 {
         guard seconds.isFinite else { return 0 }
@@ -762,7 +854,7 @@ nonisolated enum NLEMarkerExporter {
         return max(0, Int((clamped * Double(max(1, fps))).rounded()))
     }
 
-    private static func chapterPriority(for kind: TakeMarkerKind) -> Int {
+    static func chapterPriority(for kind: TakeMarkerKind) -> Int {
         switch kind {
         case .chapter:       return 3
         case .pageBreak:     return 2
@@ -774,12 +866,14 @@ nonisolated enum NLEMarkerExporter {
     /// Legacy integer-FPS FCPXML overload preserving exact `TakeExportTests` compatibility.
     static func exportFCPXML(from record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
         let fps = TakeExportFormat.normalizedFrameRate(frameRate)
-        let sortedMarkers = record.markers.sorted { lhs, rhs in
-            if lhs.timestampSeconds != rhs.timestampSeconds {
-                return lhs.timestampSeconds < rhs.timestampSeconds
+        let sortedMarkers = record.markers
+            .filter { $0.timestampSeconds.isFinite }
+            .sorted { lhs, rhs in
+                if lhs.timestampSeconds != rhs.timestampSeconds {
+                    return lhs.timestampSeconds < rhs.timestampSeconds
+                }
+                return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
             }
-            return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
-        }
 
         // Determine the single winning chapter-marker per quantized start frame
         // (priority: .chapter > .pageBreak > .goodTakeStart) so FCP never receives duplicate chapter-markers at 0s.
@@ -886,12 +980,14 @@ nonisolated enum NLEMarkerExporter {
             )
         }
 
-        let sortedMarkers = record.markers.sorted { lhs, rhs in
-            if lhs.timestampSeconds != rhs.timestampSeconds {
-                return lhs.timestampSeconds < rhs.timestampSeconds
+        let sortedMarkers = record.markers
+            .filter { $0.timestampSeconds.isFinite }
+            .sorted { lhs, rhs in
+                if lhs.timestampSeconds != rhs.timestampSeconds {
+                    return lhs.timestampSeconds < rhs.timestampSeconds
+                }
+                return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
             }
-            return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
-        }
 
         // Single winning chapter-marker per quantized start frame (.chapter > .pageBreak > .goodTakeStart)
         var winningChapterIDByFrame: [Int64: UUID] = [:]
@@ -1078,13 +1174,7 @@ nonisolated enum NLEMarkerExporter {
     }
 
     private static func timebase(forIntegerFPS frameRate: Int) -> VideoTimebase {
-        switch frameRate {
-        case 24: return .fps24
-        case 25: return .fps25
-        case 50: return .fps50
-        case 60: return .fps60
-        default: return .fps30
-        }
+        VideoTimebase.forIntegerFPS(frameRate)
     }
 
     static func formatSMPTE(_ seconds: Double, fps: Int) -> String {
@@ -1138,6 +1228,13 @@ nonisolated enum NLEMarkerExporter {
         return String(format: "%02d:%02d:%02d;%02d", hours, minutes, secs, frames)
     }
 
+    private static func isBidiOrNonCharacter(_ v: UInt32) -> Bool {
+        if v == 0xFFFE || v == 0xFFFF { return true }
+        if v == 0x061C || v == 0x200E || v == 0x200F { return true }
+        if (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v) { return true }
+        return false
+    }
+
     private static func flattenLineBreaksAndStripControls(_ text: String) -> String {
         let normalized = text
             .replacingOccurrences(of: "\r\n", with: " ")
@@ -1158,15 +1255,15 @@ nonisolated enum NLEMarkerExporter {
         return String(String.UnicodeScalarView(cleaned))
     }
 
-    /// Strips XML 1.0 illegal control characters (`0x00-0x08`, `0x0B`, `0x0C`, `0x0E-0x1F`, `U+FFFE`, `U+FFFF`)
-    /// and escapes all 5 XML entities (`&`, `"`, `'`, `<`, `>`).
+    /// Strips XML 1.0 illegal control characters (`0x00-0x08`, `0x0B`, `0x0C`, `0x0E-0x1F`, `U+FFFE`, `U+FFFF`),
+    /// strips Unicode bidi override/isolate controls, and escapes all 5 XML entities (`&`, `"`, `'`, `<`, `>`).
     static func xmlEscape(_ text: String) -> String {
         let flattened = flattenLineBreaksAndStripControls(text)
         var cleaned = ""
         cleaned.reserveCapacity(flattened.count)
         for scalar in flattened.unicodeScalars {
             let v = scalar.value
-            if v == 0xFFFE || v == 0xFFFF { continue }
+            if isBidiOrNonCharacter(v) { continue }
             switch scalar {
             case "&": cleaned += "&amp;"
             case "\"": cleaned += "&quot;"
@@ -1179,8 +1276,11 @@ nonisolated enum NLEMarkerExporter {
         return cleaned
     }
 
-    private static func sanitizeEDLField(_ text: String, maxLength: Int = 120) -> String {
-        let compact = flattenLineBreaksAndStripControls(text)
+    static func sanitizeEDLField(_ text: String, maxLength: Int = 120) -> String {
+        let filtered = flattenLineBreaksAndStripControls(text).unicodeScalars.filter {
+            !isBidiOrNonCharacter($0.value)
+        }
+        let compact = String(String.UnicodeScalarView(filtered))
             .replacingOccurrences(of: "|", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if compact.count > maxLength {
@@ -1232,6 +1332,7 @@ nonisolated enum NLEMarkerExporter {
 // MARK: - Sidecar Persistence (Shared by iOS SavedRecordingsStore, macOS TakeHistoryPersistence & Tests)
 
 nonisolated struct TakeSidecarPersistence: Sendable {
+    static let maxSidecarBytes = 16 * 1024 * 1024
     let directoryURL: URL
 
     init(directoryURL: URL? = nil) {
@@ -1280,9 +1381,16 @@ nonisolated struct TakeSidecarPersistence: Sendable {
 
     func exists(for key: String) -> Bool {
         guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        var isDir: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: fileURL(for: key).path, isDirectory: &isDir)
-        return exists && !isDir.boolValue
+        let url = fileURL(for: key)
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true,
+              let size = values.fileSize,
+              size >= 0,
+              size <= Self.maxSidecarBytes else {
+            return false
+        }
+        return true
     }
 
     @discardableResult
@@ -1294,12 +1402,17 @@ nonisolated struct TakeSidecarPersistence: Sendable {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directoryURL.path)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(record)
             let destination = fileURL(for: key)
+            #if os(iOS)
+            try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
             try data.write(to: destination, options: .atomic)
+            #endif
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
             return true
         } catch {
@@ -1308,8 +1421,19 @@ nonisolated struct TakeSidecarPersistence: Sendable {
     }
 
     func load(for key: String) -> TakeTranscriptRecord? {
-        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let data = try? Data(contentsOf: fileURL(for: key)) else { return nil }
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let url = fileURL(for: key)
+        // Fail closed: require a regular non-symlink file within maxSidecarBytes before reading into memory.
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true,
+              let size = values.fileSize,
+              size >= 0,
+              size <= Self.maxSidecarBytes else {
+            return nil
+        }
+        guard let data = try? Data(contentsOf: url),
+              data.count <= Self.maxSidecarBytes else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(TakeTranscriptRecord.self, from: data)
@@ -1324,20 +1448,27 @@ nonisolated struct TakeSidecarPersistence: Sendable {
     func writeTemporaryExport(
         record: TakeTranscriptRecord,
         format: TakeExportFormat,
-        frameRate: Int = 30
+        frameRate: Int = 30,
+        roughCutOptions: RoughCutOptions? = nil,
+        rootDirectory: URL? = nil
     ) -> URL? {
         let filename = format.suggestedFilename(baseTitle: record.scriptTitle)
-        let exportDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DanteTakeExports", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let rootDir = rootDirectory ?? Self.temporaryExportsRootDirectory
+        let exportDir = rootDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
+            try FileManager.default.createDirectory(
+                at: rootDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rootDir.path)
             try FileManager.default.createDirectory(
                 at: exportDir,
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
             let destination = exportDir.appendingPathComponent(filename)
-            let content = format.render(record: record, frameRate: frameRate)
+            let content = format.render(record: record, frameRate: frameRate, roughCutOptions: roughCutOptions)
             let data = Data(content.utf8)
             #if os(iOS)
             try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -1347,7 +1478,35 @@ nonisolated struct TakeSidecarPersistence: Sendable {
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
             return destination
         } catch {
+            try? FileManager.default.removeItem(at: exportDir)
             return nil
+        }
+    }
+
+    static var temporaryExportsRootDirectory: URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteTakeExports", isDirectory: true)
+    }
+
+    /// Prunes stale temporary export directories older than `maxAge` seconds so abandoned shares never accumulate.
+    static func pruneStaleTemporaryExports(
+        olderThan maxAge: TimeInterval = 3_600,
+        now: Date = Date(),
+        in root: URL? = nil
+    ) {
+        let targetRoot = root ?? temporaryExportsRootDirectory
+        guard let children = try? FileManager.default.contentsOfDirectory(
+            at: targetRoot,
+            includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let cutoff = now.addingTimeInterval(-max(0, maxAge))
+        for child in children {
+            let values = try? child.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+            let modified = values?.contentModificationDate ?? values?.creationDate ?? .distantPast
+            if modified < cutoff {
+                try? FileManager.default.removeItem(at: child)
+            }
         }
     }
 

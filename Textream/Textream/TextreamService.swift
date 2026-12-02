@@ -1618,7 +1618,6 @@ class TextreamService: NSObject, ObservableObject {
             resolvedTitle = record.scriptTitle
         }
         let exportRecord = record.withScriptTitle(resolvedTitle)
-        let content = format.render(record: exportRecord, frameRate: normalizedFPS)
         let suggestedName = format.suggestedFilename(
             baseTitle: resolvedTitle,
             takeNumber: takeNumber
@@ -1639,6 +1638,7 @@ class TextreamService: NSObject, ObservableObject {
 
             let handleSaveResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
                 guard response == .OK, let url = panel.url else { return }
+                let content = format.render(record: exportRecord, frameRate: normalizedFPS)
                 let didAccess = url.startAccessingSecurityScopedResource()
                 defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
                 do {

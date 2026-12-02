@@ -1402,7 +1402,10 @@ class NotchOverlayController: NSObject {
             onPreviousCard: { [weak self] in self?.rewindTalkingPointCard() },
             onNextCard: { [weak self] in self?.advanceTalkingPointCard() },
             onRewindAction: { [weak self] in self?.triggerRewindSentence() },
-            onTogglePause: { [weak self] in self?.triggerTogglePause() }
+            onTogglePause: { [weak self] in self?.triggerTogglePause() },
+            onEnsureMinimumDoneHeight: { [weak self] minHeight in
+                self?.ensureFloatingMinimumDoneHeight(minHeight)
+            }
         )
         .preferredColorScheme(settings.appAppearance.colorScheme)
         let contentView = NSHostingView(rootView: floatingView)
@@ -1429,6 +1432,19 @@ class NotchOverlayController: NSObject {
 
         panel.orderFrontRegardless()
         self.panel = panel
+    }
+
+    private func ensureFloatingMinimumDoneHeight(_ minimumHeight: CGFloat) {
+        guard let panel, NotchSettings.shared.overlayMode == .floating else { return }
+        guard panel.frame.height < minimumHeight else { return }
+        let delta = minimumHeight - panel.frame.height
+        var expanded = panel.frame
+        expanded.origin.y -= delta
+        expanded.size.height = minimumHeight
+        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+            expanded.origin.y = max(visible.minY + 4, min(expanded.origin.y, visible.maxY - expanded.size.height))
+        }
+        panel.setFrame(expanded, display: true, animate: false)
     }
 
     @discardableResult
@@ -1980,10 +1996,49 @@ struct StudioTakeSummaryView: View {
     let palette: DantePalette
     var isSavedToHistory: Bool = false
     var onRequestExport: ((TakeExportFormat, TakeTranscriptRecord) -> Void)? = nil
+    var roughCutSummary: RoughCutSummary? = nil
+    var compact: Bool = false
+    var interactive: Bool = true
     @State private var didCopy = false
+    @State private var computedRoughCut: RoughCutSummary?
+    @State private var computedRecordID: UUID?
+
+    init(
+        summary: TakeSummary,
+        takeRecord: TakeTranscriptRecord? = nil,
+        palette: DantePalette,
+        isSavedToHistory: Bool = false,
+        onRequestExport: ((TakeExportFormat, TakeTranscriptRecord) -> Void)? = nil,
+        roughCutSummary: RoughCutSummary? = nil,
+        compact: Bool = false,
+        interactive: Bool = true
+    ) {
+        self.summary = summary
+        self.takeRecord = takeRecord
+        self.palette = palette
+        self.isSavedToHistory = isSavedToHistory
+        self.onRequestExport = onRequestExport
+        self.roughCutSummary = roughCutSummary
+        self.compact = compact
+        self.interactive = interactive
+        if roughCutSummary == nil, let record = takeRecord, !record.wordTimings.isEmpty {
+            let built = RoughCutBuilder.build(from: record).summary
+            _computedRoughCut = State(initialValue: built.isAvailable ? built : nil)
+            _computedRecordID = State(initialValue: record.id)
+        } else {
+            _computedRoughCut = State(initialValue: nil)
+            _computedRecordID = State(initialValue: takeRecord?.id)
+        }
+    }
+
+    private var activeRoughCutSummary: RoughCutSummary? {
+        if let roughCutSummary { return roughCutSummary.isAvailable ? roughCutSummary : nil }
+        if let computedRoughCut { return computedRoughCut.isAvailable ? computedRoughCut : nil }
+        return nil
+    }
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: compact ? 4 : 6) {
             HStack(spacing: 8) {
                 Text("\(summary.formattedDuration) · \(summary.averageWPM) WPM")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -1995,48 +2050,109 @@ struct StudioTakeSummaryView: View {
                 }
             }
 
-            HStack(spacing: 6) {
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(summary.formattedSummaryText, forType: .string)
-                    didCopy = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                        didCopy = false
-                    }
-                } label: {
-                    summaryChip(didCopy ? "Copied" : "Copy", accent: didCopy)
+            if let roughCut = activeRoughCutSummary {
+                HStack(spacing: 5) {
+                    Image(systemName: roughCut.hasCuts ? "scissors" : "checkmark.circle")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(roughCut.hasCuts ? palette.statusSuccess : palette.accentText)
+                    Text(compact ? roughCut.compactBadgeText : roughCut.badgeText)
+                        .font(.system(size: compact ? 10 : 10.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(compact ? 1 : 2)
+                        .multilineTextAlignment(.center)
+                        .truncationMode(.tail)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Copy take summary")
-                .accessibilityValue(didCopy ? "Copied" : "")
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(palette.surface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(roughCut.accessibilityDescription)
+                .help(roughCut.badgeText)
+            }
 
-                if let record = takeRecord {
-                    if !record.wordTimings.isEmpty {
-                        Button {
-                            if let onRequestExport {
-                                onRequestExport(.srt, record)
-                            } else {
-                                TextreamService.shared.exportLastTake(format: .srt, record: record)
-                            }
-                        } label: {
-                            summaryChip(".SRT", accent: false)
+            if interactive {
+                HStack(spacing: compact ? 4 : 6) {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(summary.formattedSummaryText, forType: .string)
+                        didCopy = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                            didCopy = false
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Export SubRip Captions (.srt)")
+                    } label: {
+                        summaryChip(didCopy ? "Copied" : "Copy", accent: didCopy)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Copy take summary")
+                    .accessibilityValue(didCopy ? "Copied" : "")
 
-                    if !record.wordTimings.isEmpty || !record.markers.isEmpty {
-                        Button {
-                            if let onRequestExport {
-                                onRequestExport(.fcpxml, record)
-                            } else {
-                                TextreamService.shared.exportLastTake(format: .fcpxml, record: record)
+                    if let record = takeRecord {
+                        if !record.wordTimings.isEmpty {
+                            Button {
+                                triggerExport(.srt, record: record)
+                            } label: {
+                                summaryChip(".SRT", accent: false)
                             }
-                        } label: {
-                            summaryChip("FCPXML", accent: false)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Export SubRip Captions (.srt)")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Export Final Cut Pro Markers (.fcpxml)")
+
+                        if !record.wordTimings.isEmpty || !record.markers.isEmpty {
+                            Button {
+                                triggerExport(.fcpxml, record: record)
+                            } label: {
+                                summaryChip("FCPXML", accent: false)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Export Final Cut Pro Markers (.fcpxml)")
+                            .help("Export Markers Only (.fcpxml)")
+                        }
+
+                        if activeRoughCutSummary != nil {
+                            Menu {
+                                ForEach(TakeExportFormat.roughCutFormats) { format in
+                                    Button(format.label) {
+                                        triggerExport(format, record: record)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "scissors")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundStyle(palette.accentText)
+                                    Text("Rough Cut")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(palette.accentText)
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 7.5, weight: .bold))
+                                        .foregroundStyle(palette.textTertiary)
+                                }
+                                .padding(.horizontal, compact ? 5.5 : 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(palette.surface)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                                )
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .accessibilityLabel("Export Rough Cut timeline")
+                            .accessibilityHint("Choose Final Cut Pro XML, Final Cut Pro XML with disabled retakes, or CMX 3600 EDL")
+                            .help("Export pre-cut Rough Cut timeline (.fcpxml or .edl)")
+                        }
                     }
                 }
             }
@@ -2046,6 +2162,29 @@ struct StudioTakeSummaryView: View {
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(palette.textTertiary)
             }
+        }
+        .onChange(of: takeRecord?.id) { _, _ in
+            resolveRoughCutIfNeeded()
+        }
+    }
+
+    private func resolveRoughCutIfNeeded() {
+        guard roughCutSummary == nil else { return }
+        guard computedRecordID != takeRecord?.id else { return }
+        computedRecordID = takeRecord?.id
+        if let record = takeRecord, !record.wordTimings.isEmpty {
+            let built = RoughCutBuilder.build(from: record).summary
+            computedRoughCut = built.isAvailable ? built : nil
+        } else {
+            computedRoughCut = nil
+        }
+    }
+
+    private func triggerExport(_ format: TakeExportFormat, record: TakeTranscriptRecord) {
+        if let onRequestExport {
+            onRequestExport(format, record)
+        } else {
+            TextreamService.shared.exportLastTake(format: format, record: record)
         }
     }
 
@@ -2059,8 +2198,9 @@ struct StudioTakeSummaryView: View {
             Text(title)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(accent ? palette.textPrimary : palette.textSecondary)
+                .lineLimit(1)
         }
-        .padding(.horizontal, 7)
+        .padding(.horizontal, compact ? 5.5 : 7)
         .padding(.vertical, 3)
         .background(
             RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -2070,6 +2210,7 @@ struct StudioTakeSummaryView: View {
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
         )
+        .fixedSize()
     }
 }
 
@@ -2610,6 +2751,7 @@ struct NotchOverlayView: View {
     @State private var countdownTimer: Timer? = nil
     @State private var autoDismissTask: Task<Void, Never>? = nil
     @State private var isHoveringDoneSummary: Bool = false
+    @State private var isMenuTracking: Bool = false
     @State private var lastHandledRestartRevision: Int = 0
     @State private var lastHandledInlineEditRevision: Int = 0
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
@@ -2728,7 +2870,9 @@ struct NotchOverlayView: View {
     }
 
     private var effectiveTextAreaHeight: CGFloat {
-        max(NotchSettings.shared.textAreaHeight, content.isInlineEditing ? 190 : 0)
+        let needsDoneFloor = isDone && (listeningMode == .wordTracking || hasNextPage)
+        let floorHeight: CGFloat = content.isInlineEditing ? 190 : (needsDoneFloor ? 144 : 0)
+        return max(NotchSettings.shared.textAreaHeight, floorHeight)
     }
 
     // Interpolated values based on expansion
@@ -2979,8 +3123,15 @@ struct NotchOverlayView: View {
                 )
             }
             .onDisappear {
+                isMenuTracking = false
                 cancelCountdown()
                 cancelAutoDismiss()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+                isMenuTracking = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+                isMenuTracking = false
             }
             .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
                 performSentenceRewind()
@@ -3012,10 +3163,22 @@ struct NotchOverlayView: View {
 
     private func scheduleAutoDismiss() {
         cancelAutoDismiss()
+        // Never auto-dismiss while VoiceOver is active so keyboard/screen-reader users can inspect and export.
+        guard !NSWorkspace.shared.isVoiceOverEnabled else { return }
         let restartRev = content.takeRestartRevision
+        let hasRoughCutActions = takeSession.finalizedSnapshot?.roughCutSummary?.isAvailable == true
+        let initialDwellMs = hasRoughCutActions ? 4_500 : 1_500
         autoDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1500))
-            while !Task.isCancelled && isHoveringDoneSummary {
+            try? await Task.sleep(for: .milliseconds(initialDwellMs))
+            while !Task.isCancelled
+                    && (isHoveringDoneSummary
+                        || isMenuTracking
+                        || NSWorkspace.shared.isVoiceOverEnabled
+                        || NSApp.windows.contains(where: {
+                            $0.isVisible
+                                && $0.level.rawValue >= NSWindow.Level.popUpMenu.rawValue
+                                && !($0 is PrompterPanel)
+                        })) {
                 try? await Task.sleep(for: .milliseconds(150))
             }
             guard !Task.isCancelled,
@@ -3813,6 +3976,18 @@ struct NotchOverlayView: View {
                         Text("Done")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
+                        Button {
+                            requestDismiss()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(palette.textTertiary)
+                                .frame(width: 18, height: 18)
+                                .background(palette.elevatedSurface, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Close take summary")
+                        .help("Close (Esc)")
                     }
                     if let snapshot = takeSession.finalizedSnapshot,
                        snapshot.summary.spokenWordsCompleted > 0 || !snapshot.record.markers.isEmpty {
@@ -3824,7 +3999,9 @@ struct NotchOverlayView: View {
                             onRequestExport: { format, record in
                                 requestDismiss()
                                 TextreamService.shared.exportLastTake(format: format, record: record)
-                            }
+                            },
+                            roughCutSummary: snapshot.roughCutSummary,
+                            compact: true
                         )
                     }
                 }
@@ -3879,6 +4056,7 @@ struct FloatingOverlayView: View {
     var onNextCard: (() -> Void)? = nil
     var onRewindAction: (() -> Void)? = nil
     var onTogglePause: (() -> Void)? = nil
+    var onEnsureMinimumDoneHeight: ((CGFloat) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -3896,6 +4074,7 @@ struct FloatingOverlayView: View {
     @State private var countdownTimer: Timer? = nil
     @State private var autoDismissTask: Task<Void, Never>? = nil
     @State private var isHoveringDoneSummary: Bool = false
+    @State private var isMenuTracking: Bool = false
     @State private var lastHandledRestartRevision: Int = 0
     @State private var lastHandledInlineEditRevision: Int = 0
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
@@ -3926,7 +4105,8 @@ struct FloatingOverlayView: View {
         onPreviousCard: (() -> Void)? = nil,
         onNextCard: (() -> Void)? = nil,
         onRewindAction: (() -> Void)? = nil,
-        onTogglePause: (() -> Void)? = nil
+        onTogglePause: (() -> Void)? = nil,
+        onEnsureMinimumDoneHeight: ((CGFloat) -> Void)? = nil
     ) {
         self.content = content
         self.speechRecognizer = speechRecognizer
@@ -3947,6 +4127,7 @@ struct FloatingOverlayView: View {
         self.onNextCard = onNextCard
         self.onRewindAction = onRewindAction
         self.onTogglePause = onTogglePause
+        self.onEnsureMinimumDoneHeight = onEnsureMinimumDoneHeight
         _appeared = State(initialValue: startExpanded)
     }
 
@@ -4129,6 +4310,7 @@ struct FloatingOverlayView: View {
                         TextreamService.shared.recordLastTake(result.record)
                     }
                     if listeningMode == .wordTracking {
+                        onEnsureMinimumDoneHeight?(176)
                         scheduleAutoDismiss()
                     }
                 } else if followingCursor || NotchSettings.shared.autoNextPage {
@@ -4255,8 +4437,15 @@ struct FloatingOverlayView: View {
                 )
             }
             .onDisappear {
+                isMenuTracking = false
                 cancelCountdown()
                 cancelAutoDismiss()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+                isMenuTracking = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+                isMenuTracking = false
             }
             .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
                 performSentenceRewind()
@@ -4288,10 +4477,21 @@ struct FloatingOverlayView: View {
 
     private func scheduleAutoDismiss() {
         cancelAutoDismiss()
+        guard followingCursor || !NSWorkspace.shared.isVoiceOverEnabled else { return }
         let restartRev = content.takeRestartRevision
+        let hasRoughCutActions = !followingCursor && takeSession.finalizedSnapshot?.roughCutSummary?.isAvailable == true
+        let initialDwellMs = hasRoughCutActions ? 4_500 : 1_500
         autoDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1500))
-            while !Task.isCancelled && isHoveringDoneSummary {
+            try? await Task.sleep(for: .milliseconds(initialDwellMs))
+            while !Task.isCancelled
+                    && (isHoveringDoneSummary
+                        || isMenuTracking
+                        || (!followingCursor && NSWorkspace.shared.isVoiceOverEnabled)
+                        || NSApp.windows.contains(where: {
+                            $0.isVisible
+                                && $0.level.rawValue >= NSWindow.Level.popUpMenu.rawValue
+                                && !($0 is PrompterPanel)
+                        })) {
                 try? await Task.sleep(for: .milliseconds(150))
             }
             guard !Task.isCancelled,
@@ -5054,6 +5254,20 @@ struct FloatingOverlayView: View {
                         Text("Done")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
+                        if !followingCursor {
+                            Button {
+                                requestDismiss()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(palette.textTertiary)
+                                    .frame(width: 18, height: 18)
+                                    .background(palette.elevatedSurface, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Close take summary")
+                            .help("Close (Esc)")
+                        }
                     }
                     if let snapshot = takeSession.finalizedSnapshot,
                        snapshot.summary.spokenWordsCompleted > 0 || !snapshot.record.markers.isEmpty {
@@ -5065,10 +5279,14 @@ struct FloatingOverlayView: View {
                             onRequestExport: { format, record in
                                 requestDismiss()
                                 TextreamService.shared.exportLastTake(format: format, record: record)
-                            }
+                            },
+                            roughCutSummary: snapshot.roughCutSummary,
+                            compact: true,
+                            interactive: !followingCursor
                         )
                     }
                 }
+                .padding(.horizontal, 12)
                 .onHover { hovering in
                     isHoveringDoneSummary = hovering
                 }
