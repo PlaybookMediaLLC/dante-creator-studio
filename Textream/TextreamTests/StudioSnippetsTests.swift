@@ -334,7 +334,7 @@ final class StudioSnippetsTests: XCTestCase {
         XCTAssertEqual(deck.cards.count, 1)
         XCTAssertFalse(deck.cards[0].headline.contains("[LOCKED:"))
         XCTAssertTrue(deck.cards[0].spokenText.contains("Acme"))
-        XCTAssertEqual(deck.cards[0].stageCues, ["smile"])
+        XCTAssertEqual(deck.cards[0].stageCues, ["[smile]"])
 
         // PromptInlineEditor escapes unbalanced brackets when editing inside a locked block
         let prompt = PromptScript(raw)
@@ -554,7 +554,10 @@ final class StudioSnippetsTests: XCTestCase {
 
         let legacyResult = store.mergeLibraryFromLAN(remoteScripts: [], remoteSnippets: nil)
         XCTAssertEqual(store.snippets.count, 5)
-        XCTAssertTrue(legacyResult.snippets.contains { $0.trigger == "custom" })
+        XCTAssertNil(legacyResult.snippets, "Legacy peers sending nil snippets should receive nil snippets reply")
+
+        let modernResult = store.mergeLibraryFromLAN(remoteScripts: [], remoteSnippets: [])
+        XCTAssertTrue(modernResult.snippets?.contains { $0.trigger == "custom" } == true)
     }
 
     func testLANPayloadValidatorEnforcesSnippetBoundsDuplicateIDsAndClockSkew() {
@@ -578,6 +581,14 @@ final class StudioSnippetsTests: XCTestCase {
             XCTAssertEqual(err, .tooManySnippets(limit: StudioBonjour.maxSyncSnippetCount))
         } else {
             XCTFail("Expected tooManySnippets error")
+        }
+
+        // Active empty trigger rejected
+        let badTriggerSnippet = StudioSnippet(trigger: "!!!", title: "Bad", body: "Body", isLocked: false, createdAt: now, updatedAt: now)
+        if case .failure(let err) = StudioRemotePayloadValidator.validateSyncSnippets([badTriggerSnippet], now: now) {
+            XCTAssertEqual(err, .invalidSnippetTrigger)
+        } else {
+            XCTFail("Expected invalidSnippetTrigger error")
         }
 
         // Future timestamp clamped to now + maxFutureClockSkewSeconds
@@ -605,9 +616,132 @@ final class StudioSnippetsTests: XCTestCase {
         XCTAssertNil(decoded?.snippets)
     }
 
+    // MARK: - Independent Review Regression Tests
+
+    func testEscapedBracketsNestedLockedAndTrailingBackslashStaySpoken() {
+        // 1. Escaped brackets inside [LOCKED: ...] unescape cleanly and remain spoken (not stage cues)
+        let rawEscaped = "Intro [LOCKED: Outer \\[LOCKED: inner\\] tail] Outro"
+        let prompt = PromptScript(rawEscaped)
+        XCTAssertFalse(prompt.text.contains("\\"), "Prompt text must not leak escape backslashes")
+        XCTAssertEqual(prompt.lockedBlocks.count, 1)
+        let spokenWords = prompt.words.filter { !$0.isAnnotation }.map(\.text)
+        XCTAssertTrue(spokenWords.contains("inner]"), "Escaped bracket words must stay spoken for Smart Follow")
+
+        // 2. Nested [LOCKED: inside body is rejected by isAlreadyWrappedAsLockedBlock and escaped
+        let nestedBody = "[LOCKED: First [LOCKED: Second] Third]"
+        XCTAssertFalse(StudioSnippet.isAlreadyWrappedAsLockedBlock(nestedBody))
+        let nestedSnippet = StudioSnippet(trigger: "nested", title: "Nested", body: nestedBody, isLocked: true)
+        let nestedPrompt = PromptScript(nestedSnippet.insertionText)
+        XCTAssertEqual(nestedPrompt.lockedBlocks.count, 1)
+        XCTAssertTrue(nestedPrompt.words.filter { !$0.isAnnotation }.contains { $0.text.contains("Second") })
+
+        // 3. Trailing backslash in locked body never escapes closing `]`
+        let trailingSlash = StudioSnippet(trigger: "slash", title: "Slash", body: "Visit acme.example\\", isLocked: true)
+        let slashPrompt = PromptScript(trailingSlash.insertionText)
+        XCTAssertEqual(slashPrompt.lockedBlocks.count, 1)
+    }
+
+    func testLANOutboundSnapshotBoundsLargeLibrariesAndPreservesStarterTombstones() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let bigBody = String(repeating: "A", count: 14 * 1024)
+        var all: [StudioSnippet] = (0..<200).map { idx in
+            StudioSnippet(
+                trigger: "big_\(idx)",
+                title: "Big \(idx)",
+                body: bigBody,
+                isLocked: true,
+                createdAt: now,
+                updatedAt: now.addingTimeInterval(Double(idx))
+            )
+        }
+        all.append(
+            StudioSnippet(
+                id: StudioSnippet.sponsorSeedID,
+                trigger: "sponsor",
+                title: "Sponsor Read",
+                body: "Deleted",
+                isLocked: true,
+                createdAt: StudioSnippet.seedEpoch,
+                updatedAt: now,
+                deletedAt: now
+            )
+        )
+
+        let budget = StudioRemotePayloadValidator.remainingSnippetByteBudget(forScripts: [])
+        let bounded = StudioSnippetLibrary.lanOutboundSnapshot(
+            from: all,
+            maxCount: StudioBonjour.maxSyncSnippetCount,
+            maxBytes: budget
+        )
+        XCTAssertTrue(bounded.contains { $0.id == StudioSnippet.sponsorSeedID && $0.isDeleted })
+
+        // Bounded snapshot MUST always pass validateSyncPayload
+        switch StudioRemotePayloadValidator.validateSyncPayload(scripts: [], snippets: bounded, now: now) {
+        case .success(let validated):
+            XCTAssertEqual(validated.snippets?.count, bounded.count)
+        case .failure(let err):
+            XCTFail("Expected bounded LAN snapshot to pass validation, failed with \(err)")
+        }
+    }
+
+    func testEDLTwoPassFrameAllocationPreservesAdjacentChapterOnCollision() {
+        let record = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Adjacent Collision",
+            createdAt: Date(),
+            durationSeconds: 10.0,
+            targetWPM: 150,
+            wordTimings: [],
+            markers: [
+                TakeMarker(kind: .chapter, timestampSeconds: 0.0, label: "Chapter Zero", wordIndex: 0),
+                TakeMarker(kind: .sponsorRead, timestampSeconds: 0.0, label: "Sponsor Read", wordIndex: 0),
+                TakeMarker(kind: .chapter, timestampSeconds: 1.0 / 30.0, label: "Chapter One", wordIndex: 1)
+            ]
+        )
+        let edl = NLEMarkerExporter.exportDaVinciEDL(from: record, frameRate: 30)
+        XCTAssertTrue(edl.contains("Chapter Zero"))
+        XCTAssertTrue(edl.contains("Chapter One"), "Bumped sponsorRead must never evict adjacent frame-1 chapter")
+        XCTAssertTrue(edl.contains("ResolveColorSand"))
+        XCTAssertTrue(edl.contains("00:00:00:02"), "SponsorRead should land on frame 2 when frames 0 and 1 are reserved")
+    }
+
+    func testUnreadableLoadDirectCaretInsertRTLSpokenSlicesAndResetParity() throws {
+        // 1. `.unreadable` never requests disk overwrite
+        let unreadableInit = StudioSnippetLibrary.initialSnippets(from: .unreadable)
+        XCTAssertFalse(unreadableInit.shouldPersist)
+
+        // 2. Direct-at-caret manager insert replaces selection cleanly
+        let sponsor = StudioSnippet(trigger: "sponsor", title: "Sponsor", body: "Use code DANTE.", isLocked: true)
+        let directCmd = SlashSnippetInsertCommand(documentIdentity: "doc-1", snippet: sponsor)
+        let directPlan = SlashCommandDetector.planInsertion(
+            for: directCmd,
+            in: "Intro  Outro" as NSString,
+            liveSelectionUTF16: NSRange(location: 6, length: 0)
+        )
+        XCTAssertEqual(directPlan?.targetUTF16Range, NSRange(location: 6, length: 0))
+        XCTAssertEqual(directPlan?.replacementText, "[LOCKED: Use code DANTE.]")
+
+        // 3. StageCueParser.extractSpokenSlices includes locked words and skips nested cues
+        let slices = StageCueParser.extractSpokenSlices(from: "Hi [LOCKED: Acme [pause 2s] offer] bye")
+        let joined = slices.map(\.text).joined(separator: " ")
+        XCTAssertTrue(joined.contains("Acme"))
+        XCTAssertTrue(joined.contains("offer"))
+        XCTAssertFalse(joined.contains("pause"))
+
+        // 4. RTL PromptTextDirection inferred cleanly through [LOCKED: ...]
+        XCTAssertEqual(PromptTextDirection.inferred(from: "[LOCKED: שלום עולם]"), .rightToLeft)
+
+        // 5. TakeMarkerKind.sponsorRead Codable round-trip
+        let encodedKind = try JSONEncoder().encode(TakeMarkerKind.sponsorRead)
+        let decodedKind = try JSONDecoder().decode(TakeMarkerKind.self, from: encodedKind)
+        XCTAssertEqual(decodedKind, .sponsorRead)
+    }
+
     // MARK: - Performance Sanity Checks
 
     func testHotPathsHandleLargeInputsWithinInteractiveBudgets() {
+        let start = CFAbsoluteTimeGetCurrent()
+
         // 1. 20k-char buffer slash detection
         let largeBuffer = (String(repeating: "word ", count: 4_000) + "/spon") as NSString
         let match = SlashCommandDetector.activeMatch(
@@ -636,6 +770,14 @@ final class StudioSnippetsTests: XCTestCase {
         let prompt = PromptScript(longScript)
         XCTAssertEqual(prompt.lockedBlocks.count, 120)
         XCTAssertGreaterThan(prompt.words.count, 2_000)
+
+        // 4. Unclosed `[LOCKED:` storm remains strictly O(N)
+        let unclosedStorm = String(repeating: "[LOCKED: ", count: 5_000)
+        let stormScan = StageCueParser.scanBracketStructure(in: unclosedStorm)
+        XCTAssertTrue(stormScan.lockedBlocks.isEmpty)
+
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+        XCTAssertLessThan(elapsed, 2.0, "Hot paths must complete well within 2s even under debug builds")
     }
 }
 

@@ -828,13 +828,18 @@ final class PromptUITextView: UITextView {
 
             badgePill.isUserInteractionEnabled = false
             badgePill.layer.borderWidth = 1
+            badgePill.isAccessibilityElement = true
+            badgePill.accessibilityLabel = "Locked sponsor block. Read verbatim."
+            badgePill.accessibilityTraits = .staticText
             addSubview(badgePill)
 
             lockIconView.image = UIImage(systemName: "lock.fill")
             lockIconView.contentMode = .scaleAspectFit
+            lockIconView.isAccessibilityElement = false
             badgePill.addSubview(lockIconView)
 
             badgeLabel.numberOfLines = 1
+            badgeLabel.isAccessibilityElement = false
             badgePill.addSubview(badgeLabel)
         }
 
@@ -927,13 +932,8 @@ final class PromptUITextView: UITextView {
         // space, rather than SwiftUI view padding, lets the first and final
         // lines reach a readable anchor without clipping the scrolling canvas.
         let halfLineHeight = lineHeight * 0.5
-        effectiveAnchorY = PromptReadingAnchorLayout.effectiveAnchorY(
-            viewportHeight: bounds.height,
-            lineHeight: lineHeight,
-            position: readingPosition,
-            topOverlayClearance: topOverlayClearance,
-            bottomOverlayClearance: bottomOverlayClearance
-        )
+        let increaseContrast = traitCollection.accessibilityContrast == .high
+            || UIAccessibility.isDarkerSystemColorsEnabled
         let lockedParagraphZeroHeadroom: CGFloat
         if lockedBlockNSRanges.first?.location == 0 {
             let tokens = DanteLockedBlockStyle.overlay(
@@ -941,12 +941,19 @@ final class PromptUITextView: UITextView {
                 containerWidth: max(200, bounds.width),
                 isDarkSurface: true,
                 isTranslucentSurface: true,
-                increaseContrast: UIAccessibility.isDarkerSystemColorsEnabled
+                increaseContrast: increaseContrast
             )
             lockedParagraphZeroHeadroom = tokens.headerHeight + 6
         } else {
             lockedParagraphZeroHeadroom = 0
         }
+        effectiveAnchorY = PromptReadingAnchorLayout.effectiveAnchorY(
+            viewportHeight: bounds.height,
+            lineHeight: lineHeight,
+            position: readingPosition,
+            topOverlayClearance: max(topOverlayClearance, lockedParagraphZeroHeadroom),
+            bottomOverlayClearance: bottomOverlayClearance
+        )
         let topPadding = max(lockedParagraphZeroHeadroom, effectiveAnchorY - halfLineHeight)
         let bottomPadding = max(0, bounds.height - effectiveAnchorY + halfLineHeight)
         let leftPadding = max(0, horizontalTextInsets.left)
@@ -980,7 +987,8 @@ final class PromptUITextView: UITextView {
             return
         }
 
-        let increaseContrast = UIAccessibility.isDarkerSystemColorsEnabled
+        let increaseContrast = traitCollection.accessibilityContrast == .high
+            || UIAccessibility.isDarkerSystemColorsEnabled
         let sig = LockedCardLayoutSignature(
             textLength: textStorage.length,
             widthBucket: Int(availableTextWidth.rounded()),

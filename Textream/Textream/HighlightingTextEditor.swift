@@ -645,12 +645,51 @@ struct HighlightingTextEditor: NSViewRepresentable {
             let sel = textView.selectedRange()
             let storageLen = textView.textStorage?.length ?? 0
             guard sel.location <= storageLen else { return nil }
+
+            let ensureRange = NSRange(location: max(0, sel.location - 1), length: min(storageLen - max(0, sel.location - 1), 2))
+            if ensureRange.length > 0 {
+                layoutManager.ensureLayout(forCharacterRange: ensureRange)
+            } else {
+                layoutManager.ensureLayout(for: textContainer)
+            }
+
+            // Prefer AppKit's authoritative firstRect(forCharacterRange:) when attached to a window
+            if let window = textView.window {
+                let screenRect = textView.firstRect(
+                    forCharacterRange: NSRange(location: sel.location, length: 0),
+                    actualRange: nil
+                )
+                if screenRect.height > 1 {
+                    let windowRect = window.convertFromScreen(screenRect)
+                    let inScrollView = scrollView.convert(windowRect, from: nil)
+                    guard scrollView.bounds.intersects(inScrollView) else { return nil }
+                    let topY = scrollView.isFlipped ? inScrollView.minY : (scrollView.bounds.height - inScrollView.maxY)
+                    return CGRect(x: inScrollView.minX, y: topY, width: max(2, inScrollView.width), height: max(18, inScrollView.height))
+                }
+            }
+
             let origin = textView.textContainerOrigin
             let glyphRange = layoutManager.glyphRange(
                 forCharacterRange: NSRange(location: sel.location, length: 0),
                 actualCharacterRange: nil
             )
             var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+            if rect.height <= 1, sel.location > 0 {
+                let nsText = textView.string as NSString
+                let prevUnit = nsText.character(at: sel.location - 1)
+                if prevUnit == 0x0A || prevUnit == 0x0D {
+                    rect = layoutManager.extraLineFragmentRect
+                } else {
+                    let prevGlyphRange = layoutManager.glyphRange(
+                        forCharacterRange: NSRange(location: sel.location - 1, length: 1),
+                        actualCharacterRange: nil
+                    )
+                    let prevRect = layoutManager.boundingRect(forGlyphRange: prevGlyphRange, in: textContainer)
+                    if prevRect.height > 1 {
+                        rect = NSRect(x: prevRect.maxX, y: prevRect.minY, width: 2, height: prevRect.height)
+                    }
+                }
+            }
             if rect.height <= 1 {
                 rect = layoutManager.extraLineFragmentRect
                 if rect.height <= 1 {
@@ -1492,14 +1531,25 @@ struct HighlightingTextEditor: NSViewRepresentable {
             let nextBreak = nsString.range(of: "\n\n", options: [], range: searchAfter)
             var blockEnd = nextBreak.location == NSNotFound ? length : nextBreak.location
 
-            let swiftText = nsString as String
-            if StageCueParser.containsLockedPrefix(in: swiftText) {
-                for block in StageCueParser.scanBracketStructure(in: swiftText).lockedBlocks {
-                    let full = block.fullUTF16Range
-                    let fullEnd = full.location + full.length
-                    if full.location <= blockEnd && fullEnd >= blockStart {
-                        blockStart = min(blockStart, full.location)
+            let windowStart = max(0, blockStart - 16_384)
+            let windowEnd = min(length, blockEnd + 16_384)
+            let windowRange = NSRange(location: windowStart, length: max(0, windowEnd - windowStart))
+            let windowText = nsString.substring(with: windowRange)
+            if StageCueParser.containsLockedPrefix(in: windowText) {
+                let scan = StageCueParser.scanBracketStructure(in: windowText)
+                for block in scan.lockedBlocks {
+                    let fullStart = windowStart + block.fullUTF16Range.location
+                    let fullEnd = fullStart + block.fullUTF16Range.length
+                    if fullStart <= blockEnd && fullEnd >= blockStart {
+                        blockStart = min(blockStart, fullStart)
                         blockEnd = max(blockEnd, fullEnd)
+                    }
+                }
+                if let unclosed = scan.firstUnclosedOpenUTF16 {
+                    let absOpen = windowStart + unclosed
+                    if absOpen <= blockEnd {
+                        blockStart = min(blockStart, absOpen)
+                        blockEnd = max(blockEnd, windowEnd)
                     }
                 }
             }

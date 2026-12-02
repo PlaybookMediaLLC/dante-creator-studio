@@ -801,7 +801,8 @@ struct RootView: View {
                         isInlineScriptEditorFocused = false
                         isShowingSpeakabilitySheet = true
                     },
-                    isSlashMenuOpen: slashSession.isOpen && !model.isShowingSnippetsSheet,
+                    isSlashMenuOpen: !model.isShowingSnippetsSheet
+                        && (slashSession.activeMatch.map { !model.filteredSnippets(query: $0.query).isEmpty } ?? false),
                     slashInsertRequest: slashSession.pendingInsertCommand,
                     onSlashMatchChanged: { match in
                         slashSession.updateMatch(match)
@@ -907,10 +908,7 @@ struct RootView: View {
         case .confirm:
             guard !matches.isEmpty else {
                 slashSession.dismiss(suppressCurrentToken: false)
-                snippetDraftTrigger = activeMatch.query
-                isInlineScriptEditorFocused = false
-                model.isShowingSnippetsSheet = true
-                return true
+                return false
             }
             let idx = min(slashSession.selectedIndex, matches.count - 1)
             slashSession.requestInsertion(of: matches[idx], documentIdentity: editorDocumentIdentity)
@@ -922,15 +920,12 @@ struct RootView: View {
     }
 
     private func appendSnippetToInlineScript(_ snippet: StudioSnippet) {
-        let insertion = snippet.insertionText
-        guard !insertion.isEmpty else { return }
-        if model.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            model.script = insertion
-        } else if model.script.hasSuffix("\n") || model.script.hasSuffix(" ") {
-            model.script += insertion
-        } else {
-            model.script += "\n\n" + insertion
-        }
+        guard !snippet.insertionText.isEmpty else { return }
+        slashSession.dismiss(suppressCurrentToken: false)
+        slashSession.pendingInsertCommand = SlashSnippetInsertCommand(
+            documentIdentity: editorDocumentIdentity,
+            snippet: snippet
+        )
     }
 
     private func handleDroppedDocumentProviders(_ providers: [NSItemProvider]) -> Bool {
@@ -2081,7 +2076,8 @@ private struct ExpandedScriptEditor: View {
                             isEditorFocused = false
                             isShowingSpeakabilitySheet = true
                         },
-                        isSlashMenuOpen: slashSession.isOpen && !isShowingSnippetsSheet,
+                        isSlashMenuOpen: !isShowingSnippetsSheet
+                            && (slashSession.activeMatch.map { !model.filteredSnippets(query: $0.query).isEmpty } ?? false),
                         slashInsertRequest: slashSession.pendingInsertCommand,
                         onSlashMatchChanged: { match in
                             slashSession.updateMatch(match)
@@ -2290,10 +2286,7 @@ private struct ExpandedScriptEditor: View {
         case .confirm:
             guard !matches.isEmpty else {
                 slashSession.dismiss(suppressCurrentToken: false)
-                snippetDraftTrigger = activeMatch.query
-                isEditorFocused = false
-                isShowingSnippetsSheet = true
-                return true
+                return false
             }
             let idx = min(slashSession.selectedIndex, matches.count - 1)
             slashSession.requestInsertion(of: matches[idx], documentIdentity: editorDocumentIdentity)
@@ -2305,15 +2298,12 @@ private struct ExpandedScriptEditor: View {
     }
 
     private func appendSnippetToExpandedDraft(_ snippet: StudioSnippet) {
-        let insertion = snippet.insertionText
-        guard !insertion.isEmpty else { return }
-        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            draft = insertion
-        } else if draft.hasSuffix("\n") || draft.hasSuffix(" ") {
-            draft += insertion
-        } else {
-            draft += "\n\n" + insertion
-        }
+        guard !snippet.insertionText.isEmpty else { return }
+        slashSession.dismiss(suppressCurrentToken: false)
+        slashSession.pendingInsertCommand = SlashSnippetInsertCommand(
+            documentIdentity: editorDocumentIdentity,
+            snippet: snippet
+        )
         hasLocalEdits = true
     }
 

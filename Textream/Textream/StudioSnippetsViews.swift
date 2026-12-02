@@ -12,6 +12,7 @@ struct SlashCommandPopoverView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var hostLayoutDirection
 
     let query: String
     let matches: [StudioSnippet]
@@ -23,7 +24,7 @@ struct SlashCommandPopoverView: View {
     let onDismiss: () -> Void
 
     private var palette: DantePalette {
-        DantePalette.forScheme(colorScheme)
+        DantePalette(colorScheme: colorScheme)
     }
 
     private var increaseContrast: Bool {
@@ -118,7 +119,7 @@ struct SlashCommandPopoverView: View {
                                     onSelect(snippet)
                                 } label: {
                                     HStack(alignment: .top, spacing: 8) {
-                                        Text(snippet.displayTrigger)
+                                        Text(snippet.slashCommand)
                                             .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                             .foregroundStyle(snippet.isLocked ? lockedEditorStyle.delimiterColor.swiftUIColor : palette.accentText)
                                             .lineLimit(1)
@@ -153,8 +154,15 @@ struct SlashCommandPopoverView: View {
                                     .padding(.vertical, 7)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .background(
-                                        isSelected ? palette.activeTabBackground : Color.clear,
+                                        isSelected ? palette.accentSubtle : Color.clear,
                                         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(
+                                                isSelected ? palette.accent.opacity(increaseContrast ? 0.9 : 0.45) : Color.clear,
+                                                lineWidth: increaseContrast ? 1.5 : 1
+                                            )
                                     )
                                     .contentShape(Rectangle())
                                 }
@@ -162,8 +170,8 @@ struct SlashCommandPopoverView: View {
                                 .id(snippet.id)
                                 .accessibilityLabel(
                                     snippet.isLocked
-                                        ? "\(snippet.displayTrigger), \(snippet.title), Locked Verbatim"
-                                        : "\(snippet.displayTrigger), \(snippet.title)"
+                                        ? "\(snippet.slashCommand), \(snippet.title), Locked Verbatim"
+                                        : "\(snippet.slashCommand), \(snippet.title)"
                                 )
                                 .accessibilityAddTraits(isSelected ? .isSelected : [])
                             }
@@ -173,18 +181,25 @@ struct SlashCommandPopoverView: View {
                     .frame(maxHeight: maxListHeight)
                     .onChange(of: selectedIndex) { _, nextIdx in
                         if matches.indices.contains(nextIdx) {
+                            let chosen = matches[nextIdx]
                             if reduceMotion {
-                                proxy.scrollTo(matches[nextIdx].id, anchor: .center)
+                                proxy.scrollTo(chosen.id, anchor: .center)
                             } else {
                                 withAnimation(.easeOut(duration: 0.12)) {
-                                    proxy.scrollTo(matches[nextIdx].id, anchor: .center)
+                                    proxy.scrollTo(chosen.id, anchor: .center)
                                 }
                             }
+                            postVoiceOverAnnouncement(
+                                chosen.isLocked
+                                    ? "\(chosen.slashCommand), \(chosen.title), Locked Verbatim"
+                                    : "\(chosen.slashCommand), \(chosen.title)"
+                            )
                         }
                     }
                 }
             }
         }
+        .environment(\.layoutDirection, hostLayoutDirection)
         .frame(width: width, alignment: .leading)
         .background(palette.elevatedSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
@@ -193,6 +208,7 @@ struct SlashCommandPopoverView: View {
         )
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.16), radius: 14, y: 6)
         .offset(x: origin.x, y: origin.y)
+        .environment(\.layoutDirection, .leftToRight)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Studio Snippets Autocomplete")
         .accessibilityIdentifier("slashCommandPopover")
@@ -211,8 +227,13 @@ struct SlashCommandPopoverView: View {
         let message = matches.isEmpty
             ? "No matching snippets"
             : "\(matches.count) matching snippet\(matches.count == 1 ? "" : "s")"
+        postVoiceOverAnnouncement(message)
+    }
+
+    private func postVoiceOverAnnouncement(_ message: String) {
+        guard let element: Any = NSApp?.keyWindow ?? NSApp?.mainWindow ?? NSApp else { return }
         NSAccessibility.post(
-            element: NSApp.mainWindow as Any,
+            element: element,
             notification: .announcementRequested,
             userInfo: [
                 .announcement: message,
@@ -241,7 +262,7 @@ struct StudioSnippetsManagerSheet: View {
     @State private var validationError: String? = nil
 
     private var palette: DantePalette {
-        DantePalette.forScheme(colorScheme)
+        DantePalette(colorScheme: colorScheme)
     }
 
     private var increaseContrast: Bool {
@@ -343,7 +364,7 @@ struct StudioSnippetsManagerSheet: View {
                         )) { snippet in
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
-                                    Text(snippet.displayTrigger)
+                                    Text(snippet.slashCommand)
                                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                         .foregroundStyle(snippet.isLocked ? lockedStyle.delimiterColor.swiftUIColor : palette.accentText)
                                     Spacer()
@@ -402,6 +423,7 @@ struct StudioSnippetsManagerSheet: View {
                                     TextField("sponsor", text: $draftTrigger)
                                         .textFieldStyle(.roundedBorder)
                                         .font(.system(size: 12.5, design: .monospaced))
+                                        .accessibilityLabel("Slash trigger")
                                         .accessibilityIdentifier("snippetTriggerField")
                                 }
                             }
@@ -414,6 +436,7 @@ struct StudioSnippetsManagerSheet: View {
                                 TextField("Sponsor Read", text: $draftTitle)
                                     .textFieldStyle(.roundedBorder)
                                     .font(.system(size: 12.5))
+                                    .accessibilityLabel("Snippet title")
                                     .accessibilityIdentifier("snippetTitleField")
                             }
                         }
@@ -453,6 +476,7 @@ struct StudioSnippetsManagerSheet: View {
                                             lineWidth: 1
                                         )
                                 )
+                                .accessibilityLabel("Snippet text")
                                 .accessibilityIdentifier("snippetBodyEditor")
                         }
 

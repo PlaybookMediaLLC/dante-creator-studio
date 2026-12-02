@@ -191,6 +191,7 @@ struct SpeechScrollView: View {
     var centeredLines: Bool = false
     var isTranslucentSurface: Bool = false
 
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var scrollOffset: CGFloat = 0
     @State private var manualOffset: CGFloat = 0
     @State private var wordYPositions: [Int: CGFloat] = [:]
@@ -304,7 +305,9 @@ struct SpeechScrollView: View {
                     emphasizedFont: effectiveEmphasizedFont,
                     emphasisColor: emphasisColor,
                     isDarkSurface: isDarkSurface,
-                    isTranslucentSurface: isTranslucentSurface
+                    isTranslucentSurface: isTranslucentSurface,
+                    increaseContrast: colorSchemeContrast == .increased
+                        || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
                 )
                 .padding(.horizontal, resolvedInset)
                 .onPreferenceChange(WordYPreferenceKey.self) { positions in
@@ -703,7 +706,13 @@ struct SpeechScrollView: View {
         }
         guard let firstLine = measuredLines.first else { return }
         if stableTopLineCenter == nil, firstLine.wordIDs.contains(0) {
-            stableTopLineCenter = firstLine.y
+            let word0LockedHeader: CGFloat
+            if promptScript?.words.first?.isLocked == true {
+                word0LockedHeader = DanteLockedBlockStyle.headerHeight(forPromptFontSize: font.pointSize)
+            } else {
+                word0LockedHeader = 0
+            }
+            stableTopLineCenter = max(uniformRowHeight * 0.5, firstLine.y - word0LockedHeader)
         }
         if stableLineAdvance == nil, measuredLines.count > 1 {
             let lockedLookup = promptScript?.words
@@ -831,6 +840,7 @@ struct WordFlowLayout: View {
     var emphasisColor: Color = Color(red: 1.0, green: 0.84, blue: 0.04)
     var isDarkSurface: Bool = true
     var isTranslucentSurface: Bool = false
+    var increaseContrast: Bool = false
 
     private var effectiveEmphasizedFont: NSFont {
         emphasizedFont ?? font
@@ -861,7 +871,7 @@ struct WordFlowLayout: View {
             containerWidth: containerWidth,
             isDarkSurface: isDarkSurface,
             isTranslucentSurface: isTranslucentSurface,
-            increaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            increaseContrast: increaseContrast
         )
     }
 
@@ -1169,7 +1179,7 @@ struct WordFlowLayout: View {
                     maxWidth: .infinity,
                     minHeight: rowHeight,
                     maxHeight: rowHeight,
-                    alignment: frameAlignment
+                    alignment: centeredLines ? .center : .leading
                 )
                 .padding(.top, topExtra)
                 .padding(.bottom, bottomExtra)
@@ -1178,6 +1188,9 @@ struct WordFlowLayout: View {
                         let cardTopOffset: CGFloat = beginsParagraph ? paragraphGap : 0
                         let seamTopExtend: CGFloat = startsLocked ? 0 : (lineSpacing * 0.5 + 0.5)
                         let seamBottomExtend: CGFloat = endsLocked ? 0 : (lineSpacing * 0.5 + 0.5)
+                        let topCardPadding: CGFloat = startsLocked
+                            ? cardTopOffset
+                            : -(seamTopExtend + (beginsParagraph ? paragraphGap : 0))
                         ZStack(alignment: .leading) {
                             Rectangle()
                                 .fill(lockedTokens.cardBackground.swiftUIColor)
@@ -1185,7 +1198,7 @@ struct WordFlowLayout: View {
                                 .fill(lockedTokens.railColor.swiftUIColor)
                                 .frame(width: lockedTokens.railWidth)
                         }
-                        .padding(.top, max(0, cardTopOffset - seamTopExtend))
+                        .padding(.top, topCardPadding)
                         .padding(.bottom, -seamBottomExtend)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)

@@ -922,14 +922,25 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             let nextBlank = text.range(of: "\n\n", options: [], range: searchAfter)
             var blockEnd = nextBlank.location == NSNotFound ? len : nextBlank.location
 
-            let swiftText = text as String
-            if StageCueParser.containsLockedPrefix(in: swiftText) {
-                for block in StageCueParser.scanBracketStructure(in: swiftText).lockedBlocks {
-                    let full = block.fullUTF16Range
-                    let fullEnd = full.location + full.length
-                    if full.location <= blockEnd && fullEnd >= blockStart {
-                        blockStart = min(blockStart, full.location)
+            let windowStart = max(0, blockStart - 16_384)
+            let windowEnd = min(len, blockEnd + 16_384)
+            let windowRange = NSRange(location: windowStart, length: max(0, windowEnd - windowStart))
+            let windowText = text.substring(with: windowRange)
+            if StageCueParser.containsLockedPrefix(in: windowText) {
+                let scan = StageCueParser.scanBracketStructure(in: windowText)
+                for block in scan.lockedBlocks {
+                    let fullStart = windowStart + block.fullUTF16Range.location
+                    let fullEnd = fullStart + block.fullUTF16Range.length
+                    if fullStart <= blockEnd && fullEnd >= blockStart {
+                        blockStart = min(blockStart, fullStart)
                         blockEnd = max(blockEnd, fullEnd)
+                    }
+                }
+                if let unclosed = scan.firstUnclosedOpenUTF16 {
+                    let absOpen = windowStart + unclosed
+                    if absOpen <= blockEnd {
+                        blockStart = min(blockStart, absOpen)
+                        blockEnd = max(blockEnd, windowEnd)
                     }
                 }
             }

@@ -2544,11 +2544,10 @@ struct ContentView: View {
             return true
         case .confirm:
             guard !matches.isEmpty else {
+                // Dismiss empty-state popover and let Return/Tab pass through normally to NSTextView.
                 slashSession.dismiss(suppressCurrentToken: false)
                 slashCaretRect = nil
-                snippetDraftTrigger = activeMatch.query
-                showSnippetsManager = true
-                return true
+                return false
             }
             let idx = min(slashSession.selectedIndex, matches.count - 1)
             slashSession.requestInsertion(of: matches[idx], documentIdentity: editorDocumentIdentity)
@@ -2562,13 +2561,13 @@ struct ContentView: View {
     }
 
     private func insertSnippetDirectlyAtCaret(_ snippet: StudioSnippet) {
-        let insertion = snippet.insertionText
-        guard !insertion.isEmpty else { return }
-        let ns = service.currentPageText as NSString
-        let loc = max(0, min(editorCaretPosition, ns.length))
-        let updated = ns.replacingCharacters(in: NSRange(location: loc, length: 0), with: insertion)
-        currentText.wrappedValue = updated
-        dictationCaretPosition = loc + (insertion as NSString).length
+        guard !snippet.insertionText.isEmpty else { return }
+        slashSession.dismiss(suppressCurrentToken: false)
+        slashCaretRect = nil
+        slashSession.pendingInsertCommand = SlashSnippetInsertCommand(
+            documentIdentity: editorDocumentIdentity,
+            snippet: snippet
+        )
     }
 
     private var importDropOverlay: some View {

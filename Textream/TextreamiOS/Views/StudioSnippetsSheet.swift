@@ -22,7 +22,7 @@ struct SlashCommandTrayView: View {
     let onDismiss: () -> Void
 
     private var palette: DantePalette {
-        DantePalette.forScheme(colorScheme)
+        DantePalette(colorScheme: colorScheme)
     }
 
     private var increaseContrast: Bool {
@@ -69,6 +69,7 @@ struct SlashCommandTrayView: View {
                             }
                             .foregroundStyle(palette.accentText)
                             .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
                             .frame(minHeight: 44)
                             .background(palette.accentSubtle, in: Capsule())
                         }
@@ -85,7 +86,7 @@ struct SlashCommandTrayView: View {
                                             .font(.caption2.weight(.bold))
                                             .foregroundStyle(lockedStyle.delimiterColor.swiftUIColor)
                                     }
-                                    Text(snippet.displayTrigger)
+                                    Text(snippet.slashCommand)
                                         .font(.caption.weight(.semibold).monospaced())
                                         .foregroundStyle(
                                             snippet.isLocked
@@ -98,31 +99,34 @@ struct SlashCommandTrayView: View {
                                         .lineLimit(1)
                                 }
                                 .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
                                 .frame(minHeight: 44)
                                 .background(
-                                    snippet.isLocked
-                                        ? lockedStyle.contentBackground.swiftUIColor
-                                        : (isSelected ? palette.activeTabBackground : palette.surface),
+                                    isSelected
+                                        ? palette.accentSubtle
+                                        : (snippet.isLocked ? lockedStyle.contentBackground.swiftUIColor : palette.surface),
                                     in: Capsule()
                                 )
                                 .overlay(
                                     Capsule()
                                         .strokeBorder(
                                             isSelected ? palette.accent : palette.borderSubtle,
-                                            lineWidth: isSelected ? 1.5 : 1
+                                            lineWidth: isSelected ? (increaseContrast ? 2 : 1.5) : 1
                                         )
                                 )
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(
                                 snippet.isLocked
-                                    ? "\(snippet.displayTrigger), \(snippet.title), Locked Verbatim"
-                                    : "\(snippet.displayTrigger), \(snippet.title)"
+                                    ? "\(snippet.slashCommand), \(snippet.title), Locked Verbatim"
+                                    : "\(snippet.slashCommand), \(snippet.title)"
                             )
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
                 }
                 .padding(.horizontal, 10)
+                .padding(.vertical, 2)
             }
 
             Button {
@@ -137,7 +141,7 @@ struct SlashCommandTrayView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss snippets")
         }
-        .frame(height: 48)
+        .frame(minHeight: 48)
         .background(palette.elevatedSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -162,13 +166,14 @@ struct SlashCommandTrayView: View {
                     Image(systemName: "xmark")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(palette.textTertiary)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss snippets")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
 
             Divider()
 
@@ -183,61 +188,82 @@ struct SlashCommandTrayView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.accentText)
                     .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 }
                 .buttonStyle(.plain)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(matches.enumerated()), id: \.element.id) { index, snippet in
-                            let isSelected = index == selectedIndex
-                            Button {
-                                onSelect(snippet)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Text(snippet.displayTrigger)
-                                        .font(.subheadline.weight(.semibold).monospaced())
-                                        .foregroundStyle(
-                                            snippet.isLocked
-                                                ? lockedStyle.delimiterColor.swiftUIColor
-                                                : palette.accentText
-                                        )
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(snippet.title)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(palette.textPrimary)
-                                                .lineLimit(1)
-                                            if snippet.isLocked {
-                                                Label("Locked", systemImage: "lock.fill")
-                                                    .font(.caption2.weight(.semibold))
-                                                    .foregroundStyle(lockedStyle.delimiterColor.swiftUIColor)
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(lockedStyle.contentBackground.swiftUIColor, in: Capsule())
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(matches.enumerated()), id: \.element.id) { index, snippet in
+                                let isSelected = index == selectedIndex
+                                Button {
+                                    onSelect(snippet)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Text(snippet.slashCommand)
+                                            .font(.subheadline.weight(.semibold).monospaced())
+                                            .foregroundStyle(
+                                                snippet.isLocked
+                                                    ? lockedStyle.delimiterColor.swiftUIColor
+                                                    : palette.accentText
+                                            )
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(snippet.title)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(palette.textPrimary)
+                                                    .lineLimit(1)
+                                                if snippet.isLocked {
+                                                    Label("Locked", systemImage: "lock.fill")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(lockedStyle.delimiterColor.swiftUIColor)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(lockedStyle.contentBackground.swiftUIColor, in: Capsule())
+                                                }
                                             }
+                                            Text(snippet.bodyPreview)
+                                                .font(.caption)
+                                                .foregroundStyle(palette.textSecondary)
+                                                .lineLimit(1)
                                         }
-                                        Text(snippet.bodyPreview)
-                                            .font(.caption)
-                                            .foregroundStyle(palette.textSecondary)
-                                            .lineLimit(1)
+                                        Spacer()
                                     }
-                                    Spacer()
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .frame(minHeight: 44, alignment: .leading)
+                                    .background(
+                                        isSelected ? palette.accentSubtle : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(
+                                                isSelected ? palette.accent.opacity(increaseContrast ? 0.9 : 0.45) : Color.clear,
+                                                lineWidth: increaseContrast ? 1.5 : 1
+                                            )
+                                    )
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .frame(minHeight: 44, alignment: .leading)
-                                .background(
-                                    isSelected ? palette.activeTabBackground : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .buttonStyle(.plain)
+                                .id(snippet.id)
+                                .accessibilityLabel(
+                                    snippet.isLocked
+                                        ? "\(snippet.slashCommand), \(snippet.title), Locked Verbatim"
+                                        : "\(snippet.slashCommand), \(snippet.title)"
                                 )
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
                             }
-                            .buttonStyle(.plain)
+                        }
+                        .padding(6)
+                    }
+                    .frame(maxHeight: 200)
+                    .onChange(of: selectedIndex) { _, nextIdx in
+                        if matches.indices.contains(nextIdx) {
+                            proxy.scrollTo(matches[nextIdx].id, anchor: .center)
                         }
                     }
-                    .padding(6)
                 }
-                .frame(maxHeight: 200)
             }
         }
         .frame(maxWidth: 420)
@@ -269,9 +295,10 @@ struct StudioSnippetsSheet: View {
     @State private var searchQuery: String = ""
     @State private var editingSnippet: StudioSnippet? = nil
     @State private var isCreatingNew: Bool = false
+    @State private var pendingCreateTrigger: String = ""
 
     private var palette: DantePalette {
-        DantePalette.forScheme(colorScheme)
+        DantePalette(colorScheme: colorScheme)
     }
 
     private var increaseContrast: Bool {
@@ -299,34 +326,41 @@ struct StudioSnippetsSheet: View {
                 } else {
                     ForEach(filteredSnippets) { snippet in
                         HStack(alignment: .top, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(snippet.displayTrigger)
-                                        .font(.subheadline.weight(.semibold).monospaced())
-                                        .foregroundStyle(
-                                            snippet.isLocked
-                                                ? lockedStyle.delimiterColor.swiftUIColor
-                                                : palette.accentText
-                                        )
-                                    Text(snippet.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                        .lineLimit(1)
+                            Button {
+                                editingSnippet = snippet
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(snippet.slashCommand)
+                                            .font(.subheadline.weight(.semibold).monospaced())
+                                            .foregroundStyle(
+                                                snippet.isLocked
+                                                    ? lockedStyle.delimiterColor.swiftUIColor
+                                                    : palette.accentText
+                                            )
+                                        Text(snippet.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(palette.textPrimary)
+                                            .lineLimit(1)
+                                    }
+                                    if snippet.isLocked {
+                                        Label("Locked · Verbatim", systemImage: "lock.fill")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(lockedStyle.delimiterColor.swiftUIColor)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(lockedStyle.contentBackground.swiftUIColor, in: Capsule())
+                                    }
+                                    Text(snippet.bodyPreview)
+                                        .font(.caption)
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(2)
                                 }
-                                if snippet.isLocked {
-                                    Label("Locked · Verbatim", systemImage: "lock.fill")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(lockedStyle.delimiterColor.swiftUIColor)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(lockedStyle.contentBackground.swiftUIColor, in: Capsule())
-                                }
-                                Text(snippet.bodyPreview)
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                                    .lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
-                            Spacer()
+                            .buttonStyle(.plain)
+
                             if let onInsertSnippet {
                                 Button("Insert") {
                                     onInsertSnippet(snippet)
@@ -336,9 +370,20 @@ struct StudioSnippetsSheet: View {
                                 .controlSize(.small)
                             }
                         }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(
+                            snippet.isLocked
+                                ? "\(snippet.slashCommand), \(snippet.title), Locked Verbatim, \(snippet.bodyPreview)"
+                                : "\(snippet.slashCommand), \(snippet.title), \(snippet.bodyPreview)"
+                        )
+                        .accessibilityAction(named: "Edit") {
                             editingSnippet = snippet
+                        }
+                        .accessibilityAction(named: "Insert") {
+                            if let onInsertSnippet {
+                                onInsertSnippet(snippet)
+                                dismiss()
+                            }
                         }
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
@@ -365,6 +410,7 @@ struct StudioSnippetsSheet: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
+                        pendingCreateTrigger = ""
                         isCreatingNew = true
                     } label: {
                         Label("New Snippet", systemImage: "plus")
@@ -372,11 +418,13 @@ struct StudioSnippetsSheet: View {
                     .accessibilityIdentifier("iosNewSnippetButton")
                 }
             }
-            .sheet(isPresented: $isCreatingNew) {
+            .sheet(isPresented: $isCreatingNew, onDismiss: {
+                pendingCreateTrigger = ""
+            }) {
                 StudioSnippetEditorFormSheet(
                     model: model,
                     existing: nil,
-                    initialTrigger: initialCreateTrigger ?? ""
+                    initialTrigger: pendingCreateTrigger
                 )
             }
             .sheet(item: $editingSnippet) { snippet in
@@ -387,7 +435,8 @@ struct StudioSnippetsSheet: View {
                 )
             }
             .onAppear {
-                if let prefill = initialCreateTrigger, !prefill.isEmpty {
+                if let prefill = initialCreateTrigger {
+                    pendingCreateTrigger = prefill
                     isCreatingNew = true
                 }
             }
