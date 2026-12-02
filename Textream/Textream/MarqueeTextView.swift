@@ -189,6 +189,10 @@ struct SpeechScrollView: View {
     var lineSpacingOverride: CGFloat? = nil
     var paragraphSpacingOverride: CGFloat? = nil
     var centeredLines: Bool = false
+
+    // Custom pronunciation phonetic hints (`#39`, defaulted for backward compatibility)
+    var phoneticHints: [Int: String] = [:]
+    var phoneticHintsRevision: Int = 0
     var isTranslucentSurface: Bool = false
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -198,12 +202,15 @@ struct SpeechScrollView: View {
     @State private var containerHeight: CGFloat = 0
     @State private var isUserScrolling: Bool = false
     @State private var stableTopLineCenter: CGFloat?
+    @State private var stableLineZeroRubyOffset: CGFloat = 0
     @State private var stableLineAdvance: CGFloat?
     @State private var allowsNextBackwardTrackingUpdate = false
     @State private var hasAppliedTrackingTarget = false
     @State private var anchoredLayoutWidth: CGFloat = 0
     @State private var anchoredLineSpacing: CGFloat = 0
     @State private var anchoredParagraphBreakBeforeWordIndices: Set<Int> = []
+    @State private var anchoredPhoneticHintsRevision: Int = 0
+    @State private var anchoredPhoneticHintsCount: Int = 0
     @State private var isAnimatingReadingPositionChange = false
     @State private var readingPositionAnimationGeneration = 0
     @State private var lastScrollPreservationRevision: Int = 0
@@ -304,6 +311,8 @@ struct SpeechScrollView: View {
                     lineSpacingMultiplier: lineSpacingMultiplier,
                     emphasizedFont: effectiveEmphasizedFont,
                     emphasisColor: emphasisColor,
+                    phoneticHints: phoneticHints,
+                    phoneticHintsRevision: phoneticHintsRevision,
                     isDarkSurface: isDarkSurface,
                     isTranslucentSurface: isTranslucentSurface,
                     increaseContrast: colorSchemeContrast == .increased
@@ -316,7 +325,9 @@ struct SpeechScrollView: View {
                     let spacingChanged = abs(anchoredLineSpacing - effectiveLineSpacing) > 0.5
                     let paragraphLayoutChanged = anchoredParagraphBreakBeforeWordIndices
                         != paragraphBreakBeforeWordIndices
-                    if widthChanged || spacingChanged || paragraphLayoutChanged {
+                    let hintsLayoutChanged = anchoredPhoneticHintsRevision != phoneticHintsRevision
+                        || anchoredPhoneticHintsCount != phoneticHints.count
+                    if widthChanged || spacingChanged || paragraphLayoutChanged || hintsLayoutChanged {
                         hasAppliedTrackingTarget = false
                     }
                     captureStableLineMetrics(from: positions)
@@ -326,14 +337,18 @@ struct SpeechScrollView: View {
                         anchoredLayoutWidth = effectiveTextWidth
                         anchoredLineSpacing = effectiveLineSpacing
                         anchoredParagraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
+                        anchoredPhoneticHintsRevision = phoneticHintsRevision
+                        anchoredPhoneticHintsCount = phoneticHints.count
                         recalculateTracking(containerHeight: containerHeight, force: true)
                         return
                     }
-                    if (wasEmpty || widthChanged || spacingChanged || paragraphLayoutChanged),
+                    if (wasEmpty || widthChanged || spacingChanged || paragraphLayoutChanged || hintsLayoutChanged),
                        !positions.isEmpty {
                         anchoredLayoutWidth = effectiveTextWidth
                         anchoredLineSpacing = effectiveLineSpacing
                         anchoredParagraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
+                        anchoredPhoneticHintsRevision = phoneticHintsRevision
+                        anchoredPhoneticHintsCount = phoneticHints.count
                         recalculateTracking(containerHeight: containerHeight)
                     }
                 }
@@ -423,6 +438,8 @@ struct SpeechScrollView: View {
                 anchoredLayoutWidth = 0
                 anchoredLineSpacing = 0
                 anchoredParagraphBreakBeforeWordIndices = []
+                anchoredPhoneticHintsRevision = 0
+                anchoredPhoneticHintsCount = 0
             }
             .onChange(of: scrollPreservationRevision) { _, newRevision in
                 guard newRevision != lastScrollPreservationRevision else { return }
@@ -461,6 +478,22 @@ struct SpeechScrollView: View {
             }
             .onChange(of: horizontalMarginPercent) { _, _ in
                 resetAnchorMetricsAndRecalculate()
+            }
+            .onChange(of: phoneticHintsRevision) { _, _ in
+                manualOffset = 0
+                stableTopLineCenter = nil
+                stableLineAdvance = nil
+                allowsNextBackwardTrackingUpdate = true
+                hasAppliedTrackingTarget = false
+                anchoredPhoneticHintsRevision = -1
+            }
+            .onChange(of: phoneticHints.count) { _, _ in
+                manualOffset = 0
+                stableTopLineCenter = nil
+                stableLineAdvance = nil
+                allowsNextBackwardTrackingUpdate = true
+                hasAppliedTrackingTarget = false
+                anchoredPhoneticHintsCount = -1
             }
             .onChange(of: lineSpacingOverride) { _, _ in
                 manualOffset = 0
@@ -685,8 +718,9 @@ struct SpeechScrollView: View {
             return rowHeight * 0.5 + fallbackAdvance
         }
 
-        return (stableTopLineCenter ?? rowHeight * 0.5)
-            + (stableLineAdvance ?? fallbackAdvance)
+        let baseTop = (stableTopLineCenter ?? rowHeight * 0.5)
+            - (stableTopLineCenter != nil ? stableLineZeroRubyOffset : 0)
+        return baseTop + (stableLineAdvance ?? fallbackAdvance)
     }
 
     /// Capture actual row geometry only when word 0 is visible so mid-script culled lines
@@ -705,7 +739,11 @@ struct SpeechScrollView: View {
             }
         }
         guard let firstLine = measuredLines.first else { return }
+        let rubyHeadroom: CGFloat = phoneticHints.isEmpty
+            ? 0
+            : PhoneticHintTypography.headroom(forBodyPointSize: font.pointSize)
         if stableTopLineCenter == nil, firstLine.wordIDs.contains(0) {
+            let firstHasRuby = !phoneticHints.isEmpty && firstLine.wordIDs.contains { phoneticHints[$0] != nil }
             let word0LockedHeader: CGFloat
             if promptScript?.words.first?.isLocked == true {
                 word0LockedHeader = DanteLockedBlockStyle.headerHeight(forPromptFontSize: font.pointSize)
@@ -713,12 +751,17 @@ struct SpeechScrollView: View {
                 word0LockedHeader = 0
             }
             stableTopLineCenter = max(uniformRowHeight * 0.5, firstLine.y - word0LockedHeader)
+            stableLineZeroRubyOffset = firstHasRuby ? rubyHeadroom : 0
         }
         if stableLineAdvance == nil, measuredLines.count > 1 {
             let lockedLookup = promptScript?.words
             for index in 1..<measuredLines.count {
                 let firstWordID = measuredLines[index].wordIDs.min() ?? -1
                 guard !paragraphBreakBeforeWordIndices.contains(firstWordID) else { continue }
+                if !phoneticHints.isEmpty,
+                   measuredLines[index].wordIDs.contains(where: { phoneticHints[$0] != nil }) {
+                    continue
+                }
                 if let words = lockedLookup,
                    firstWordID > 0,
                    firstWordID < words.count,
@@ -806,6 +849,8 @@ struct WordFlowLayoutSnapshot {
     let items: [WordItem]
     let lines: [[WordItem]]
     let paragraphPrefixCounts: [Int]
+    let rubyPrefixCounts: [Int]
+    let reservedHintWidths: [Int: CGFloat]
     let lineLockedBlockIndices: [Int32]
     let lineStartsLockedBlock: [Bool]
     let lineEndsLockedBlock: [Bool]
@@ -838,12 +883,24 @@ struct WordFlowLayout: View {
     var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
     var emphasizedFont: NSFont? = nil
     var emphasisColor: Color = Color(red: 1.0, green: 0.84, blue: 0.04)
+
+    // Custom pronunciation phonetic hints (`#39`, appended with defaults for backward compatibility)
+    var phoneticHints: [Int: String] = [:]
+    var phoneticHintsRevision: Int = 0
     var isDarkSurface: Bool = true
     var isTranslucentSurface: Bool = false
     var increaseContrast: Bool = false
 
     private var effectiveEmphasizedFont: NSFont {
         emphasizedFont ?? font
+    }
+
+    private var rubyFontSize: CGFloat {
+        PhoneticHintTypography.fontSize(forBodyPointSize: font.pointSize)
+    }
+
+    private var rubyHeadroom: CGFloat {
+        phoneticHints.isEmpty ? 0 : PhoneticHintTypography.headroom(forBodyPointSize: font.pointSize)
     }
 
     private var lineSpacing: CGFloat {
@@ -903,6 +960,9 @@ struct WordFlowLayout: View {
         let paragraphBreakHash: Int
         let emphasisCount: Int
         let headingCount: Int
+        let phoneticHintsCount: Int
+        let phoneticHintsRevision: Int
+        let isTranslucentSurface: Bool
         let lockedBlockCount: Int
     }
 
@@ -912,6 +972,7 @@ struct WordFlowLayout: View {
         let paragraphBreaks: Set<Int>
         let emphasisRanges: [Range<Int>]
         let chapterHeadings: [PromptChapterHeading]
+        let phoneticHints: [Int: String]
         let lockedBlocks: [PromptLockedBlock]
         let snapshot: WordFlowLayoutSnapshot
 
@@ -921,6 +982,7 @@ struct WordFlowLayout: View {
             paragraphBreaks: Set<Int>,
             emphasisRanges: [Range<Int>],
             chapterHeadings: [PromptChapterHeading],
+            phoneticHints: [Int: String],
             lockedBlocks: [PromptLockedBlock],
             snapshot: WordFlowLayoutSnapshot
         ) {
@@ -929,6 +991,7 @@ struct WordFlowLayout: View {
             self.paragraphBreaks = paragraphBreaks
             self.emphasisRanges = emphasisRanges
             self.chapterHeadings = chapterHeadings
+            self.phoneticHints = phoneticHints
             self.lockedBlocks = lockedBlocks
             self.snapshot = snapshot
         }
@@ -941,7 +1004,7 @@ struct WordFlowLayout: View {
         cachedLayout()
     }
 
-    private func cachedLayout() -> WordFlowLayoutSnapshot {
+    internal func cachedLayout() -> WordFlowLayoutSnapshot {
         let effEmpFont = effectiveEmphasizedFont
         let currentEmphasisRanges = promptScript?.emphasisRanges ?? []
         let currentChapterHeadings = promptScript?.chapterHeadings ?? []
@@ -958,18 +1021,25 @@ struct WordFlowLayout: View {
             paragraphBreakHash: paragraphBreakBeforeWordIndices.hashValue,
             emphasisCount: currentEmphasisRanges.count,
             headingCount: currentChapterHeadings.count,
+            phoneticHintsCount: phoneticHints.count,
+            phoneticHintsRevision: phoneticHintsRevision,
+            isTranslucentSurface: isTranslucentSurface,
             lockedBlockCount: currentLockedBlocks.count
         )
 
         if let hitIndex = Self._cacheLRU.firstIndex(where: { entry in
             guard entry.key == key else { return false }
             if contentRevision != 0 {
-                return true
+                if phoneticHints.isEmpty || phoneticHintsRevision != 0 {
+                    return true
+                }
+                return entry.phoneticHints == phoneticHints
             }
             return entry.words == words
                 && entry.paragraphBreaks == paragraphBreakBeforeWordIndices
                 && entry.emphasisRanges == currentEmphasisRanges
                 && entry.chapterHeadings == currentChapterHeadings
+                && (phoneticHints.isEmpty || entry.phoneticHints == phoneticHints)
                 && entry.lockedBlocks == currentLockedBlocks
         }) {
             let entry = Self._cacheLRU[hitIndex]
@@ -981,11 +1051,17 @@ struct WordFlowLayout: View {
         }
 
         let items = buildItems()
-        let lines = buildLines(items: items)
+        let (lines, reservedHintWidths) = buildLines(items: items)
         let lineCount = lines.count
 
         var paragraphPrefixCounts = [0]
         paragraphPrefixCounts.reserveCapacity(lineCount + 1)
+
+        let hasHints = !phoneticHints.isEmpty
+        var rubyPrefixCounts: [Int] = hasHints ? [0] : []
+        if hasHints {
+            rubyPrefixCounts.reserveCapacity(lineCount + 1)
+        }
 
         var lineLockedBlockIndices: [Int32] = []
         lineLockedBlockIndices.reserveCapacity(lineCount)
@@ -1022,18 +1098,27 @@ struct WordFlowLayout: View {
             lockedFooterPrefixCounts.append(
                 lockedFooterPrefixCounts[idx] + (endsLocked ? 1 : 0)
             )
+            if hasHints {
+                let lineHasHint = lines[idx].contains { phoneticHints[$0.id] != nil }
+                rubyPrefixCounts.append(
+                    rubyPrefixCounts[rubyPrefixCounts.count - 1] + (lineHasHint ? 1 : 0)
+                )
+            }
         }
 
         let snapshot = WordFlowLayoutSnapshot(
             items: items,
             lines: lines,
             paragraphPrefixCounts: paragraphPrefixCounts,
+            rubyPrefixCounts: rubyPrefixCounts,
+            reservedHintWidths: reservedHintWidths,
             lineLockedBlockIndices: lineLockedBlockIndices,
             lineStartsLockedBlock: lineStartsLockedBlock,
             lineEndsLockedBlock: lineEndsLockedBlock,
             lockedHeaderPrefixCounts: lockedHeaderPrefixCounts,
             lockedFooterPrefixCounts: lockedFooterPrefixCounts
         )
+        let shouldRetainHintsForEquality = (contentRevision == 0 || phoneticHintsRevision == 0) && !phoneticHints.isEmpty
 
         let entry = LayoutCacheEntry(
             key: key,
@@ -1041,6 +1126,7 @@ struct WordFlowLayout: View {
             paragraphBreaks: contentRevision == 0 ? paragraphBreakBeforeWordIndices : [],
             emphasisRanges: contentRevision == 0 ? currentEmphasisRanges : [],
             chapterHeadings: contentRevision == 0 ? currentChapterHeadings : [],
+            phoneticHints: shouldRetainHintsForEquality ? phoneticHints : [:],
             lockedBlocks: contentRevision == 0 ? currentLockedBlocks : [],
             snapshot: snapshot
         )
@@ -1087,6 +1173,8 @@ struct WordFlowLayout: View {
         let items = snapshot.items
         let lines = snapshot.lines
         let paragraphPrefixCounts = snapshot.paragraphPrefixCounts
+        let rubyPrefixCounts = snapshot.rubyPrefixCounts
+        let reservedHintWidths = snapshot.reservedHintWidths
         let lockedHeaderPrefixCounts = snapshot.lockedHeaderPrefixCounts
         let lockedFooterPrefixCounts = snapshot.lockedFooterPrefixCounts
         let nextIdx = nextWordIndex(items: items)
@@ -1095,6 +1183,8 @@ struct WordFlowLayout: View {
         let horizontalAlignment: HorizontalAlignment = centeredLines ? .center : (rtl ? .trailing : .leading)
         let frameAlignment: Alignment = centeredLines ? .center : (rtl ? .trailing : .leading)
         let paragraphGap = effectiveParagraphExtraSpacing
+        let rubyGap = rubyHeadroom
+        let hasRubyLines = !rubyPrefixCounts.isEmpty
         let lockedTokens = lockedOverlayTokens
         let lockedHeaderHeight = lockedTokens.headerHeight
         let lockedBottomPad: CGFloat = 6
@@ -1111,6 +1201,7 @@ struct WordFlowLayout: View {
         let lineTop: (Int) -> CGFloat = { lineIndex in
             CGFloat(lineIndex) * lineH
                 + CGFloat(paragraphPrefixCounts[lineIndex]) * paragraphGap
+                + (hasRubyLines ? CGFloat(rubyPrefixCounts[lineIndex]) * rubyGap : 0)
                 + CGFloat(lockedHeaderPrefixCounts[lineIndex]) * lockedHeaderHeight
                 + CGFloat(lockedFooterPrefixCounts[lineIndex]) * lockedBottomPad
         }
@@ -1131,7 +1222,7 @@ struct WordFlowLayout: View {
                     hi = mid
                 }
             }
-            return lo
+            return min(lo, totalLines)
         }()
         let endLine: Int = {
             guard canCull else { return totalLines }
@@ -1146,7 +1237,7 @@ struct WordFlowLayout: View {
                     hi = mid
                 }
             }
-            return max(startLine, lo)
+            return max(startLine, min(lo, totalLines))
         }()
 
         // For RTL scripts (Arabic, Hebrew, Persian, Urdu), flip the layout direction
@@ -1161,16 +1252,24 @@ struct WordFlowLayout: View {
             ForEach(startLine..<endLine, id: \.self) { lineIdx in
                 let beginsParagraph = paragraphPrefixCounts[lineIdx + 1]
                     > paragraphPrefixCounts[lineIdx]
+                let lineHasRuby = hasRubyLines && (rubyPrefixCounts[lineIdx + 1] > rubyPrefixCounts[lineIdx])
+                let topParagraphPad: CGFloat = beginsParagraph ? paragraphGap : 0
+                let topRubyPad: CGFloat = lineHasRuby ? rubyGap : 0
                 let isLockedLine = snapshot.lineLockedBlockIndices[lineIdx] >= 0
                 let startsLocked = snapshot.lineStartsLockedBlock[lineIdx]
                 let endsLocked = snapshot.lineEndsLockedBlock[lineIdx]
-                let topExtra = (beginsParagraph ? paragraphGap : 0) + (startsLocked ? lockedHeaderHeight : 0)
+                let topExtra = topParagraphPad + topRubyPad + (startsLocked ? lockedHeaderHeight : 0)
                 let bottomExtra: CGFloat = endsLocked ? lockedBottomPad : 0
 
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     ForEach(lines[lineIdx], id: \.id) { item in
-                        wordView(for: item, isNextWord: item.id == nextIdx)
-                            .id(item.id)
+                        wordView(
+                            for: item,
+                            isNextWord: item.id == nextIdx,
+                            reservedWidth: reservedHintWidths[item.id],
+                            isRightToLeft: rtl
+                        )
+                        .id(item.id)
                     }
                 }
                 .padding(.leading, isLockedLine ? lockedHorizontalLeadingInset : 0)
@@ -1266,7 +1365,12 @@ struct WordFlowLayout: View {
     }
 
     @ViewBuilder
-    private func wordView(for item: WordItem, isNextWord: Bool) -> some View {
+    private func wordView(
+        for item: WordItem,
+        isNextWord: Bool,
+        reservedWidth: CGFloat?,
+        isRightToLeft: Bool
+    ) -> some View {
         let wordLen = item.word.count
         let charsIntoWord = highlightedCharCount - item.charOffset
         let litCount = max(0, min(wordLen, charsIntoWord))
@@ -1280,7 +1384,7 @@ struct WordFlowLayout: View {
             isCurrentWord: isCurrentWord
         )
 
-        baseView
+        let anchoredWord = baseView
             .background(
                 GeometryReader { wordGeo in
                     Color.clear.preference(
@@ -1289,10 +1393,61 @@ struct WordFlowLayout: View {
                     )
                 }
             )
-            .contentShape(Rectangle())
-            .onTapGesture {
-                onWordTap?(item.charOffset)
-            }
+
+        if let hint = phoneticHints[item.id], !hint.isEmpty {
+            let rgb = PhoneticHintTypography.resolvedRGB(
+                isDarkSurface: isDarkSurface,
+                isTranslucentSurface: isTranslucentSurface
+            )
+            let opacity = PhoneticHintTypography.opacity(
+                isRead: isFullyLit,
+                isCurrentWord: isCurrentWord,
+                isTracking: highlightWords
+            )
+            let hintColor = Color(red: rgb.red, green: rgb.green, blue: rgb.blue).opacity(opacity)
+            let maxHintWidth = min(containerWidth, max(reservedWidth ?? 0, min(containerWidth * 0.45, 260)))
+
+            anchoredWord
+                .frame(
+                    minWidth: reservedWidth,
+                    alignment: .center
+                )
+                .overlay(alignment: .top) {
+                    Text(hint)
+                        .font(.system(size: rubyFontSize, weight: .medium))
+                        .tracking(rubyFontSize * 0.02)
+                        .foregroundStyle(hintColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.horizontal, isTranslucentSurface ? 4 : 0)
+                        .padding(.vertical, isTranslucentSurface ? 1 : 0)
+                        .background {
+                            if isTranslucentSurface {
+                                let pillOpacity = (highlightWords && isFullyLit && !isCurrentWord) ? 0.14 : 0.36
+                                Capsule()
+                                    .fill(
+                                        (isDarkSurface ? Color.black : Color.white)
+                                            .opacity(pillOpacity)
+                                    )
+                            }
+                        }
+                        .frame(maxWidth: maxHintWidth)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .offset(y: -(rubyHeadroom - 1))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onWordTap?(item.charOffset)
+                }
+        } else {
+            anchoredWord
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onWordTap?(item.charOffset)
+                }
+        }
     }
 
     private func wordText(for item: WordItem, isFullyLit: Bool, isCurrentWord: Bool) -> Text {
@@ -1428,7 +1583,7 @@ struct WordFlowLayout: View {
         return false
     }
 
-    private func buildLines(items: [WordItem]) -> [[WordItem]] {
+    private func buildLines(items: [WordItem]) -> (lines: [[WordItem]], reservedHintWidths: [Int: CGFloat]) {
         var lines: [[WordItem]] = [[]]
         var currentLineWidth: CGFloat = 0
         let effEmpFont = effectiveEmphasizedFont
@@ -1438,6 +1593,17 @@ struct WordFlowLayout: View {
         var widths: [String: CGFloat] = [:]
         var emphasizedWidths: [String: CGFloat] = [:]
         var prevLockedBlockIndex: Int32 = -1
+
+        let hasHints = !phoneticHints.isEmpty
+        let rubyAttrs: [NSAttributedString.Key: Any] = hasHints
+            ? [
+                .font: NSFont.systemFont(ofSize: rubyFontSize, weight: .medium),
+                .kern: rubyFontSize * 0.02
+            ]
+            : [:]
+        let pillExtraPadding: CGFloat = isTranslucentSurface ? 10 : 0
+        var rubyWidths: [String: CGFloat] = [:]
+        var reservedHintWidths: [Int: CGFloat] = [:]
 
         for (index, item) in items.enumerated() {
             let isLockedTransition = index > 0 && item.lockedBlockIndex != prevLockedBlockIndex
@@ -1466,16 +1632,36 @@ struct WordFlowLayout: View {
                     wordWidth = measured + trailing
                 }
             }
+
             let lineWidthLimit = item.isLocked ? lockedWidthLimit : containerWidth
-            if currentLineWidth + wordWidth > lineWidthLimit && !lines[lines.count - 1].isEmpty {
+            var layoutWidth = wordWidth
+            if hasHints, let hint = phoneticHints[item.id], !hint.isEmpty {
+                let measuredHint: CGFloat
+                if let cached = rubyWidths[hint] {
+                    measuredHint = cached
+                } else {
+                    let w = ceil((hint as NSString).size(withAttributes: rubyAttrs).width)
+                    rubyWidths[hint] = w
+                    measuredHint = w
+                }
+                let desired = measuredHint + pillExtraPadding + PhoneticHintTypography.horizontalGutter
+                let maxReserved = min(lineWidthLimit, max(wordWidth * 1.5, lineWidthLimit * 0.45))
+                let capped = min(desired, maxReserved)
+                if capped > wordWidth {
+                    layoutWidth = capped
+                    reservedHintWidths[item.id] = capped
+                }
+            }
+
+            if currentLineWidth + layoutWidth > lineWidthLimit && !lines[lines.count - 1].isEmpty {
                 lines.append([])
                 currentLineWidth = 0
             }
             lines[lines.count - 1].append(item)
-            currentLineWidth += wordWidth
+            currentLineWidth += layoutWidth
             prevLockedBlockIndex = item.lockedBlockIndex
         }
-        return lines
+        return (lines, reservedHintWidths)
     }
 }
 

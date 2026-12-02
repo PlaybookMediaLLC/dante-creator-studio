@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Bindable var model: AppModel
     var onOpenStudioRemote: (() -> Void)? = nil
     @State private var locales: [Locale] = []
+    @State private var isShowingPronunciationEditor = false
 
     var body: some View {
         NavigationStack {
@@ -170,6 +171,35 @@ struct SettingsView: View {
                     Text("Script Speakability")
                 } footer: {
                     Text("Highlights breath traps, tongue-twisters, and dense paragraphs while writing. Optional pronunciation hints add Smart-Follow-safe cues like [one thousand two hundred dollars] when formatting for teleprompter.")
+                }
+
+                Section {
+                    Toggle("Show phonetic guides on teleprompter", isOn: $model.showPhoneticHints)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsShowPhoneticHintsToggle")
+
+                    Button {
+                        isShowingPronunciationEditor = true
+                    } label: {
+                        HStack {
+                            Label("Pronunciation Dictionary", systemImage: "character.book.closed")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text("\(model.pronunciationDictionary.activeEntries.count)")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .accessibilityValue("\(model.pronunciationDictionary.activeEntries.count) entries")
+                    .accessibilityIdentifier("settingsPronunciationDictionaryButton")
+                } header: {
+                    Text("Pronunciation Dictionary")
+                } footer: {
+                    Text("Displays subtle phonetic guides above matched terms on the teleprompter and teaches Word Tracking how you pronounce names, acronyms, and jargon. Syncs via iCloud.")
                 }
 
                 Section {
@@ -730,6 +760,21 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(model.appAppearance.colorScheme)
+        .sheet(isPresented: $isShowingPronunciationEditor) {
+            PronunciationEditorSheet(
+                scriptID: model.selectedScriptID,
+                rawScriptText: model.activePages.joined(separator: "\n\n"),
+                localeIdentifier: model.effectiveSpeechLocaleIdentifier,
+                dictionary: Binding(
+                    get: { model.pronunciationDictionary },
+                    set: { _ in }
+                ),
+                onSave: { updated in
+                    model.savePronunciationDictionary(updated)
+                }
+            )
+            .preferredColorScheme(model.appAppearance.colorScheme)
+        }
         .task {
             guard locales.isEmpty else { return }
             let supported = await Task.detached(priority: .userInitiated) {

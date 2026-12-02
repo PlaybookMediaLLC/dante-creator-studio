@@ -102,6 +102,10 @@ class OverlayContent {
     var activeCardIndex: Int = 0
     var cardElapsedSeconds: Int = 0
 
+    // Custom pronunciation phonetic hints (`#39`)
+    var phoneticHints: [Int: String] = [:]
+    var phoneticHintsRevision: Int = 0
+
     private static var nextContentRevision: Int = 0
 
     static func allocateContentRevision() -> Int {
@@ -131,6 +135,30 @@ class OverlayContent {
         contentRevision = Self.allocateContentRevision()
     }
 
+    func refreshPronunciationHints(
+        scriptID: UUID?,
+        localeIdentifier: String,
+        dictionary: PronunciationDictionary
+    ) {
+        let resolved = dictionary.phoneticHints(
+            for: promptScript,
+            scriptID: scriptID,
+            localeIdentifier: localeIdentifier
+        )
+        if resolved != phoneticHints {
+            phoneticHints = resolved
+            phoneticHintsRevision &+= 1
+            if phoneticHintsRevision == 0 {
+                phoneticHintsRevision = 1
+            }
+        }
+    }
+
+    func copyPronunciationHints(from source: OverlayContent) {
+        phoneticHints = source.phoneticHints
+        phoneticHintsRevision = source.phoneticHintsRevision
+    }
+
     // Pre-roll countdown & global hotkey status
     var preRollRemaining: Int = 0
     var preRollTotal: Int = 0
@@ -155,6 +183,8 @@ class OverlayContent {
         talkingPointsDeck = nil
         activeCardIndex = 0
         cardElapsedSeconds = 0
+        phoneticHints = [:]
+        phoneticHintsRevision = 0
         contentResetRevision &+= 1
         isAccessibilityBannerDismissed = bannerDismissedForLaunch
     }
@@ -169,6 +199,9 @@ class NotchOverlayController: NSObject {
     let overlayContent = OverlayContent()
     let takeSession = TakeSessionController()
     private let takeHistoryStore: TakeHistoryStore
+    private let dictionaryProvider: () -> PronunciationDictionary
+    private let scriptLocaleProvider: (UUID?) -> String?
+    private var activeScriptID: UUID? = nil
     private let hardwareBridge = HardwareControlBridge()
     private var keyMonitor: StudioKeyMonitor?
     private var preRollCoordinator: PreRollCountdownCoordinator?
@@ -305,9 +338,92 @@ class NotchOverlayController: NSObject {
         overlayContent.isAccessibilityBannerDismissed = true
     }
 
-    init(takeHistoryStore: TakeHistoryStore? = nil) {
+    init(
+        takeHistoryStore: TakeHistoryStore? = nil,
+        dictionaryProvider: (() -> PronunciationDictionary)? = nil,
+        scriptLocaleProvider: ((UUID?) -> String?)? = nil
+    ) {
         self.takeHistoryStore = takeHistoryStore ?? .shared
+        self.dictionaryProvider = dictionaryProvider ?? { ScriptLibraryStore.shared.pronunciationDictionary }
+        self.scriptLocaleProvider = scriptLocaleProvider ?? { id in
+            guard let id else { return nil }
+            return ScriptLibraryStore.shared.scripts.first(where: { $0.id == id })?.localeIdentifier
+        }
         super.init()
+    }
+
+    private var resolvedSpeechLocale: String {
+        LocalizedNarrationCoordinator.effectiveLocale(
+            scriptLocaleIdentifier: scriptLocaleProvider(activeScriptID),
+            globalSpeechLocale: NotchSettings.shared.speechLocale
+        )
+    }
+
+    func refreshPronunciationHintsForCurrentContent() {
+        overlayContent.refreshPronunciationHints(
+            scriptID: activeScriptID,
+            localeIdentifier: resolvedSpeechLocale,
+            dictionary: dictionaryProvider()
+        )
+    }
+
+    func refreshPronunciationForActiveSession() {
+        refreshPronunciationHintsForCurrentContent()
+        guard !overlayContent.isPreRollActive,
+              NotchSettings.shared.listeningMode != .classic else { return }
+        let recognitionText: String
+        if let deck = overlayContent.talkingPointsDeck {
+            recognitionText = deck.spokenPromptScript.rawText
+        } else {
+            recognitionText = activePromptText
+        }
+        guard !recognitionText.isEmpty else { return }
+        updateSpeechRecognitionText(
+            recognitionText,
+            preservingCharCount: speechRecognizer.recognizedCharCount
+        )
+    }
+
+    private func resolvedPromptScriptForRecognition(_ text: String) -> PromptScript {
+        if overlayContent.promptScript.rawText == text {
+            return overlayContent.promptScript
+        }
+        return PromptScript(text)
+    }
+
+    private func startSpeechRecognition(with text: String) {
+        let dictionary = dictionaryProvider()
+        let locale = resolvedSpeechLocale
+        let aliases = dictionary.asrAliasMap(for: activeScriptID, localeIdentifier: locale)
+        let contextualTerms = dictionary.contextualStrings(
+            for: resolvedPromptScriptForRecognition(text),
+            scriptID: activeScriptID,
+            localeIdentifier: locale,
+            limit: 50
+        )
+        speechRecognizer.start(
+            with: text,
+            speechAliases: aliases,
+            contextualTerms: contextualTerms
+        )
+    }
+
+    func updateSpeechRecognitionText(_ text: String, preservingCharCount offset: Int) {
+        let dictionary = dictionaryProvider()
+        let locale = resolvedSpeechLocale
+        let aliases = dictionary.asrAliasMap(for: activeScriptID, localeIdentifier: locale)
+        let contextualTerms = dictionary.contextualStrings(
+            for: resolvedPromptScriptForRecognition(text),
+            scriptID: activeScriptID,
+            localeIdentifier: locale,
+            limit: 50
+        )
+        speechRecognizer.updateText(
+            text,
+            preservingCharCount: offset,
+            speechAliases: aliases,
+            contextualTerms: contextualTerms
+        )
     }
 
     var isActiveSession: Bool {
@@ -347,6 +463,7 @@ class NotchOverlayController: NSObject {
             TextreamService.shared.advanceToNextPage()
         }
         self.activePromptText = text
+        self.activeScriptID = scriptID
         observeDismiss()
 
         // Populate overlay content & start a new TakeTimelineRecorder session
@@ -507,12 +624,14 @@ class NotchOverlayController: NSObject {
             overlayContent.paragraphBreakBeforeWordIndices = []
             overlayContent.totalCharCount = spokenPrompt.characterCount
             overlayContent.contentRevision = OverlayContent.allocateContentRevision()
+            refreshPronunciationHintsForCurrentContent()
             return (displayWords, spokenPrompt, spokenPrompt.text)
         } else {
             overlayContent.talkingPointsDeck = nil
             overlayContent.activeCardIndex = 0
             overlayContent.cardElapsedSeconds = 0
             overlayContent.applyScriptText(rawText)
+            refreshPronunciationHintsForCurrentContent()
             return (overlayContent.words, overlayContent.promptScript, rawText)
         }
     }
@@ -529,7 +648,7 @@ class NotchOverlayController: NSObject {
 
         // Word tracking & silence-paused need the microphone; classic does not
         if NotchSettings.shared.listeningMode != .classic {
-            speechRecognizer.start(with: takeText)
+            startSpeechRecognition(with: takeText)
         }
     }
 
@@ -556,7 +675,7 @@ class NotchOverlayController: NSObject {
            !recognitionText.isEmpty,
            !speechRecognizer.isListening,
            !speechRecognizer.isStarting {
-            speechRecognizer.start(with: recognitionText)
+            startSpeechRecognition(with: recognitionText)
         }
     }
 
@@ -613,7 +732,7 @@ class NotchOverlayController: NSObject {
 
         let settings = NotchSettings.shared
         if !takeSession.isAwaitingOBSStart && settings.listeningMode != .classic {
-            speechRecognizer.start(with: recognitionText)
+            startSpeechRecognition(with: recognitionText)
             if settings.displayMode == .talkingPoints,
                startAtLastCard,
                let deck = overlayContent.talkingPointsDeck,
@@ -701,7 +820,7 @@ class NotchOverlayController: NSObject {
         )
 
         if settings.listeningMode != .classic {
-            speechRecognizer.start(with: recognitionText)
+            startSpeechRecognition(with: recognitionText)
         }
         updateTalkingPointsTimerLifecycle()
     }
@@ -747,7 +866,7 @@ class NotchOverlayController: NSObject {
 
         takeSession.updateScript(promptScript, preservingCharacterOffset: mappedOffset)
         if NotchSettings.shared.listeningMode != .classic {
-            speechRecognizer.updateText(recognitionText, preservingCharCount: mappedOffset)
+            updateSpeechRecognitionText(recognitionText, preservingCharCount: mappedOffset)
             if speechRecognizer.isListening {
                 speechRecognizer.jumpTo(charOffset: mappedOffset, forceTaskRestart: true)
             }
@@ -1023,12 +1142,13 @@ class NotchOverlayController: NSObject {
         overlayContent.paragraphBreakBeforeWordIndices = finalParagraphBreaks
         overlayContent.totalCharCount = finalTotalChars
         overlayContent.contentRevision = OverlayContent.allocateContentRevision()
+        refreshPronunciationHintsForCurrentContent()
         overlayContent.inlineEditTargetCharOffset = finalPreservedOffset
         overlayContent.inlineEditError = nil
 
         // Update speech recognizer & take analytics in-place without resetting timers or recording false retakes.
         if settings.listeningMode != .classic {
-            speechRecognizer.updateText(recognitionText, preservingCharCount: finalPreservedOffset)
+            updateSpeechRecognitionText(recognitionText, preservingCharCount: finalPreservedOffset)
         }
         takeSession.updateScript(
             finalPromptScript,
@@ -3405,7 +3525,10 @@ struct NotchOverlayView: View {
                                 showParagraphDividerDots: settings.showParagraphDividers,
                                 lineSpacingOverride: fitResult?.extraLineSpacing,
                                 paragraphSpacingOverride: fitResult?.paragraphSpacing,
-                                centeredLines: fitResult != nil && settings.smartTextFitCenterText
+                                centeredLines: fitResult != nil && settings.smartTextFitCenterText,
+                                phoneticHints: settings.showPhoneticHints ? content.phoneticHints : [:],
+                                phoneticHintsRevision: settings.showPhoneticHints ? content.phoneticHintsRevision : 0,
+                                isTranslucentSurface: settings.overlayTransparency
                             )
                             .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
                             .opacity(content.isPreRollActive ? 0.28 : 1.0)
@@ -4722,6 +4845,8 @@ struct FloatingOverlayView: View {
                                 lineSpacingOverride: fitResult?.extraLineSpacing,
                                 paragraphSpacingOverride: fitResult?.paragraphSpacing,
                                 centeredLines: fitResult != nil && settings.smartTextFitCenterText,
+                                phoneticHints: settings.showPhoneticHints ? content.phoneticHints : [:],
+                                phoneticHintsRevision: settings.showPhoneticHints ? content.phoneticHintsRevision : 0,
                                 isTranslucentSurface: settings.floatingGlassEffect
                             )
                             .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")

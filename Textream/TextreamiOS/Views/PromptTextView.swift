@@ -76,7 +76,8 @@ struct PromptReadingAnchorLayout {
         lineHeight: CGFloat,
         position: PromptReadingPosition,
         topOverlayClearance: CGFloat,
-        bottomOverlayClearance: CGFloat
+        bottomOverlayClearance: CGFloat,
+        rubyTopClearance: CGFloat = 0
     ) -> CGFloat {
         let safeViewportHeight = max(0, viewportHeight)
         let halfLineHeight = max(0, lineHeight * 0.5)
@@ -84,7 +85,7 @@ struct PromptReadingAnchorLayout {
         let maximumLineCenter = max(minimumLineCenter, safeViewportHeight - minimumLineCenter)
         let lowerBound = max(
             minimumLineCenter,
-            max(0, topOverlayClearance) + overlayGap + halfLineHeight
+            max(0, topOverlayClearance) + max(0, rubyTopClearance) + overlayGap + halfLineHeight
         )
         let upperBound = min(
             maximumLineCenter,
@@ -181,6 +182,26 @@ struct PromptTextView: UIViewRepresentable {
     var allowsCameraFocusGestures: Bool = false
     var onCameraFocusWindowTap: ((CGPoint) -> Void)? = nil
     var onCameraFocusLockWindowLongPress: ((CGPoint) -> Void)? = nil
+    var phoneticHints: [Int: String] = [:]
+    var phoneticHintsRevision: Int = 0
+    var isCameraBackdrop: Bool = false
+
+    static func resolvedLineSpacing(
+        lineSpacingOverride: CGFloat?,
+        lineSpacingMultiplier: Double,
+        fontPointSize: CGFloat,
+        hasPhoneticHints: Bool
+    ) -> CGFloat {
+        let resolvedBase = lineSpacingOverride.flatMap { $0.isFinite ? max(0, $0) : nil }
+            ?? ReadingErgonomicsLayout.iOSLineSpacing(
+                fontPointSize: fontPointSize,
+                multiplier: lineSpacingMultiplier
+            )
+        let rubyFloor: CGFloat = hasPhoneticHints
+            ? PhoneticHintTypography.headroom(forBodyPointSize: fontPointSize)
+            : 0
+        return max(resolvedBase, rubyFloor)
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -261,7 +282,8 @@ struct PromptTextView: UIViewRepresentable {
                 String(format: "%.3f", parent.lineSpacingMultiplier),
                 parent.lineSpacingOverride.map { String(format: "%.2f", $0) } ?? "d",
                 parent.paragraphSpacingOverride.map { String(format: "%.2f", $0) } ?? "d",
-                String(parent.centerText)
+                String(parent.centerText),
+                String(!parent.phoneticHints.isEmpty)
             ].joined(separator: "|")
             let promptChanged = lastPrompt != parent.prompt
             let textChanged = lastPrompt?.text != parent.prompt.text
@@ -297,6 +319,23 @@ struct PromptTextView: UIViewRepresentable {
                 applyProgressColors(to: textView.textStorage)
                 textView.textStorage.endEditing()
             }
+
+            textView.syncPhoneticHints(
+                prompt: parent.prompt,
+                hints: parent.phoneticHints,
+                revision: parent.phoneticHintsRevision,
+                bodyFontPointSize: parent.font.pointSize,
+                isCameraBackdrop: parent.isCameraBackdrop
+            )
+            let activeWordID: Int? = parent.wordTracking && parent.highlightedCharacterCount > 0
+                ? parent.prompt.activeWord(atCharacterOffset: parent.highlightedCharacterCount)?.id
+                : nil
+            textView.updatePhoneticHintProgress(
+                highlightedCharacterCount: parent.highlightedCharacterCount,
+                wordTracking: parent.wordTracking,
+                activeWordID: activeWordID
+            )
+
             lastProgress = parent.highlightedCharacterCount
             lastContinuousProgress = parent.continuousWordProgress
             lastReadingPosition = parent.readingPosition
@@ -526,11 +565,12 @@ struct PromptTextView: UIViewRepresentable {
             paragraph.baseWritingDirection = parent.prompt.direction == .rightToLeft
                 ? .rightToLeft
                 : .leftToRight
-            paragraph.lineSpacing = parent.lineSpacingOverride.flatMap { $0.isFinite ? max(0, $0) : nil }
-                ?? ReadingErgonomicsLayout.iOSLineSpacing(
-                    fontPointSize: parent.font.pointSize,
-                    multiplier: parent.lineSpacingMultiplier
-                )
+            paragraph.lineSpacing = PromptTextView.resolvedLineSpacing(
+                lineSpacingOverride: parent.lineSpacingOverride,
+                lineSpacingMultiplier: parent.lineSpacingMultiplier,
+                fontPointSize: parent.font.pointSize,
+                hasPhoneticHints: !parent.phoneticHints.isEmpty
+            )
             paragraph.paragraphSpacing = parent.paragraphSpacingOverride.flatMap { $0.isFinite ? max(0, $0) : nil }
                 ?? (parent.font.pointSize * 0.22)
             paragraph.hyphenationFactor = 0
@@ -897,12 +937,46 @@ final class PromptUITextView: UITextView {
     }
 
     private(set) var effectiveAnchorY: CGFloat = 0
+    internal let phoneticHintOverlay = PromptPhoneticHintOverlayManager()
     private var lineAnchors: [LineAnchor] = []
     private var lineAnchorTextLength = -1
     private var lineAnchorWidth: CGFloat = -1
     private var scrollAnimation: PromptScrollAnimation?
     private var scrollDisplayLink: CADisplayLink?
     private lazy var scrollDisplayLinkTarget = PromptScrollDisplayLinkTarget(textView: self)
+
+    func syncPhoneticHints(
+        prompt: PromptScript,
+        hints: [Int: String],
+        revision: Int,
+        bodyFontPointSize: CGFloat,
+        isCameraBackdrop: Bool
+    ) {
+        let hadHints = phoneticHintOverlay.hasHints
+        phoneticHintOverlay.configure(
+            prompt: prompt,
+            hints: hints,
+            revision: revision,
+            bodyFontPointSize: bodyFontPointSize,
+            isCameraBackdrop: isCameraBackdrop,
+            in: self
+        )
+        if hadHints != phoneticHintOverlay.hasHints {
+            setNeedsLayout()
+        }
+    }
+
+    func updatePhoneticHintProgress(
+        highlightedCharacterCount: Int,
+        wordTracking: Bool,
+        activeWordID: Int?
+    ) {
+        phoneticHintOverlay.updateReadProgress(
+            highlightedCharacterCount: highlightedCharacterCount,
+            wordTracking: wordTracking,
+            activeWordID: activeWordID
+        )
+    }
 
     private struct LineAnchor {
         let wordProgress: Double
@@ -952,7 +1026,8 @@ final class PromptUITextView: UITextView {
             lineHeight: lineHeight,
             position: readingPosition,
             topOverlayClearance: max(topOverlayClearance, lockedParagraphZeroHeadroom),
-            bottomOverlayClearance: bottomOverlayClearance
+            bottomOverlayClearance: bottomOverlayClearance,
+            rubyTopClearance: phoneticHintOverlay.topClearanceForRuby
         )
         let topPadding = max(lockedParagraphZeroHeadroom, effectiveAnchorY - halfLineHeight)
         let bottomPadding = max(0, bounds.height - effectiveAnchorY + halfLineHeight)
@@ -973,6 +1048,7 @@ final class PromptUITextView: UITextView {
             layoutManager.ensureLayout(for: textContainer)
         }
         if abs(lineAnchorWidth - availableTextWidth) > 0.5 { invalidateScrollGeometry() }
+        phoneticHintOverlay.updateVisibleHints(in: self)
         syncLockedBlockCardViewsIfNeeded()
     }
 
@@ -1052,6 +1128,7 @@ final class PromptUITextView: UITextView {
         lineAnchors = []
         lineAnchorTextLength = -1
         lineAnchorWidth = -1
+        phoneticHintOverlay.invalidateLayout()
         lastLockedCardSignature = nil
     }
 

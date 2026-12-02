@@ -74,7 +74,6 @@ struct ContentView: View {
     @State private var showPronunciationEditor = false
     @State private var showVoiceoverStudio = false
     @State private var tableRead = TableReadController()
-    @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
     @State private var showTakesHistory = false
     @State private var showSpeakabilityPopover: Bool
     @State private var showRambleSheet = false
@@ -350,12 +349,9 @@ struct ContentView: View {
                 scriptTitle: library.activeScript?.displayTitle ?? "Current Script",
                 pages: service.pages,
                 targetWPM: library.activeScript?.targetWPM ?? ScriptMetrics.defaultWPM,
-                dictionary: pronunciationDictionary,
+                dictionary: library.pronunciationDictionary,
                 onAddPronunciationAlias: { entry in
-                    var updated = pronunciationDictionary
-                    updated.upsert(entry, mergeAliasesOnly: true)
-                    pronunciationDictionary = updated
-                    PronunciationDictionaryPersistence().save(updated)
+                    library.upsertPronunciationEntry(entry, mergeAliasesOnly: true)
                 },
                 onStartProductionShoot: { handoff in
                     library.updateActiveMetadata(targetWPM: handoff.targetWPM)
@@ -369,9 +365,13 @@ struct ContentView: View {
                 scriptID: library.selectedScriptID,
                 rawScriptText: service.pages.joined(separator: "\n\n"),
                 localeIdentifier: effectiveSpeechLocaleIdentifier,
-                dictionary: $pronunciationDictionary,
+                dictionary: Binding(
+                    get: { library.pronunciationDictionary },
+                    set: { _ in }
+                ),
                 onSave: { updated in
-                    PronunciationDictionaryPersistence().save(updated)
+                    library.savePronunciationDictionary(updated)
+                    service.refreshPronunciationHintsForActiveSession()
                 }
             )
             .preferredColorScheme(settings.appAppearance.colorScheme)
@@ -382,7 +382,7 @@ struct ContentView: View {
                 scriptTitle: library.activeScript?.displayTitle ?? "Current Script",
                 pages: service.pages,
                 localeIdentifier: effectiveSpeechLocaleIdentifier,
-                dictionary: pronunciationDictionary,
+                dictionary: library.pronunciationDictionary,
                 speakerAssignments: library.activeScript?.speakerVoiceAssignments,
                 installedModelRevision: "kokoro-v3",
                 onExportCompleted: nil
@@ -3479,7 +3479,7 @@ struct ContentView: View {
                 tableRead.startTableRead(
                     scriptID: library.selectedScriptID,
                     pages: service.pages,
-                    dictionary: pronunciationDictionary
+                    dictionary: library.pronunciationDictionary
                 )
             }
             let openPronunciationsAction: () -> Void = {
