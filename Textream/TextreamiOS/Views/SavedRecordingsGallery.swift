@@ -133,8 +133,8 @@ struct SavedRecordingsGallery: View {
 
                         if let metadata = store.sidecarMetadata(for: recording.assetIdentifier),
                            metadata.hasSidecar {
-                            if metadata.hasWordTimings {
-                                Section(metadata.roughCutSummary?.badgeText ?? "Rough Cut Timeline") {
+                            if let roughCut = metadata.roughCutSummary, roughCut.isAvailable {
+                                Section(roughCut.badgeText) {
                                     ForEach(TakeExportFormat.roughCutFormats) { format in
                                         ShareLink(
                                             item: store.exportTransferable(for: recording.assetIdentifier, format: format),
@@ -146,14 +146,16 @@ struct SavedRecordingsGallery: View {
                                 }
                             }
 
-                            Menu("Captions & Markers", systemImage: "captions.bubble") {
-                                ForEach(TakeExportFormat.markerAndCaptionFormats) { format in
-                                    if format.isEnabled(hasCaptions: metadata.hasWordTimings, hasMarkers: metadata.hasMarkers) {
-                                        ShareLink(
-                                            item: store.exportTransferable(for: recording.assetIdentifier, format: format),
-                                            preview: SharePreview(format.label, image: Image(systemName: "captions.bubble"))
-                                        ) {
-                                            Label("Export \(format.shortLabel)", systemImage: "captions.bubble")
+                            if metadata.hasWordTimings || metadata.hasMarkers {
+                                Menu("Captions & Markers", systemImage: "captions.bubble") {
+                                    ForEach(TakeExportFormat.markerAndCaptionFormats) { format in
+                                        if format.isEnabled(hasCaptions: metadata.hasWordTimings, hasMarkers: metadata.hasMarkers) {
+                                            ShareLink(
+                                                item: store.exportTransferable(for: recording.assetIdentifier, format: format),
+                                                preview: SharePreview(format.label, image: Image(systemName: "captions.bubble"))
+                                            ) {
+                                                Label("Export \(format.shortLabel)", systemImage: "captions.bubble")
+                                            }
                                         }
                                     }
                                 }
@@ -315,7 +317,11 @@ struct SavedRecordingsGallery: View {
         .accessibilityHint(
             isSelecting
                 ? "Double tap to change selection"
-                : (hasSidecar ? "Double tap to play. Long press to export rough cut and captions." : "Double tap to play")
+                : (roughCutSummary?.isAvailable == true
+                    ? "Double tap to play. Long press to export rough cut and captions."
+                    : (metadata?.hasMarkers == true
+                        ? "Double tap to play. Long press to export timeline markers."
+                        : "Double tap to play"))
         )
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("savedRecordingTile")
@@ -410,6 +416,7 @@ struct SavedRecordingsGallery: View {
 
 private struct SavedRecordingPlayer: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let store: SavedRecordingsStore
     @State private var recording: SavedRecording
     @State private var player: AVPlayer?
@@ -462,7 +469,7 @@ private struct SavedRecordingPlayer: View {
                         Text(roughCut.badgeText)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
-                            .lineLimit(2)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 2)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
                     }
@@ -497,10 +504,14 @@ private struct SavedRecordingPlayer: View {
                                 }
                             }
                         } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .frame(minWidth: 44, minHeight: 44)
+                            Label("Export Rough Cut Timeline", systemImage: "square.and.arrow.up")
                         }
-                        .accessibilityLabel("Export Rough Cut Timeline")
+                        .disabled(
+                            isPreparingEditor
+                                || isSavingEdit
+                                || editorRequest != nil
+                                || store.isEditing
+                        )
                         .accessibilityHint("Share Final Cut Pro XML or CMX 3600 EDL rough cut")
                     }
                 }

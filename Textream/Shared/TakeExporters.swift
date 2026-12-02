@@ -863,33 +863,17 @@ nonisolated enum NLEMarkerExporter {
         }
     }
 
-    static func winningChapterMarkerIDs<Frame: Hashable>(
-        for markers: [TakeMarker],
-        frameForMarker: (TakeMarker) -> Frame
-    ) -> [Frame: UUID] {
-        var winningIDByFrame: [Frame: UUID] = [:]
-        var winningPriorityByFrame: [Frame: Int] = [:]
-        for marker in markers {
-            let prio = chapterPriority(for: marker.kind)
-            guard prio > 0 else { continue }
-            let frame = frameForMarker(marker)
-            if prio > (winningPriorityByFrame[frame] ?? 0) {
-                winningPriorityByFrame[frame] = prio
-                winningIDByFrame[frame] = marker.id
-            }
-        }
-        return winningIDByFrame
-    }
-
     /// Legacy integer-FPS FCPXML overload preserving exact `TakeExportTests` compatibility.
     static func exportFCPXML(from record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
         let fps = TakeExportFormat.normalizedFrameRate(frameRate)
-        let sortedMarkers = record.markers.sorted { lhs, rhs in
-            if lhs.timestampSeconds != rhs.timestampSeconds {
-                return lhs.timestampSeconds < rhs.timestampSeconds
+        let sortedMarkers = record.markers
+            .filter { $0.timestampSeconds.isFinite }
+            .sorted { lhs, rhs in
+                if lhs.timestampSeconds != rhs.timestampSeconds {
+                    return lhs.timestampSeconds < rhs.timestampSeconds
+                }
+                return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
             }
-            return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
-        }
 
         // Determine the single winning chapter-marker per quantized start frame
         // (priority: .chapter > .pageBreak > .goodTakeStart) so FCP never receives duplicate chapter-markers at 0s.
@@ -996,12 +980,14 @@ nonisolated enum NLEMarkerExporter {
             )
         }
 
-        let sortedMarkers = record.markers.sorted { lhs, rhs in
-            if lhs.timestampSeconds != rhs.timestampSeconds {
-                return lhs.timestampSeconds < rhs.timestampSeconds
+        let sortedMarkers = record.markers
+            .filter { $0.timestampSeconds.isFinite }
+            .sorted { lhs, rhs in
+                if lhs.timestampSeconds != rhs.timestampSeconds {
+                    return lhs.timestampSeconds < rhs.timestampSeconds
+                }
+                return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
             }
-            return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
-        }
 
         // Single winning chapter-marker per quantized start frame (.chapter > .pageBreak > .goodTakeStart)
         var winningChapterIDByFrame: [Int64: UUID] = [:]
@@ -1364,13 +1350,12 @@ nonisolated struct TakeSidecarPersistence: Sendable {
     func exists(for key: String) -> Bool {
         guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         let url = fileURL(for: key)
-        if let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
-           values.isSymbolicLink == true {
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true else {
             return false
         }
-        var isDir: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
-        return exists && !isDir.boolValue
+        return true
     }
 
     @discardableResult
@@ -1382,6 +1367,7 @@ nonisolated struct TakeSidecarPersistence: Sendable {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directoryURL.path)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
@@ -1402,9 +1388,14 @@ nonisolated struct TakeSidecarPersistence: Sendable {
     func load(for key: String) -> TakeTranscriptRecord? {
         guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let url = fileURL(for: key)
-        if let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .fileSizeKey]) {
-            if values.isSymbolicLink == true { return nil }
-            if let size = values.fileSize, size > Self.maxSidecarBytes { return nil }
+        // Fail closed: require a regular non-symlink file within maxSidecarBytes before reading into memory.
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true,
+              let size = values.fileSize,
+              size >= 0,
+              size <= Self.maxSidecarBytes else {
+            return nil
         }
         guard let data = try? Data(contentsOf: url),
               data.count <= Self.maxSidecarBytes else { return nil }
@@ -1423,10 +1414,11 @@ nonisolated struct TakeSidecarPersistence: Sendable {
         record: TakeTranscriptRecord,
         format: TakeExportFormat,
         frameRate: Int = 30,
-        roughCutOptions: RoughCutOptions? = nil
+        roughCutOptions: RoughCutOptions? = nil,
+        rootDirectory: URL? = nil
     ) -> URL? {
         let filename = format.suggestedFilename(baseTitle: record.scriptTitle)
-        let rootDir = Self.temporaryExportsRootDirectory
+        let rootDir = rootDirectory ?? Self.temporaryExportsRootDirectory
         let exportDir = rootDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             try FileManager.default.createDirectory(
@@ -1462,10 +1454,14 @@ nonisolated struct TakeSidecarPersistence: Sendable {
     }
 
     /// Prunes stale temporary export directories older than `maxAge` seconds so abandoned shares never accumulate.
-    static func pruneStaleTemporaryExports(olderThan maxAge: TimeInterval = 3_600, now: Date = Date()) {
-        let root = temporaryExportsRootDirectory
+    static func pruneStaleTemporaryExports(
+        olderThan maxAge: TimeInterval = 3_600,
+        now: Date = Date(),
+        in root: URL? = nil
+    ) {
+        let targetRoot = root ?? temporaryExportsRootDirectory
         guard let children = try? FileManager.default.contentsOfDirectory(
-            at: root,
+            at: targetRoot,
             includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
             options: [.skipsHiddenFiles]
         ) else { return }

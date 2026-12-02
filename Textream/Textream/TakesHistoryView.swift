@@ -640,6 +640,7 @@ struct TakesHistoryView: View {
                 )
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
             .accessibilityLabel("Export Take \(takeNumber) Rough Cut")
             .accessibilityHint("Choose Final Cut Pro XML, Final Cut Pro XML with disabled retakes, or CMX 3600 EDL")

@@ -424,8 +424,9 @@ enum OBSWebSocketProtocol {
     nonisolated private static func stripControlAndBidiScalars(_ text: String) -> String {
         let filtered = text.unicodeScalars.filter { scalar in
             let v = scalar.value
-            // Strip C0 controls, DEL, and C1 controls.
+            // Strip C0 controls, DEL, C1 controls, XML non-characters, and Unicode line separators.
             if v < 0x20 || v == 0x7F || (0x80...0x9F).contains(v) { return false }
+            if v == 0xFFFE || v == 0xFFFF || v == 0x2028 || v == 0x2029 { return false }
             // Strip Unicode bidirectional marks, overrides, and isolates.
             if v == 0x061C || v == 0x200E || v == 0x200F { return false }
             if (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v) { return false }

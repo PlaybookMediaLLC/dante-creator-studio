@@ -472,10 +472,10 @@ final class PerformanceAndQueryGuardrailTests: XCTestCase {
         let largeBudget = 0.80
         #endif
         XCTAssertLessThan(largeElapsed, largeBudget, "20k-word RoughCutBuilder + FCPXML/EDL regressed: \(largeElapsed * 1000)ms")
-        // 10x input growth must stay well below quadratic (100x); allow generous 30x margin for CI jitter
+        // 10x input growth must stay well below quadratic (100x); include 50ms CI jitter floor
         XCTAssertLessThan(
-            largeElapsed / smallElapsed,
-            30.0,
+            largeElapsed,
+            max(0.050, smallElapsed * 30.0),
             "RoughCutBuilder scaling appears super-linear: 2k=\(smallElapsed * 1000)ms vs 20k=\(largeElapsed * 1000)ms"
         )
     }

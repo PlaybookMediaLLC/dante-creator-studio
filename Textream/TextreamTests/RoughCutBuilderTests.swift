@@ -230,7 +230,9 @@ final class RoughCutBuilderTests: XCTestCase {
         let pass0Forward = matcher.matchWithEvent(
             transcript: "Welcome creators to the studio breakdown today calibrating acoustic panels eliminates"
         )
-        recorder.recordProgress(characterOffset: pass0Forward.characterCount, at: 106.0)
+        XCTAssertNotEqual(pass0Forward, .unchanged)
+        XCTAssertGreaterThan(matcher.recognizedCharacterCount, 0)
+        recorder.recordProgress(characterOffset: matcher.recognizedCharacterCount, at: 106.0)
 
         // Pass 1 stumble -> Smart Retake rewinds to sentence 2
         let sentenceTwoStart = script.sentenceStartOffsets[1]
@@ -705,9 +707,84 @@ final class RoughCutBuilderTests: XCTestCase {
             markers: []
         )
         XCTAssertEqual(RoughCutBuilder.resolveSafeMediaFilename(record: blankTitle), "dante-take-Source.mov")
+
+        // Unicode noncharacters (U+FFFE/U+FFFF) in OBS filename and control/bidi-only title sanitize cleanly
+        let noncharRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "\u{0007}\u{202E}\u{2028}\u{2029}",
+            createdAt: Date(),
+            durationSeconds: 4.0,
+            targetWPM: 150,
+            wordTimings: [WordTimingSample(wordIndex: 0, text: "Clean", startSeconds: 0.5, endSeconds: 1.5, passIndex: 0)],
+            markers: [],
+            obsOutputFilename: "\u{FFFE}\u{FFFF}"
+        )
+        let noncharXML = RoughCutBuilder.exportFCPXML(from: noncharRecord, timebase: .fps30)
+        let noncharDOM = try FCPXMLDOMValidator.parse(xml: noncharXML)
+        try noncharDOM.assertValidRoughCut(expectedTimebase: .fps30, expectDisabledRetakes: false)
+        XCTAssertTrue(noncharXML.contains("name=\"Untitled Take — Rough Cut\""))
+        XCTAssertFalse(noncharXML.contains("%EF%BF%BE"))
+        XCTAssertFalse(noncharXML.contains("%EF%BF%BF"))
+        let noncharEDL = RoughCutBuilder.exportEDL(from: noncharRecord, timebase: .fps30)
+        let noncharClipLine = try XCTUnwrap(noncharEDL.split(separator: "\n").first { $0.hasPrefix("* FROM CLIP NAME: ") })
+        XCTAssertTrue(noncharClipLine.hasSuffix("dante-take-Source.mov"))
     }
 
-    func testSidecarPersistenceRejectsSymlinksAndPrunesStaleTempExports() throws {
+    func testDuplicateMarkerUUIDsAndZeroWordNaNMarkerNeverCrashFCPXMLOrEDL() throws {
+        let sharedID = UUID()
+        let duplicateMarkerRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Duplicate Marker IDs",
+            createdAt: Date(),
+            durationSeconds: 10.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Start", startSeconds: 1.0, endSeconds: 2.0, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "Middle", startSeconds: 2.1, endSeconds: 3.1, passIndex: 0),
+                WordTimingSample(wordIndex: 2, text: "Finish", startSeconds: 3.2, endSeconds: 4.2, passIndex: 0),
+            ],
+            markers: [
+                // Two chapter markers sharing the exact same UUID on the same frame
+                TakeMarker(id: sharedID, kind: .chapter, timestampSeconds: 1.5, label: "Chapter A", wordIndex: 0),
+                TakeMarker(id: sharedID, kind: .chapter, timestampSeconds: 1.5, label: "Chapter B", wordIndex: 0),
+                // Same UUID again on a different frame in the same clip
+                TakeMarker(id: sharedID, kind: .chapter, timestampSeconds: 3.5, label: "Chapter C", wordIndex: 2),
+                // Non-finite timestamp marker must be safely ignored
+                TakeMarker(kind: .manual, timestampSeconds: .nan, label: "Corrupt NaN", wordIndex: 0),
+            ]
+        )
+
+        let xml = RoughCutBuilder.exportFCPXML(from: duplicateMarkerRecord, timebase: .fps30)
+        let dom = try FCPXMLDOMValidator.parse(xml: xml)
+        try dom.assertValidRoughCut(expectedTimebase: .fps30, expectDisabledRetakes: false)
+
+        let clip = try XCTUnwrap(dom.primaryClips.first)
+        let chapterMarkers = clip.children.filter { $0.name == "chapter-marker" }
+        XCTAssertEqual(chapterMarkers.count, 2, "Duplicate chapter markers at same frame must collapse to one per frame")
+
+        let edl = RoughCutBuilder.exportEDL(from: duplicateMarkerRecord, timebase: .fps30)
+        XCTAssertFalse(parseEDLEvents(edl).isEmpty)
+
+        // Zero-word record with a NaN marker timestamp must not crash NLEMarkerExporter fallback
+        let zeroWordNaNRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "NaN Marker Fallback",
+            createdAt: Date(),
+            durationSeconds: 5.0,
+            targetWPM: 150,
+            wordTimings: [],
+            markers: [
+                TakeMarker(kind: .manual, timestampSeconds: .nan, label: "Bad Timestamp", wordIndex: nil),
+                TakeMarker(kind: .chapter, timestampSeconds: 1.0, label: "Valid Marker", wordIndex: nil),
+            ]
+        )
+        let fallbackXML = RoughCutBuilder.exportFCPXML(from: zeroWordNaNRecord, timebase: .fps30)
+        let fallbackDOM = try FCPXMLDOMValidator.parse(xml: fallbackXML)
+        XCTAssertEqual(fallbackDOM.root?.name, "fcpxml")
+        XCTAssertFalse(fallbackXML.contains("Bad Timestamp"))
+    }
+
+    func testSidecarPersistenceRejectsSymlinksDirectoriesOversizedFilesAndPrunesStaleTempExports() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DanteRoughCutSec-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -722,19 +799,51 @@ final class RoughCutBuilderTests: XCTestCase {
         XCTAssertFalse(persistence.exists(for: "symlink-key"))
         XCTAssertNil(persistence.load(for: "symlink-key"))
 
-        // Temporary rough-cut export writes cleanly and prunes when expired
+        // Directory at sidecar path must fail closed
+        let dirKeyURL = persistence.fileURL(for: "dir-key")
+        try FileManager.default.createDirectory(at: dirKeyURL, withIntermediateDirectories: true)
+        XCTAssertFalse(persistence.exists(for: "dir-key"))
+        XCTAssertNil(persistence.load(for: "dir-key"))
+
+        // Sidecar exceeding 16 MB limit must fail closed
+        let oversizedURL = persistence.fileURL(for: "oversized-key")
+        FileManager.default.createFile(atPath: oversizedURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: oversizedURL)
+        try handle.truncate(atOffset: UInt64(16 * 1024 * 1024 + 16))
+        try handle.close()
+        XCTAssertFalse(persistence.exists(for: "oversized-key"))
+        XCTAssertNil(persistence.load(for: "oversized-key"))
+
+        // Temporary rough-cut export writes into isolated per-test root with 0o700/0o600 permissions and prunes cleanly
+        let isolatedExportRoot = tempDir.appendingPathComponent("TempExports", isDirectory: true)
         let record = makeHybridTestRecord()
-        let exportedURL = try XCTUnwrap(persistence.writeTemporaryExport(record: record, format: .roughCutFCPXMLKeepRetakes))
+        let exportedURL = try XCTUnwrap(
+            persistence.writeTemporaryExport(
+                record: record,
+                format: .roughCutFCPXMLKeepRetakes,
+                rootDirectory: isolatedExportRoot
+            )
+        )
         XCTAssertTrue(FileManager.default.fileExists(atPath: exportedURL.path))
         XCTAssertTrue(exportedURL.lastPathComponent.hasSuffix("-RoughCut-WithRetakes.fcpxml"))
-        TakeSidecarPersistence.pruneStaleTemporaryExports(olderThan: 0, now: Date().addingTimeInterval(60))
+
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: exportedURL.deletingLastPathComponent().path)
+        let fileAttrs = try FileManager.default.attributesOfItem(atPath: exportedURL.path)
+        XCTAssertEqual((dirAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        XCTAssertEqual((fileAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        TakeSidecarPersistence.pruneStaleTemporaryExports(
+            olderThan: 0,
+            now: Date().addingTimeInterval(60),
+            in: isolatedExportRoot
+        )
         XCTAssertFalse(FileManager.default.fileExists(atPath: exportedURL.path))
     }
 
     // MARK: - Store Caching & Constrained-Width macOS UI Hosting
 
     @MainActor
-    func testTakeHistoryStoreRoughCutCacheAndConstrainedUIHosting() {
+    func testTakeHistoryStoreRoughCutCacheAndConstrainedUIHosting() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DanteRoughCutHistory-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -758,15 +867,46 @@ final class RoughCutBuilderTests: XCTestCase {
         XCTAssertNotNil(store.roughCutSummary(for: record.id))
         XCTAssertTrue(store.roughCutSummary(for: record.id)?.hasCuts == true)
 
-        // Reload clears in-memory cache; background hydration repopulates it cleanly
+        // Reload clears in-memory cache; background hydration repopulates it deterministically
         store.reloadFromDisk()
         XCTAssertNil(store.roughCutSummary(for: record.id))
-        if let entry = store.entries.first {
-            store.hydrateRoughCutSummaryIfNeeded(for: entry)
-            store.flushBackgroundIO()
+        let entry = try XCTUnwrap(store.entries.first)
+        store.hydrateRoughCutSummaryIfNeeded(for: entry)
+        store.flushBackgroundIO()
+        for _ in 0..<40 where store.roughCutSummary(for: record.id) == nil {
+            try? await Task.sleep(for: .milliseconds(25))
         }
+        XCTAssertEqual(store.roughCutSummary(for: record.id)?.hasCuts, true)
 
-        // Constrained-width NSHostingView layout smoke check (310pt notch & 396pt history popover)
+        // Missing/corrupt sidecar discovered during hydration marks missingSidecarIDs without retrying forever
+        let corruptRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Corrupt Sidecar Take",
+            createdAt: Date(),
+            durationSeconds: 10.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Hello", startSeconds: 1.0, endSeconds: 2.0, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "world", startSeconds: 4.0, endSeconds: 5.0, passIndex: 0),
+            ],
+            markers: []
+        )
+        _ = store.saveTake(record: corruptRecord, summary: summary, scriptID: nil, obsAnchored: false)
+        store.reloadFromDisk()
+        let corruptSidecarURL = persistence.sidecarPersistence.fileURL(
+            for: PersistedTakeEntry.canonicalSidecarKey(for: corruptRecord.id)
+        )
+        try Data("not-valid-json".utf8).write(to: corruptSidecarURL)
+        let corruptEntry = try XCTUnwrap(store.entries.first(where: { $0.id == corruptRecord.id }))
+        store.hydrateRoughCutSummaryIfNeeded(for: corruptEntry)
+        store.flushBackgroundIO()
+        for _ in 0..<40 where !store.missingSidecarIDs.contains(corruptRecord.id) {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(store.missingSidecarIDs.contains(corruptRecord.id))
+        XCTAssertNil(store.roughCutSummary(for: corruptRecord.id))
+
+        // Constrained-width NSHostingView layout smoke check (310pt notch -> 278pt inner width & 396pt history popover)
         let palette = DantePalette(colorScheme: .dark)
         let summaryHost = NSHostingView(
             rootView: StudioTakeSummaryView(
@@ -779,13 +919,14 @@ final class RoughCutBuilderTests: XCTestCase {
             .frame(width: 278)
         )
         summaryHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(summaryHost.fittingSize.width, 278)
         XCTAssertGreaterThan(summaryHost.fittingSize.height, 40)
         XCTAssertLessThanOrEqual(summaryHost.fittingSize.height, 144)
 
         let suiteName = "RoughCutBuilderTests.UI.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)
         defer { defaults?.removePersistentDomain(forName: suiteName) }
-        let isolatedSettings = NotchSettings(defaults: defaults ?? .standard)
+        let isolatedSettings = NotchSettings(defaults: defaults ?? .standard, notifyServices: false)
         let historyHost = NSHostingView(
             rootView: TakesHistoryView(
                 store: store,
@@ -900,7 +1041,7 @@ final class RoughCutBuilderTests: XCTestCase {
 
 // MARK: - Independent FCPXML v1.10 DOM, DTD-Order & Rational-Math Validator
 
-private struct RationalTime: Equatable, Comparable {
+private nonisolated struct RationalTime: Equatable, Hashable, Comparable {
     let num: Int64
     let den: Int64
 
@@ -947,7 +1088,7 @@ private struct RationalTime: Equatable, Comparable {
     }
 }
 
-private final class XMLDOMNode {
+private nonisolated final class XMLDOMNode {
     let name: String
     let attributes: [String: String]
     var children: [XMLDOMNode] = []
@@ -958,7 +1099,7 @@ private final class XMLDOMNode {
     }
 }
 
-private final class FCPXMLDOMValidator: NSObject, XMLParserDelegate {
+private nonisolated final class FCPXMLDOMValidator: NSObject, XMLParserDelegate {
     private(set) var root: XMLDOMNode?
     private var stack: [XMLDOMNode] = []
     private var parseError: Error?

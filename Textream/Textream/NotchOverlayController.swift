@@ -1402,7 +1402,10 @@ class NotchOverlayController: NSObject {
             onPreviousCard: { [weak self] in self?.rewindTalkingPointCard() },
             onNextCard: { [weak self] in self?.advanceTalkingPointCard() },
             onRewindAction: { [weak self] in self?.triggerRewindSentence() },
-            onTogglePause: { [weak self] in self?.triggerTogglePause() }
+            onTogglePause: { [weak self] in self?.triggerTogglePause() },
+            onEnsureMinimumDoneHeight: { [weak self] minHeight in
+                self?.ensureFloatingMinimumDoneHeight(minHeight)
+            }
         )
         .preferredColorScheme(settings.appAppearance.colorScheme)
         let contentView = NSHostingView(rootView: floatingView)
@@ -1429,6 +1432,19 @@ class NotchOverlayController: NSObject {
 
         panel.orderFrontRegardless()
         self.panel = panel
+    }
+
+    private func ensureFloatingMinimumDoneHeight(_ minimumHeight: CGFloat) {
+        guard let panel, NotchSettings.shared.overlayMode == .floating else { return }
+        guard panel.frame.height < minimumHeight else { return }
+        let delta = minimumHeight - panel.frame.height
+        var expanded = panel.frame
+        expanded.origin.y -= delta
+        expanded.size.height = minimumHeight
+        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+            expanded.origin.y = max(visible.minY + 4, min(expanded.origin.y, visible.maxY - expanded.size.height))
+        }
+        panel.setFrame(expanded, display: true, animate: false)
     }
 
     @discardableResult
@@ -1985,6 +2001,7 @@ struct StudioTakeSummaryView: View {
     var interactive: Bool = true
     @State private var didCopy = false
     @State private var computedRoughCut: RoughCutSummary?
+    @State private var computedRecordID: UUID?
 
     init(
         summary: TakeSummary,
@@ -2007,8 +2024,10 @@ struct StudioTakeSummaryView: View {
         if roughCutSummary == nil, let record = takeRecord, !record.wordTimings.isEmpty {
             let built = RoughCutBuilder.build(from: record).summary
             _computedRoughCut = State(initialValue: built.isAvailable ? built : nil)
+            _computedRecordID = State(initialValue: record.id)
         } else {
             _computedRoughCut = State(initialValue: nil)
+            _computedRecordID = State(initialValue: takeRecord?.id)
         }
     }
 
@@ -2059,7 +2078,7 @@ struct StudioTakeSummaryView: View {
             }
 
             if interactive {
-                HStack(spacing: 6) {
+                HStack(spacing: compact ? 4 : 6) {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(summary.formattedSummaryText, forType: .string)
@@ -2096,7 +2115,7 @@ struct StudioTakeSummaryView: View {
                             .help("Export Markers Only (.fcpxml)")
                         }
 
-                        if !record.wordTimings.isEmpty {
+                        if activeRoughCutSummary != nil {
                             Menu {
                                 ForEach(TakeExportFormat.roughCutFormats) { format in
                                     Button(format.label) {
@@ -2111,11 +2130,12 @@ struct StudioTakeSummaryView: View {
                                     Text("Rough Cut")
                                         .font(.system(size: 10, weight: .semibold))
                                         .foregroundStyle(palette.accentText)
+                                        .lineLimit(1)
                                     Image(systemName: "chevron.down")
                                         .font(.system(size: 7.5, weight: .bold))
                                         .foregroundStyle(palette.textTertiary)
                                 }
-                                .padding(.horizontal, 7)
+                                .padding(.horizontal, compact ? 5.5 : 7)
                                 .padding(.vertical, 3)
                                 .background(
                                     RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -2127,6 +2147,7 @@ struct StudioTakeSummaryView: View {
                                 )
                             }
                             .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
                             .fixedSize()
                             .accessibilityLabel("Export Rough Cut timeline")
                             .accessibilityHint("Choose Final Cut Pro XML, Final Cut Pro XML with disabled retakes, or CMX 3600 EDL")
@@ -2142,9 +2163,6 @@ struct StudioTakeSummaryView: View {
                     .foregroundStyle(palette.textTertiary)
             }
         }
-        .onAppear {
-            resolveRoughCutIfNeeded()
-        }
         .onChange(of: takeRecord?.id) { _, _ in
             resolveRoughCutIfNeeded()
         }
@@ -2152,6 +2170,8 @@ struct StudioTakeSummaryView: View {
 
     private func resolveRoughCutIfNeeded() {
         guard roughCutSummary == nil else { return }
+        guard computedRecordID != takeRecord?.id else { return }
+        computedRecordID = takeRecord?.id
         if let record = takeRecord, !record.wordTimings.isEmpty {
             let built = RoughCutBuilder.build(from: record).summary
             computedRoughCut = built.isAvailable ? built : nil
@@ -2178,8 +2198,9 @@ struct StudioTakeSummaryView: View {
             Text(title)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(accent ? palette.textPrimary : palette.textSecondary)
+                .lineLimit(1)
         }
-        .padding(.horizontal, 7)
+        .padding(.horizontal, compact ? 5.5 : 7)
         .padding(.vertical, 3)
         .background(
             RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -2189,6 +2210,7 @@ struct StudioTakeSummaryView: View {
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
         )
+        .fixedSize()
     }
 }
 
@@ -2729,6 +2751,7 @@ struct NotchOverlayView: View {
     @State private var countdownTimer: Timer? = nil
     @State private var autoDismissTask: Task<Void, Never>? = nil
     @State private var isHoveringDoneSummary: Bool = false
+    @State private var isMenuTracking: Bool = false
     @State private var lastHandledRestartRevision: Int = 0
     @State private var lastHandledInlineEditRevision: Int = 0
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
@@ -2847,7 +2870,8 @@ struct NotchOverlayView: View {
     }
 
     private var effectiveTextAreaHeight: CGFloat {
-        let floorHeight: CGFloat = content.isInlineEditing ? 190 : (isDone ? 144 : 0)
+        let needsDoneFloor = isDone && (listeningMode == .wordTracking || hasNextPage)
+        let floorHeight: CGFloat = content.isInlineEditing ? 190 : (needsDoneFloor ? 144 : 0)
         return max(NotchSettings.shared.textAreaHeight, floorHeight)
     }
 
@@ -3099,8 +3123,15 @@ struct NotchOverlayView: View {
                 )
             }
             .onDisappear {
+                isMenuTracking = false
                 cancelCountdown()
                 cancelAutoDismiss()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+                isMenuTracking = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+                isMenuTracking = false
             }
             .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
                 performSentenceRewind()
@@ -3141,8 +3172,13 @@ struct NotchOverlayView: View {
             try? await Task.sleep(for: .milliseconds(initialDwellMs))
             while !Task.isCancelled
                     && (isHoveringDoneSummary
+                        || isMenuTracking
                         || NSWorkspace.shared.isVoiceOverEnabled
-                        || NSApp.windows.contains(where: { $0.level == .popUpMenu && $0.isVisible })) {
+                        || NSApp.windows.contains(where: {
+                            $0.isVisible
+                                && $0.level.rawValue >= NSWindow.Level.popUpMenu.rawValue
+                                && !($0 is PrompterPanel)
+                        })) {
                 try? await Task.sleep(for: .milliseconds(150))
             }
             guard !Task.isCancelled,
@@ -3940,6 +3976,18 @@ struct NotchOverlayView: View {
                         Text("Done")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
+                        Button {
+                            requestDismiss()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(palette.textMuted)
+                                .frame(width: 18, height: 18)
+                                .background(palette.surfaceElevated, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Close take summary")
+                        .help("Close (Esc)")
                     }
                     if let snapshot = takeSession.finalizedSnapshot,
                        snapshot.summary.spokenWordsCompleted > 0 || !snapshot.record.markers.isEmpty {
@@ -4008,6 +4056,7 @@ struct FloatingOverlayView: View {
     var onNextCard: (() -> Void)? = nil
     var onRewindAction: (() -> Void)? = nil
     var onTogglePause: (() -> Void)? = nil
+    var onEnsureMinimumDoneHeight: ((CGFloat) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -4025,6 +4074,7 @@ struct FloatingOverlayView: View {
     @State private var countdownTimer: Timer? = nil
     @State private var autoDismissTask: Task<Void, Never>? = nil
     @State private var isHoveringDoneSummary: Bool = false
+    @State private var isMenuTracking: Bool = false
     @State private var lastHandledRestartRevision: Int = 0
     @State private var lastHandledInlineEditRevision: Int = 0
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
@@ -4055,7 +4105,8 @@ struct FloatingOverlayView: View {
         onPreviousCard: (() -> Void)? = nil,
         onNextCard: (() -> Void)? = nil,
         onRewindAction: (() -> Void)? = nil,
-        onTogglePause: (() -> Void)? = nil
+        onTogglePause: (() -> Void)? = nil,
+        onEnsureMinimumDoneHeight: ((CGFloat) -> Void)? = nil
     ) {
         self.content = content
         self.speechRecognizer = speechRecognizer
@@ -4076,6 +4127,7 @@ struct FloatingOverlayView: View {
         self.onNextCard = onNextCard
         self.onRewindAction = onRewindAction
         self.onTogglePause = onTogglePause
+        self.onEnsureMinimumDoneHeight = onEnsureMinimumDoneHeight
         _appeared = State(initialValue: startExpanded)
     }
 
@@ -4258,6 +4310,7 @@ struct FloatingOverlayView: View {
                         TextreamService.shared.recordLastTake(result.record)
                     }
                     if listeningMode == .wordTracking {
+                        onEnsureMinimumDoneHeight?(176)
                         scheduleAutoDismiss()
                     }
                 } else if followingCursor || NotchSettings.shared.autoNextPage {
@@ -4384,8 +4437,15 @@ struct FloatingOverlayView: View {
                 )
             }
             .onDisappear {
+                isMenuTracking = false
                 cancelCountdown()
                 cancelAutoDismiss()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+                isMenuTracking = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+                isMenuTracking = false
             }
             .onChange(of: speechRecognizer.rewindSentenceRevision) { _, _ in
                 performSentenceRewind()
@@ -4417,7 +4477,7 @@ struct FloatingOverlayView: View {
 
     private func scheduleAutoDismiss() {
         cancelAutoDismiss()
-        guard !NSWorkspace.shared.isVoiceOverEnabled else { return }
+        guard followingCursor || !NSWorkspace.shared.isVoiceOverEnabled else { return }
         let restartRev = content.takeRestartRevision
         let hasRoughCutActions = !followingCursor && takeSession.finalizedSnapshot?.roughCutSummary?.isAvailable == true
         let initialDwellMs = hasRoughCutActions ? 4_500 : 1_500
@@ -4425,8 +4485,13 @@ struct FloatingOverlayView: View {
             try? await Task.sleep(for: .milliseconds(initialDwellMs))
             while !Task.isCancelled
                     && (isHoveringDoneSummary
-                        || NSWorkspace.shared.isVoiceOverEnabled
-                        || NSApp.windows.contains(where: { $0.level == .popUpMenu && $0.isVisible })) {
+                        || isMenuTracking
+                        || (!followingCursor && NSWorkspace.shared.isVoiceOverEnabled)
+                        || NSApp.windows.contains(where: {
+                            $0.isVisible
+                                && $0.level.rawValue >= NSWindow.Level.popUpMenu.rawValue
+                                && !($0 is PrompterPanel)
+                        })) {
                 try? await Task.sleep(for: .milliseconds(150))
             }
             guard !Task.isCancelled,
@@ -5188,6 +5253,20 @@ struct FloatingOverlayView: View {
                         Text("Done")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
+                        if !followingCursor {
+                            Button {
+                                requestDismiss()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(palette.textMuted)
+                                    .frame(width: 18, height: 18)
+                                    .background(palette.surfaceElevated, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Close take summary")
+                            .help("Close (Esc)")
+                        }
                     }
                     if let snapshot = takeSession.finalizedSnapshot,
                        snapshot.summary.spokenWordsCompleted > 0 || !snapshot.record.markers.isEmpty {
@@ -5206,6 +5285,7 @@ struct FloatingOverlayView: View {
                         )
                     }
                 }
+                .padding(.horizontal, 12)
                 .onHover { hovering in
                     isHoveringDoneSummary = hovering
                 }

@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
+import UniformTypeIdentifiers
 @testable import TextreamiOS
 
 struct CreatorFeaturesTests {
@@ -511,10 +512,37 @@ struct CreatorFeaturesTests {
         #expect(keepXML.contains("enabled=\"0\""))
         #expect(edlText.contains("AA/V"))
 
-        // Forget deletes sidecar and evicts in-memory cache
+        // Lazy TakeExportTransferable exports format-accurate UTTypes (.xml for FCPXML, .data for EDL)
+        let xmlTransferable = store.exportTransferable(for: assetID, format: .roughCutFCPXMLKeepRetakes)
+        let edlTransferable = store.exportTransferable(for: assetID, format: .roughCutEDL)
+        let exportedXMLData = try await xmlTransferable.exported(as: .xml)
+        let exportedEDLData = try await edlTransferable.exported(as: .data)
+        let exportedXMLStr = String(decoding: exportedXMLData, as: UTF8.self)
+        let exportedEDLStr = String(decoding: exportedEDLData, as: UTF8.self)
+        #expect(exportedXMLStr.contains("<fcpxml version=\"1.10\">"))
+        #expect(exportedXMLStr.contains("enabled=\"0\""))
+        #expect(exportedEDLStr.contains("AA/V"))
+
+        // Sidecar with all-non-finite wordTimings reports roughCutSummary == nil (unavailable)
+        let badWordRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Non-Finite Words",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_200),
+            durationSeconds: 5.0,
+            targetWPM: 150,
+            wordTimings: [WordTimingSample(wordIndex: 0, text: "Bad", startSeconds: .nan, endSeconds: .nan, passIndex: 0)],
+            markers: []
+        )
+        let badMeta = SidecarBadgeMetadata.from(record: badWordRecord)
+        #expect(badMeta.hasSidecar)
+        #expect(badMeta.roughCutSummary == nil)
+
+        // Forget deletes sidecar and evicts in-memory cache; hydrating a forgotten ID does not resurrect metadata
         store.forget(assetIdentifiers: [assetID])
         #expect(store.sidecarMetadata(for: assetID) == nil)
         #expect(!sidecarPersistence.exists(for: assetID))
+        await store.hydrateSidecarMetadata(for: assetID)
+        #expect(store.sidecarMetadata(for: assetID) == nil)
     }
 }
 

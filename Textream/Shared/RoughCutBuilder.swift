@@ -938,6 +938,8 @@ nonisolated enum RoughCutBuilder {
         }
 
         // Deduplicate winning chapter-marker per frame per clip AFTER clamping.
+        // sortedEntries is already ordered by (frame ASC, chapterPriority DESC, timestampSeconds ASC),
+        // so the first chapter-eligible marker at each frame is uniquely the winner even if marker UUIDs collide.
         var markersByPrimary: [Int: [RemappedClipMarker]] = [:]
         for (clipIdx, entries) in rawMarkersByPrimary {
             let sortedEntries = entries.sorted { lhs, rhs in
@@ -947,16 +949,14 @@ nonisolated enum RoughCutBuilder {
                 if lp != rp { return lp > rp }
                 return lhs.marker.timestampSeconds < rhs.marker.timestampSeconds
             }
-            let frameByID = Dictionary(uniqueKeysWithValues: sortedEntries.map { ($0.marker.id, $0.frame) })
-            let winningChapters = NLEMarkerExporter.winningChapterMarkerIDs(
-                for: sortedEntries.map(\.marker),
-                frameForMarker: { frameByID[$0.id] ?? 0 }
-            )
+            var claimedChapterFrames = Set<Int64>()
             markersByPrimary[clipIdx] = sortedEntries.map { entry in
-                RemappedClipMarker(
+                let isChapterEligible = NLEMarkerExporter.chapterPriority(for: entry.marker.kind) > 0
+                let isWinner = isChapterEligible && claimedChapterFrames.insert(entry.frame).inserted
+                return RemappedClipMarker(
                     marker: entry.marker,
                     sourceFrame: entry.frame,
-                    isWinningChapter: winningChapters[entry.frame] == entry.marker.id
+                    isWinningChapter: isWinner
                 )
             }
         }
@@ -1061,10 +1061,10 @@ nonisolated enum RoughCutBuilder {
         let seqDurationStr = timebase.fcpxmlTime(forFrameCount: quantized.totalSequenceFrames)
         let assetDurationStr = timebase.fcpxmlTime(forFrameCount: quantized.assetDurationFrames)
 
-        let titleBase = record.scriptTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "Untitled Take"
-            : record.scriptTitle
-        let escapedProjectName = xmlAttributeEscape(titleBase, maxLength: maxXMLAttributeLength)
+        let sanitizedTitle = NLEMarkerExporter.xmlEscape(record.scriptTitle)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTitleBase = sanitizedTitle.isEmpty ? "Untitled Take" : record.scriptTitle
+        let escapedProjectName = xmlAttributeEscape(rawTitleBase, maxLength: maxXMLAttributeLength)
         let safeMediaName = resolveSafeMediaFilename(record: record, mediaFilename: mediaFilename)
         let escapedAssetName = xmlAttributeEscape(safeMediaName, maxLength: maxXMLAttributeLength)
         let escapedSrcURI = NLEMarkerExporter.xmlEscape("file:///\(strictPercentEncodePathSegment(safeMediaName))")
@@ -1076,7 +1076,7 @@ nonisolated enum RoughCutBuilder {
             let offsetStr = timebase.fcpxmlTime(forFrameCount: primary.recordStartFrame)
             let startStr = timebase.fcpxmlTime(forFrameCount: primary.sourceStartFrame)
             let durStr = timebase.fcpxmlTime(forFrameCount: primary.durationFrames)
-            let clipName = xmlAttributeEscape("\(titleBase) — Clip \(primaryIdx + 1)", maxLength: maxXMLAttributeLength)
+            let clipName = xmlAttributeEscape("\(rawTitleBase) — Clip \(primaryIdx + 1)", maxLength: maxXMLAttributeLength)
 
             let disabledClips = quantized.disabledClipsByPrimaryIndex[primaryIdx] ?? []
             let markers = quantized.markersByPrimaryIndex[primaryIdx] ?? []
@@ -1198,8 +1198,10 @@ nonisolated enum RoughCutBuilder {
         )
 
         let safeMediaName = resolveSafeMediaFilename(record: record, mediaFilename: mediaFilename)
+        let sanitizedEDLName = NLEMarkerExporter.sanitizeEDLField(safeMediaName, maxLength: 255)
+        let fallbackEDLName = "\(TakeExportFormat.sanitizedFilenameStem(from: record.scriptTitle))-Source.mov"
         let edlClipName = truncatePreservingExtension(
-            NLEMarkerExporter.sanitizeEDLField(safeMediaName, maxLength: 255),
+            sanitizedEDLName.isEmpty ? fallbackEDLName : sanitizedEDLName,
             maxLength: 120
         )
 
@@ -1280,7 +1282,17 @@ nonisolated enum RoughCutBuilder {
     }
 
     private static func xmlAttributeEscape(_ text: String, maxLength: Int) -> String {
-        let trimmed = text.count > maxLength ? String(text.prefix(maxLength)) : text
+        // Strip control/bidi scalars BEFORE capping length so control-padded titles never truncate prematurely.
+        let stripped = text.unicodeScalars.filter { scalar in
+            let v = scalar.value
+            if v == 0x09 || v == 0x0A || v == 0x0D { return true }
+            if v < 0x20 || v == 0x7F || (0x80...0x9F).contains(v) { return false }
+            if v == 0xFFFE || v == 0xFFFF || v == 0x061C || v == 0x200E || v == 0x200F { return false }
+            if (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v) { return false }
+            return true
+        }
+        let clean = String(String.UnicodeScalarView(stripped))
+        let trimmed = clean.count > maxLength ? String(clean.prefix(maxLength)) : clean
         return NLEMarkerExporter.xmlEscape(trimmed)
     }
 

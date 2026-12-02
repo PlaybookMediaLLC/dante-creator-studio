@@ -58,21 +58,39 @@ nonisolated struct TakeExportTransferable: Transferable, Sendable {
     let suggestedFilename: String
     let sidecarPersistence: TakeSidecarPersistence
 
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(exportedContentType: .plainText) { item in
-            guard let record = item.sidecarPersistence.load(for: item.assetIdentifier),
-                  let url = item.sidecarPersistence.writeTemporaryExport(
-                      record: record,
-                      format: item.format,
-                      frameRate: item.frameRate,
-                      roughCutOptions: item.roughCutOptions
-                  ) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            return SentTransferredFile(url, allowAccessingOriginalFile: false)
+    private func writeExportedFile() throws -> SentTransferredFile {
+        guard let record = sidecarPersistence.load(for: assetIdentifier),
+              let url = sidecarPersistence.writeTemporaryExport(
+                  record: record,
+                  format: format,
+                  frameRate: frameRate,
+                  roughCutOptions: roughCutOptions
+              ) else {
+            throw CocoaError(.fileWriteUnknown)
         }
-        .suggestedFileName { item in
-            item.suggestedFilename
+        return SentTransferredFile(url, allowAccessingOriginalFile: false)
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .xml) { item in
+            try item.writeExportedFile()
+        }
+        .exportingCondition { item in
+            item.format.fileExtension == "fcpxml"
+        }
+
+        FileRepresentation(exportedContentType: .commaSeparatedText) { item in
+            try item.writeExportedFile()
+        }
+        .exportingCondition { item in
+            item.format == .premiereCSV
+        }
+
+        FileRepresentation(exportedContentType: .data) { item in
+            try item.writeExportedFile()
+        }
+        .exportingCondition { item in
+            item.format.fileExtension != "fcpxml" && item.format != .premiereCSV
         }
     }
 }
@@ -219,6 +237,10 @@ final class SavedRecordingsStore {
     @ObservationIgnored private let defaultsKey: String
     @ObservationIgnored private let loadsFromPhotos: Bool
     @ObservationIgnored let sidecarPersistence: TakeSidecarPersistence
+    @ObservationIgnored private let sidecarHydrationQueue = DispatchQueue(
+        label: "com.dante.ios.sidecarHydration",
+        qos: .utility
+    )
     @ObservationIgnored private var hydrationInFlight: Set<String> = []
 
     init(
@@ -479,7 +501,8 @@ final class SavedRecordingsStore {
         sidecarMetadataByAssetID[assetIdentifier]
     }
 
-    /// Lazily hydrates lightweight sidecar/rough-cut metadata off `@MainActor` so scrolling never blocks the UI thread.
+    /// Lazily hydrates lightweight sidecar/rough-cut metadata off `@MainActor` on a dedicated serial queue
+    /// so scrolling a 250-recording gallery never spawns unbounded concurrent decodes or resurrects deleted items.
     func hydrateSidecarMetadata(for assetIdentifier: String) async {
         guard !assetIdentifier.isEmpty,
               sidecarMetadataByAssetID[assetIdentifier] == nil,
@@ -487,15 +510,25 @@ final class SavedRecordingsStore {
             return
         }
         let persistence = sidecarPersistence
-        let loadedMetadata: SidecarBadgeMetadata = await Task.detached(priority: .utility) {
-            guard let record = persistence.load(for: assetIdentifier) else {
-                return .missing
+        let queue = sidecarHydrationQueue
+        let loadedMetadata: SidecarBadgeMetadata = await withCheckedContinuation { continuation in
+            queue.async {
+                guard let record = persistence.load(for: assetIdentifier) else {
+                    continuation.resume(returning: .missing)
+                    return
+                }
+                continuation.resume(returning: SidecarBadgeMetadata.from(record: record))
             }
-            return SidecarBadgeMetadata.from(record: record)
-        }.value
+        }
 
-        hydrationInFlight.remove(assetIdentifier)
-        guard sidecarMetadataByAssetID[assetIdentifier] == nil else { return }
+        // Discard stale results if forget(), saveTakeRecord(), or Task cancellation invalidated this request.
+        guard hydrationInFlight.remove(assetIdentifier) != nil,
+              !Task.isCancelled,
+              sidecarMetadataByAssetID[assetIdentifier] == nil,
+              recordedAssetIdentifiers.contains(assetIdentifier)
+                || recordings.contains(where: { $0.assetIdentifier == assetIdentifier }) else {
+            return
+        }
         sidecarMetadataByAssetID[assetIdentifier] = loadedMetadata
     }
 
