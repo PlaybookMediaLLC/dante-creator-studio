@@ -77,13 +77,16 @@ struct ContentView: View {
     @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
     @State private var showTakesHistory = false
     @State private var showSpeakabilityPopover: Bool
+    #if !APP_STORE
     @State private var isUpdateDropdownOpen: Bool
     private let previewUpdateCardModel: AppUpdateCardModel?
+    #endif
     @State private var showRambleSheet = false
     @State private var rambleInitialPresetID: CreatorPresetID = .shortsReels
     @State private var pendingStartPrompterAfterRambleDismiss = false
     @State private var pendingOpenModelsSettingsAfterRambleDismiss = false
 
+    #if !APP_STORE
     init(
         initialWorkspaceView: StudioWorkspaceView = .editor,
         initialShowQuickComposer: Bool = false,
@@ -103,6 +106,23 @@ struct ContentView: View {
         _showSpeakabilityPopover = State(initialValue: initialShowSpeakabilityPopover)
         _isUpdateDropdownOpen = State(initialValue: initialShowUpdateDropdown)
     }
+    #else
+    init(
+        initialWorkspaceView: StudioWorkspaceView = .editor,
+        initialShowQuickComposer: Bool = false,
+        initialShowSettings: Bool = false,
+        initialSettingsTab: SettingsTab = .general,
+        initialShowSpeakabilityPopover: Bool = false,
+        takeHistoryStore: TakeHistoryStore? = nil
+    ) {
+        self.takeHistoryStore = takeHistoryStore ?? .shared
+        _workspaceView = State(initialValue: initialWorkspaceView)
+        _showQuickComposer = State(initialValue: initialShowQuickComposer)
+        _showSettings = State(initialValue: initialShowSettings)
+        _settingsInitialTab = State(initialValue: initialSettingsTab)
+        _showSpeakabilityPopover = State(initialValue: initialShowSpeakabilityPopover)
+    }
+    #endif
     @State private var showWPMPopover = false
     @State private var renamingScriptID: UUID?
     @State private var renameDraft: String = ""
@@ -322,9 +342,11 @@ struct ContentView: View {
             .allowsHitTesting(!showSettings)
             .accessibilityHidden(showSettings)
 
-            if !showSettings && !showQuickComposer && !isRunning {
+            #if !APP_STORE
+            if !showSettings && !showQuickComposer && !isRunning && !isRecording {
                 floatingUpdateCardLayer
             }
+            #endif
 
             if showSettings {
                 SettingsView(
@@ -403,26 +425,44 @@ struct ContentView: View {
                   pageIndex != service.currentPageIndex else { return }
             service.currentPageIndex = pageIndex
         }
-        .onChange(of: isRunning) { _, running in
-            if running && isUpdateDropdownOpen {
-                isUpdateDropdownOpen = false
-            }
-        }
+        #if !APP_STORE
+        .modifier(UpdateDropdownDismissalModifier(
+            isDropdownOpen: $isUpdateDropdownOpen,
+            isRunning: isRunning,
+            isRecording: isRecording,
+            showQuickComposer: showQuickComposer,
+            showTakesHistory: showTakesHistory,
+            showAbout: showAbout,
+            showOnboarding: showOnboarding,
+            directorModeEnabled: settings.directorModeEnabled,
+            workspaceView: workspaceView
+        ))
+        #endif
     }
 
+    private var isFloatingUpdateCardVisible: Bool {
+        #if !APP_STORE
+        guard !showSettings && !showQuickComposer && !isRunning && !isRecording else { return false }
+        return activeUpdateCardModel != nil
+        #else
+        return false
+        #endif
+    }
+
+    #if !APP_STORE
     private var activeUpdateCardModel: AppUpdateCardModel? {
         if let preview = previewUpdateCardModel {
             return preview
         }
-        #if !APP_STORE
         return updateController.cardModel(isPrompterActive: isRunning)
-        #else
-        return nil
-        #endif
     }
 
     private var floatingUpdateCardBottomInset: CGFloat {
         (!settings.directorModeEnabled && workspaceView == .editor) ? 58 : 20
+    }
+
+    private var floatingUpdateCardTopInset: CGFloat {
+        settings.directorModeEnabled ? 16 : 48
     }
 
     @ViewBuilder
@@ -430,6 +470,7 @@ struct ContentView: View {
         if let cardModel = activeUpdateCardModel {
             if isUpdateDropdownOpen {
                 Color.clear
+                    .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
@@ -440,57 +481,62 @@ struct ContentView: View {
                     .accessibilityHidden(true)
             }
 
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    AppUpdateFloatingCard(
-                        model: cardModel,
-                        isDropdownOpen: $isUpdateDropdownOpen,
-                        palette: palette,
-                        onPrimaryAction: {
-                            handleUpdateCardPrimaryAction(for: cardModel)
-                        },
-                        onOpenChangelog: { url in
-                            NSWorkspace.shared.open(url)
-                        },
-                        onDismiss: {
-                            isUpdateDropdownOpen = false
-                            #if !APP_STORE
-                            updateController.dismissReadyBanner()
-                            #endif
-                        },
-                        onOpenUpdateSettings: {
-                            isUpdateDropdownOpen = false
-                            openSettings(tab: .about)
-                        }
-                    )
-                }
+            ZStack(alignment: .bottomTrailing) {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+
+                AppUpdateFloatingCard(
+                    model: cardModel,
+                    isDropdownOpen: $isUpdateDropdownOpen,
+                    palette: palette,
+                    onPrimaryAction: {
+                        handleUpdateCardPrimaryAction(for: cardModel)
+                    },
+                    onOpenChangelog: { url in
+                        let safeURL = AppUpdatePolicy.sanitizedReleaseNotesURL(url, version: cardModel.version)
+                        NSWorkspace.shared.open(safeURL)
+                    },
+                    onDismiss: {
+                        isUpdateDropdownOpen = false
+                        updateController.dismissReadyBanner()
+                    },
+                    onOpenUpdateSettings: {
+                        isUpdateDropdownOpen = false
+                        openSettings(tab: .about)
+                    }
+                )
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            .padding(.top, floatingUpdateCardTopInset)
             .padding(.trailing, 20)
             .padding(.bottom, floatingUpdateCardBottomInset)
-            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             .zIndex(35)
         }
     }
 
     private func handleUpdateCardPrimaryAction(for model: AppUpdateCardModel) {
-        #if !APP_STORE
         switch model.phase {
         case .readyToInstall:
             updateController.installStagedUpdateNow()
-            if updateController.deferralNotice != nil {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86)) {
-                    isUpdateDropdownOpen = true
-                }
-            }
+            revealDeferralNoticeIfPresent()
         case .updateAvailable:
             updateController.checkForUpdates()
+            revealDeferralNoticeIfPresent()
         case .downloading:
             break
         }
-        #endif
     }
+
+    private func revealDeferralNoticeIfPresent() {
+        guard let notice = updateController.deferralNotice else { return }
+        withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86)) {
+            isUpdateDropdownOpen = true
+        }
+        AccessibilityNotification.Announcement(notice).post()
+    }
+    #endif
 
     private func openSettings(tab: SettingsTab = .general) {
         if isRecording {
@@ -506,7 +552,9 @@ struct ContentView: View {
         if showTakesHistory { showTakesHistory = false }
         if showWPMPopover { showWPMPopover = false }
         if showSpeakabilityPopover { showSpeakabilityPopover = false }
+        #if !APP_STORE
         if isUpdateDropdownOpen { isUpdateDropdownOpen = false }
+        #endif
         speakabilityFormatRequest = nil
         isTextFocused = false
         settingsInitialTab = tab
@@ -526,7 +574,9 @@ struct ContentView: View {
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false
+        #if !APP_STORE
         isUpdateDropdownOpen = false
+        #endif
         speakabilityFormatRequest = nil
         isTextFocused = false
         rambleInitialPresetID = presetID ?? library.activeScript?.presetID ?? .shortsReels
@@ -537,7 +587,9 @@ struct ContentView: View {
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false
+        #if !APP_STORE
         isUpdateDropdownOpen = false
+        #endif
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
             showQuickComposer = true
         }
@@ -852,6 +904,9 @@ struct ContentView: View {
                 guard !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 tableRead.stop()
                 showSpeakabilityPopover = false
+                #if !APP_STORE
+                isUpdateDropdownOpen = false
+                #endif
                 speakabilityFormatRequest = nil
                 createNewScript()
             }
@@ -2180,6 +2235,7 @@ struct ContentView: View {
                             .padding(10)
                         }
                     }
+                    .padding(.bottom, isFloatingUpdateCardVisible ? 64 : 0)
                 }
 
                 if isDroppingInLibrary {
@@ -2551,7 +2607,7 @@ struct ContentView: View {
                                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
                         )
                         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 10, y: 4)
-                        .padding(.bottom, 14)
+                        .padding(.bottom, isFloatingUpdateCardVisible ? 64 : 14)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
                 }
@@ -4187,7 +4243,9 @@ struct ContentView: View {
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false
+        #if !APP_STORE
         isUpdateDropdownOpen = false
+        #endif
         speakabilityFormatRequest = nil
         isTextFocused = false
         settings.hasCompletedFirstSession = true
@@ -4902,6 +4960,48 @@ struct AboutView: View {
         )
     }
 }
+
+#if !APP_STORE
+private struct UpdateDropdownDismissalModifier: ViewModifier {
+    @Binding var isDropdownOpen: Bool
+    let isRunning: Bool
+    let isRecording: Bool
+    let showQuickComposer: Bool
+    let showTakesHistory: Bool
+    let showAbout: Bool
+    let showOnboarding: Bool
+    let directorModeEnabled: Bool
+    let workspaceView: StudioWorkspaceView
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isRunning) { _, active in
+                if active && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: isRecording) { _, active in
+                if active && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showQuickComposer) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showTakesHistory) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showAbout) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showOnboarding) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: directorModeEnabled) { _, _ in
+                if isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: workspaceView) { _, _ in
+                if isDropdownOpen { isDropdownOpen = false }
+            }
+    }
+}
+#endif
 
 #Preview {
     ContentView()

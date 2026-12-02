@@ -32,7 +32,7 @@ enum DanteAppLinks {
         let components = coreVersion.split(separator: ".", omittingEmptySubsequences: false)
         guard components.count >= 2,
               components.count <= 4,
-              components.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }) else {
+              components.allSatisfy({ !$0.isEmpty && $0.count <= 8 && $0.allSatisfy { $0.isASCII && $0.isNumber } }) else {
             return changelogURL
         }
         let anchor = "v" + components.joined(separator: "-")

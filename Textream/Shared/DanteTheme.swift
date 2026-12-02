@@ -115,6 +115,13 @@ struct DantePalette: Sendable {
             : Color.white
     }
 
+    /// Hover / active control fill on top of `elevatedSurface` (`#2E2E32` dark / `#EFEFF2` light).
+    var elevatedSurfaceHover: Color {
+        isDark
+            ? Color(red: 46.0 / 255.0, green: 46.0 / 255.0, blue: 50.0 / 255.0)
+            : Color(red: 239.0 / 255.0, green: 239.0 / 255.0, blue: 242.0 / 255.0)
+    }
+
     /// Full-width grouped list section band (`#181819` dark / `#F5F5F7` light).
     var sectionHeaderBackground: Color {
         isDark

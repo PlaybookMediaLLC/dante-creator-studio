@@ -308,6 +308,7 @@ final class DanteScreenshotCaptureTests: XCTestCase {
     }
 
     private func captureUpdateCardScreenshots(outputDir: URL) throws {
+        #if !APP_STORE
         let savedDirectorMode = NotchSettings.shared.directorModeEnabled
         let savedAppearance = NotchSettings.shared.appAppearance
         defer {
@@ -344,35 +345,43 @@ final class DanteScreenshotCaptureTests: XCTestCase {
             releaseNotes: sampleNotes,
             deferralNotice: nil
         )
+        let compactDeferralModel = AppUpdateCardModel(
+            phase: .readyToInstall(version: "1.14.0"),
+            currentVersion: "1.13.0",
+            releaseNotes: sampleNotes,
+            deferralNotice: "Wait for the active speech model download to finish before restarting to install the update."
+        )
 
-        let specs: [(filename: String, appearance: AppAppearance, scheme: ColorScheme, expanded: Bool)] = [
-            ("macos-update-card-dark.png", .dark, .dark, false),
-            ("macos-update-card-dropdown-dark.png", .dark, .dark, true),
-            ("macos-update-card-light.png", .light, .light, false),
-            ("macos-update-card-dropdown-light.png", .light, .light, true),
+        let specs: [(filename: String, appearance: AppAppearance, scheme: ColorScheme, workspace: StudioWorkspaceView, size: NSSize, model: AppUpdateCardModel, expanded: Bool)] = [
+            ("macos-update-card-dark.png", .dark, .dark, .editor, NSSize(width: 1180, height: 740), previewModel, false),
+            ("macos-update-card-dropdown-dark.png", .dark, .dark, .editor, NSSize(width: 1180, height: 740), previewModel, true),
+            ("macos-update-card-dropdown-compact-dark.png", .dark, .dark, .editor, NSSize(width: 840, height: 540), compactDeferralModel, true),
+            ("macos-update-card-library-dark.png", .dark, .dark, .library, NSSize(width: 1180, height: 740), previewModel, false),
+            ("macos-update-card-light.png", .light, .light, .editor, NSSize(width: 1180, height: 740), previewModel, false),
+            ("macos-update-card-dropdown-light.png", .light, .light, .editor, NSSize(width: 1180, height: 740), previewModel, true),
         ]
 
-        let size = NSSize(width: 1180, height: 740)
         for spec in specs {
             NotchSettings.shared.appAppearance = spec.appearance
             spec.appearance.applyToApplication()
 
             let view = ContentView(
-                initialWorkspaceView: .editor,
-                initialUpdateCardPreview: previewModel,
+                initialWorkspaceView: spec.workspace,
+                initialUpdateCardPreview: spec.model,
                 initialShowUpdateDropdown: spec.expanded
             )
             .preferredColorScheme(spec.scheme)
-            .frame(width: size.width, height: size.height)
+            .frame(width: spec.size.width, height: spec.size.height)
 
             let png = try renderPNG(
                 view: view,
-                size: size,
+                size: spec.size,
                 appearanceName: spec.scheme == .dark ? .darkAqua : .aqua
             )
             try png.write(to: outputDir.appendingPathComponent(spec.filename))
             XCTAssertGreaterThan(png.count, 10_000, "Screenshot \(spec.filename) unexpectedly small")
         }
+        #endif
     }
 
     private func captureIssue29Screenshots(outputDir: URL) throws {

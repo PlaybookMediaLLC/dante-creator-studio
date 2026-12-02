@@ -11,9 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -43,6 +41,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NO_COLOR: '1'
+          NODE_NO_WARNINGS: '1'
         run: |
           BUILD_NUMBER="$(git rev-list --count HEAD)"
           LATEST_TAG="$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
@@ -52,27 +51,30 @@ jobs:
           fi
 
           DRY_LOG="$RUNNER_TEMP/semantic-release-dry.log"
+          DRY_ERR="$RUNNER_TEMP/semantic-release-dry.err"
           set +e
           npx --yes \
             -p semantic-release@24 \
             -p @semantic-release/changelog@6 \
             -p @semantic-release/git@10 \
-            semantic-release --dry-run --no-ci > "$DRY_LOG" 2>&1
+            semantic-release --dry-run --no-ci > "$DRY_LOG" 2> "$DRY_ERR"
           DRY_STATUS=$?
           set -e
           cat "$DRY_LOG"
+          [ -s "$DRY_ERR" ] && cat "$DRY_ERR" >&2
           if [ "$DRY_STATUS" -ne 0 ]; then
             echo "::error::semantic-release --dry-run failed with exit code $DRY_STATUS; aborting release to avoid mismatched versions."
             exit "$DRY_STATUS"
           fi
 
-          NEXT_VERSION="$(sed -nE 's/.*The next release version is ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' "$DRY_LOG" | tail -n 1)"
+          NEXT_VERSION="$(sed -nE 's/^\[[^]]+\] \[semantic-release\] .*The next release version is ([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' "$DRY_LOG" | head -n 1)"
 
-          if [ -n "$NEXT_VERSION" ] && [ "${{ github.ref }}" = "refs/heads/master" ]; then
+          if [ -n "$NEXT_VERSION" ] && [ "$GITHUB_REF" = "refs/heads/master" ]; then
             echo "should_release=true" >> "$GITHUB_OUTPUT"
             echo "next_version=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
             python3 scripts/generate_appcast.py extract-notes \
               --dry-run-log "$DRY_LOG" \
+              --version "$NEXT_VERSION" \
               --output "$RUNNER_TEMP/release-notes.md"
           else
             echo "should_release=false" >> "$GITHUB_OUTPUT"
@@ -512,6 +514,8 @@ jobs:
   semantic-release:
     name: Semantic Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     needs: [plan-release, build-macos, build-ios]
     if: github.ref == 'refs/heads/master' && needs.plan-release.outputs.should_release == 'true'
     steps:

@@ -14,9 +14,10 @@ from email.utils import format_datetime, parsedate_to_datetime
 import html
 from pathlib import Path
 import plistlib
+import posixpath
 import re
 import sys
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as ET
 
 SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
@@ -28,6 +29,10 @@ GITHUB_REPO_PREFIXES = (
     "/PlaybookMediaLLC/dante-creator-studio/",
     "/PlaybookMediaLLC/textream/",  # Preserve release history from before the repository rename.
 )
+GITHUB_RELEASE_PREFIXES = (
+    "/PlaybookMediaLLC/dante-creator-studio/releases/",
+    "/PlaybookMediaLLC/textream/releases/",
+)
 
 ALLOWED_ENCLOSURE_HOSTS = frozenset({
     "github.com",
@@ -35,6 +40,14 @@ ALLOWED_ENCLOSURE_HOSTS = frozenset({
     "release-assets.githubusercontent.com",
     "creators.usedante.app",
 })
+ALLOWED_RELEASE_NOTES_HOSTS = frozenset({
+    "creators.usedante.app",
+    "github.com",
+})
+
+MAX_APPCAST_BYTES = 256 * 1024
+MAX_BULLET_CHARS = 280
+MAX_HEADING_CHARS = 64
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$")
 BUILD_NUMBER_RE = re.compile(r"^[1-9]\d*$")
@@ -73,6 +86,19 @@ def is_valid_ed25519_signature(raw: str | None) -> bool:
     return len(decoded) == 64 and any(b != 0 for b in decoded)
 
 
+def _has_unsafe_path_traversal(raw_path: str) -> bool:
+    lowered = raw_path.lower()
+    if "\\" in raw_path or "%2e" in lowered or "%2f" in lowered or "%5c" in lowered:
+        return True
+    for candidate in (raw_path, unquote(raw_path)):
+        if "\\" in candidate:
+            return True
+        segments = [seg for seg in candidate.split("/") if seg]
+        if any(seg in (".", "..") for seg in segments):
+            return True
+    return False
+
+
 def is_allowed_https_url(
     raw: str | None,
     *,
@@ -90,9 +116,28 @@ def is_allowed_https_url(
     host = (parsed.hostname or "").lower()
     if host not in allowed_hosts:
         return False
-    if host == "github.com" and not parsed.path.startswith(GITHUB_REPO_PREFIXES):
+    if _has_unsafe_path_traversal(parsed.path):
+        return False
+    normalized_path = posixpath.normpath(parsed.path or "/")
+    if parsed.path.endswith("/") and not normalized_path.endswith("/"):
+        normalized_path += "/"
+    if host == "github.com" and not normalized_path.startswith(GITHUB_REPO_PREFIXES):
         return False
     return True
+
+
+def is_allowed_release_notes_url(raw: str | None) -> bool:
+    """Strict allowlist for `<sparkle:releaseNotesLink>` (never permits unscoped githubusercontent)."""
+    if not is_allowed_https_url(raw, allowed_hosts=ALLOWED_RELEASE_NOTES_HOSTS):
+        return False
+    parsed = urlparse(raw.strip())
+    host = (parsed.hostname or "").lower()
+    normalized_path = posixpath.normpath(parsed.path or "/")
+    if host == "creators.usedante.app":
+        return normalized_path == "/changelog"
+    if host == "github.com":
+        return normalized_path.startswith(GITHUB_RELEASE_PREFIXES)
+    return False
 
 
 INTERNAL_CHANGELOG_SCOPES = frozenset({
@@ -104,21 +149,52 @@ TRAILING_LINK_REF_RE = re.compile(r"\s*\(\[[^\]]+\]\([^)]*\)\)")
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 BOLD_SCOPE_RE = re.compile(r"\*\*([^*]+?):\*\*\s*")
 CLOSES_CLAUSE_RE = re.compile(r",?\s+closes\s+#\S+(?:\s+#\S+)*\s*$", re.IGNORECASE)
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 RELEASE_TITLE_HEADING_RE = re.compile(
-    r"^#{1,2}\s+\[?\d+\.\d+\.\d+\]?(?:\([^)]*\))?(?:\s+\(\d{4}-\d{2}-\d{2}\))?\s*$"
+    r"^#{1,2}\s+\[?\d+\.\d+\.\d+\]?(?:\s*\([^)]*\))?(?:\s+\(\d{4}-\d{2}-\d{2}\))?\s*$"
 )
 SEMANTIC_RELEASE_NOTES_HEADER_RE = re.compile(
-    r"Release note for version \d+\.\d+\.\d+:\s*$"
+    r"^\[[^\]]+\]\s+\[semantic-release\][^\n]*Release note for version (\d+\.\d+\.\d+):\s*$"
 )
 SEMANTIC_RELEASE_LOG_PREFIX_RE = re.compile(r"^\[[^\]]+\]\s+\[semantic-release\]")
+RUNTIME_WARNING_LINE_RE = re.compile(r"^(?:\(node:\d+\)|\(Use `node |npm (?:warn|notice|WARN)\b)")
+THEMATIC_BREAK_RE = re.compile(r"^(?:[-*_]\s*){3,}$")
+
+SECTION_PRIORITY = {
+    "features": 0,
+    "performance improvements": 1,
+    "bug fixes": 2,
+}
+
+
+def _strip_xml_illegal_and_bidi(raw: str) -> str:
+    text = ANSI_ESCAPE_RE.sub("", raw)
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if (0x202A <= code <= 0x202E) or (0x2066 <= code <= 0x2069) or code in (0x200E, 0x200F, 0x061C):
+            continue
+        if (code < 0x20 and code not in (0x09, 0x0A, 0x0D)) or (0x7F <= code <= 0x9F):
+            continue
+        out.append(ch)
+    return "".join(out)
 
 
 def _clean_changelog_entry(raw: str) -> str:
-    text = TRAILING_LINK_REF_RE.sub("", raw)
+    text = _strip_xml_illegal_and_bidi(raw)
+    text = TRAILING_LINK_REF_RE.sub("", text)
     text = MARKDOWN_LINK_RE.sub(r"\1", text)
     text = BOLD_SCOPE_RE.sub(r"\1: ", text)
     text = CLOSES_CLAUSE_RE.sub("", text)
-    return " ".join(text.split()).strip()
+    cleaned = " ".join(text.split()).strip()
+    if len(cleaned) > MAX_BULLET_CHARS:
+        return cleaned[: MAX_BULLET_CHARS - 1].rstrip() + "…"
+    return cleaned
+
+
+def _clean_heading_text(raw: str) -> str:
+    cleaned = " ".join(_strip_xml_illegal_and_bidi(raw).split()).strip()
+    return cleaned[:MAX_HEADING_CHARS]
 
 
 def _is_public_mac_entry(raw: str) -> bool:
@@ -128,16 +204,30 @@ def _is_public_mac_entry(raw: str) -> bool:
     return not UNRELEASED_MAC_CLAIMS_RE.search(_clean_changelog_entry(raw))
 
 
-def extract_release_notes_from_semantic_release_log(log_text: str) -> str | None:
+def _strip_bullet_marker(stripped: str) -> tuple[bool, str]:
+    if stripped.startswith("•"):
+        return True, stripped[1:].strip()
+    if len(stripped) >= 2 and stripped[0] in ("*", "-") and stripped[1].isspace():
+        return True, stripped[2:].strip()
+    return False, stripped
+
+
+def extract_release_notes_from_semantic_release_log(
+    log_text: str,
+    *,
+    expected_version: str | None = None,
+) -> str | None:
     """Extract the Markdown release notes block emitted by `semantic-release --dry-run`."""
     if not log_text:
         return None
     lines = log_text.splitlines()
     start_idx: int | None = None
     for idx, line in enumerate(lines):
-        if SEMANTIC_RELEASE_NOTES_HEADER_RE.search(line.strip()):
+        match = SEMANTIC_RELEASE_NOTES_HEADER_RE.match(line.strip())
+        if match:
+            if expected_version and match.group(1) != expected_version:
+                continue
             start_idx = idx + 1
-            break
     if start_idx is None:
         return None
 
@@ -146,6 +236,8 @@ def extract_release_notes_from_semantic_release_log(log_text: str) -> str | None
         stripped = line.strip()
         if SEMANTIC_RELEASE_LOG_PREFIX_RE.match(stripped):
             break
+        if RUNTIME_WARNING_LINE_RE.match(stripped):
+            continue
         collected.append(line)
     notes = "\n".join(collected).strip()
     return notes or None
@@ -162,23 +254,24 @@ def render_safe_release_notes_html(
     if not notes or not notes.strip():
         return None
 
-    sections: list[tuple[str | None, list[str]]] = []
+    sections_order: list[str | None] = []
+    sections_map: dict[str | None, list[str]] = {}
+    seen_items: set[str] = set()
     current_section: str | None = None
-    total_items = 0
 
     for raw_line in notes.splitlines():
-        stripped = raw_line.strip()
-        if not stripped:
+        stripped = _strip_xml_illegal_and_bidi(raw_line).strip()
+        if not stripped or THEMATIC_BREAK_RE.match(stripped) or RUNTIME_WARNING_LINE_RE.match(stripped):
             continue
         if RELEASE_TITLE_HEADING_RE.match(stripped):
             continue
         if stripped.startswith("### "):
-            sec_title = stripped.lstrip("# ").strip()
+            sec_title = _clean_heading_text(stripped.lstrip("# "))
             if sec_title and "dante for creators" not in sec_title.lower():
                 current_section = sec_title
             continue
         if stripped.startswith("#"):
-            heading_body = stripped.lstrip("# ").strip()
+            heading_body = _clean_heading_text(stripped.lstrip("# "))
             if not heading_body or "dante for creators" in heading_body.lower() or heading_body.lower() in {
                 version.lower(), f"v{version.lower()}", f"version {version.lower()}"
             }:
@@ -186,31 +279,55 @@ def render_safe_release_notes_html(
             current_section = heading_body
             continue
 
-        bullet_raw = stripped
-        if bullet_raw[0] in ("*", "-", "•"):
-            bullet_raw = bullet_raw[1:].strip()
+        is_bullet, bullet_raw = _strip_bullet_marker(stripped)
+        if filter_mac_public and not is_bullet:
+            continue
         if not bullet_raw:
             continue
         if filter_mac_public and not _is_public_mac_entry(bullet_raw):
             continue
         cleaned = _clean_changelog_entry(bullet_raw)
-        if not cleaned:
+        if not cleaned or cleaned in seen_items:
             continue
+        seen_items.add(cleaned)
 
-        if sections and sections[-1][0] == current_section:
-            sections[-1][1].append(f"<li>{html.escape(cleaned)}</li>")
-        else:
-            sections.append((current_section, [f"<li>{html.escape(cleaned)}</li>"]))
-        total_items += 1
-        if total_items >= max_items:
-            break
+        if current_section not in sections_map:
+            sections_order.append(current_section)
+            sections_map[current_section] = []
+        sections_map[current_section].append(cleaned)
 
-    if total_items == 0:
+    if not sections_order:
         return None
 
-    heading = html.escape(f"Dante for Creators {version}")
+    # Prioritize user-facing Features & Performance Improvements ahead of Bug Fixes
+    # so large releases never starve headline features under `max_items`.
+    if filter_mac_public or len(sections_order) > 1:
+        ordered_keys = sorted(
+            sections_order,
+            key=lambda key: (
+                SECTION_PRIORITY.get((key or "").lower(), 3) if key is not None else -1,
+                sections_order.index(key),
+            ),
+        )
+    else:
+        ordered_keys = sections_order
+
+    selected: list[tuple[str | None, list[str]]] = []
+    remaining = max_items
+    for key in ordered_keys:
+        if remaining <= 0:
+            break
+        items = sections_map[key][:remaining]
+        if items:
+            selected.append((key, [f"<li>{html.escape(item)}</li>" for item in items]))
+            remaining -= len(items)
+
+    if not selected:
+        return None
+
+    heading = html.escape(f"Dante for Creators {_clean_heading_text(version)}")
     parts = [f"<h3>{heading}</h3>"]
-    for sec_title, items in sections:
+    for sec_title, items in selected:
         if sec_title:
             parts.append(f"<h4>{html.escape(sec_title)}</h4>")
         parts.append(f"<ul>{''.join(items)}</ul>")
@@ -238,7 +355,7 @@ def build_item_element(
         raise ValueError(f"Invalid minimumSystemVersion: {minimum_system_version!r}")
     if not is_allowed_https_url(download_url):
         raise ValueError(f"Enclosure URL is not an allowed HTTPS host: {download_url!r}")
-    if not is_allowed_https_url(release_notes_url):
+    if not is_allowed_release_notes_url(release_notes_url):
         raise ValueError(f"Release notes URL is not an allowed HTTPS host: {release_notes_url!r}")
     if byte_length <= 0:
         raise ValueError(f"Enclosure length must be > 0, got {byte_length}")
@@ -315,7 +432,7 @@ def _extract_valid_previous_items(
         short = (item.findtext(f"{{{SPARKLE_NS}}}shortVersionString") or enclosure.get(f"{{{SPARKLE_NS}}}shortVersionString") or "").strip()
         min_macos = (item.findtext(f"{{{SPARKLE_NS}}}minimumSystemVersion") or "15.0").strip()
         notes_link = (item.findtext(f"{{{SPARKLE_NS}}}releaseNotesLink") or CHANNEL_LINK).strip()
-        if not is_allowed_https_url(notes_link):
+        if not is_allowed_release_notes_url(notes_link):
             notes_link = CHANNEL_LINK
 
         if not (
@@ -406,7 +523,9 @@ def generate_appcast_xml(
 
 
 def validate_appcast_xml(xml_text: str, *, expected_archive_size: int | None = None) -> list[dict[str, str]]:
-    """Validate Sparkle appcast XML structure, DTD safety, HTTPS allowlist, and Ed25519 signatures."""
+    """Validate Sparkle appcast XML structure, byte limit, DTD safety, HTTPS allowlist, and Ed25519 signatures."""
+    if len(xml_text.encode("utf-8")) > MAX_APPCAST_BYTES:
+        raise ValueError(f"Appcast exceeds maximum allowed size ({MAX_APPCAST_BYTES} bytes)")
     _reject_dtd_or_entities(xml_text)
     root = ET.fromstring(xml_text)
     if root.tag != "rss":
@@ -431,7 +550,7 @@ def validate_appcast_xml(xml_text: str, *, expected_archive_size: int | None = N
         notes_link = (item.findtext(f"{{{SPARKLE_NS}}}releaseNotesLink") or "").strip()
         if not is_allowed_https_url(url):
             raise ValueError(f"Item #{index} enclosure URL not allowed: {url!r}")
-        if notes_link and not is_allowed_https_url(notes_link):
+        if notes_link and not is_allowed_release_notes_url(notes_link):
             raise ValueError(f"Item #{index} releaseNotesLink URL not allowed: {notes_link!r}")
         if not is_valid_ed25519_signature(sig):
             raise ValueError(f"Item #{index} has invalid Ed25519 signature")
@@ -548,7 +667,10 @@ def _cmd_check_key_config(args: argparse.Namespace) -> int:
 
 def _cmd_extract_notes(args: argparse.Namespace) -> int:
     log_text = Path(args.dry_run_log).read_text(encoding="utf-8", errors="replace")
-    notes = extract_release_notes_from_semantic_release_log(log_text) or ""
+    notes = extract_release_notes_from_semantic_release_log(
+        log_text,
+        expected_version=args.version,
+    ) or ""
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(notes + ("\n" if notes else ""), encoding="utf-8")
@@ -593,6 +715,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ext = sub.add_parser("extract-notes", help="Extract Markdown release notes from a semantic-release --dry-run log.")
     ext.add_argument("--dry-run-log", required=True, help="Path to semantic-release --dry-run log")
+    ext.add_argument("--version", help="Expected semantic version to match against the semantic-release notes header")
     ext.add_argument("--output", required=True, help="Destination path for extracted Markdown notes")
     ext.set_defaults(func=_cmd_extract_notes)
 

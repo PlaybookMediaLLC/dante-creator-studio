@@ -4,13 +4,19 @@
 //
 //  Floating bottom-right software update card with primary "Restart to Update →"
 //  pill CTA and vertical overflow trigger (⋮) that opens an upward changes &
-//  changelog dropdown. Pure presentation component with zero Sparkle imports.
+//  changelog dropdown. Compiled out completely in Mac App Store builds (`APP_STORE`).
 //
 
-import AppKit
+#if !APP_STORE
 import SwiftUI
 
 struct AppUpdateFloatingCard: View {
+    private enum AccessibilityFocusTarget: Hashable {
+        case overflowTrigger
+        case dropdownHeader
+        case deferralNotice
+    }
+
     let model: AppUpdateCardModel
     @Binding var isDropdownOpen: Bool
     let palette: DantePalette
@@ -23,14 +29,21 @@ struct AppUpdateFloatingCard: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @AccessibilityFocusState private var accessibilityFocus: AccessibilityFocusTarget?
+
     @State private var isPrimaryHovered = false
     @State private var isMenuHovered = false
+    @State private var isCloseHovered = false
     @State private var isChangelogHovered = false
     @State private var isSettingsHovered = false
     @State private var isDismissHovered = false
 
     private var cardStrokeColor: Color {
-        contrast == .increased ? palette.textSecondary.opacity(0.6) : palette.borderStrong
+        contrast == .increased ? palette.textSecondary : palette.borderStrong
+    }
+
+    private var dividerColor: Color {
+        contrast == .increased ? palette.borderStrong : palette.borderSubtle
     }
 
     private var cardShadowColor: Color {
@@ -45,18 +58,27 @@ struct AppUpdateFloatingCard: View {
                         reduceMotion
                             ? .opacity
                             : .asymmetric(
-                                insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)).combined(with: .offset(y: 6)),
-                                removal: .opacity.combined(with: .scale(scale: 0.97, anchor: .bottomTrailing))
+                                insertion: .opacity
+                                    .combined(with: .scale(scale: 0.96, anchor: .bottomTrailing))
+                                    .combined(with: .offset(y: 6)),
+                                removal: .opacity
+                                    .combined(with: .scale(scale: 0.97, anchor: .bottomTrailing))
                             )
                     )
             }
 
             compactActionCard
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86), value: isDropdownOpen)
         .onExitCommand {
             if isDropdownOpen {
                 closeDropdown()
+            }
+        }
+        .onChange(of: isDropdownOpen) { _, open in
+            if open {
+                accessibilityFocus = model.deferralNotice != nil ? .deferralNotice : .dropdownHeader
+            } else {
+                accessibilityFocus = .overflowTrigger
             }
         }
     }
@@ -81,7 +103,7 @@ struct AppUpdateFloatingCard: View {
         )
         .shadow(color: cardShadowColor, radius: 16, x: 0, y: 6)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Software update v\(model.version)")
+        .accessibilityLabel("Software update version \(model.version)")
     }
 
     private var primaryActionPill: some View {
@@ -92,7 +114,8 @@ struct AppUpdateFloatingCard: View {
                 if model.phase.isDownloading {
                     ProgressView()
                         .controlSize(.mini)
-                        .tint(.white)
+                        .environment(\.colorScheme, .dark)
+                        .accessibilityHidden(true)
                 }
 
                 Text(model.phase.primaryButtonTitle)
@@ -117,7 +140,6 @@ struct AppUpdateFloatingCard: View {
         }
         .buttonStyle(.plain)
         .disabled(model.isPrimaryActionDisabled)
-        .opacity(model.isPrimaryActionDisabled ? 0.82 : 1)
         .onHover { hovering in
             isPrimaryHovered = hovering
         }
@@ -126,11 +148,20 @@ struct AppUpdateFloatingCard: View {
         .help(primaryActionHelpText)
     }
 
+    /// Opaque, WCAG AA contrast-verified cobalt fills across idle, hover, and downloading states
+    /// in both Dark and Light appearances (all >= 5.1:1 against white label ink).
     private var primaryPillFillColor: Color {
         if model.phase.isDownloading {
-            return palette.accent.opacity(0.85)
+            return colorScheme == .dark
+                ? Color(red: 53.0 / 255.0, green: 83.0 / 255.0, blue: 199.0 / 255.0)
+                : Color(red: 48.0 / 255.0, green: 80.0 / 255.0, blue: 204.0 / 255.0)
         }
-        return isPrimaryHovered ? palette.accent.opacity(0.9) : palette.accent
+        if isPrimaryHovered {
+            return colorScheme == .dark
+                ? Color(red: 56.0 / 255.0, green: 90.0 / 255.0, blue: 230.0 / 255.0)
+                : palette.accentText
+        }
+        return palette.accent
     }
 
     private var overflowMenuTrigger: some View {
@@ -159,20 +190,35 @@ struct AppUpdateFloatingCard: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityFocused($accessibilityFocus, equals: .overflowTrigger)
         .onHover { hovering in
             isMenuHovered = hovering
         }
         .accessibilityLabel("Update changes and changelog")
-        .accessibilityValue(isDropdownOpen ? "Expanded" : "Collapsed")
-        .accessibilityHint("Opens a dropdown with what changed in version \(model.version) and a link to the full changelog.")
+        .accessibilityValue(overflowTriggerAccessibilityValue)
+        .accessibilityHint(
+            isDropdownOpen
+                ? "Closes the update changes and changelog dropdown."
+                : "Opens a dropdown with what changed in version \(model.version) and a link to the full changelog."
+        )
         .help("What's new in v\(model.version) & changelog")
+    }
+
+    private var overflowTriggerAccessibilityValue: String {
+        if isDropdownOpen {
+            return "Expanded"
+        }
+        if model.deferralNotice != nil {
+            return "Collapsed, notice available"
+        }
+        return "Collapsed"
     }
 
     private var overflowTriggerBackground: Color {
         if isDropdownOpen {
-            return palette.surfaceHover
+            return palette.elevatedSurfaceHover
         }
-        return isMenuHovered ? palette.surfaceHover.opacity(0.75) : Color.clear
+        return isMenuHovered ? palette.elevatedSurfaceHover.opacity(0.85) : Color.clear
     }
 
     // MARK: - Upward Changes & Changelog Dropdown
@@ -182,21 +228,21 @@ struct AppUpdateFloatingCard: View {
             dropdownHeader
 
             Rectangle()
-                .fill(palette.borderSubtle)
+                .fill(dividerColor)
                 .frame(height: 1)
 
             if let notice = model.deferralNotice {
                 deferralNoticeBanner(notice)
 
                 Rectangle()
-                    .fill(palette.borderSubtle)
+                    .fill(dividerColor)
                     .frame(height: 1)
             }
 
             dropdownChangesBody
 
             Rectangle()
-                .fill(palette.borderSubtle)
+                .fill(dividerColor)
                 .frame(height: 1)
 
             dropdownFooter
@@ -211,15 +257,10 @@ struct AppUpdateFloatingCard: View {
                 .strokeBorder(cardStrokeColor, lineWidth: 1)
         )
         .shadow(color: cardShadowColor, radius: 22, x: 0, y: 8)
-        .background {
-            Button("") {
-                closeDropdown()
-            }
-            .keyboardShortcut(.escape, modifiers: [])
-            .frame(width: 0, height: 0)
-            .opacity(0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("What's new in version \(model.version)")
+        .accessibilityAction(.escape) {
+            closeDropdown()
         }
     }
 
@@ -231,30 +272,13 @@ struct AppUpdateFloatingCard: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityFocused($accessibilityFocus, equals: .dropdownHeader)
 
                     statusBadge
                 }
 
-                HStack(spacing: 5) {
-                    if let currentVersion = model.currentVersion, !currentVersion.isEmpty, currentVersion != model.version {
-                        Text("v\(currentVersion) → v\(model.version)")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary)
-                    } else {
-                        Text("Version \(model.version)")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary)
-                    }
-
-                    if let publishedAt = model.releaseNotes.publishedAt {
-                        Text("·")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(palette.textTertiary)
-                        Text(publishedAt.formatted(date: .abbreviated, time: .omitted))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(palette.textTertiary)
-                    }
-                }
+                versionMetadataRow
             }
 
             Spacer(minLength: 4)
@@ -263,18 +287,71 @@ struct AppUpdateFloatingCard: View {
                 closeDropdown()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(palette.textTertiary)
-                    .frame(width: 22, height: 22)
-                    .background(palette.surface, in: Circle())
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isCloseHovered ? palette.textPrimary : palette.textTertiary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        isCloseHovered ? palette.elevatedSurfaceHover : palette.surface,
+                        in: Circle()
+                    )
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(.escape, modifiers: [])
+            .onHover { hovering in
+                isCloseHovered = hovering
+            }
             .accessibilityLabel("Close update details")
             .help("Close dropdown (Esc)")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+    }
+
+    private var versionMetadataRow: some View {
+        let hasCurrentVersion = model.currentVersion.map { !$0.isEmpty && $0 != model.version } ?? false
+        let versionSummary: String = {
+            if hasCurrentVersion, let currentVersion = model.currentVersion {
+                return "Updating from version \(currentVersion) to version \(model.version)"
+            }
+            return "Version \(model.version)"
+        }()
+        let spokenMetadata: String = {
+            if let publishedAt = model.releaseNotes.publishedAt {
+                return "\(versionSummary), released \(publishedAt.formatted(date: .abbreviated, time: .omitted))"
+            }
+            return versionSummary
+        }()
+
+        return HStack(spacing: 5) {
+            if hasCurrentVersion, let currentVersion = model.currentVersion {
+                Text("v\(currentVersion) → v\(model.version)")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else {
+                Text("Version \(model.version)")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            if let publishedAt = model.releaseNotes.publishedAt {
+                Text("·")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(palette.textTertiary)
+                    .accessibilityHidden(true)
+                Text(publishedAt.formatted(date: .abbreviated, time: .omitted))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(palette.textTertiary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spokenMetadata)
     }
 
     private var statusBadge: some View {
@@ -293,6 +370,7 @@ struct AppUpdateFloatingCard: View {
             if case .readyToInstall = model.phase {
                 Image(systemName: "checkmark.seal.fill")
                     .font(.system(size: 9, weight: .semibold))
+                    .accessibilityHidden(true)
             }
             Text(model.phase.statusBadgeLabel)
                 .font(.system(size: 9.5, weight: .semibold))
@@ -301,7 +379,13 @@ struct AppUpdateFloatingCard: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .background(tint.opacity(colorScheme == .dark ? 0.16 : 0.12), in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(contrast == .increased ? tint.opacity(0.6) : Color.clear, lineWidth: 1)
+        )
         .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Status: \(model.phase.statusBadgeLabel)")
     }
 
     private func deferralNoticeBanner(_ notice: String) -> some View {
@@ -321,6 +405,9 @@ struct AppUpdateFloatingCard: View {
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.statusWarning.opacity(colorScheme == .dark ? 0.12 : 0.09))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Notice: \(notice)")
+        .accessibilityFocused($accessibilityFocus, equals: .deferralNotice)
     }
 
     private var dropdownChangesBody: some View {
@@ -346,6 +433,7 @@ struct AppUpdateFloatingCard: View {
                     ScrollView(.vertical, showsIndicators: true) {
                         changesListContent
                     }
+                    .scrollBounceBehavior(.basedOnSize)
                 }
                 .frame(maxHeight: 224)
             }
@@ -357,10 +445,12 @@ struct AppUpdateFloatingCard: View {
             ForEach(model.releaseNotes.sections) { section in
                 VStack(alignment: .leading, spacing: 6) {
                     if let title = section.title, !title.isEmpty {
-                        Text(title.uppercased())
+                        Text(title)
+                            .textCase(.uppercase)
                             .font(.system(size: 10, weight: .semibold))
                             .tracking(0.6)
                             .foregroundStyle(palette.textTertiary)
+                            .accessibilityAddTraits(.isHeader)
                     }
 
                     ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
@@ -396,6 +486,7 @@ struct AppUpdateFloatingCard: View {
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(palette.accentText)
                         .frame(width: 16)
+                        .accessibilityHidden(true)
 
                     Text("View Full Changelog")
                         .font(.system(size: 12, weight: .medium))
@@ -406,11 +497,12 @@ struct AppUpdateFloatingCard: View {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(palette.textTertiary)
+                        .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .background(
-                    isChangelogHovered ? palette.surfaceHover : Color.clear,
+                    isChangelogHovered ? palette.elevatedSurfaceHover : Color.clear,
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                 )
                 .contentShape(Rectangle())
@@ -420,6 +512,8 @@ struct AppUpdateFloatingCard: View {
                 isChangelogHovered = hovering
             }
             .accessibilityLabel("View full changelog for version \(model.version)")
+            .accessibilityAddTraits(.isLink)
+            .accessibilityHint("Opens the full changelog in your web browser.")
             .help("Open \(model.releaseNotes.releaseNotesURL.absoluteString)")
 
             HStack(spacing: 6) {
@@ -430,6 +524,7 @@ struct AppUpdateFloatingCard: View {
                     HStack(spacing: 5) {
                         Image(systemName: "gearshape")
                             .font(.system(size: 10.5, weight: .medium))
+                            .accessibilityHidden(true)
                         Text("Update Settings…")
                             .font(.system(size: 11, weight: .medium))
                     }
@@ -437,7 +532,7 @@ struct AppUpdateFloatingCard: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .background(
-                        isSettingsHovered ? palette.surfaceHover : Color.clear,
+                        isSettingsHovered ? palette.elevatedSurfaceHover : Color.clear,
                         in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                     )
                     .contentShape(Rectangle())
@@ -446,6 +541,7 @@ struct AppUpdateFloatingCard: View {
                 .onHover { hovering in
                     isSettingsHovered = hovering
                 }
+                .accessibilityHint("Opens software update preferences in Settings.")
                 .help("Configure automatic update checks and downloads")
 
                 Spacer()
@@ -460,7 +556,7 @@ struct AppUpdateFloatingCard: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(
-                            isDismissHovered ? palette.surfaceHover : Color.clear,
+                            isDismissHovered ? palette.elevatedSurfaceHover : Color.clear,
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                         )
                         .contentShape(Rectangle())
@@ -469,6 +565,11 @@ struct AppUpdateFloatingCard: View {
                 .onHover { hovering in
                     isDismissHovered = hovering
                 }
+                .accessibilityHint(
+                    model.phase == .readyToInstall(version: model.version)
+                        ? "Hides this update card. Version \(model.version) will still install automatically when you quit."
+                        : "Hides this update reminder."
+                )
                 .help(
                     model.phase == .readyToInstall(version: model.version)
                         ? "Hide this card — Dante v\(model.version) will still install automatically when you quit"
@@ -537,3 +638,4 @@ struct AppUpdateFloatingCard: View {
         }
     }
 }
+#endif

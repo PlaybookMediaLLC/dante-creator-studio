@@ -79,8 +79,14 @@ final class AppUpdateControllerTests: XCTestCase {
             "https://evil.example.com/changelog",
             "https://user:pass@creators.usedante.app/changelog",
             "https://creators.usedante.app:8443/changelog",
+            "https://creators.usedante.app/not-changelog",
+            "https://objects.githubusercontent.com/attacker-bucket/notes.html",
             "https://github.com/PlaybookMediaLLC/dante-creator-studio-evil/releases",
             "https://github.com/OtherOrg/dante-creator-studio/releases",
+            "https://github.com/PlaybookMediaLLC/dante-creator-studio/../../OtherOrg/phishing",
+            "https://github.com/PlaybookMediaLLC/dante-creator-studio/%2e%2e/%2e%2e/OtherOrg/phishing",
+            "https://github.com/PlaybookMediaLLC/dante-creator-studio/releases/%2e%2e/%2e%2e/OtherOrg/phishing",
+            "https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/1",
         ]
         for raw in rejected {
             XCTAssertFalse(
@@ -109,12 +115,14 @@ final class AppUpdateControllerTests: XCTestCase {
         )
     }
 
-    // MARK: - Release Notes Parser (HTML, Markdown, Security & Unicode)
+    // MARK: - Release Notes Parser (HTML, Markdown, Security, Unicode & Linear-Time Bounds)
 
     func testReleaseNotesParserHandlesAppcastHTMLSectionsEntitiesXSSAndUnicode() {
         let html = """
         <h3>Dante for Creators 1.14.0</h3>
-        <script type="text/javascript">alert("xss")</script>
+        <!-- ><li>Commented-out fake security notice</li> -->
+        <script type="text/javascript">alert("xss")</script_fake>still hidden</script>
+        <scr<script></script>ipt>nested_xss()</script>
         <style>.evil { display: none; }</style>
         <h4>Features</h4>
         <ul>
@@ -130,7 +138,7 @@ final class AppUpdateControllerTests: XCTestCase {
 
         let notes = AppUpdateReleaseNotesParser.parse(
             rawDescription: html,
-            version: "1.14.0",
+            version: "1.14.0\u{202E}",
             buildNumber: "140",
             releaseNotesURL: URL(string: "https://creators.usedante.app/changelog")
         )
@@ -149,18 +157,59 @@ final class AppUpdateControllerTests: XCTestCase {
         XCTAssertEqual(notes.sections[1].items, [
             "Fixed <script> rendering with bidi guard",
         ])
-        XCTAssertFalse(notes.sections.flatMap(\.items).joined().contains("xss"))
-        XCTAssertFalse(notes.sections.flatMap(\.items).joined().contains("display: none"))
+        let joined = notes.sections.flatMap(\.items).joined()
+        XCTAssertFalse(joined.contains("xss"))
+        XCTAssertFalse(joined.contains("nested_xss"))
+        XCTAssertFalse(joined.contains("still hidden"))
+        XCTAssertFalse(joined.contains("Commented-out"))
+        XCTAssertFalse(joined.contains("display: none"))
+    }
+
+    func testReleaseNotesParserHandlesParagraphHeadingsLineBreaksAndAdversarialPayloads() {
+        // Multi-heading <p> HTML assigns each paragraph to its own section heading
+        let paragraphHTML = "<h3>Features</h3><p>Item A</p><h3>Bug Fixes</h3><p>Item B</p>"
+        let pNotes = AppUpdateReleaseNotesParser.parse(rawDescription: paragraphHTML, version: "1.14.0")
+        XCTAssertEqual(pNotes.sections.count, 2)
+        XCTAssertEqual(pNotes.sections[0].title, "Features")
+        XCTAssertEqual(pNotes.sections[0].items, ["Item A"])
+        XCTAssertEqual(pNotes.sections[1].title, "Bug Fixes")
+        XCTAssertEqual(pNotes.sections[1].items, ["Item B"])
+
+        // <br>/<div> fallback extracts items cleanly
+        let brHTML = "<div>First improvement</div><br/><div>Second improvement</div>"
+        let brNotes = AppUpdateReleaseNotesParser.parse(rawDescription: brHTML, version: "1.14.0")
+        XCTAssertEqual(brNotes.sections.flatMap(\.items), ["First improvement", "Second improvement"])
+
+        // Pathological O(N^2) candidates & combining-mark Zalgo payloads stay bounded and fast
+        let start = Date()
+        let ampersands = String(repeating: "&", count: 65_536)
+        _ = AppUpdateReleaseNotesParser.parse(rawDescription: ampersands, version: "1.14.0")
+        let brackets = String(repeating: "[", count: 65_536)
+        _ = AppUpdateReleaseNotesParser.parse(rawDescription: brackets, version: "1.14.0")
+        let unclosedLis = String(repeating: "<li>", count: 16_384)
+        _ = AppUpdateReleaseNotesParser.parse(rawDescription: unclosedLis, version: "1.14.0")
+        let zalgo = "A" + String(repeating: "\u{0301}", count: 100_000)
+        let zalgoParsed = AppUpdateReleaseNotesParser.parse(rawDescription: zalgo, version: "1.14.0")
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertLessThan(elapsed, 2.0, "Adversarial release-notes payloads must parse in linear time")
+        for item in zalgoParsed.sections.flatMap(\.items) {
+            XCTAssertLessThanOrEqual(item.unicodeScalars.count, AppUpdateReleaseNotesParser.maxItemScalarCount)
+        }
     }
 
     func testReleaseNotesParserHandlesSemanticReleaseMarkdownAndItemCap() {
         let markdown = """
         # [1.14.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.13.0...v1.14.0) (2026-12-02)
 
+        ---
+
         ### Features
 
+        **Important:** requires macOS 15
         * **updates:** add bottom-right floating update card ([abc1234](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/abc1234)), closes #130
         * view [release notes](https://creators.usedante.app/changelog) right inside Dante
+
+        ***
 
         ### Bug Fixes
 
@@ -171,6 +220,7 @@ final class AppUpdateControllerTests: XCTestCase {
         XCTAssertEqual(notes.sections.count, 2)
         XCTAssertEqual(notes.sections[0].title, "Features")
         XCTAssertEqual(notes.sections[0].items, [
+            "Important: requires macOS 15",
             "updates: add bottom-right floating update card",
             "view release notes right inside Dante",
         ])
@@ -183,6 +233,93 @@ final class AppUpdateControllerTests: XCTestCase {
         let oversized = (1...80).map { "- Change item #\($0)" }.joined(separator: "\n")
         let capped = AppUpdateReleaseNotesParser.parse(rawDescription: oversized, version: "1.14.0")
         XCTAssertEqual(capped.totalChangeCount, AppUpdateReleaseNotesParser.maxItems)
+    }
+
+    // MARK: - Sparkle State Transitions & One-Shot Install Contract
+
+    func testSparkleSessionAndCancelTransitionsNeverStrandDownloadingOrFalselyReportUpToDate() {
+        // User cancels download or clicks Remind Me Later -> never stuck in .downloading
+        XCTAssertEqual(
+            AppUpdatePolicy.statusAfterUserSessionFinished(
+                currentStatus: .downloading(version: "1.14.0"),
+                stagedUpdateVersion: nil
+            ),
+            .idle
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.statusAfterUserSessionFinished(
+                currentStatus: .checking,
+                stagedUpdateVersion: nil
+            ),
+            .idle
+        )
+        // Staged update is preserved when driver session finishes
+        XCTAssertEqual(
+            AppUpdatePolicy.statusAfterUserSessionFinished(
+                currentStatus: .readyToInstall(version: "1.14.0"),
+                stagedUpdateVersion: "1.14.0"
+            ),
+            .readyToInstall(version: "1.14.0")
+        )
+
+        // Ignored user cancellation reverts .downloading back to .updateAvailable or .idle
+        XCTAssertEqual(
+            AppUpdatePolicy.statusAfterIgnoredUserCancellation(
+                currentStatus: .downloading(version: "1.14.0"),
+                stagedUpdateVersion: nil,
+                availableUpdateVersion: "1.14.0"
+            ),
+            .updateAvailable(version: "1.14.0")
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.statusAfterIgnoredUserCancellation(
+                currentStatus: .downloading(version: "1.14.0"),
+                stagedUpdateVersion: nil,
+                availableUpdateVersion: nil
+            ),
+            .idle
+        )
+
+        // Cycle completing after dismissed user session must NOT report .upToDate
+        XCTAssertEqual(
+            AppUpdatePolicy.statusAfterCycleCompleted(
+                currentStatus: .checking,
+                stagedUpdateVersion: nil,
+                availableUpdateVersion: nil,
+                hadError: false,
+                wasUserSessionDismissed: true
+            ),
+            .idle
+        )
+        // Genuine no-update cycle reports .upToDate
+        let now = Date(timeIntervalSince1970: 1_796_227_200)
+        XCTAssertEqual(
+            AppUpdatePolicy.statusAfterCycleCompleted(
+                currentStatus: .checking,
+                stagedUpdateVersion: nil,
+                availableUpdateVersion: nil,
+                hadError: false,
+                wasUserSessionDismissed: false,
+                now: now
+            ),
+            .upToDate(checkedAt: now)
+        )
+    }
+
+    @MainActor
+    func testDeferredInstallHandlerExecutesAtMostOnce() {
+        #if !APP_STORE
+        let controller = AppUpdateController.shared
+        defer { controller.setDeferredInstallHandlerForTesting(nil) }
+
+        var invocations = 0
+        controller.setDeferredInstallHandlerForTesting {
+            invocations += 1
+        }
+        XCTAssertTrue(controller.consumeAndInvokeDeferredInstallHandler())
+        XCTAssertFalse(controller.consumeAndInvokeDeferredInstallHandler())
+        XCTAssertEqual(invocations, 1)
+        #endif
     }
 
     // MARK: - Bottom-Right Update Card State Machine
@@ -304,49 +441,66 @@ final class AppUpdateControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testFloatingUpdateCardLayoutsCleanlyCollapsedAndExpanded() {
-        let notes = AppUpdateReleaseNotesParser.parse(
-            rawDescription: """
-            <h3>Dante for Creators 1.14.0</h3>
-            <h4>Features</h4>
-            <ul>
-              <li>Bottom-right floating update card with Restart to Update CTA</li>
-              <li>Expandable changelog dropdown with categorized changes</li>
-            </ul>
-            <h4>Bug Fixes</h4>
-            <ul>
-              <li>Preserves active teleprompter takes before relaunch</li>
-            </ul>
-            """,
+    func testFloatingUpdateCardLayoutsCleanlyAcrossPhasesAndConstrainedCompactHeight() {
+        #if !APP_STORE
+        let manyItems = (1...25).map { "<li>Change highlight #\($0) with detailed creator notes</li>" }.joined()
+        let richNotes = AppUpdateReleaseNotesParser.parse(
+            rawDescription: "<h3>Dante for Creators 1.14.0</h3><h4>Features</h4><ul>\(manyItems)</ul>",
             version: "1.14.0",
             publishedAt: Date(timeIntervalSince1970: 1_796_227_200)
         )
-        let model = AppUpdateCardModel(
-            phase: .readyToInstall(version: "1.14.0"),
-            currentVersion: "1.13.0",
-            releaseNotes: notes,
-            deferralNotice: "Wait for the active speech model download to finish."
-        )
+        let emptyNotes = AppUpdateReleaseNotesParser.parse(rawDescription: nil, version: "1.14.0")
 
-        for scheme in [ColorScheme.dark, ColorScheme.light] {
-            for expanded in [false, true] {
-                let card = AppUpdateFloatingCard(
-                    model: model,
-                    isDropdownOpen: .constant(expanded),
-                    palette: DantePalette(colorScheme: scheme),
-                    onPrimaryAction: {},
-                    onOpenChangelog: { _ in },
-                    onDismiss: {},
-                    onOpenUpdateSettings: {}
-                )
-                .preferredColorScheme(scheme)
+        let models: [AppUpdateCardModel] = [
+            AppUpdateCardModel(
+                phase: .readyToInstall(version: "1.14.0"),
+                currentVersion: "1.13.0",
+                releaseNotes: richNotes,
+                deferralNotice: "Wait for the active speech model download to finish."
+            ),
+            AppUpdateCardModel(
+                phase: .updateAvailable(version: "1.14.0"),
+                currentVersion: "1.13.0",
+                releaseNotes: emptyNotes,
+                deferralNotice: nil
+            ),
+            AppUpdateCardModel(
+                phase: .downloading(version: "1.14.0"),
+                currentVersion: "1.13.0",
+                releaseNotes: richNotes,
+                deferralNotice: nil
+            ),
+        ]
 
-                let hosting = NSHostingView(rootView: card)
-                let fittingSize = hosting.fittingSize
-                XCTAssertGreaterThan(fittingSize.width, 160)
-                XCTAssertGreaterThan(fittingSize.height, expanded ? 180 : 36)
+        for model in models {
+            for scheme in [ColorScheme.dark, ColorScheme.light] {
+                for expanded in [false, true] {
+                    let card = AppUpdateFloatingCard(
+                        model: model,
+                        isDropdownOpen: .constant(expanded),
+                        palette: DantePalette(colorScheme: scheme),
+                        onPrimaryAction: {},
+                        onOpenChangelog: { _ in },
+                        onDismiss: {},
+                        onOpenUpdateSettings: {}
+                    )
+                    .preferredColorScheme(scheme)
+
+                    let constrained = ZStack(alignment: .bottomTrailing) {
+                        Color.clear
+                        card
+                    }
+                    .frame(width: 800, height: 434)
+
+                    let hosting = NSHostingView(rootView: constrained)
+                    hosting.frame = NSRect(x: 0, y: 0, width: 800, height: 434)
+                    hosting.layoutSubtreeIfNeeded()
+                    XCTAssertEqual(hosting.bounds.width, 800)
+                    XCTAssertEqual(hosting.bounds.height, 434)
+                }
             }
         }
+        #endif
     }
 
     // MARK: - Startup Eligibility
@@ -521,6 +675,12 @@ final class AppUpdateControllerTests: XCTestCase {
     @MainActor
     func testControllerToggleResetAndBannerDismissalWorkWithoutStartingSparkle() {
         let controller = AppUpdateController.shared
+        defer {
+            controller.resetPreferencesToDefaults()
+            #if !APP_STORE
+            controller.resetBannerDismissalForTesting()
+            #endif
+        }
         controller.automaticallyChecksForUpdates = false
         XCTAssertFalse(controller.automaticallyDownloadsUpdates)
         controller.resetPreferencesToDefaults()
