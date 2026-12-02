@@ -518,6 +518,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         }
 
         func textDidChange(_ notification: Notification) {
+            guard !isUpdating else { return }
             guard let textView = notification.object as? NSTextView else { return }
             clearPlaybackTemporaryHighlight(on: textView, fullStorage: true)
             guard !textView.hasMarkedText() else {
@@ -1198,28 +1199,32 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 return
             }
 
+            let nsText = textStorage.string as NSString
             let finalSelection: NSRange
             if request.selectRange {
                 finalSelection = resolved.selectionRange
             } else {
                 let snappedLoc = SectionFocusTargetResolver.snappedCaretLocation(
                     resolved.selectionRange.location,
-                    in: textStorage.string as NSString
+                    in: nsText
                 )
                 finalSelection = NSRange(location: snappedLoc, length: 0)
             }
 
             textView.window?.makeFirstResponder(textView)
             if textStorage.length > 0 {
-                let scrollRange = resolved.scrollRange
+                let scrollRange = SectionFocusTargetResolver.snappedRange(resolved.scrollRange, in: nsText)
                 textView.layoutManager?.ensureLayout(forCharacterRange: scrollRange)
                 textView.setSelectedRange(finalSelection)
                 textView.scrollRangeToVisible(scrollRange)
                 if showFindIndicator,
-                   let indicator = resolved.indicatorRange,
-                   indicator.length > 0,
-                   SpeakabilityUTF16Range.isValid(indicator, withinUTF16Length: textStorage.length) {
-                    textView.showFindIndicator(for: indicator)
+                   let rawIndicator = resolved.indicatorRange,
+                   rawIndicator.length > 0 {
+                    let indicator = SectionFocusTargetResolver.snappedRange(rawIndicator, in: nsText)
+                    if indicator.length > 0,
+                       SpeakabilityUTF16Range.isValid(indicator, withinUTF16Length: textStorage.length) {
+                        textView.showFindIndicator(for: indicator)
+                    }
                 }
             } else {
                 textView.setSelectedRange(NSRange(location: 0, length: 0))

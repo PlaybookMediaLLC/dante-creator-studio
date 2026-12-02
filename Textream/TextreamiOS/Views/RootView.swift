@@ -623,7 +623,8 @@ struct RootView: View {
         if model.selectedPageIndex != segment.pageIndex {
             model.selectPage(at: segment.pageIndex)
         }
-        let announcement = "Jumped to \(segment.title), \(segment.spokenAccessibilityDuration)"
+        let pageClause = model.activePages.count > 1 ? ", page \(segment.pageIndex + 1)" : ""
+        let announcement = "Jumped to \(segment.title)\(pageClause), \(segment.spokenAccessibilityDuration)"
         UIAccessibility.post(notification: .announcement, argument: announcement)
     }
 
@@ -1909,6 +1910,28 @@ private struct ExpandedScriptEditor: View {
             targetDurationSeconds: model.activePreset?.targetDurationSeconds
         )
         let metrics = breakdown.aggregateMetrics
+        let multiPageOverrunLabel: String? = {
+            guard model.activePages.count > 1,
+                  let target = model.activePreset?.targetDurationSeconds,
+                  target > 0 else {
+                return nil
+            }
+            var combinedPages = model.activePages
+            if combinedPages.indices.contains(model.selectedPageIndex) {
+                combinedPages[model.selectedPageIndex] = draft
+            }
+            let totalMetrics = ScriptMetrics.measure(pages: combinedPages, wordsPerMinute: model.activeTargetWPM)
+            guard totalMetrics.estimatedSeconds > target else { return nil }
+            let over = totalMetrics.estimatedSeconds - target
+            return "All pages: +\(over)s over \(ScriptMetrics.formattedDuration(seconds: target))"
+        }()
+        let headerSummaryText: String = {
+            if model.activePages.count > 1 {
+                let pageNum = min(model.selectedPageIndex + 1, model.activePages.count)
+                return "P\(pageNum)/\(model.activePages.count) · \(metrics.summaryLabel)"
+            }
+            return metrics.summaryLabel
+        }()
         let activeSegID: String? = {
             if let lastID = lastSelectedSectionID,
                breakdown.segments.contains(where: { $0.id == lastID }) {
@@ -1921,21 +1944,36 @@ private struct ExpandedScriptEditor: View {
                 Group {
                     if dynamicTypeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(metrics.summaryLabel)
+                            Text(headerSummaryText)
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(palette.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
+                            if let multiPageOverrunLabel {
+                                Text(multiPageOverrunLabel)
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(palette.statusDanger)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             expandedUtilityButtons
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 8) {
-                                Text(metrics.summaryLabel)
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(palette.textSecondary)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(headerSummaryText)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    if let multiPageOverrunLabel {
+                                        Text(multiPageOverrunLabel)
+                                            .font(.caption2.monospacedDigit().weight(.semibold))
+                                            .foregroundStyle(palette.statusDanger)
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                    }
+                                }
 
                                 Spacer(minLength: 4)
 
@@ -1943,10 +1981,16 @@ private struct ExpandedScriptEditor: View {
                             }
 
                             VStack(alignment: .leading, spacing: 8) {
-                                Text(metrics.summaryLabel)
+                                Text(headerSummaryText)
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(palette.textSecondary)
                                     .lineLimit(1)
+                                if let multiPageOverrunLabel {
+                                    Text(multiPageOverrunLabel)
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(palette.statusDanger)
+                                        .lineLimit(1)
+                                }
                                 HStack(spacing: 8) {
                                     expandedUtilityButtons
                                     Spacer(minLength: 0)

@@ -14,6 +14,7 @@
 //
 
 import AppKit
+import Darwin
 import Foundation
 import SwiftUI
 import XCTest
@@ -48,6 +49,15 @@ final class SectionRuntimeBudgetTests: XCTestCase {
     }
 
     @MainActor
+    private static func drainMainQueue() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async {
+                continuation.resume()
+            }
+        }
+    }
+
+    @MainActor
     private final class MacFocusHarness {
         var text: String
         var caretPosition: Int? = nil
@@ -61,15 +71,24 @@ final class SectionRuntimeBudgetTests: XCTestCase {
 
         func makeEditor(documentIdentity: String = "script-41:0") -> HighlightingTextEditor {
             HighlightingTextEditor(
-                text: Binding(get: { [unowned self] in self.text }, set: { [unowned self] in self.text = $0 }),
-                caretPosition: Binding(get: { [unowned self] in self.caretPosition }, set: { [unowned self] in self.caretPosition = $0 }),
-                editorCaretPosition: Binding(get: { [unowned self] in self.editorCaretPosition }, set: { [unowned self] in self.editorCaretPosition = $0 }),
+                text: Binding(
+                    get: { [weak self] in self?.text ?? "" },
+                    set: { [weak self] in self?.text = $0 }
+                ),
+                caretPosition: Binding(
+                    get: { [weak self] in self?.caretPosition },
+                    set: { [weak self] in self?.caretPosition = $0 }
+                ),
+                editorCaretPosition: Binding(
+                    get: { [weak self] in self?.editorCaretPosition ?? 0 },
+                    set: { [weak self] in self?.editorCaretPosition = $0 }
+                ),
                 documentIdentity: documentIdentity,
-                onSelectionHasTextChanged: { [unowned self] hasSelection in
-                    self.selectionReports.append(hasSelection)
+                onSelectionHasTextChanged: { [weak self] hasSelection in
+                    self?.selectionReports.append(hasSelection)
                 },
-                onConsumeFocusRequest: { [unowned self] id in
-                    self.consumedFocusIDs.append(id)
+                onConsumeFocusRequest: { [weak self] id in
+                    self?.consumedFocusIDs.append(id)
                 }
             )
         }
@@ -425,10 +444,14 @@ final class SectionRuntimeBudgetTests: XCTestCase {
         XCTAssertEqual(SectionFocusTargetResolver.snappedCaretLocation(1, in: emojiNS), 0)
         XCTAssertEqual(SectionFocusTargetResolver.snappedCaretLocation(2, in: emojiNS), 2)
         XCTAssertEqual(SectionFocusTargetResolver.snappedCaretLocation(999, in: emojiNS), emojiNS.length)
+        XCTAssertEqual(
+            SectionFocusTargetResolver.snappedRange(NSRange(location: 1, length: 1), in: emojiNS),
+            NSRange(location: 0, length: 2)
+        )
     }
 
     @MainActor
-    func testHostedMacEditorPerformFocusSupportsCaretJumpAndDiagnosticSelection() {
+    func testHostedMacEditorPerformFocusSupportsCaretJumpAndDiagnosticSelection() async {
         let script = "# Hook\n\(Self.repeatWords(20))\n\n# Setup 🎬\n\(Self.repeatWords(20))\n\n# CTA\nSubscribe now."
         let breakdown = ScriptMetrics.sectionBreakdown(text: script, wordsPerMinute: 150)
         let cta = breakdown.segments[2]
@@ -437,71 +460,97 @@ final class SectionRuntimeBudgetTests: XCTestCase {
             initialText: script,
             documentIdentity: "script-41:0"
         )
-        withExtendedLifetime(window) {
-            // 1. selectRange == true (existing Speakability behavior): selects full range and reports hasSelection == true
-            let diagReq = SpeakabilityFocusRequest(
-                utf16Range: cta.utf16Range,
-                diagnosticHeadline: "Diag",
-                selectRange: true,
-                documentIdentity: "script-41:0"
-            )
-            coordinator.performFocus(diagReq, on: textView, showFindIndicator: false)
-            XCTAssertEqual(textView.selectedRange(), cta.utf16Range)
-            XCTAssertEqual(harness.selectionReports.last, true)
-            XCTAssertEqual(harness.consumedFocusIDs.last, diagReq.id)
+        defer { _ = window }
 
-            // 2. selectRange == false (section bar jump): places zero-length caret & clears hasSelection
-            let jumpReq = SpeakabilityFocusRequest(
-                utf16Range: cta.utf16Range,
-                diagnosticHeadline: cta.title,
-                selectRange: false,
-                targetPageIndex: 0,
-                documentIdentity: "script-41:0"
-            )
-            coordinator.performFocus(jumpReq, on: textView, showFindIndicator: false)
-            XCTAssertEqual(textView.selectedRange(), NSRange(location: cta.utf16Range.location, length: 0))
-            XCTAssertEqual(harness.selectionReports.last, false)
-            XCTAssertEqual(harness.consumedFocusIDs.last, jumpReq.id)
+        // 1. selectRange == true (existing Speakability behavior): selects full range and reports hasSelection == true
+        let diagReq = SpeakabilityFocusRequest(
+            utf16Range: cta.utf16Range,
+            diagnosticHeadline: "Diag",
+            selectRange: true,
+            documentIdentity: "script-41:0"
+        )
+        coordinator.performFocus(diagReq, on: textView, showFindIndicator: false)
+        await Self.drainMainQueue()
+        XCTAssertEqual(textView.selectedRange(), cta.utf16Range)
+        XCTAssertEqual(harness.selectionReports.last, true)
+        XCTAssertEqual(harness.consumedFocusIDs.last, diagReq.id)
 
-            // 3. Stale documentIdentity is rejected cleanly (selection unchanged, still consumed)
-            let staleReq = SpeakabilityFocusRequest(
+        // 2. selectRange == false (section bar jump): places zero-length caret & clears hasSelection
+        let jumpReq = SpeakabilityFocusRequest(
+            utf16Range: cta.utf16Range,
+            diagnosticHeadline: cta.title,
+            selectRange: false,
+            targetPageIndex: 0,
+            documentIdentity: "script-41:0"
+        )
+        coordinator.performFocus(jumpReq, on: textView, showFindIndicator: false)
+        await Self.drainMainQueue()
+        XCTAssertEqual(textView.selectedRange(), NSRange(location: cta.utf16Range.location, length: 0))
+        XCTAssertEqual(harness.selectionReports.last, false)
+        XCTAssertEqual(harness.consumedFocusIDs.last, jumpReq.id)
+
+        // 3. Stale documentIdentity is rejected cleanly (selection unchanged, still consumed)
+        let staleReq = SpeakabilityFocusRequest(
+            utf16Range: NSRange(location: 0, length: 6),
+            diagnosticHeadline: "Hook",
+            selectRange: false,
+            documentIdentity: "other-script:0"
+        )
+        coordinator.performFocus(staleReq, on: textView, showFindIndicator: false)
+        await Self.drainMainQueue()
+        XCTAssertEqual(textView.selectedRange(), NSRange(location: cta.utf16Range.location, length: 0))
+        XCTAssertEqual(harness.consumedFocusIDs.last, staleReq.id)
+
+        // 4. Mid-surrogate offset snaps safely without crashing (including showFindIndicator path)
+        let setupSeg = breakdown.segments[1]
+        let emojiLoc = (script as NSString).range(of: "🎬").location
+        let midSurrogateReq = SpeakabilityFocusRequest(
+            utf16Range: NSRange(location: emojiLoc + 1, length: 1),
+            diagnosticHeadline: setupSeg.title,
+            selectRange: false,
+            documentIdentity: "script-41:0"
+        )
+        coordinator.performFocus(midSurrogateReq, on: textView, showFindIndicator: true)
+        await Self.drainMainQueue()
+        XCTAssertEqual(textView.selectedRange(), NSRange(location: emojiLoc, length: 0))
+
+        // 5. Active IME marked text blocks same-page performFocus without corrupting composition
+        textView.setMarkedText(
+            "かん",
+            selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        if textView.hasMarkedText() {
+            let imeSelectedBefore = textView.selectedRange()
+            let imeReq = SpeakabilityFocusRequest(
                 utf16Range: NSRange(location: 0, length: 6),
                 diagnosticHeadline: "Hook",
                 selectRange: false,
-                documentIdentity: "other-script:0"
-            )
-            coordinator.performFocus(staleReq, on: textView, showFindIndicator: false)
-            XCTAssertEqual(textView.selectedRange(), NSRange(location: cta.utf16Range.location, length: 0))
-            XCTAssertEqual(harness.consumedFocusIDs.last, staleReq.id)
-
-            // 4. Mid-surrogate offset snaps safely without crashing
-            let setupSeg = breakdown.segments[1]
-            let emojiLoc = (script as NSString).range(of: "🎬").location
-            let midSurrogateReq = SpeakabilityFocusRequest(
-                utf16Range: NSRange(location: emojiLoc + 1, length: 1),
-                diagnosticHeadline: setupSeg.title,
-                selectRange: false,
                 documentIdentity: "script-41:0"
             )
-            coordinator.performFocus(midSurrogateReq, on: textView, showFindIndicator: false)
-            XCTAssertEqual(textView.selectedRange(), NSRange(location: emojiLoc, length: 0))
-
-            // 5. Empty text buffer handles selectRange == false gracefully
-            textView.string = ""
-            let emptyReq = SpeakabilityFocusRequest(
-                utf16Range: NSRange(location: 0, length: 0),
-                diagnosticHeadline: "Page 2",
-                selectRange: false,
-                documentIdentity: "script-41:0"
-            )
-            coordinator.performFocus(emptyReq, on: textView, showFindIndicator: false)
-            XCTAssertEqual(textView.selectedRange(), NSRange(location: 0, length: 0))
+            coordinator.performFocus(imeReq, on: textView, showFindIndicator: false)
+            await Self.drainMainQueue()
+            XCTAssertEqual(textView.selectedRange(), imeSelectedBefore)
+            XCTAssertEqual(harness.consumedFocusIDs.last, imeReq.id)
+            textView.unmarkText()
         }
+
+        // 6. Empty text buffer handles selectRange == false gracefully
+        textView.string = ""
+        let emptyReq = SpeakabilityFocusRequest(
+            utf16Range: NSRange(location: 0, length: 0),
+            diagnosticHeadline: "Page 2",
+            selectRange: false,
+            documentIdentity: "script-41:0"
+        )
+        coordinator.performFocus(emptyReq, on: textView, showFindIndicator: false)
+        await Self.drainMainQueue()
+        XCTAssertEqual(textView.selectedRange(), NSRange(location: 0, length: 0))
     }
 
-    // MARK: - Bar Layout Solver, Security Sanitization & Accessibility
+    // MARK: - Bar Layout Solver, Hit-Testing, Active Segment & Security Sanitization
 
-    func testBarLayoutSolverInvariantsCapLineInterpolationAndCapping() {
+    func testBarLayoutSolverInvariantsCapLineInterpolationHitTestingAndCapping() {
         // 1. Outline-only script (0 words, 2 headings): no NaN / Infinity, equal placeholders
         let outline = ScriptMetrics.sectionBreakdown(text: "# Hook\n\n# Setup", targetDurationSeconds: 60)
         let outlineLayout = SectionBarLayoutSolver.solve(breakdown: outline, availableWidth: 300)
@@ -515,7 +564,28 @@ final class SectionRuntimeBudgetTests: XCTestCase {
         XCTAssertTrue(SectionBarLayoutSolver.solve(breakdown: outline, availableWidth: -50).rects.isEmpty)
         XCTAssertTrue(SectionBarLayoutSolver.solve(breakdown: outline, availableWidth: .nan).rects.isEmpty)
 
-        // 3. Visual capLineX lands strictly inside the exact crossing segment even under extreme ratios
+        // 3. Under-budget headroom returns nil on segment(atX:) instead of falsely matching last segment
+        // 25 words at 150 WPM = 10s out of 60s cap -> filledWidth ~ 50pt out of 300pt
+        let shortScript = "# Hook\n\(Self.repeatWords(15))\n\n# CTA\n\(Self.repeatWords(10))"
+        let bShort = ScriptMetrics.sectionBreakdown(text: shortScript, wordsPerMinute: 150, targetDurationSeconds: 60)
+        let shortLayout = SectionBarLayoutSolver.solve(breakdown: bShort, availableWidth: 300, gap: 2, minSegmentWidth: 6)
+        XCTAssertLessThan(shortLayout.filledWidth, 100.0)
+        XCTAssertEqual(shortLayout.segment(atX: shortLayout.rects[0].x + 2.0), bShort.segments[0])
+        XCTAssertEqual(shortLayout.segment(atX: shortLayout.rects[1].x + 2.0), bShort.segments[1])
+        XCTAssertNil(shortLayout.segment(atX: shortLayout.filledWidth + 50.0, tolerance: 0.0))
+        XCTAssertNil(shortLayout.segment(atX: -10.0, tolerance: 0.0))
+        XCTAssertNil(shortLayout.segment(atX: .nan))
+
+        // activeSegmentID resolves preamble, heading boundaries, and EOF cleanly
+        let activeScript = "Preamble text\n# Hook\nHello world\n# CTA\nBye"
+        let bActive = ScriptMetrics.sectionBreakdown(pages: [activeScript, "# PageTwo\nMore words"])
+        XCTAssertEqual(bActive.activeSegmentID(pageIndex: 0, caretUTF16Offset: 0), "0-0")
+        XCTAssertEqual(bActive.activeSegmentID(pageIndex: 0, caretUTF16Offset: bActive.segments[1].utf16Range.location), "0-1")
+        XCTAssertEqual(bActive.activeSegmentID(pageIndex: 0, caretUTF16Offset: 999), "0-2")
+        XCTAssertEqual(bActive.activeSegmentID(pageIndex: 1, caretUTF16Offset: nil), "1-0")
+        XCTAssertNil(bActive.activeSegmentID(pageIndex: 5, caretUTF16Offset: 0))
+
+        // 4. Visual capLineX lands strictly inside the exact crossing segment even under extreme ratios
         // Hook: 5 words (2s), Core: 225 words (90s), CTA: 5 words (2s) -> 60s cap crosses inside Core!
         let extreme = "# Hook\n\(Self.repeatWords(5))\n\n# Core\n\(Self.repeatWords(225))\n\n# CTA\n\(Self.repeatWords(5))"
         let bExtreme = ScriptMetrics.sectionBreakdown(text: extreme, wordsPerMinute: 150, targetDurationSeconds: 60)
@@ -529,7 +599,7 @@ final class SectionRuntimeBudgetTests: XCTestCase {
         XCTAssertLessThanOrEqual(capX, coreRect.x + coreRect.width)
         XCTAssertLessThanOrEqual(layout.filledWidth, 300.01)
 
-        // 4. Adversarial 200 headings coalesce to maxRenderedSegments (48) without overflow
+        // 5. Adversarial 200 headings coalesce to maxRenderedSegments (48) without overflow
         let manyHeadings = (1...200).map { "# S\($0)\nhello world" }.joined(separator: "\n")
         let bMany = ScriptMetrics.sectionBreakdown(text: manyHeadings, wordsPerMinute: 150, targetDurationSeconds: 60)
         let cappedLayout = SectionBarLayoutSolver.solve(breakdown: bMany, availableWidth: 250)
@@ -538,7 +608,7 @@ final class SectionRuntimeBudgetTests: XCTestCase {
         XCTAssertLessThanOrEqual(cappedLayout.filledWidth, 250.01)
         XCTAssertTrue(cappedLayout.rects.allSatisfy { $0.width.isFinite && $0.width > 0 })
 
-        // 5. Palette cycling wraps safely for 20+ sections
+        // 6. Palette cycling wraps safely for 20+ sections
         for idx in 0..<25 {
             _ = SectionSegmentPalette.color(forIndex: idx, isDark: true, increasedContrast: false)
             _ = SectionSegmentPalette.color(forIndex: idx, isDark: false, increasedContrast: true)

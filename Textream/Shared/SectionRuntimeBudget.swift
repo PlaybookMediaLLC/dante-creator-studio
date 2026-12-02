@@ -19,12 +19,14 @@ import Foundation
 nonisolated struct SpokenWordStats: Equatable, Sendable {
     let spokenWordCount: Int
     let effectiveWordEquivalents: Double
+    let characterCount: Int
 
-    nonisolated static let zero = SpokenWordStats(spokenWordCount: 0, effectiveWordEquivalents: 0)
+    nonisolated static let zero = SpokenWordStats(spokenWordCount: 0, effectiveWordEquivalents: 0, characterCount: 0)
 
-    nonisolated init(spokenWordCount: Int, effectiveWordEquivalents: Double) {
+    nonisolated init(spokenWordCount: Int, effectiveWordEquivalents: Double, characterCount: Int = 0) {
         self.spokenWordCount = spokenWordCount
         self.effectiveWordEquivalents = effectiveWordEquivalents
+        self.characterCount = characterCount
     }
 }
 
@@ -287,6 +289,13 @@ nonisolated struct SectionDurationBreakdown: Equatable, Sendable {
         return "+\(overBudgetSeconds)s over \(ScriptMetrics.formattedDuration(seconds: target))"
     }
 
+    nonisolated var overBudgetAccessibilityLabel: String? {
+        guard isOverBudget, let target = targetDurationSeconds else { return nil }
+        let overSpoken = SectionRuntimeFormatting.spokenDuration(seconds: overBudgetSeconds)
+        let targetSpoken = SectionRuntimeFormatting.spokenDuration(seconds: target)
+        return "Over preset cap by \(overSpoken), \(targetSpoken) target"
+    }
+
     nonisolated var summaryAccessibilityLabel: String {
         let sectionWord = segments.count == 1 ? "section" : "sections"
         let totalSpoken = SectionRuntimeFormatting.spokenDuration(seconds: totalEstimatedSeconds)
@@ -469,7 +478,8 @@ nonisolated enum SectionRuntimeScanner {
         let parsed = parsePage(rawText, pageTitle: "", pageIndex: 0, totalPageCount: 1)
         return SpokenWordStats(
             spokenWordCount: parsed.totalSpokenWordCount,
-            effectiveWordEquivalents: parsed.totalEffectiveWordEquivalents
+            effectiveWordEquivalents: parsed.totalEffectiveWordEquivalents,
+            characterCount: parsed.characterCount
         )
     }
 
@@ -1135,18 +1145,19 @@ nonisolated struct SectionBarLayout: Equatable, Sendable {
         self.isOutlineOnlyPlaceholder = isOutlineOnlyPlaceholder
     }
 
-    /// Resolves the segment hit by a horizontal tap coordinate `x` (choosing nearest
-    /// segment if the tap lands in a hairline gap between segments).
-    nonisolated func segment(atX x: Double) -> SectionDurationSegment? {
-        guard !rects.isEmpty, x.isFinite else { return nil }
+    /// Resolves the laid-out rect hit by a horizontal coordinate `x`, returning `nil`
+    /// when `x` falls in empty remaining-budget headroom outside `[-tolerance, filledWidth + tolerance]`.
+    nonisolated func rect(atX x: Double, tolerance: Double = 0.0) -> SectionBarSegmentRect? {
+        guard !rects.isEmpty, x.isFinite, tolerance.isFinite else { return nil }
+        let safeTolerance = max(0.0, tolerance)
+        guard x >= -safeTolerance && x <= filledWidth + safeTolerance else {
+            return nil
+        }
         for rect in rects {
             if x >= rect.x && x <= rect.x + rect.width {
-                return rect.segment
+                return rect
             }
         }
-        // Only match taps within the filled bar region (or just inside the trailing edge)
-        if x < 0 { return rects.first?.segment }
-        if x > filledWidth { return rects.last?.segment }
         var nearest = rects[0]
         var bestDistance = Double.greatestFiniteMagnitude
         for rect in rects {
@@ -1157,7 +1168,12 @@ nonisolated struct SectionBarLayout: Equatable, Sendable {
                 nearest = rect
             }
         }
-        return nearest.segment
+        return nearest
+    }
+
+    /// Resolves the segment hit by a horizontal coordinate `x` within the filled bar region.
+    nonisolated func segment(atX x: Double, tolerance: Double = 0.0) -> SectionDurationSegment? {
+        rect(atX: x, tolerance: tolerance)?.segment
     }
 }
 
@@ -1426,5 +1442,29 @@ nonisolated enum SectionFocusTargetResolver {
             return clamped
         }
         return composed.location
+    }
+
+    /// Snaps a UTF-16 `NSRange` to composed-character sequence boundaries so `ensureLayout`,
+    /// `scrollRangeToVisible`, and `showFindIndicator` never split UTF-16 surrogate pairs.
+    nonisolated static func snappedRange(_ range: NSRange, in text: NSString) -> NSRange {
+        let length = text.length
+        guard length > 0, range.location != NSNotFound, range.location >= 0, range.length >= 0 else {
+            return NSRange(location: 0, length: 0)
+        }
+        let loc = min(range.location, length)
+        let clampedLen = min(range.length, max(0, length - loc))
+        if clampedLen == 0 {
+            return NSRange(location: snappedCaretLocation(loc, in: text), length: 0)
+        }
+        let clamped = NSRange(location: loc, length: clampedLen)
+        let snapped = text.rangeOfComposedCharacterSequences(for: clamped)
+        guard snapped.location != NSNotFound,
+              snapped.location >= 0,
+              snapped.length >= 0,
+              snapped.location <= length,
+              snapped.length <= length - snapped.location else {
+            return clamped
+        }
+        return snapped
     }
 }

@@ -41,7 +41,7 @@ nonisolated struct ScriptMetrics: Equatable, Sendable {
         )
         return ScriptMetrics(
             spokenWordCount: stats.spokenWordCount,
-            characterCount: text.count,
+            characterCount: stats.characterCount,
             estimatedSeconds: seconds,
             targetWPM: safeWPM
         )
@@ -64,7 +64,7 @@ nonisolated struct ScriptMetrics: Equatable, Sendable {
             let stats = SectionRuntimeScanner.measureSpokenWords(in: page)
             totalWords += stats.spokenWordCount
             totalEquiv += stats.effectiveWordEquivalents
-            totalChars += page.count
+            totalChars += stats.characterCount
         }
         if pages.count > 1 {
             totalChars += (pages.count - 1) * 2

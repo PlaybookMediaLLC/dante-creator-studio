@@ -252,7 +252,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
-            guard !isApplyingHighlighting else { return }
+            guard !isApplyingHighlighting, !isUpdatingFromSwiftUI else { return }
             fallbackUndoSnapshot = nil
             clearPlaybackOverlays()
             let newText = textView.text ?? ""
@@ -598,13 +598,14 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 return
             }
 
+            let nsText = textView.textStorage.string as NSString
             let finalSelection: NSRange
             if request.selectRange {
                 finalSelection = resolved.selectionRange
             } else {
                 let snappedLoc = SectionFocusTargetResolver.snappedCaretLocation(
                     resolved.selectionRange.location,
-                    in: textView.textStorage.string as NSString
+                    in: nsText
                 )
                 finalSelection = NSRange(location: snappedLoc, length: 0)
             }
@@ -614,7 +615,8 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             textView.layoutIfNeeded()
             textView.selectedRange = finalSelection
             if storageLength > 0 {
-                textView.scrollRangeToVisible(resolved.scrollRange)
+                let scrollRange = SectionFocusTargetResolver.snappedRange(resolved.scrollRange, in: nsText)
+                textView.scrollRangeToVisible(scrollRange)
             } else {
                 textView.setContentOffset(.zero, animated: false)
             }

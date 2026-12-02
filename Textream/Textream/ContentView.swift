@@ -117,6 +117,7 @@ struct ContentView: View {
     @State private var speakabilityFormatRequest: SpeakabilityFormatCommand? = nil
     @State private var speakabilityFocusRequest: SpeakabilityFocusRequest? = nil
     @State private var sectionBreakdownCache = SectionBreakdownCacheBox()
+    @State private var externalFileTargetWPM: Int = ScriptMetrics.defaultWPM
     @State private var editorHasSelection = false
     @State private var formatFeedbackBanner: String? = nil
     @State private var formatFeedbackTask: Task<Void, Never>? = nil
@@ -211,9 +212,10 @@ struct ContentView: View {
     }
 
     private var activeTargetWPM: Int {
-        ScriptMetrics.clampedWPM(
-            (service.currentFileURL == nil ? activeScript?.targetWPM : nil) ?? ScriptMetrics.defaultWPM
-        )
+        if service.currentFileURL != nil {
+            return ScriptMetrics.clampedWPM(externalFileTargetWPM)
+        }
+        return ScriptMetrics.clampedWPM(activeScript?.targetWPM ?? ScriptMetrics.defaultWPM)
     }
 
     private var activePreset: CreatorPreset? {
@@ -2347,24 +2349,28 @@ struct ContentView: View {
     private func jumpToSection(_ segment: SectionDurationSegment) {
         guard service.pages.indices.contains(segment.pageIndex) else { return }
         tableRead.stop()
+        let expectedBase = service.activeScriptID?.uuidString ?? service.currentFileURL?.absoluteString ?? "adhoc"
         let performJump = {
-            guard service.pages.indices.contains(segment.pageIndex) else { return }
+            let currentBase = service.activeScriptID?.uuidString ?? service.currentFileURL?.absoluteString ?? "adhoc"
+            guard currentBase == expectedBase else { return }
+            let targetSegment = activeSectionBreakdown.segments.first { $0.id == segment.id } ?? segment
+            guard service.pages.indices.contains(targetSegment.pageIndex) else { return }
             dictationCaretPosition = nil
             dictationHighlightRange = nil
-            let base = service.activeScriptID?.uuidString ?? service.currentFileURL?.absoluteString ?? "adhoc"
-            let targetDocIdentity = "\(base):\(segment.pageIndex)"
+            let targetDocIdentity = "\(currentBase):\(targetSegment.pageIndex)"
             speakabilityFocusRequest = SpeakabilityFocusRequest(
-                utf16Range: segment.utf16Range,
-                diagnosticHeadline: segment.title,
+                utf16Range: targetSegment.utf16Range,
+                diagnosticHeadline: targetSegment.title,
                 selectRange: false,
-                targetPageIndex: segment.pageIndex,
+                targetPageIndex: targetSegment.pageIndex,
                 documentIdentity: targetDocIdentity
             )
-            if service.currentPageIndex != segment.pageIndex {
-                service.currentPageIndex = segment.pageIndex
+            if service.currentPageIndex != targetSegment.pageIndex {
+                service.currentPageIndex = targetSegment.pageIndex
             }
             if let element: Any = NSApp?.mainWindow ?? NSApp {
-                let announcement = "Jumped to \(segment.title), \(segment.spokenAccessibilityDuration)"
+                let pageClause = service.pages.count > 1 ? ", page \(targetSegment.pageIndex + 1)" : ""
+                let announcement = "Jumped to \(targetSegment.title)\(pageClause), \(targetSegment.spokenAccessibilityDuration)"
                 NSAccessibility.post(
                     element: element,
                     notification: .announcementRequested,
@@ -2937,7 +2943,15 @@ struct ContentView: View {
                     Slider(
                         value: Binding(
                             get: { Double(activeMetrics.targetWPM) },
-                            set: { library.updateActiveMetadata(targetWPM: Int($0.rounded())) }
+                            set: { newValue in
+                                let clamped = ScriptMetrics.clampedWPM(Int(newValue.rounded()))
+                                if service.currentFileURL != nil {
+                                    externalFileTargetWPM = clamped
+                                    service.activeTargetWPM = clamped
+                                } else {
+                                    library.updateActiveMetadata(targetWPM: clamped)
+                                }
+                            }
                         ),
                         in: Double(ScriptMetrics.minWPM)...Double(ScriptMetrics.maxWPM),
                         step: 5

@@ -7,8 +7,9 @@
 //  - Live AppModel reactivity on script edits, preset switches, and WPM adjustments
 //  - Hosted UIWindow BracketHighlightingTextEditor.Coordinator.performFocus tests
 //    for both `selectRange: false` (section caret jump) and `selectRange: true`
-//    (Speakability diagnostics), verifying keyboard focus policy, selection callbacks,
-//    empty pages, surrogate boundaries, and documentIdentity guards.
+//    (Speakability diagnostics), verifying keyboard focus policy, async selection
+//    callbacks, empty pages, surrogate boundaries, IME marked-text refusal, and
+//    documentIdentity guards.
 //
 
 import Foundation
@@ -19,6 +20,15 @@ import UIKit
 
 @Suite("Visual Section Runtime Budget Bar (iOS)")
 struct SectionRuntimeBudgetIOSTests {
+
+    @MainActor
+    private static func drainMainQueue() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async {
+                continuation.resume()
+            }
+        }
+    }
 
     @MainActor
     private final class IOSFocusHarness {
@@ -33,16 +43,22 @@ struct SectionRuntimeBudgetIOSTests {
 
         func makeEditor(documentIdentity: String = "ios-script-41#0") -> BracketHighlightingTextEditor {
             BracketHighlightingTextEditor(
-                text: Binding(get: { [unowned self] in self.text }, set: { [unowned self] in self.text = $0 }),
-                isFocused: Binding(get: { [unowned self] in self.isFocused }, set: { [unowned self] in self.isFocused = $0 }),
+                text: Binding(
+                    get: { [weak self] in self?.text ?? "" },
+                    set: { [weak self] in self?.text = $0 }
+                ),
+                isFocused: Binding(
+                    get: { [weak self] in self?.isFocused ?? false },
+                    set: { [weak self] in self?.isFocused = $0 }
+                ),
                 accessibilityLabel: "Script",
                 accessibilityIdentifier: "scriptEditor",
                 documentIdentity: documentIdentity,
-                onSelectionHasTextChanged: { [unowned self] hasSelection, range in
-                    self.selectionCallbacks.append((hasSelection, range))
+                onSelectionHasTextChanged: { [weak self] hasSelection, range in
+                    self?.selectionCallbacks.append((hasSelection, range))
                 },
-                onConsumeFocusRequest: { [unowned self] id in
-                    self.consumedFocusIDs.append(id)
+                onConsumeFocusRequest: { [weak self] id in
+                    self?.consumedFocusIDs.append(id)
                 }
             )
         }
@@ -69,10 +85,13 @@ struct SectionRuntimeBudgetIOSTests {
         #expect(breakdown.isOverBudget)
         #expect(breakdown.segments[0].exceedsBudget == false)
         #expect(breakdown.segments[1].exceedsBudget == true)
+        #expect(breakdown.activeSegmentID(pageIndex: 0, caretUTF16Offset: 0) == "0-0")
+        #expect(breakdown.activeSegmentID(pageIndex: 0, caretUTF16Offset: breakdown.segments[1].utf16Range.location) == "0-1")
 
         let layout = SectionBarLayoutSolver.solve(breakdown: breakdown, availableWidth: 320)
         #expect(layout.rects.count == 2)
         #expect(layout.capLineX != nil)
+        #expect(layout.segment(atX: 5.0) == breakdown.segments[0])
 
         let resolved = SectionFocusTargetResolver.resolve(
             utf16Range: breakdown.segments[1].utf16Range,
@@ -139,11 +158,11 @@ struct SectionRuntimeBudgetIOSTests {
         #expect(fastBreakdown.segments.allSatisfy { !$0.exceedsBudget })
     }
 
-    // MARK: - AC-2: Hosted UIWindow Caret Jump vs Selection & Keyboard Focus Policy
+    // MARK: - AC-2: Hosted UIWindow Caret Jump vs Selection, IME Refusal & Keyboard Policy
 
     @MainActor
     @Test
-    func bracketHighlightingEditorPerformFocusSupportsCaretJumpWithoutPoppingKeyboard() {
+    func bracketHighlightingEditorPerformFocusSupportsCaretJumpWithoutPoppingKeyboard() async {
         let script = "# Hook\nWelcome back creators.\n\n# Setup 🎬\nHere is the workflow.\n\n# CTA\nSubscribe today."
         let breakdown = ScriptMetrics.sectionBreakdown(text: script, wordsPerMinute: 150)
         let cta = breakdown.segments[2]
@@ -162,6 +181,7 @@ struct SectionRuntimeBudgetIOSTests {
         coordinator.lastDocumentIdentity = "ios-script-41#0"
         textView.delegate = coordinator
         coordinator.update(textView, force: true)
+        await Self.drainMainQueue()
 
         // 1. selectRange == true (Speakability diagnostic): selects range & reports hasSelection == true
         let diagReq = SpeakabilityFocusRequest(
@@ -171,6 +191,7 @@ struct SectionRuntimeBudgetIOSTests {
             documentIdentity: "ios-script-41#0"
         )
         coordinator.performFocus(diagReq, on: textView)
+        await Self.drainMainQueue()
         #expect(!textView.isFirstResponder)
         #expect(textView.selectedRange == cta.utf16Range)
         #expect(harness.selectionCallbacks.last?.0 == true)
@@ -187,6 +208,7 @@ struct SectionRuntimeBudgetIOSTests {
             documentIdentity: "ios-script-41#0"
         )
         coordinator.performFocus(jumpReq, on: textView)
+        await Self.drainMainQueue()
         #expect(!textView.isFirstResponder)
         #expect(textView.selectedRange == NSRange(location: cta.utf16Range.location, length: 0))
         #expect(harness.selectionCallbacks.last?.0 == false)
@@ -201,6 +223,7 @@ struct SectionRuntimeBudgetIOSTests {
             documentIdentity: "other-script#0"
         )
         coordinator.performFocus(staleReq, on: textView)
+        await Self.drainMainQueue()
         #expect(textView.selectedRange == NSRange(location: cta.utf16Range.location, length: 0))
         #expect(harness.consumedFocusIDs.last == staleReq.id)
 
@@ -213,11 +236,30 @@ struct SectionRuntimeBudgetIOSTests {
             documentIdentity: "ios-script-41#0"
         )
         coordinator.performFocus(surrogateReq, on: textView)
+        await Self.drainMainQueue()
         #expect(textView.selectedRange == NSRange(location: emojiLoc, length: 0))
 
-        // 5. Empty page buffer handles zero-length caret jump safely
+        // 5. Active IME marked text blocks same-page performFocus without corrupting composition
+        textView.setMarkedText("かん", selectedRange: NSRange(location: 2, length: 0))
+        if textView.markedTextRange != nil {
+            let imeSelectedBefore = textView.selectedRange
+            let imeReq = SpeakabilityFocusRequest(
+                utf16Range: NSRange(location: 0, length: 6),
+                diagnosticHeadline: "Hook",
+                selectRange: false,
+                documentIdentity: "ios-script-41#0"
+            )
+            coordinator.performFocus(imeReq, on: textView)
+            await Self.drainMainQueue()
+            #expect(textView.selectedRange == imeSelectedBefore)
+            #expect(harness.consumedFocusIDs.last == imeReq.id)
+            textView.unmarkText()
+        }
+
+        // 6. Empty page buffer handles zero-length caret jump safely
         harness.text = ""
         coordinator.update(textView, force: true)
+        await Self.drainMainQueue()
         let emptyReq = SpeakabilityFocusRequest(
             utf16Range: NSRange(location: 0, length: 0),
             diagnosticHeadline: "Page 2",
@@ -225,6 +267,7 @@ struct SectionRuntimeBudgetIOSTests {
             documentIdentity: "ios-script-41#0"
         )
         coordinator.performFocus(emptyReq, on: textView)
+        await Self.drainMainQueue()
         #expect(!textView.isFirstResponder)
         #expect(textView.selectedRange == NSRange(location: 0, length: 0))
         #expect(harness.consumedFocusIDs.last == emptyReq.id)
