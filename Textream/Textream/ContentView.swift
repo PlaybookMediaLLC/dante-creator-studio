@@ -854,12 +854,18 @@ struct ContentView: View {
         pendingRemoteReload = false
         guard service.currentFileURL == nil,
               let active = library.activeScript else { return }
+        let switchingScripts = service.activeScriptID != active.id
         service.activeScriptID = active.id
         service.activeScriptTitle = active.displayTitle
         service.activeTargetWPM = active.targetWPM
         service.pages = active.pages
         service.pageTitles = active.pageTitles
         service.savedPages = active.pages
+        service.hookVariants = active.hookVariants
+        service.activeHookVariantIndex = active.clampedActiveHookVariantIndex
+        if switchingScripts || service.nonEmptyHookVariantCount < 2 {
+            service.filmAllHookVariants = false
+        }
         if service.currentPageIndex >= active.pages.count {
             service.currentPageIndex = max(0, active.pages.count - 1)
         }
@@ -898,14 +904,14 @@ struct ContentView: View {
                 service.activeScriptTitle = active.displayTitle
                 service.activeTargetWPM = active.targetWPM
                 service.hookVariants = active.hookVariants
-                service.activeHookVariantIndex = active.activeHookVariantIndex
+                service.activeHookVariantIndex = active.clampedActiveHookVariantIndex
             } else if service.activeScriptID == nil && service.pages == active.pages {
                 service.pageTitles = active.pageTitles
                 service.activeScriptID = active.id
                 service.activeScriptTitle = active.displayTitle
                 service.activeTargetWPM = active.targetWPM
                 service.hookVariants = active.hookVariants
-                service.activeHookVariantIndex = active.activeHookVariantIndex
+                service.activeHookVariantIndex = active.clampedActiveHookVariantIndex
             }
         }
         service.canAutoStartPrompterFromOBS = { [self] in
@@ -2364,46 +2370,59 @@ struct ContentView: View {
                     },
                     onAddVariant: {
                         guard service.hookVariants.count < DanteScript.maxHookVariantsCount else { return }
-                        service.hookVariants.append("")
-                        let newIndex = service.hookVariants.count - 1
-                        service.activeHookVariantIndex = newIndex
-                        library.updateActiveHookVariants(
-                            service.hookVariants,
+                        var candidate = service.hookVariants
+                        candidate.append("")
+                        let newIndex = candidate.count - 1
+                        guard library.updateActiveHookVariants(
+                            candidate,
                             activeIndex: newIndex,
                             immediateDiskWrite: true
-                        )
+                        ) else { return }
+                        service.hookVariants = candidate
+                        service.activeHookVariantIndex = newIndex
                     },
                     onUpdateVariant: { index, newValue in
                         guard service.hookVariants.indices.contains(index) else { return }
-                        service.hookVariants[index] = newValue
+                        var candidate = service.hookVariants
+                        candidate[index] = newValue
+                        guard library.updateActiveHookVariants(
+                            candidate,
+                            activeIndex: service.activeHookVariantIndex,
+                            immediateDiskWrite: false
+                        ) else { return }
+                        service.hookVariants = candidate
                         if service.nonEmptyHookVariantCount < 2 && service.filmAllHookVariants {
                             service.filmAllHookVariants = false
                         }
-                        library.updateActiveHookVariants(
-                            service.hookVariants,
-                            activeIndex: service.activeHookVariantIndex,
-                            immediateDiskWrite: false
-                        )
                     },
                     onRemoveVariant: { index in
                         guard service.hookVariants.indices.contains(index) else { return }
-                        service.hookVariants.remove(at: index)
-                        if service.hookVariants.isEmpty {
-                            service.activeHookVariantIndex = 0
-                            service.filmAllHookVariants = false
+                        var candidate = service.hookVariants
+                        candidate.remove(at: index)
+                        let nextIndex: Int
+                        if candidate.isEmpty {
+                            nextIndex = 0
+                        } else if service.activeHookVariantIndex > index {
+                            nextIndex = service.activeHookVariantIndex - 1
                         } else {
-                            service.activeHookVariantIndex = min(service.activeHookVariantIndex, service.hookVariants.count - 1)
-                            if service.nonEmptyHookVariantCount < 2 {
-                                service.filmAllHookVariants = false
-                            }
+                            nextIndex = DanteScript.clampedHookVariantIndex(
+                                service.activeHookVariantIndex,
+                                count: candidate.count
+                            )
                         }
-                        library.updateActiveHookVariants(
-                            service.hookVariants,
-                            activeIndex: service.activeHookVariantIndex,
+                        guard library.updateActiveHookVariants(
+                            candidate,
+                            activeIndex: nextIndex,
                             immediateDiskWrite: true
-                        )
+                        ) else { return }
+                        service.hookVariants = candidate
+                        service.activeHookVariantIndex = nextIndex
+                        if service.nonEmptyHookVariantCount < 2 {
+                            service.filmAllHookVariants = false
+                        }
                     }
                 )
+                .id(activeScript?.id)
             }
 
             ZStack {
@@ -4061,7 +4080,7 @@ struct ContentView: View {
         service.pageTitles = script.pageTitles
         service.savedPages = script.pages
         service.hookVariants = script.hookVariants
-        service.activeHookVariantIndex = script.activeHookVariantIndex
+        service.activeHookVariantIndex = script.clampedActiveHookVariantIndex
         if !preservePageIndex || service.nonEmptyHookVariantCount < 2 {
             service.filmAllHookVariants = false
         }

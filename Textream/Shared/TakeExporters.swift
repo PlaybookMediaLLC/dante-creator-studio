@@ -1033,6 +1033,7 @@ nonisolated enum NLEMarkerExporter {
         var eventIndex = 0
 
         for item in prepared {
+            if eventIndex >= 999 { break }
             let marker = item.marker
             var inFrame = item.frame
             if marker.kind == .hookVariant || marker.kind == .mainBodyStart {
@@ -1045,7 +1046,6 @@ nonisolated enum NLEMarkerExporter {
                 guard emittedFrames.insert(inFrame).inserted else { continue }
             }
             eventIndex += 1
-            if eventIndex > 999 { break }
 
             let eventNum = String(format: "%03d", eventIndex)
             let tcIn = formatSMPTE(frameNumber: inFrame, timebase: timebase)

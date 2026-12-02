@@ -398,6 +398,13 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         case hookVariants, activeHookVariantIndex
     }
 
+    /// Opt-in `CodingUserInfoKey` set by `StudioRemoteCodec.makeDecoder()` so untrusted LAN frames
+    /// decode up to `maxHookVariantsCount + 1` elements and can be explicitly rejected by
+    /// `StudioRemotePayloadValidator`, while local disk/UserDefaults decoding strictly caps at 5.
+    nonisolated static let allowHookVariantOverflowSentinelKey = CodingUserInfoKey(
+        rawValue: "com.playbookmedia.dante.allowHookVariantOverflowSentinel"
+    )
+
     nonisolated init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let id = try container.decode(UUID.self, forKey: .id)
@@ -417,13 +424,19 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         let localeIdentifier = try? container.decodeIfPresent(String.self, forKey: .localeIdentifier)
         let speakerVoiceAssignments = try? container.decodeIfPresent([String: SpeakerVoiceAssignment].self, forKey: .speakerVoiceAssignments)
 
-        // Cap untrusted JSON decode work at `maxHookVariantsCount + 1` so oversized arrays cannot
-        // exhaust memory while still allowing `StudioRemotePayloadValidator` to reject `> 5`.
+        // Bound BOTH stored strings and total visited JSON elements so malformed/non-string
+        // arrays (e.g. `[0, 0, ...]`) cannot cause O(n) CPU amplification during decode.
+        let allowOverflowSentinel: Bool = {
+            guard let key = Self.allowHookVariantOverflowSentinelKey else { return false }
+            return (decoder.userInfo[key] as? Bool) == true
+        }()
+        let decodeLimit = allowOverflowSentinel ? (Self.maxHookVariantsCount + 1) : Self.maxHookVariantsCount
         var hookVariants: [String] = []
         if container.contains(.hookVariants),
            var hooksContainer = try? container.nestedUnkeyedContainer(forKey: .hookVariants) {
-            let decodeLimit = Self.maxHookVariantsCount + 1
-            while !hooksContainer.isAtEnd && hookVariants.count < decodeLimit {
+            var visited = 0
+            while !hooksContainer.isAtEnd && visited < decodeLimit {
+                visited += 1
                 let before = hooksContainer.currentIndex
                 if let value = try? hooksContainer.decode(String.self) {
                     hookVariants.append(value)
@@ -461,12 +474,13 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     }
 
     nonisolated var clampedActiveHookVariantIndex: Int {
-        Self.clampedHookVariantIndex(activeHookVariantIndex, count: hookVariants.count)
+        Self.clampedHookVariantIndex(activeHookVariantIndex, count: min(hookVariants.count, Self.maxHookVariantsCount))
     }
 
     /// Returns the currently selected hook variant text if non-whitespace, otherwise `nil`.
     nonisolated var activeHookText: String? {
-        guard !hookVariants.isEmpty else { return nil }
+        let effectiveCount = min(hookVariants.count, Self.maxHookVariantsCount)
+        guard effectiveCount > 0 else { return nil }
         let text = hookVariants[clampedActiveHookVariantIndex]
         return text.contains(where: { !$0.isWhitespace }) ? text : nil
     }
@@ -476,6 +490,30 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         hookVariants.prefix(Self.maxHookVariantsCount).reduce(0) { acc, hook in
             acc + (hook.contains(where: { !$0.isWhitespace }) ? 1 : 0)
         }
+    }
+
+    /// Canonical UTF-8 payload byte estimate shared across macOS store, iOS store,
+    /// CloudKit batch chunking, and LAN Bonjour payload validation.
+    nonisolated var estimatedPayloadUTF8Bytes: Int {
+        let titleBytes = title.utf8.count
+        let pageBytes = pages.reduce(0) { $0 + $1.utf8.count }
+        let hookBytes = hookVariants.reduce(0) { $0 + $1.utf8.count }
+        let tagBytes = Self.normalizedTags(tags).reduce(0) { $0 + $1.utf8.count }
+        let pageTitleBytes = pageTitles.prefix(pages.count).reduce(0) { $0 + $1.utf8.count }
+        let localeBytes = localeIdentifier?.utf8.count ?? 0
+        var assignmentsBytes = 0
+        if let assignments = speakerVoiceAssignments {
+            for (role, assignment) in assignments {
+                assignmentsBytes += role.utf8.count
+                switch assignment {
+                case .humanRole:
+                    assignmentsBytes += 8
+                case .aiVoice(let voiceID):
+                    assignmentsBytes += voiceID.utf8.count
+                }
+            }
+        }
+        return titleBytes + pageBytes + hookBytes + tagBytes + pageTitleBytes + localeBytes + assignmentsBytes
     }
 
     nonisolated var hasPlayableContent: Bool {

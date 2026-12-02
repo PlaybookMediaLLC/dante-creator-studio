@@ -530,6 +530,9 @@ nonisolated enum StudioRemoteCodec {
 
     static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
+        if let sentinelKey = DanteScript.allowHookVariantOverflowSentinelKey {
+            decoder.userInfo[sentinelKey] = true
+        }
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let string = try container.decode(String.self)

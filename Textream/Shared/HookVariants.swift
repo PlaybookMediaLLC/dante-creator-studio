@@ -196,6 +196,9 @@ nonisolated struct HookVariantSessionPlan: Equatable, Sendable {
                 let clamped = min(max(0, activeHookVariantIndex), cappedHookCount - 1)
                 if hookVariants[clamped].contains(where: { !$0.isWhitespace }) {
                     selectedHookIndices = [clamped]
+                } else if nonEmptyBodyIndices.isEmpty,
+                          let fallbackIdx = (0..<cappedHookCount).first(where: { hookVariants[$0].contains(where: { !$0.isWhitespace }) }) {
+                    selectedHookIndices = [fallbackIdx]
                 } else {
                     selectedHookIndices = []
                 }
@@ -206,15 +209,7 @@ nonisolated struct HookVariantSessionPlan: Equatable, Sendable {
             selectedHookIndices = []
         }
 
-        let bodyIndicesToInclude: [Int]
-        if !selectedHookIndices.isEmpty {
-            bodyIndicesToInclude = nonEmptyBodyIndices
-        } else if nonEmptyBodyIndices.isEmpty {
-            bodyIndicesToInclude = []
-        } else {
-            // Preserve all non-empty body pages so forward/backward page navigation and Page Picker work seamlessly.
-            bodyIndicesToInclude = nonEmptyBodyIndices
-        }
+        let bodyIndicesToInclude = nonEmptyBodyIndices
 
         var stages: [HookShootStage] = []
         stages.reserveCapacity(selectedHookIndices.count + bodyIndicesToInclude.count)

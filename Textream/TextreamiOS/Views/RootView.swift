@@ -222,8 +222,13 @@ struct RootView: View {
                         model.updatePages(pages, forScriptID: scriptID)
                         tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
                     },
-                    onHookVariantsDidUpdate: { hooks, scriptID in
-                        model.updateHookVariants(hooks, forScriptID: scriptID)
+                    onHookVariantDidUpdate: { scriptID, variantIndex, expectedText, newText in
+                        model.updateHookVariant(
+                            scriptID: scriptID,
+                            at: variantIndex,
+                            replacing: expectedText,
+                            with: newText
+                        )
                     }
                 )
                 .preferredColorScheme(.dark)
@@ -1885,9 +1890,18 @@ private struct ExpandedScriptEditor: View {
     }
 
     var body: some View {
+        let previewPages: [String] = {
+            var pages = model.activePages
+            if pages.indices.contains(model.selectedPageIndex) {
+                pages[model.selectedPageIndex] = draft
+            } else {
+                pages = [draft]
+            }
+            return pages
+        }()
         let metrics = ScriptMetrics.measure(
             activeHook: model.activeHookText,
-            pages: [draft],
+            pages: previewPages,
             wordsPerMinute: model.activeTargetWPM
         )
         NavigationStack {

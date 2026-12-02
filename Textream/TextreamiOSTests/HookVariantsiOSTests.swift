@@ -3,11 +3,12 @@
 //  TextreamiOSTests
 //
 //  Deterministic Swift Testing suite for Issue #32 on iOS / iPadOS:
-//  - AppModel hook CRUD, active-hook-only metrics, canStart on hook-only scripts,
-//    duplicateScript hook preservation, and Multi-Take suppression during Film All Hooks.
+//  - AppModel hook CRUD, active-hook-only metrics, canStart on hook-only scripts (including
+//    Talking Points gating), duplicateScript hook preservation, CAS updateHookVariant, and
+//    Multi-Take suppression during Film All Hooks.
 //  - PromptSessionController stage progression (Hook A -> 2s reset cue -> Hook B -> 0s Main Body),
-//    deferred marker placement after 2s reset cue, early skip, interruption cancellation,
-//    inline hook editing isolation, restart to stage 0, and NLE marker exports.
+//    deferred marker placement after 2s reset cue, early skip, cancel/interruption recovery
+//    without timeline desync, inline hook editing isolation, restart to stage 0, and NLE exports.
 //
 
 import Foundation
@@ -142,9 +143,10 @@ struct HookVariantsiOSTests {
 
         let model = AppModel(defaults: defaults)
         model.sessionMode = .record
-        model.multiTakeEnabled = true
+        model.multiTakeEnabled = false
 
-        // Clear body text to prove hook-only script is still startable
+        // Clear body text to prove hook-only script is startable in Teleprompter mode,
+        // but NOT in Talking Points mode (where hooks are disabled)
         model.updatePages([""])
         #expect(!model.canStart)
 
@@ -152,6 +154,11 @@ struct HookVariantsiOSTests {
         #expect(model.activeHookVariants.count == 1)
         #expect(model.canStart)
         #expect(!model.canFilmAllHookVariants)
+
+        model.displayMode = .talkingPoints
+        #expect(!model.canStart)
+        model.displayMode = .teleprompter
+        #expect(model.canStart)
 
         #expect(model.addHookVariant(initialText: "Alpha beta gamma delta epsilon zeta eta theta."))
         #expect(model.activeHookVariants.count == 2)
@@ -164,6 +171,7 @@ struct HookVariantsiOSTests {
         #expect(model.scriptMetrics.spokenWordCount == 6)
 
         // Enabling Film All Hook Variants suppresses multiTakeEnabled in configuration()
+        model.multiTakeEnabled = true
         model.filmAllHookVariants = true
         let config = model.configuration()
         #expect(config.filmAllHookVariants == true)
@@ -171,8 +179,14 @@ struct HookVariantsiOSTests {
         #expect(config.hookVariants.count == 2)
         #expect(config.activeHookVariantIndex == 0)
 
-        // Duplicate preserves hook variants and active index
+        // Targeted CAS updateHookVariant updates only variant 0 without clobbering variant 1
         let activeID = try #require(model.activeScript?.id)
+        #expect(model.updateHookVariant(scriptID: activeID, at: 0, replacing: "One two three four five six.", with: "Updated Hook A."))
+        #expect(model.activeHookVariants == ["Updated Hook A.", "Alpha beta gamma delta epsilon zeta eta theta."])
+        // Stale CAS expectedText is rejected safely
+        #expect(!model.updateHookVariant(scriptID: activeID, at: 0, replacing: "Stale text", with: "Should fail"))
+
+        // Duplicate preserves hook variants and active index
         let copy = try #require(model.duplicateScript(scriptID: activeID))
         #expect(copy.hookVariants == model.activeHookVariants)
         #expect(copy.activeHookVariantIndex == 0)
@@ -184,7 +198,9 @@ struct HookVariantsiOSTests {
     @Test
     func controllerRollsAllHooksWith2sResetCue0sMainBodyAndExportsNLEMarkers() async throws {
         let capture = HookVariantsMockCaptureController()
-        let coordinator = PreRollCountdownCoordinator(tickInterval: .milliseconds(20))
+        let coordinator = PreRollCountdownCoordinator(sleep: { _ in
+            try await Task.sleep(for: .milliseconds(20))
+        })
         var fakeTime: TimeInterval = 100.0
         let config = makeConfiguration(
             sessionMode: .record,
@@ -225,7 +241,7 @@ struct HookVariantsiOSTests {
         #expect(controller.hookStageBadge == "HOOK 2 OF 2")
         #expect(controller.prompt.text == "Hook B gamma delta.")
 
-        // Advance clock by 2.0s and skip/wait for reset cue completion -> Hook B marker lands on live start
+        // Advance clock by 2.0s and skip reset cue -> Hook B marker lands on live start
         fakeTime += 2.0
         controller.skipPreRoll()
         #expect(!controller.isHookResetCueActive)
@@ -259,7 +275,6 @@ struct HookVariantsiOSTests {
         let bodyMarkers = record.markers.filter { $0.kind == .mainBodyStart }
         #expect(hookMarkers.map(\.label) == ["Hook A", "Hook B"])
         #expect(bodyMarkers.map(\.label) == ["Main Body"])
-        // Hook B marker must be placed after the 2s reset cue (> Hook A start)
         #expect(hookMarkers[1].timestampSeconds >= 2.0)
 
         let fcpxml = NLEMarkerExporter.exportFCPXML(from: record, timebase: .fps30)
@@ -282,11 +297,14 @@ struct HookVariantsiOSTests {
 
     @MainActor
     @Test
-    func controllerCancelsResetCueOnInterruptionAndIsolatesInlineHookEdits() async throws {
+    func controllerCancelsResetCueSafelySyncsTimelineOnResumeAndIsolatesInlineHookEdits() async throws {
         let capture = HookVariantsMockCaptureController()
-        let coordinator = PreRollCountdownCoordinator(tickInterval: .seconds(5))
+        let coordinator = PreRollCountdownCoordinator(sleep: { _ in
+            try await Task.sleep(for: .seconds(5))
+        })
         var fakeTime: TimeInterval = 50.0
         var persistedHooks: [String]?
+        var targetedUpdate: (Int, String, String)?
         var pagesUpdatedCount = 0
 
         let config = makeConfiguration(
@@ -307,6 +325,9 @@ struct HookVariantsiOSTests {
         controller.onHookVariantsDidUpdate = { hooks, _ in
             persistedHooks = hooks
         }
+        controller.onHookVariantDidUpdate = { _, index, original, updated in
+            targetedUpdate = (index, original, updated)
+        }
         controller.onPagesDidUpdate = { _, _ in
             pagesUpdatedCount += 1
         }
@@ -315,9 +336,12 @@ struct HookVariantsiOSTests {
 
         // Inline edit during Hook A updates only hookVariants[0], never body pages
         let ctx = try #require(controller.beginInlineEdit())
-        #expect(ctx.originalSegment == "Original hook line.")
+        #expect(ctx.segmentText == "Original hook line.")
         #expect(controller.commitInlineEdit(editedText: "Revised hook line.", resumeAfterSave: true))
         #expect(persistedHooks == ["Revised hook line.", "Second hook line."])
+        #expect(targetedUpdate?.0 == 0)
+        #expect(targetedUpdate?.1 == "Original hook line.")
+        #expect(targetedUpdate?.2 == "Revised hook line.")
         #expect(pagesUpdatedCount == 0)
         #expect(controller.sessionPages == ["Untouched body page."])
 
@@ -335,7 +359,17 @@ struct HookVariantsiOSTests {
         #expect(!controller.isPreRollActive)
         #expect(!controller.isPromptRunning)
 
-        // Restart rewinds cleanly back to stage 0 (Hook A)
+        // Resuming after a cancelled reset cue flushes pendingTimelineStageSync so Hook B marker is still emitted
+        fakeTime += 1.0
+        controller.toggleReadPause()
+        #expect(controller.isPromptRunning)
+        fakeTime += 0.2
+        controller.tick()
+        let resumedRecord = controller.makeTakeRecord()
+        #expect(resumedRecord.markers.contains { $0.kind == .hookVariant && $0.label == "Hook B" })
+
+        // Pause and restart rewinds cleanly back to stage 0 (Hook A)
+        controller.toggleReadPause()
         controller.restartScriptToTop()
         #expect(controller.currentStageIndex == 0)
         #expect(controller.hookStageBadge == "HOOK 1 OF 2")

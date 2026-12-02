@@ -45,7 +45,19 @@ struct OuterDisplayPromptView: View {
         VStack(spacing: 0) {
             // A fixed-height header keeps the text from moving when
             // recording starts or stops.
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
+                if let badge = controller.hookStageBadge {
+                    Text(badge)
+                        .font(.caption2.weight(.heavy).monospacedDigit())
+                        .tracking(0.6)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            controller.isOnHookStage ? Color.purple.opacity(0.65) : Color.green.opacity(0.55),
+                            in: Capsule()
+                        )
+                }
                 if capture.isActivelyRecording {
                     Circle()
                         .fill(.red)
@@ -58,9 +70,15 @@ struct OuterDisplayPromptView: View {
             .frame(height: 28)
             .frame(maxWidth: .infinity)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Recording")
-            .accessibilityValue(PromptSessionController.durationString(capture.elapsedRecordingTime))
-            .accessibilityHidden(!capture.isActivelyRecording)
+            .accessibilityLabel(
+                [
+                    controller.hookStageAccessibilityBadge,
+                    capture.isActivelyRecording ? "Recording \(PromptSessionController.durationString(capture.elapsedRecordingTime))" : nil
+                ]
+                .compactMap { $0 }
+                .joined(separator: ", ")
+            )
+            .accessibilityHidden(!capture.isActivelyRecording && controller.hookStageBadge == nil)
 
             GeometryReader { geo in
                 let baseFontPt = settings.fontSize.pointSize
@@ -191,7 +209,7 @@ struct OuterDisplayPromptView: View {
                         let progress = controller.preRollState.progress
 
                         VStack(spacing: 10) {
-                            Text("GET READY")
+                            Text(controller.hookResetCueHeadline?.uppercased() ?? "GET READY")
                                 .font(.caption.weight(.bold))
                                 .tracking(1.4)
                                 .foregroundStyle(.white.opacity(0.75))

@@ -434,9 +434,14 @@ final class AppModel {
     var normalizedScript: PromptScript { PromptScript(script) }
     var canStart: Bool {
         if let active = activeScript {
+            let usesBodyOnlyFlow = displayMode == .talkingPoints
+                || (sessionMode == .record && multiTakeEnabled && !effectiveFilmAllHookVariants)
+            if usesBodyOnlyFlow {
+                return active.pages.contains { $0.contains(where: { !$0.isWhitespace }) }
+            }
             return active.hasPlayableContent
         }
-        return !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return script.contains(where: { !$0.isWhitespace })
     }
 
     var activeScript: DanteScript? {
@@ -460,7 +465,7 @@ final class AppModel {
     }
 
     var activeHookVariantIndex: Int {
-        activeScript?.activeHookVariantIndex ?? 0
+        activeScript?.clampedActiveHookVariantIndex ?? 0
     }
 
     var activeHookText: String? {
@@ -472,7 +477,7 @@ final class AppModel {
     }
 
     var canFilmAllHookVariants: Bool {
-        nonEmptyHookVariantCount >= 2
+        displayMode == .teleprompter && nonEmptyHookVariantCount >= 2
     }
 
     var effectiveFilmAllHookVariants: Bool {
@@ -1145,7 +1150,7 @@ final class AppModel {
             localeIdentifier: existing.localeIdentifier,
             speakerVoiceAssignments: existing.speakerVoiceAssignments,
             hookVariants: existing.hookVariants,
-            activeHookVariantIndex: existing.activeHookVariantIndex
+            activeHookVariantIndex: existing.clampedActiveHookVariantIndex
         )
         allScripts.insert(copy, at: 0)
         refreshVisibleScripts()
@@ -1205,7 +1210,7 @@ final class AppModel {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return false }
         var candidate = allScripts[idx]
         guard candidate.addHookVariant(initialText) != nil else { return false }
-        guard fitsCombinedScriptBudget(pages: candidate.pages, hookVariants: candidate.hookVariants) else { return false }
+        guard candidate.estimatedPayloadUTF8Bytes <= StudioBonjour.maxSingleScriptBytes else { return false }
         candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
         allScripts[idx] = candidate
         refreshVisibleScripts()
@@ -1218,7 +1223,7 @@ final class AppModel {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return false }
         var candidate = allScripts[idx]
         guard candidate.updateHookVariant(at: index, text: text) else { return false }
-        guard fitsCombinedScriptBudget(pages: candidate.pages, hookVariants: candidate.hookVariants) else { return false }
+        guard candidate.estimatedPayloadUTF8Bytes <= StudioBonjour.maxSingleScriptBytes else { return false }
         candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
         allScripts[idx] = candidate
         if candidate.nonEmptyHookVariantCount < 2 {
@@ -1256,30 +1261,57 @@ final class AppModel {
         return true
     }
 
-    /// Persists hook variant edits made inline during a live prompter session back to the matching script.
-    func updateHookVariants(_ updatedHooks: [String], forScriptID targetScriptID: UUID? = nil) {
+    /// Targeted single-hook compare-and-swap update for mid-take inline edits so concurrent
+    /// CloudKit/LAN edits to sibling hook variants or deleted tombstones are never clobbered.
+    @discardableResult
+    func updateHookVariant(
+        scriptID targetScriptID: UUID?,
+        at variantIndex: Int,
+        replacing expectedText: String,
+        with newText: String
+    ) -> Bool {
         let resolvedID = targetScriptID ?? selectedScriptID
-        guard let idx = allScripts.firstIndex(where: { $0.id == resolvedID }) else { return }
-        let bounded = Array(updatedHooks.prefix(DanteScript.maxHookVariantsCount))
-        guard fitsCombinedScriptBudget(pages: allScripts[idx].pages, hookVariants: bounded) else { return }
-        guard allScripts[idx].hookVariants != bounded else { return }
-        allScripts[idx].hookVariants = bounded
-        allScripts[idx].activeHookVariantIndex = DanteScript.clampedHookVariantIndex(
-            allScripts[idx].activeHookVariantIndex,
-            count: bounded.count
-        )
-        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
-        if resolvedID == selectedScriptID && allScripts[idx].nonEmptyHookVariantCount < 2 {
+        guard let idx = allScripts.firstIndex(where: { $0.id == resolvedID && !$0.isDeleted }),
+              allScripts[idx].hookVariants.indices.contains(variantIndex) else {
+            return false
+        }
+        let currentNormalized = PromptInlineEditor.normalizeLineEndings(allScripts[idx].hookVariants[variantIndex])
+        let expectedNormalized = PromptInlineEditor.normalizeLineEndings(expectedText)
+        guard currentNormalized == expectedNormalized else { return false }
+        guard allScripts[idx].hookVariants[variantIndex] != newText else { return true }
+        var candidate = allScripts[idx]
+        candidate.hookVariants[variantIndex] = newText
+        guard candidate.estimatedPayloadUTF8Bytes <= StudioBonjour.maxSingleScriptBytes else { return false }
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
+        if resolvedID == selectedScriptID && candidate.nonEmptyHookVariantCount < 2 {
             filmAllHookVariants = false
         }
         refreshVisibleScripts()
         persistLibrary(triggerSync: true, immediateDiskWrite: true)
+        return true
     }
 
-    private func fitsCombinedScriptBudget(pages: [String], hookVariants: [String]) -> Bool {
-        let pageBytes = pages.reduce(0) { $0 + $1.utf8.count }
-        let hookBytes = hookVariants.reduce(0) { $0 + $1.utf8.count }
-        return pageBytes + hookBytes <= StudioBonjour.maxSingleScriptBytes
+    /// Persists hook variant array updates back to the matching non-deleted script.
+    func updateHookVariants(_ updatedHooks: [String], forScriptID targetScriptID: UUID? = nil) {
+        let resolvedID = targetScriptID ?? selectedScriptID
+        guard let idx = allScripts.firstIndex(where: { $0.id == resolvedID && !$0.isDeleted }) else { return }
+        let bounded = Array(updatedHooks.prefix(DanteScript.maxHookVariantsCount))
+        var candidate = allScripts[idx]
+        candidate.hookVariants = bounded
+        candidate.activeHookVariantIndex = DanteScript.clampedHookVariantIndex(
+            candidate.activeHookVariantIndex,
+            count: bounded.count
+        )
+        guard candidate.estimatedPayloadUTF8Bytes <= StudioBonjour.maxSingleScriptBytes else { return }
+        guard allScripts[idx].hookVariants != bounded else { return }
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
+        if resolvedID == selectedScriptID && candidate.nonEmptyHookVariantCount < 2 {
+            filmAllHookVariants = false
+        }
+        refreshVisibleScripts()
+        persistLibrary(triggerSync: true, immediateDiskWrite: true)
     }
 
     /// Strict `#103` locale precedence: `script.localeIdentifier ?? globalSpeechLocale`.

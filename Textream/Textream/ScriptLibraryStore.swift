@@ -503,25 +503,30 @@ final class ScriptLibraryStore {
         let boundedHooks = Array(hookVariants.prefix(DanteScript.maxHookVariantsCount))
         let clampedIndex = DanteScript.clampedHookVariantIndex(activeIndex, count: boundedHooks.count)
 
-        let combinedBytes = allScripts[idx].title.utf8.count
-            + allScripts[idx].pages.reduce(0) { $0 + $1.utf8.count }
-            + boundedHooks.reduce(0) { $0 + $1.utf8.count }
-            + allScripts[idx].pageTitles.reduce(0) { $0 + $1.utf8.count }
-            + allScripts[idx].tags.reduce(0) { $0 + $1.utf8.count }
-        guard combinedBytes <= StudioBonjour.maxSingleScriptBytes else { return false }
+        var candidate = allScripts[idx]
+        candidate.hookVariants = boundedHooks
+        candidate.activeHookVariantIndex = clampedIndex
+        guard candidate.estimatedPayloadUTF8Bytes <= StudioBonjour.maxSingleScriptBytes else { return false }
 
         guard allScripts[idx].hookVariants != boundedHooks
             || allScripts[idx].clampedActiveHookVariantIndex != clampedIndex else {
             return true
         }
-        allScripts[idx].hookVariants = boundedHooks
-        allScripts[idx].activeHookVariantIndex = clampedIndex
-        if let fid = allScripts[idx].folderID, !validFolderIDs.contains(fid) {
-            allScripts[idx].folderID = nil
+        if let fid = candidate.folderID, !validFolderIDs.contains(fid) {
+            candidate.folderID = nil
         }
-        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
-        allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        scripts = allScripts.filter { !$0.isDeleted }
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
+        if immediateDiskWrite {
+            allScripts = ScriptLibraryPersistence.sorted(allScripts)
+            scripts = allScripts.filter { !$0.isDeleted }
+        } else if let visibleIdx = scripts.firstIndex(where: { $0.id == candidate.id }) {
+            // Update in place during debounced typing to avoid O(N log N) library resort on every keystroke.
+            scripts[visibleIdx] = candidate
+        } else {
+            allScripts = ScriptLibraryPersistence.sorted(allScripts)
+            scripts = allScripts.filter { !$0.isDeleted }
+        }
         persistScripts(immediateDiskWrite: immediateDiskWrite)
         scheduleSync()
         scheduleLANBroadcast()
@@ -542,14 +547,12 @@ final class ScriptLibraryStore {
             return false
         }
         guard expectedText != newText else { return true }
-        let deltaBytes = newText.utf8.count - expectedText.utf8.count
-        let currentBytes = allScripts[idx].title.utf8.count
-            + allScripts[idx].pages.reduce(0) { $0 + $1.utf8.count }
-            + allScripts[idx].hookVariants.reduce(0) { $0 + $1.utf8.count }
-        guard currentBytes + deltaBytes <= StudioBonjour.maxSingleScriptBytes else { return false }
+        var candidate = allScripts[idx]
+        candidate.hookVariants[variantIndex] = newText
+        guard candidate.estimatedPayloadUTF8Bytes <= StudioBonjour.maxSingleScriptBytes else { return false }
 
-        allScripts[idx].hookVariants[variantIndex] = newText
-        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
         persistScripts(immediateDiskWrite: true)

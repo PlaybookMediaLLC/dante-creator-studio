@@ -22,7 +22,7 @@ struct HookVariantsStripView: View {
     let onUpdateVariant: (Int, String) -> Void
     let onRemoveVariant: (Int) -> Void
 
-    @State private var showDeleteConfirmation = false
+    @State private var pendingDeleteIndex: Int?
     @State private var isEditorExpanded = true
 
     private var clampedIndex: Int {
@@ -37,16 +37,12 @@ struct HookVariantsStripView: View {
 
     private var nonEmptyCount: Int {
         variants.reduce(0) { count, hook in
-            hook.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? count : count + 1
+            hook.contains(where: { !$0.isWhitespace }) ? count + 1 : count
         }
     }
 
     private var canFilmAllHooks: Bool {
         nonEmptyCount >= 2
-    }
-
-    private var activeHookMetrics: ScriptMetrics {
-        ScriptMetrics.measure(text: activeHookText, wordsPerMinute: targetWPM)
     }
 
     private var activeHookBinding: Binding<String> {
@@ -60,6 +56,13 @@ struct HookVariantsStripView: View {
                 guard variants.indices.contains(index) else { return }
                 onUpdateVariant(index, newValue)
             }
+        )
+    }
+
+    private var isDeletePopoverPresented: Binding<Bool> {
+        Binding(
+            get: { pendingDeleteIndex != nil },
+            set: { if !$0 { pendingDeleteIndex = nil } }
         )
     }
 
@@ -81,6 +84,12 @@ struct HookVariantsStripView: View {
         .padding(.bottom, variants.isEmpty ? 2 : 6)
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.65 : 1)
+        .onChange(of: activeIndex) { _, _ in
+            pendingDeleteIndex = nil
+        }
+        .onChange(of: variants.count) { _, _ in
+            pendingDeleteIndex = nil
+        }
     }
 
     private var collapsedEmptyStrip: some View {
@@ -118,7 +127,10 @@ struct HookVariantsStripView: View {
     }
 
     private var expandedVariantsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let metrics = ScriptMetrics.measure(text: activeHookText, wordsPerMinute: targetWPM)
+        let activeTabTitle = HookVariantLabels.tabTitle(for: clampedIndex)
+
+        return VStack(alignment: .leading, spacing: 8) {
             // Segmented tab strip + per-hook runtime readout + Film All Hook Variants toggle
             HStack(spacing: 8) {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -160,12 +172,12 @@ struct HookVariantsStripView: View {
                 Spacer(minLength: 4)
 
                 // Active hook runtime readout (does not inflate total body runtime)
-                Text(activeHookMetrics.compactDurationWordLabel)
+                Text(metrics.compactDurationWordLabel)
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(palette.textSecondary)
                     .fixedSize()
                     .accessibilityLabel(
-                        "\(HookVariantLabels.tabTitle(for: clampedIndex)) estimated duration \(activeHookMetrics.formattedDuration), \(activeHookMetrics.spokenWordCount) words"
+                        "\(activeTabTitle) estimated duration \(metrics.formattedDuration), \(metrics.spokenWordCount) words"
                     )
 
                 // Film All Hook Variants toggle (shown when >= 2 hook slots exist)
@@ -193,13 +205,13 @@ struct HookVariantsStripView: View {
                 .accessibilityLabel(isEditorExpanded ? "Collapse hook editor" : "Expand hook editor")
                 .help(isEditorExpanded ? "Collapse hook editor" : "Expand hook editor")
 
-                // Delete active hook variant (guarded confirmation when non-empty)
+                // Delete active hook variant (guarded confirmation with captured index when non-empty)
                 Button {
-                    let trimmed = activeHookText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
-                        onRemoveVariant(clampedIndex)
+                    let targetIndex = clampedIndex
+                    if !activeHookText.contains(where: { !$0.isWhitespace }) {
+                        onRemoveVariant(targetIndex)
                     } else {
-                        showDeleteConfirmation = true
+                        pendingDeleteIndex = targetIndex
                     }
                 } label: {
                     Image(systemName: "trash")
@@ -209,38 +221,48 @@ struct HookVariantsStripView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Remove \(HookVariantLabels.tabTitle(for: clampedIndex))")
-                .help("Remove \(HookVariantLabels.tabTitle(for: clampedIndex))")
-                .popover(isPresented: $showDeleteConfirmation, arrowEdge: .bottom) {
+                .accessibilityLabel("Remove \(activeTabTitle)")
+                .help("Remove \(activeTabTitle)")
+                .popover(isPresented: isDeletePopoverPresented, arrowEdge: .bottom) {
+                    let targetIndex = pendingDeleteIndex ?? clampedIndex
+                    let targetTitle = HookVariantLabels.tabTitle(for: targetIndex)
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Remove \(HookVariantLabels.tabTitle(for: clampedIndex))?")
+                        Text("Remove \(targetTitle)?")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
-                        Text("This will delete the text inside \(HookVariantLabels.tabTitle(for: clampedIndex)).")
+                        Text("This will delete the text inside \(targetTitle).")
                             .font(.system(size: 11))
                             .foregroundStyle(palette.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 8) {
                             Spacer()
                             Button("Cancel") {
-                                showDeleteConfirmation = false
+                                pendingDeleteIndex = nil
                             }
                             .buttonStyle(.plain)
+                            .keyboardShortcut(.cancelAction)
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(palette.textSecondary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
 
                             Button("Remove") {
-                                showDeleteConfirmation = false
-                                onRemoveVariant(clampedIndex)
+                                let confirmedIndex = pendingDeleteIndex
+                                pendingDeleteIndex = nil
+                                if let confirmedIndex, variants.indices.contains(confirmedIndex) {
+                                    onRemoveVariant(confirmedIndex)
+                                }
                             }
                             .buttonStyle(.plain)
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(palette.statusDanger, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            // WCAG AA >= 4.8:1 destructive crimson fill with white text in both light & dark modes
+                            .background(
+                                Color(red: 220.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0),
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
                         }
                     }
                     .padding(12)
@@ -251,7 +273,7 @@ struct HookVariantsStripView: View {
             if isEditorExpanded {
                 ZStack(alignment: .topLeading) {
                     if activeHookText.isEmpty {
-                        Text("Write \(HookVariantLabels.tabTitle(for: clampedIndex)) — spoken right before your main script body...")
+                        Text("Write \(activeTabTitle) — spoken right before your main script body...")
                             .font(.system(size: 13))
                             .foregroundStyle(palette.textTertiary)
                             .padding(.horizontal, 9)
@@ -260,13 +282,14 @@ struct HookVariantsStripView: View {
                     }
 
                     TextEditor(text: activeHookBinding)
+                        .id(clampedIndex)
                         .font(.system(size: 13))
                         .foregroundStyle(palette.textPrimary)
                         .scrollContentBackground(.hidden)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 4)
                         .frame(minHeight: 56, maxHeight: 84)
-                        .accessibilityLabel("\(HookVariantLabels.tabTitle(for: clampedIndex)) script text")
+                        .accessibilityLabel("\(activeTabTitle) script text")
                 }
                 .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(
@@ -275,14 +298,15 @@ struct HookVariantsStripView: View {
                 )
 
                 if filmAllHookVariants && canFilmAllHooks {
-                    HStack(spacing: 6) {
+                    HStack(alignment: .top, spacing: 6) {
                         Image(systemName: "film.stack")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(palette.accentText)
+                            .padding(.top, 2)
                         Text("Rolls through all \(nonEmptyCount) hooks with a 2s reset cue between takes, then flows straight into Main Body.")
                             .font(.system(size: 10.5))
                             .foregroundStyle(palette.textSecondary)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -298,7 +322,7 @@ struct HookVariantsStripView: View {
 
     private func variantTabButton(at index: Int) -> some View {
         let isSelected = index == clampedIndex
-        let hasText = !variants[index].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = variants[index].contains(where: { !$0.isWhitespace })
         let label = HookVariantLabels.tabTitle(for: index)
 
         return Button {
@@ -340,9 +364,14 @@ struct HookVariantsStripView: View {
             HStack(spacing: 5) {
                 Image(systemName: isOn ? "checkmark.circle.fill" : "film.stack")
                     .font(.system(size: 10, weight: .semibold))
-                Text("Film All Hook Variants")
-                    .font(.system(size: 10.5, weight: isOn ? .semibold : .medium))
-                    .fixedSize()
+                ViewThatFits(in: .horizontal) {
+                    Text("Film All Hook Variants")
+                        .font(.system(size: 10.5, weight: isOn ? .semibold : .medium))
+                        .fixedSize()
+                    Text("Film All")
+                        .font(.system(size: 10.5, weight: isOn ? .semibold : .medium))
+                        .fixedSize()
+                }
             }
             .foregroundStyle(isOn ? palette.accentText : (canFilmAllHooks ? palette.textSecondary : palette.textTertiary))
             .padding(.horizontal, 8)

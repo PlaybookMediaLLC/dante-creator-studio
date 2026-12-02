@@ -4,12 +4,14 @@
 //
 //  Comprehensive unit tests for Issue #32:
 //  - AC-1: Optional 1-5 Hook Variants on DanteScript, backward-compatible JSON / CloudKit /
-//          LAN sync, per-variant duration estimates that never inflate total script duration.
+//          LAN sync, bounded DoS-safe decode, unified 512 KB byte budget, and per-variant
+//          duration estimates that never inflate total script duration.
 //  - AC-2: HookVariantSessionPlan stage ordering, 2s inter-hook reset cue via
 //          PreRollCountdownCoordinator.start(seconds:), 0s transition into Main Body,
-//          visual badges, and inline-edit provenance isolation.
-//  - AC-3: Distinct .FCPXML (both overloads), .EDL (including same-frame shift guard), and
-//          .CSV NLE markers for every filmed hook variant and Main Body start.
+//          visual badges, hook-only fallback, and inline-edit provenance isolation.
+//  - AC-3: Distinct .FCPXML (both overloads including 29.97 DF), .EDL (including same-frame
+//          shift guard at 24fps), and .CSV NLE markers (t=0 tie-breaking + adversarial escaping)
+//          for every filmed hook variant and Main Body start.
 //
 
 import CloudKit
@@ -41,7 +43,7 @@ final class HookVariantsTests: XCTestCase {
         XCTAssertTrue(decoded.hasPlayableContent)
     }
 
-    func testBoundedJSONDecodeCapsHookVariantsAtFiveAndClampsActiveIndex() throws {
+    func testBoundedJSONDecodeCapsLocalDecodeAtFiveAndRetainsWireSentinelForLANValidation() throws {
         let oversizedJSON = """
         {
           "id": "22222222-2222-3333-4444-555555555555",
@@ -49,17 +51,28 @@ final class HookVariantsTests: XCTestCase {
           "pages": ["Main body text."],
           "targetWPM": 150,
           "isPinned": false,
-          "createdAt": 1750000000,
-          "updatedAt": 1750000000,
+          "createdAt": "2026-06-01T00:00:00Z",
+          "updatedAt": "2026-06-01T00:00:00Z",
           "hookVariants": ["H1", "H2", "H3", "H4", "H5", "H6", "H7"],
           "activeHookVariantIndex": 99
         }
         """
-        let decoded = try JSONDecoder().decode(DanteScript.self, from: Data(oversizedJSON.utf8))
-        XCTAssertEqual(decoded.hookVariants.count, DanteScript.maxHookVariantsCount)
-        XCTAssertEqual(decoded.hookVariants, ["H1", "H2", "H3", "H4", "H5"])
-        XCTAssertEqual(decoded.activeHookVariantIndex, 4)
+        // Local JSONDecoder strictly caps at 5 and clamps index to 4
+        let localDecoder = JSONDecoder()
+        localDecoder.dateDecodingStrategy = .iso8601
+        let decodedLocal = try localDecoder.decode(DanteScript.self, from: Data(oversizedJSON.utf8))
+        XCTAssertEqual(decodedLocal.hookVariants.count, DanteScript.maxHookVariantsCount)
+        XCTAssertEqual(decodedLocal.hookVariants, ["H1", "H2", "H3", "H4", "H5"])
+        XCTAssertEqual(decodedLocal.activeHookVariantIndex, 4)
 
+        // LAN wire decoder retains +1 sentinel so StudioRemotePayloadValidator explicitly rejects > 5
+        let wireDecoded = try StudioRemoteCodec.makeDecoder().decode(DanteScript.self, from: Data(oversizedJSON.utf8))
+        XCTAssertEqual(wireDecoded.hookVariants.count, DanteScript.maxHookVariantsCount + 1)
+        if case .success = StudioRemotePayloadValidator.validateSyncScripts([wireDecoded], now: Date()) {
+            XCTFail("Expected wire-decoded >5 hook variants to fail StudioRemotePayloadValidator")
+        }
+
+        // Negative activeHookVariantIndex clamps to 0
         let negativeIndexJSON = """
         {
           "id": "33333333-2222-3333-4444-555555555555",
@@ -75,6 +88,23 @@ final class HookVariantsTests: XCTestCase {
         """
         let decodedNeg = try JSONDecoder().decode(DanteScript.self, from: Data(negativeIndexJSON.utf8))
         XCTAssertEqual(decodedNeg.activeHookVariantIndex, 0)
+
+        // Non-string element DoS payload stops immediately at visited bound (zero runaway loop)
+        let nonStringItems = Array(repeating: "0", count: 500).joined(separator: ",")
+        let hostileJSON = """
+        {
+          "id": "44444444-2222-3333-4444-555555555555",
+          "title": "Hostile Array",
+          "pages": ["Body"],
+          "targetWPM": 150,
+          "isPinned": false,
+          "createdAt": 1750000000,
+          "updatedAt": 1750000000,
+          "hookVariants": [\(nonStringItems)]
+        }
+        """
+        let decodedHostile = try JSONDecoder().decode(DanteScript.self, from: Data(hostileJSON.utf8))
+        XCTAssertEqual(decodedHostile.hookVariants, [])
     }
 
     func testDanteScriptHookMutatorsEnforceFiveCapAndClampSelection() {
@@ -106,7 +136,7 @@ final class HookVariantsTests: XCTestCase {
         XCTAssertEqual(script.activeHookText, "Updated Hook C")
     }
 
-    func testPerVariantDurationDoesNotInflateTotalScriptLength() {
+    func testPerVariantDurationDoesNotInflateTotalScriptLengthAndHandlesEdgeCases() {
         let hookA = "Stop scrolling right now because this single workflow tweak will save you three hours every week." // 16 words
         let hookB = "Here is a much longer alternative hook variant with plenty of extra words to prove inactive hook variants never inflate the total script duration estimate." // 25 words
         let hookC = "Short punchy hook." // 3 words
@@ -116,6 +146,17 @@ final class HookVariantsTests: XCTestCase {
         XCTAssertEqual(hookAMetrics.spokenWordCount, 16)
         XCTAssertEqual(hookAMetrics.estimatedSeconds, 6)
         XCTAssertEqual(hookAMetrics.compactDurationWordLabel, "0:06 · 16 words")
+
+        // Singular word & annotation-only hook formatting
+        let oneWord = ScriptMetrics.measure(text: "Hello", wordsPerMinute: 150)
+        XCTAssertEqual(oneWord.compactDurationWordLabel, "0:01 · 1 word")
+
+        let annotationOnly = ScriptMetrics.measure(text: "[pause] [smile]", wordsPerMinute: 150)
+        XCTAssertEqual(annotationOnly.spokenWordCount, 0)
+        XCTAssertEqual(annotationOnly.compactDurationWordLabel, "0:00 · 0 words")
+
+        let cjkHook = ScriptMetrics.measure(text: "こんにちは世界テストです", wordsPerMinute: 150)
+        XCTAssertGreaterThan(cjkHook.spokenWordCount, 0)
 
         var script = DanteScript(
             title: "Runtime Test",
@@ -139,12 +180,13 @@ final class HookVariantsTests: XCTestCase {
         XCTAssertEqual(direct, metricsWithA)
     }
 
-    func testCanonicalTieBreakerKeyUnchangedForHooklessScriptsAndCommutativeMerge() {
+    func testSyncedScriptFingerprintUnchangedForHooklessScriptsAndCommutativeMerge() {
         let now = Date(timeIntervalSince1970: 1_750_000_000)
         let id = UUID()
         let hookless = DanteScript(id: id, title: "Plain", pages: ["Body"], updatedAt: now)
         let hooklessCopy = DanteScript(id: id, title: "Plain", pages: ["Body"], updatedAt: now, hookVariants: [], activeHookVariantIndex: 0)
         XCTAssertTrue(hookless.isSyncEquivalent(to: hooklessCopy))
+        XCTAssertEqual(SyncedScriptFingerprint(script: hookless), SyncedScriptFingerprint(script: hooklessCopy))
 
         // Commutative merge when timestamps tie and hook variants differ
         let local = DanteScript(
@@ -164,6 +206,7 @@ final class HookVariantsTests: XCTestCase {
             activeHookVariantIndex: 1
         )
         XCTAssertFalse(local.isSyncEquivalent(to: remote))
+        XCTAssertNotEqual(SyncedScriptFingerprint(script: local), SyncedScriptFingerprint(script: remote))
 
         let mergeLR = DanteScript.merge(local: [local], remote: [remote], now: now)
         let mergeRL = DanteScript.merge(local: [remote], remote: [local], now: now)
@@ -176,26 +219,32 @@ final class HookVariantsTests: XCTestCase {
     // MARK: - AC-1: CloudKit CKRecord Round-Trip & LAN Validator
 
     func testCloudKitApplyFieldsAndDecodeRoundTripAndClearsEmptyHooks() {
-        let recordID = CKRecord.ID(recordName: "script-\(UUID().uuidString)")
-        let record = CKRecord(recordType: "DanteScript", recordID: recordID)
         let script = DanteScript(
             title: "CloudKit Hook Script",
             pages: ["Main body"],
             hookVariants: ["Hook A cloud", "Hook B cloud"],
             activeHookVariantIndex: 1
         )
+        let recordID = CKRecord.ID(recordName: script.id.uuidString)
+        let record = CKRecord(recordType: "DanteScript", recordID: recordID)
 
         CloudKitScriptSyncTransport.applyFields(from: script, onto: record)
+        XCTAssertNotNil(record["hookVariantsJSON"])
+        XCTAssertEqual((record["activeHookVariantIndex"] as? NSNumber)?.intValue, 1)
+
         let decoded = CloudKitScriptSyncTransport.script(from: record)
         XCTAssertNotNil(decoded)
         XCTAssertEqual(decoded?.hookVariants, ["Hook A cloud", "Hook B cloud"])
         XCTAssertEqual(decoded?.activeHookVariantIndex, 1)
 
-        // Clearing hooks back to [] must clear hookVariantsJSON on the CKRecord
+        // Clearing hooks back to [] clears BOTH hookVariantsJSON and activeHookVariantIndex on the CKRecord
         var cleared = script
         cleared.hookVariants = []
         cleared.activeHookVariantIndex = 0
         CloudKitScriptSyncTransport.applyFields(from: cleared, onto: record)
+        XCTAssertNil(record["hookVariantsJSON"])
+        XCTAssertNil(record["activeHookVariantIndex"])
+
         let decodedCleared = CloudKitScriptSyncTransport.script(from: record)
         XCTAssertEqual(decodedCleared?.hookVariants, [])
         XCTAssertEqual(decodedCleared?.activeHookVariantIndex, 0)
@@ -223,7 +272,6 @@ final class HookVariantsTests: XCTestCase {
     func testLANPayloadValidatorEnforcesHookCountByteBudgetAndIndexClamping() {
         let now = Date()
 
-        // Valid script with out-of-range activeHookVariantIndex gets clamped and forwarded
         let validScript = DanteScript(
             title: "LAN Hooks",
             pages: ["Body"],
@@ -317,7 +365,7 @@ final class HookVariantsTests: XCTestCase {
         XCTAssertEqual(plan.stages[1].resolveText(hookVariants: liveHooks, pages: pages), "Edited Hook C live!")
     }
 
-    func testSessionPlanSingleActiveHookAndHookOnlyScripts() {
+    func testSessionPlanSingleActiveHookAndHookOnlyFallbackWhenActiveHookBlank() {
         let singlePlan = HookVariantSessionPlan.build(
             hookVariants: ["Hook A", "Hook B"],
             activeHookVariantIndex: 1,
@@ -333,22 +381,25 @@ final class HookVariantsTests: XCTestCase {
         XCTAssertEqual(singlePlan.stages[0].resetCueSecondsAfter, 0)
         XCTAssertEqual(singlePlan.stages[1].markerKind, .mainBodyStart)
 
-        // Hook-only script (empty body) is still playable
-        let hookOnly = HookVariantSessionPlan.build(
-            hookVariants: ["Solo hook only."],
+        // Hook-only script where active hook 0 is blank but hook 1 has text falls back to hook 1
+        let fallbackHookOnly = HookVariantSessionPlan.build(
+            hookVariants: ["   ", "Solo Hook B."],
             activeHookVariantIndex: 0,
             pages: [""],
             filmAllHookVariants: false,
             initialBodyPageIndex: 0
         )
-        XCTAssertTrue(HookVariantSessionPlan.hasPlayableContent(hookVariants: ["Solo hook only."], pages: [""]))
-        XCTAssertEqual(hookOnly.stages.count, 1)
-        XCTAssertFalse(hookOnly.shouldAutoAdvanceAfterHook(at: 0))
+        XCTAssertTrue(HookVariantSessionPlan.hasPlayableContent(hookVariants: ["   ", "Solo Hook B."], pages: [""]))
+        XCTAssertEqual(fallbackHookOnly.stages.count, 1)
+        XCTAssertEqual(fallbackHookOnly.stages[0].markerLabel, "Hook B")
+        XCTAssertFalse(fallbackHookOnly.shouldAutoAdvanceAfterHook(at: 0))
     }
 
     @MainActor
     func testPreRollCoordinatorSupportsTwoSecondInterHookResetCue() async {
-        let coordinator = PreRollCountdownCoordinator(tickInterval: .milliseconds(25))
+        let coordinator = PreRollCountdownCoordinator(sleep: { _ in
+            try await Task.sleep(for: .milliseconds(25))
+        })
         var ticks: [Int] = []
         var completed = false
         var didCountDownFlag = false
@@ -388,7 +439,7 @@ final class HookVariantsTests: XCTestCase {
             initialChapterTitle: "Hook A",
             initialMarkerKind: .hookVariant
         )
-        recorder.markStart(at: 100.0, chapterTitle: "Hook A", initialMarkerKind: .hookVariant)
+        recorder.markStart(at: 100.0, chapterTitle: "Hook A", markerKind: .hookVariant)
         recorder.recordProgress(characterOffset: hookAScript.characterCount, at: 105.0)
 
         // 2s reset cue -> Hook B starts at t=7.0s
@@ -403,7 +454,7 @@ final class HookVariantsTests: XCTestCase {
         recorder.switchPage(to: bodyScript, pageIndex: 3, chapterTitle: "Main Body", markerKind: .mainBodyStart, at: 119.0)
         recorder.recordProgress(characterOffset: bodyScript.characterCount, at: 135.0)
 
-        let record = recorder.makeRecord(at: 136.0, scriptTitle: "Hook Shoot <A/B/C>", targetWPM: 150)
+        let record = recorder.makeRecord(at: 136.0, scriptTitle: "=CMD|<Hook & \"Shoot\">", targetWPM: 150)
 
         // Verify raw timeline markers
         let hookMarkers = record.markers.filter { $0.kind == .hookVariant }
@@ -413,44 +464,88 @@ final class HookVariantsTests: XCTestCase {
 
         // 1. FCPXML (legacy Int frameRate overload)
         let fcpxml30 = NLEMarkerExporter.exportFCPXML(from: record, frameRate: 30)
-        XCTAssertTrue(fcpxml30.contains("value=\"Hook A\""))
+        XCTAssertTrue(fcpxml30.contains("<chapter-marker start=\"0/30s\" duration=\"1/30s\" value=\"Hook A\""))
+        XCTAssertFalse(fcpxml30.contains("<chapter-marker start=\"0/30s\" duration=\"1/30s\" value=\"Take Start\""))
         XCTAssertTrue(fcpxml30.contains("value=\"Hook B\""))
         XCTAssertTrue(fcpxml30.contains("value=\"Hook C\""))
         XCTAssertTrue(fcpxml30.contains("value=\"Main Body\""))
-        XCTAssertTrue(fcpxml30.contains("<chapter-marker start=\"0/30s\" duration=\"1/30s\" value=\"Hook A\""))
-        XCTAssertFalse(fcpxml30.contains("value=\"Take Start\"")) // Hook A wins t=0 chapter slot
+        // Adversarial XML title characters escaped cleanly
+        XCTAssertTrue(fcpxml30.contains("&lt;Hook &amp; &quot;Shoot&quot;&gt;"))
 
-        // 2. FCPXML (VideoTimebase overload at 23.976 fps)
-        let fcpxml23976 = NLEMarkerExporter.exportFCPXML(from: record, timebase: .fps23_976)
-        XCTAssertTrue(fcpxml23976.contains("value=\"Hook A\""))
-        XCTAssertTrue(fcpxml23976.contains("value=\"Hook B\""))
-        XCTAssertTrue(fcpxml23976.contains("value=\"Hook C\""))
-        XCTAssertTrue(fcpxml23976.contains("value=\"Main Body\""))
+        // 2. FCPXML (VideoTimebase overloads at 23.976 fps and 29.97 DF)
+        for timebase in [VideoTimebase.fps23_976, VideoTimebase.fps29_97DF] {
+            let xml = NLEMarkerExporter.exportFCPXML(from: record, timebase: timebase)
+            XCTAssertTrue(xml.contains("value=\"Hook A\""))
+            XCTAssertTrue(xml.contains("value=\"Hook B\""))
+            XCTAssertTrue(xml.contains("value=\"Hook C\""))
+            XCTAssertTrue(xml.contains("value=\"Main Body\""))
+        }
 
-        // 3. DaVinci Resolve EDL
+        // 3. DaVinci Resolve EDL (pipe characters neutralized in title, static labels preserved)
         let edl = NLEMarkerExporter.exportDaVinciEDL(from: record, timebase: .fps30)
         XCTAssertTrue(edl.contains("|C:ResolveColorPurple |M:Hook A"))
         XCTAssertTrue(edl.contains("|C:ResolveColorPurple |M:Hook B"))
         XCTAssertTrue(edl.contains("|C:ResolveColorPurple |M:Hook C"))
         XCTAssertTrue(edl.contains("|C:ResolveColorGreen |M:Main Body"))
 
-        // 4. Adobe Premiere Pro CSV
+        // 4. Adobe Premiere Pro CSV (Chapter type, Hook A precedes Take Start at t=0)
         let csv = NLEMarkerExporter.exportPremiereCSV(from: record, timebase: .fps30)
         XCTAssertTrue(csv.contains("Hook A"))
         XCTAssertTrue(csv.contains("Hook B"))
         XCTAssertTrue(csv.contains("Hook C"))
         XCTAssertTrue(csv.contains("Main Body"))
-        // Hook A must precede Take Start at t=0 in Premiere CSV
+        XCTAssertTrue(csv.contains(",Chapter,"))
         if let hookARange = csv.range(of: "Hook A"),
-           let mainBodyRange = csv.range(of: "Main Body") {
-            XCTAssertLessThan(hookARange.lowerBound, mainBodyRange.lowerBound)
+           let takeStartRange = csv.range(of: "Take Start") {
+            XCTAssertLessThan(hookARange.lowerBound, takeStartRange.lowerBound)
         } else {
-            XCTFail("Expected both Hook A and Main Body rows in Premiere CSV")
+            XCTFail("Expected both Hook A and Take Start rows in Premiere CSV")
         }
     }
 
+    func testTimelineRecorderZeroWordAbortPreSpeechSwitchAndOBSAnchorRebase() {
+        let hookA = PromptScript("Hook A words here.")
+        let hookB = PromptScript("Hook B words here.")
+
+        // 1. 0-word abort on a hook stage is NOT meaningful content (no empty take saved)
+        var aborted = TakeTimelineRecorder(
+            script: hookA,
+            initialPageIndex: 0,
+            initialChapterTitle: "Hook A",
+            initialMarkerKind: .hookVariant
+        )
+        aborted.markStart(at: 10.0, chapterTitle: "Hook A", markerKind: .hookVariant)
+        XCTAssertFalse(aborted.hasMeaningfulContent)
+
+        // 2. Pre-speech switchToPage updates pendingInitialMarkerKind before markStart
+        var preSpeech = TakeTimelineRecorder(
+            script: hookA,
+            initialPageIndex: 0,
+            initialChapterTitle: "Hook A",
+            initialMarkerKind: .hookVariant
+        )
+        preSpeech.switchToPage(index: 1, script: hookB, chapterTitle: "Hook B", markerKind: .hookVariant, at: 20.0)
+        preSpeech.markStart(at: 21.0)
+        preSpeech.recordProgress(characterOffset: hookB.characterCount, at: 24.0)
+        let preRecord = preSpeech.makeRecord(at: 25.0, scriptTitle: "Pre-Speech", targetWPM: 150)
+        XCTAssertEqual(preRecord.markers.filter { $0.kind == .hookVariant }.map(\.label), ["Hook B"])
+
+        // 3. OBS anchorStart pins Hook A at 0.0s
+        var obsRec = TakeTimelineRecorder(
+            script: hookA,
+            initialPageIndex: 0,
+            initialChapterTitle: "Hook A",
+            initialMarkerKind: .hookVariant
+        )
+        obsRec.anchorStart(at: 50.0, chapterTitle: "Hook A", markerKind: .hookVariant)
+        obsRec.recordProgress(characterOffset: hookA.characterCount, at: 53.0)
+        let obsRecord = obsRec.makeRecord(at: 54.0, scriptTitle: "OBS Anchored", targetWPM: 150)
+        let hookAMarker = obsRecord.markers.first { $0.kind == .hookVariant && $0.label == "Hook A" }
+        XCTAssertEqual(hookAMarker?.timestampSeconds ?? -1, 0.0, accuracy: 0.001)
+    }
+
     func testEDLSameFrameShiftGuardPreservesHookAndMainBodyOnFastSkipAt24FPS() {
-        // Simulate Hook C and Main Body landing within the same 24fps frame (< 41.6ms apart)
+        // Simulate Hook B and Main Body landing within the same 24fps frame (< 41.6ms apart)
         let record = TakeTranscriptRecord(
             id: UUID(),
             scriptTitle: "Fast Skip 24fps",

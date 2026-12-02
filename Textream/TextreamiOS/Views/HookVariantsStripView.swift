@@ -3,12 +3,14 @@
 //  TextreamiOS
 //
 //  A/B Hook Variants segmented strip & compact inline editor for iOS / iPadOS (Issue #32).
-//  Dependency-free leaf view with >=44pt touch targets and guarded deletion.
+//  Dependency-free leaf view with >=44pt touch targets, Dynamic Type adaptation, and guarded deletion.
 //
 
 import SwiftUI
 
 struct HookVariantsStripView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     let variants: [String]
     let activeIndex: Int
     let targetWPM: Int
@@ -19,7 +21,7 @@ struct HookVariantsStripView: View {
     let onRemoveVariant: (Int) -> Void
 
     @State private var isEditorExpanded = true
-    @State private var isConfirmingDelete = false
+    @State private var pendingDeleteIndex: Int?
 
     private var clampedIndex: Int {
         guard !variants.isEmpty else { return 0 }
@@ -29,10 +31,6 @@ struct HookVariantsStripView: View {
     private var activeHookText: String {
         guard !variants.isEmpty else { return "" }
         return variants[clampedIndex]
-    }
-
-    private var activeHookMetrics: ScriptMetrics {
-        ScriptMetrics.measure(text: activeHookText, wordsPerMinute: targetWPM)
     }
 
     private var activeHookBinding: Binding<String> {
@@ -49,6 +47,13 @@ struct HookVariantsStripView: View {
         )
     }
 
+    private var isDeleteDialogPresented: Binding<Bool> {
+        Binding(
+            get: { pendingDeleteIndex != nil },
+            set: { if !$0 { pendingDeleteIndex = nil } }
+        )
+    }
+
     var body: some View {
         Group {
             if variants.isEmpty {
@@ -57,46 +62,69 @@ struct HookVariantsStripView: View {
                 activeHookCard
             }
         }
-    }
-
-    private var collapsedEmptyBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                isEditorExpanded = true
-                onAddVariant()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "plus")
-                        .font(.caption.weight(.bold))
-                    Text("Add Hook Variant")
-                        .font(.caption.weight(.semibold))
-                }
-                .foregroundStyle(palette.accentText)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(palette.accentSubtle, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(palette.accent.opacity(0.32), lineWidth: 1)
-                )
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Add Hook Variant")
-            .accessibilityIdentifier("addHookVariantButton")
-
-            Text("Test Hook A / B / C")
-                .font(.caption)
-                .foregroundStyle(palette.textTertiary)
-                .lineLimit(1)
-
-            Spacer(minLength: 0)
+        .onChange(of: activeIndex) { _, _ in
+            pendingDeleteIndex = nil
+        }
+        .onChange(of: variants.count) { _, _ in
+            pendingDeleteIndex = nil
         }
     }
 
+    @ViewBuilder
+    private var collapsedEmptyBar: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                addHookEmptyButton
+                Text("Test Hook A / B / C")
+                    .font(.caption)
+                    .foregroundStyle(palette.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            HStack(spacing: 8) {
+                addHookEmptyButton
+                Text("Test Hook A / B / C")
+                    .font(.caption)
+                    .foregroundStyle(palette.textTertiary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private var addHookEmptyButton: some View {
+        Button {
+            isEditorExpanded = true
+            onAddVariant()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "plus")
+                    .font(.caption.weight(.bold))
+                Text("Add Hook Variant")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(palette.accentText)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(palette.accentSubtle, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(palette.accent.opacity(0.32), lineWidth: 1)
+            )
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Add Hook Variant")
+        .accessibilityIdentifier("addHookVariantButton")
+    }
+
     private var activeHookCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let metrics = ScriptMetrics.measure(text: activeHookText, wordsPerMinute: targetWPM)
+        let activeTabTitle = HookVariantLabels.tabTitle(for: clampedIndex)
+        let pendingTargetTitle = HookVariantLabels.tabTitle(for: pendingDeleteIndex ?? clampedIndex)
+
+        return VStack(alignment: .leading, spacing: 6) {
             // Horizontally scrollable segmented tab strip
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -129,70 +157,58 @@ struct HookVariantsStripView: View {
                 }
             }
 
-            // Per-hook runtime readout + collapse + guarded delete
-            HStack(spacing: 8) {
-                Text(HookVariantLabels.tabTitle(for: clampedIndex))
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(palette.accentText)
+            // Per-hook runtime readout + collapse + guarded delete (non-overlapping >=44pt touch targets)
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(activeTabTitle)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(palette.accentText)
+                            Text(metrics.compactDurationWordLabel)
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(
+                            "\(activeTabTitle) estimated duration \(metrics.formattedDuration), \(metrics.spokenWordCount) words"
+                        )
 
-                Text(activeHookMetrics.compactDurationWordLabel)
-                    .font(.caption2.monospacedDigit().weight(.medium))
-                    .foregroundStyle(palette.textSecondary)
-                    .accessibilityLabel(
-                        "\(HookVariantLabels.tabTitle(for: clampedIndex)) estimated duration \(activeHookMetrics.formattedDuration), \(activeHookMetrics.spokenWordCount) words"
-                    )
-
-                Spacer(minLength: 4)
-
-                Button {
-                    isEditorExpanded.toggle()
-                } label: {
-                    Image(systemName: isEditorExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textTertiary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isEditorExpanded ? "Collapse hook editor" : "Expand hook editor")
-
-                Button {
-                    let trimmed = activeHookText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
-                        onRemoveVariant(clampedIndex)
-                    } else {
-                        isConfirmingDelete = true
+                        HStack(spacing: 4) {
+                            Spacer(minLength: 0)
+                            expandToggleButton
+                            deleteActiveHookButton(activeTabTitle: activeTabTitle, pendingTargetTitle: pendingTargetTitle)
+                        }
                     }
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.textTertiary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Remove \(HookVariantLabels.tabTitle(for: clampedIndex))")
-                .confirmationDialog(
-                    "Remove \(HookVariantLabels.tabTitle(for: clampedIndex))?",
-                    isPresented: $isConfirmingDelete,
-                    titleVisibility: .visible
-                ) {
-                    Button("Remove \(HookVariantLabels.tabTitle(for: clampedIndex))", role: .destructive) {
-                        onRemoveVariant(clampedIndex)
+                } else {
+                    HStack(spacing: 8) {
+                        Text(activeTabTitle)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(palette.accentText)
+
+                        Text(metrics.compactDurationWordLabel)
+                            .font(.caption2.monospacedDigit().weight(.medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .accessibilityLabel(
+                                "\(activeTabTitle) estimated duration \(metrics.formattedDuration), \(metrics.spokenWordCount) words"
+                            )
+
+                        Spacer(minLength: 4)
+
+                        expandToggleButton
+                        deleteActiveHookButton(activeTabTitle: activeTabTitle, pendingTargetTitle: pendingTargetTitle)
                     }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text("This removes the text written for \(HookVariantLabels.tabTitle(for: clampedIndex)).")
                 }
             }
-            .frame(height: 30)
+            .frame(minHeight: 44)
 
             if isEditorExpanded {
                 TextField(
-                    "Write \(HookVariantLabels.tabTitle(for: clampedIndex)) — spoken before the main script body…",
+                    "Write \(activeTabTitle) — spoken before the main script body…",
                     text: activeHookBinding,
                     axis: .vertical
                 )
+                .id(clampedIndex)
                 .font(.subheadline)
                 .foregroundStyle(palette.textPrimary)
                 .lineLimit(2...4)
@@ -203,7 +219,7 @@ struct HookVariantsStripView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(palette.borderSubtle, lineWidth: 1)
                 )
-                .accessibilityLabel("\(HookVariantLabels.tabTitle(for: clampedIndex)) text")
+                .accessibilityLabel("\(activeTabTitle) text")
                 .accessibilityIdentifier("hookVariantTextField")
             }
         }
@@ -216,9 +232,60 @@ struct HookVariantsStripView: View {
         )
     }
 
+    private var expandToggleButton: some View {
+        Button {
+            isEditorExpanded.toggle()
+        } label: {
+            Image(systemName: isEditorExpanded ? "chevron.up" : "chevron.down")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.textTertiary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isEditorExpanded ? "Collapse hook editor" : "Expand hook editor")
+    }
+
+    private func deleteActiveHookButton(activeTabTitle: String, pendingTargetTitle: String) -> some View {
+        Button {
+            let targetIndex = clampedIndex
+            if !activeHookText.contains(where: { !$0.isWhitespace }) {
+                onRemoveVariant(targetIndex)
+            } else {
+                pendingDeleteIndex = targetIndex
+            }
+        } label: {
+            Image(systemName: "trash")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.textTertiary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Remove \(activeTabTitle)")
+        .confirmationDialog(
+            "Remove \(pendingTargetTitle)?",
+            isPresented: isDeleteDialogPresented,
+            titleVisibility: .visible
+        ) {
+            Button("Remove \(pendingTargetTitle)", role: .destructive) {
+                let confirmedIndex = pendingDeleteIndex
+                pendingDeleteIndex = nil
+                if let confirmedIndex, variants.indices.contains(confirmedIndex) {
+                    onRemoveVariant(confirmedIndex)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeleteIndex = nil
+            }
+        } message: {
+            Text("This removes the text written for \(pendingTargetTitle).")
+        }
+    }
+
     private func variantTab(at index: Int) -> some View {
         let isSelected = index == clampedIndex
-        let hasText = !variants[index].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = variants[index].contains(where: { !$0.isWhitespace })
         let label = HookVariantLabels.tabTitle(for: index)
 
         return Button {

@@ -551,7 +551,7 @@ class NotchOverlayController: NSObject {
         }
     }
 
-    private func beginActiveTake() {
+    private func beginActiveTake(markLiveStart: Bool = true) {
         guard !isDismissing, !speechRecognizer.shouldDismiss, panel != nil, !takeSession.isAwaitingOBSStart else {
             pendingTakeText = nil
             return
@@ -559,7 +559,9 @@ class NotchOverlayController: NSObject {
         guard let takeText = pendingTakeText else { return }
         pendingTakeText = nil
 
-        takeSession.markLiveStart()
+        if markLiveStart {
+            takeSession.markLiveStart()
+        }
 
         // Word tracking & silence-paused need the microphone; classic does not
         if NotchSettings.shared.listeningMode != .classic {
@@ -659,7 +661,7 @@ class NotchOverlayController: NSObject {
             speechRecognizer.stop()
             pendingTakeText = recognitionText
             overlayContent.isHookResetCueActive = true
-            overlayContent.preRollHeadlineOverride = hookResetCueNextLabel.map { "RESET · NEXT: \($0)" } ?? "RESET · NEXT HOOK"
+            overlayContent.preRollHeadlineOverride = hookResetCueNextLabel ?? "NEXT HOOK"
             overlayContent.preRollSkipTitleOverride = "Next Hook"
             overlayContent.isEffectivelyListening = false
 
@@ -676,6 +678,7 @@ class NotchOverlayController: NSObject {
                     onTick: { [weak self] remaining in
                         guard let self,
                               self.sessionGeneration == expectedSessionGeneration,
+                              !self.takeSession.isOBSAnchored,
                               NotchSettings.shared.preRollAudioCueEnabled else { return }
                         self.resolvePreRollCuePlayer().playBeat(remaining: remaining)
                     },
@@ -696,7 +699,7 @@ class NotchOverlayController: NSObject {
                         )
                         self.overlayContent.isEffectivelyListening = !self.takeSession.isAwaitingOBSStart
                             && NotchSettings.shared.listeningMode == .classic
-                        self.beginActiveTake()
+                        self.beginActiveTake(markLiveStart: false)
                     }
                 )
             }
@@ -2747,6 +2750,7 @@ struct NotchOverlayView: View {
     @State private var isHoveringDoneSummary: Bool = false
     @State private var lastHandledRestartRevision: Int = 0
     @State private var lastHandledInlineEditRevision: Int = 0
+    @State private var lastHandledContentResetRevision: Int = 0
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
     @State private var suppressedTelemetryOffset: Int? = nil
     @State private var showRetakeBadge: Bool = false
@@ -2899,7 +2903,7 @@ struct NotchOverlayView: View {
                     VStack(spacing: 0) {
                         notchTopEarBar
 
-                        if let badge = content.hookStageBadge, NotchSettings.shared.notchWidth >= 360 {
+                        if let badge = content.hookStageBadge, NotchSettings.shared.notchWidth >= 350 {
                             let isMainBody = badge == "MAIN BODY"
                             HStack {
                                 Text(badge)
@@ -2964,6 +2968,7 @@ struct NotchOverlayView: View {
         }
         .onAppear {
             lastHandledInlineEditRevision = content.inlineEditRevision
+            lastHandledContentResetRevision = content.contentResetRevision
             content.liveEffectiveCharCount = effectiveCharCount
             content.isEffectivelyListening = isEffectivelyListening
             guard !startExpanded else { return }
@@ -3001,6 +3006,15 @@ struct NotchOverlayView: View {
                     speechRecognizer.stop()
                 }
                 if content.isHookStageAutoAdvance {
+                    if !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing {
+                        takeSession.recordProgress(
+                            characterOffset: content.promptScript.characterCount,
+                            at: ProcessInfo.processInfo.systemUptime,
+                            isRetake: false,
+                            overlayContent: content
+                        )
+                    }
+                    timerWordProgress = 0
                     TextreamService.shared.handleHookStageCompleted()
                     return
                 }
@@ -3061,7 +3075,8 @@ struct NotchOverlayView: View {
                     }
                 }
             }
-            .onChange(of: content.contentResetRevision) { _, _ in
+            .onChange(of: content.contentResetRevision) { _, newRevision in
+                lastHandledContentResetRevision = newRevision
                 timerWordProgress = 0
                 isUserScrolling = false
                 cancelCountdown()
@@ -3113,7 +3128,8 @@ struct NotchOverlayView: View {
             }
             .onChange(of: effectiveCharCount) { _, newOffset in
                 content.liveEffectiveCharCount = newOffset
-                if content.inlineEditRevision != lastHandledInlineEditRevision {
+                if content.inlineEditRevision != lastHandledInlineEditRevision
+                    || content.contentResetRevision != lastHandledContentResetRevision {
                     return
                 }
                 if let suppressed = suppressedTelemetryOffset {
@@ -3277,7 +3293,7 @@ struct NotchOverlayView: View {
                     .tracking(isCompactEar ? 0 : 0.6)
                     .monospacedDigit()
                     .lineLimit(1)
-                if let compactBadge = content.hookStageCompactBadge, NotchSettings.shared.notchWidth < 360 {
+                if let compactBadge = content.hookStageCompactBadge, isCompactEar {
                     Text(compactBadge)
                         .font(.system(size: 8, weight: .bold, design: .monospaced))
                         .foregroundStyle(.white)
@@ -4077,6 +4093,7 @@ struct FloatingOverlayView: View {
     @State private var isHoveringDoneSummary: Bool = false
     @State private var lastHandledRestartRevision: Int = 0
     @State private var lastHandledInlineEditRevision: Int = 0
+    @State private var lastHandledContentResetRevision: Int = 0
     @State private var suppressNextZeroOffsetTelemetry: Bool = false
     @State private var suppressedTelemetryOffset: Int? = nil
 
@@ -4279,6 +4296,7 @@ struct FloatingOverlayView: View {
         .scaleEffect(appeared ? 1 : 0.94)
         .onAppear {
             lastHandledInlineEditRevision = content.inlineEditRevision
+            lastHandledContentResetRevision = content.contentResetRevision
             content.liveEffectiveCharCount = effectiveCharCount
             content.isEffectivelyListening = isEffectivelyListening
             guard !startExpanded else { return }
@@ -4301,6 +4319,15 @@ struct FloatingOverlayView: View {
                     speechRecognizer.stop()
                 }
                 if content.isHookStageAutoAdvance {
+                    if !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing {
+                        takeSession.recordProgress(
+                            characterOffset: content.promptScript.characterCount,
+                            at: ProcessInfo.processInfo.systemUptime,
+                            isRetake: false,
+                            overlayContent: content
+                        )
+                    }
+                    timerWordProgress = 0
                     TextreamService.shared.handleHookStageCompleted()
                     return
                 }
@@ -4357,7 +4384,8 @@ struct FloatingOverlayView: View {
                     }
                 }
             }
-            .onChange(of: content.contentResetRevision) { _, _ in
+            .onChange(of: content.contentResetRevision) { _, newRevision in
+                lastHandledContentResetRevision = newRevision
                 timerWordProgress = 0
                 isUserScrolling = false
                 cancelCountdown()
@@ -4409,7 +4437,8 @@ struct FloatingOverlayView: View {
             }
             .onChange(of: effectiveCharCount) { _, newOffset in
                 content.liveEffectiveCharCount = newOffset
-                if content.inlineEditRevision != lastHandledInlineEditRevision {
+                if content.inlineEditRevision != lastHandledInlineEditRevision
+                    || content.contentResetRevision != lastHandledContentResetRevision {
                     return
                 }
                 if let suppressed = suppressedTelemetryOffset {

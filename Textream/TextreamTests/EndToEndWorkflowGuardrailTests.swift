@@ -291,7 +291,7 @@ final class EndToEndWorkflowGuardrailTests: XCTestCase {
             initialMarkerKind: stage0.markerKind
         )
         var clock: TimeInterval = 500.0
-        recorder.markStart(at: clock, chapterTitle: stage0.markerLabel, initialMarkerKind: stage0.markerKind)
+        recorder.markStart(at: clock, chapterTitle: stage0.markerLabel, markerKind: stage0.markerKind)
 
         for (stageIdx, stage) in plan.stages.enumerated() {
             let prompt = PromptScript(stage.resolveText(hookVariants: syncedScript.hookVariants, pages: syncedScript.pages))

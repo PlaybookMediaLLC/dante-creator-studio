@@ -220,6 +220,7 @@ struct ExternalDisplayView: View {
     @State private var countdownRemaining: Int = 0
     @State private var countdownTimer: Timer? = nil
     @State private var lastHandledInlineEditRevision: Int = 0
+    @State private var lastHandledContentResetRevision: Int = 0
     @State private var suppressedTelemetryOffset: Int? = nil
     @State private var stageViewportSize: CGSize = CGSize(width: 1280, height: 720)
 
@@ -362,7 +363,7 @@ struct ExternalDisplayView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
                             .background(
-                                isMainBody ? Color.white.opacity(0.18) : Color.accentColor,
+                                isMainBody ? Color.white.opacity(0.18) : DantePalette(colorScheme: .dark).accent,
                                 in: Capsule()
                             )
                             .overlay(
@@ -418,6 +419,15 @@ struct ExternalDisplayView: View {
                         speechRecognizer.stop()
                     }
                     if content.isHookStageAutoAdvance {
+                        if let takeSession, !takeSession.isAwaitingOBSStart, !content.isPreRollActive, !content.isInlineEditing {
+                            takeSession.recordProgress(
+                                characterOffset: content.promptScript.characterCount,
+                                at: ProcessInfo.processInfo.systemUptime,
+                                isRetake: false,
+                                overlayContent: content
+                            )
+                        }
+                        timerWordProgress = 0
                         TextreamService.shared.handleHookStageCompleted()
                         return
                     }
@@ -469,6 +479,7 @@ struct ExternalDisplayView: View {
         }
         .onAppear {
             lastHandledInlineEditRevision = content.inlineEditRevision
+            lastHandledContentResetRevision = content.contentResetRevision
             if handlesAutoNextPage {
                 content.liveEffectiveCharCount = effectiveCharCount
                 content.isEffectivelyListening = isEffectivelyListening
@@ -479,7 +490,8 @@ struct ExternalDisplayView: View {
                 content.isEffectivelyListening = listening
             }
         }
-        .onChange(of: content.contentResetRevision) { _, _ in
+        .onChange(of: content.contentResetRevision) { _, newRevision in
+            lastHandledContentResetRevision = newRevision
             timerWordProgress = 0
             isUserScrolling = false
             cancelCountdown()
@@ -528,7 +540,8 @@ struct ExternalDisplayView: View {
             guard handlesAutoNextPage else { return }
             content.liveEffectiveCharCount = newOffset
             content.isEffectivelyListening = isEffectivelyListening
-            if content.inlineEditRevision != lastHandledInlineEditRevision {
+            if content.inlineEditRevision != lastHandledInlineEditRevision
+                || content.contentResetRevision != lastHandledContentResetRevision {
                 return
             }
             if let suppressed = suppressedTelemetryOffset {

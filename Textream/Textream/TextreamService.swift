@@ -1263,6 +1263,7 @@ class TextreamService: NSObject, ObservableObject {
         currentFileURL = nil
         activeAdHocText = nil
 
+        let switchingScripts = activeScriptID != script.id
         ScriptLibraryStore.shared.selectScript(script)
         activeScriptID = script.id
         activeScriptTitle = script.displayTitle
@@ -1271,6 +1272,9 @@ class TextreamService: NSObject, ObservableObject {
         pageTitles = script.pageTitles
         hookVariants = script.hookVariants
         activeHookVariantIndex = script.clampedActiveHookVariantIndex
+        if switchingScripts || nonEmptyHookVariantCount < 2 {
+            filmAllHookVariants = false
+        }
         savedPages = script.pages
         currentPageIndex = targetPage
         readPages = [targetPage]
@@ -1279,6 +1283,15 @@ class TextreamService: NSObject, ObservableObject {
         let plan = buildSessionPlanForLaunch(initialBodyPageIndex: pageIndex ?? 0)
         if plan.hasHooks, let firstStage = plan.stage(at: 0) {
             let trimmed = firstStage.resolveText(hookVariants: hookVariants, pages: pages)
+            guard !trimmed.isEmpty else {
+                clearActiveHookSessionPlan()
+                return StudioRemoteCommandResult(
+                    action: .startScript,
+                    ok: false,
+                    error: "Selected script has no readable text.",
+                    activeScriptID: script.id
+                )
+            }
             activeSessionPlan = plan
             currentStageIndex = 0
             presentPrompterOverlay(
@@ -1300,6 +1313,14 @@ class TextreamService: NSObject, ObservableObject {
         } else {
             clearActiveHookSessionPlan()
             let trimmed = pages[targetPage].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                return StudioRemoteCommandResult(
+                    action: .startScript,
+                    ok: false,
+                    error: "Selected script has no readable text.",
+                    activeScriptID: script.id
+                )
+            }
             presentPrompterOverlay(
                 trimmedText: trimmed,
                 pageIndex: targetPage,

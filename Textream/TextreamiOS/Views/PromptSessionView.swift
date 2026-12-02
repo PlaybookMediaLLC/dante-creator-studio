@@ -44,6 +44,7 @@ struct PromptSessionView: View {
     private let onCaptureSettingsChanged: (CaptureRigSettings) -> Void
     private let onPagesDidUpdate: ([String], UUID?) -> Void
     private let onHookVariantsDidUpdate: ([String], UUID?) -> Void
+    private let onHookVariantDidUpdate: (UUID?, Int, String, String) -> Void
     #if DEBUG
     private let usesCameraRigPreviewFixture: Bool
     #endif
@@ -60,13 +61,15 @@ struct PromptSessionView: View {
         onDisplaySettingsChanged: @escaping (PromptDisplaySettings) -> Void = { _ in },
         onCaptureSettingsChanged: @escaping (CaptureRigSettings) -> Void = { _ in },
         onPagesDidUpdate: @escaping ([String], UUID?) -> Void = { _, _ in },
-        onHookVariantsDidUpdate: @escaping ([String], UUID?) -> Void = { _, _ in }
+        onHookVariantsDidUpdate: @escaping ([String], UUID?) -> Void = { _, _ in },
+        onHookVariantDidUpdate: @escaping (UUID?, Int, String, String) -> Void = { _, _, _, _ in }
     ) {
         self.onScrollSpeedChanged = onScrollSpeedChanged
         self.onDisplaySettingsChanged = onDisplaySettingsChanged
         self.onCaptureSettingsChanged = onCaptureSettingsChanged
         self.onPagesDidUpdate = onPagesDidUpdate
         self.onHookVariantsDidUpdate = onHookVariantsDidUpdate
+        self.onHookVariantDidUpdate = onHookVariantDidUpdate
         #if DEBUG
         self.usesCameraRigPreviewFixture = false
         #endif
@@ -86,6 +89,7 @@ struct PromptSessionView: View {
         self.onCaptureSettingsChanged = { _ in }
         self.onPagesDidUpdate = { _, _ in }
         self.onHookVariantsDidUpdate = { _, _ in }
+        self.onHookVariantDidUpdate = { _, _, _, _ in }
         self.usesCameraRigPreviewFixture = usesCameraRigPreviewFixture
         let sessionController = PromptSessionController(configuration: configuration)
         if usesCameraRigPreviewFixture {
@@ -472,9 +476,9 @@ struct PromptSessionView: View {
                         headlineOverride: controller.hookResetCueHeadline,
                         skipTitleOverride: controller.isHookResetCueActive ? "Next Now" : nil,
                         suppressVoiceOverAnnouncements: controller.isHookResetCueActive
-                            && (controller.captureController.isRecording || controller.configuration.followMode == .wordTracking),
+                            && (controller.captureController.isRecording || controller.configuration.followMode.requiresMicrophone),
                         onSkip: { controller.skipPreRoll() },
-                        onCancel: { controller.cancelPreRoll() }
+                        onCancel: { controller.cancelPreRollOrStopRecording() }
                     )
                     .padding(.top, safeAreaTopClearance + 8)
                     .padding(
@@ -756,6 +760,7 @@ struct PromptSessionView: View {
             isPromptSessionVisible = true
             controller.onPagesDidUpdate = onPagesDidUpdate
             controller.onHookVariantsDidUpdate = onHookVariantsDidUpdate
+            controller.onHookVariantDidUpdate = onHookVariantDidUpdate
             controller.onRequestOpenInlineEdit = {
                 openInlineEditSheet()
             }
@@ -883,9 +888,10 @@ struct PromptSessionView: View {
                 isShowingMirrorSettings = false
                 isShowingCameraRigSettings = false
                 isShowingSmartFitPanel = false
+                guard !controller.isHookResetCueActive else { return }
                 Task { @MainActor in
                     await Task.yield()
-                    if controller.isPreRollActive {
+                    if controller.isPreRollActive && !controller.isHookResetCueActive {
                         isPreRollFocused = true
                     }
                 }
@@ -1012,10 +1018,13 @@ struct PromptSessionView: View {
                 HStack(spacing: 8) {
                     if let badge = controller.hookStageBadge {
                         let isHook = controller.isOnHookStage
+                        let accentTint = isHook
+                            ? Color(red: 196.0 / 255.0, green: 148.0 / 255.0, blue: 1.0)
+                            : Color(red: 74.0 / 255.0, green: 222.0 / 255.0, blue: 128.0 / 255.0)
                         HStack(spacing: 5) {
                             Image(systemName: isHook ? "bolt.horizontal.fill" : "doc.text.fill")
                                 .font(.caption2.weight(.bold))
-                                .foregroundStyle(isHook ? Color(red: 196.0 / 255.0, green: 148.0 / 255.0, blue: 1.0) : Color(red: 74.0 / 255.0, green: 222.0 / 255.0, blue: 128.0 / 255.0))
+                                .foregroundStyle(accentTint)
                             Text(badge)
                                 .font(.caption2.monospacedDigit().weight(.heavy))
                                 .tracking(0.6)
@@ -1024,20 +1033,18 @@ struct PromptSessionView: View {
                         }
                         .padding(.horizontal, 10)
                         .frame(minHeight: 30)
-                        .background(
-                            (isHook ? Color.purple : Color.green).opacity(0.42),
-                            in: Capsule()
-                        )
+                        .background(Color.black.opacity(0.64), in: Capsule())
                         .glassEffect(.regular.tint(.black.opacity(0.28)), in: .capsule)
                         .overlay(
                             Capsule()
-                                .stroke(.white.opacity(0.24), lineWidth: 1)
+                                .stroke(accentTint.opacity(0.65), lineWidth: 1)
                         )
                         .scaleEffect(
                             x: isMirrorActive ? displaySettings.mirrorAxis.scaleX : 1,
                             y: isMirrorActive ? displaySettings.mirrorAxis.scaleY : 1
                         )
                         .padding(.leading, 18)
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(controller.hookStageAccessibilityBadge ?? badge)
                         .accessibilityIdentifier("iosHookStageBadge")
                     }
@@ -2027,7 +2034,7 @@ struct PromptSessionView: View {
                 RecordButton(
                     recordingState: controller.captureController.recordingState,
                     canStartRecording: controller.canRecord,
-                    isCountingDown: controller.isPreRollActive,
+                    isCountingDown: controller.isPreRollActive && !controller.isHookResetCueActive,
                     countdownRemaining: controller.preRollRemaining,
                     isLaunchingRecording: controller.isLaunchingRecording,
                     reduceMotion: accessibilityReduceMotion,
@@ -2875,7 +2882,7 @@ struct RecordControlPresentation: Equatable {
         countdownRemaining: Int = 0,
         isLaunchingRecording: Bool = false
     ) {
-        if isCountingDown {
+        if isCountingDown && recordingState == .idle {
             showsStopShape = false
             showsActivity = false
             isEnabled = true
