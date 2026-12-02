@@ -271,7 +271,6 @@ final class AppModel {
             let clamped = RoughCutOptions.clampedMinSilence(roughCutMinSilenceSeconds)
             if clamped != roughCutMinSilenceSeconds {
                 roughCutMinSilenceSeconds = clamped
-                return
             }
             defaults.set(clamped, forKey: Key.roughCutMinSilenceSeconds)
         }
@@ -281,7 +280,6 @@ final class AppModel {
             let clamped = RoughCutOptions.clampedPad(roughCutPrePadSeconds, fallback: RoughCutOptions.defaultPrePadSeconds)
             if clamped != roughCutPrePadSeconds {
                 roughCutPrePadSeconds = clamped
-                return
             }
             defaults.set(clamped, forKey: Key.roughCutPrePadSeconds)
         }
@@ -291,7 +289,6 @@ final class AppModel {
             let clamped = RoughCutOptions.clampedPad(roughCutPostPadSeconds, fallback: RoughCutOptions.defaultPostPadSeconds)
             if clamped != roughCutPostPadSeconds {
                 roughCutPostPadSeconds = clamped
-                return
             }
             defaults.set(clamped, forKey: Key.roughCutPostPadSeconds)
         }

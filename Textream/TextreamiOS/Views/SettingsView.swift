@@ -285,6 +285,7 @@ struct SettingsView: View {
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
+                        .accessibilityHidden(true)
                         Slider(
                             value: $model.roughCutMinSilenceSeconds,
                             in: RoughCutOptions.uiSilenceSliderRange,
@@ -304,6 +305,7 @@ struct SettingsView: View {
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
+                        .accessibilityHidden(true)
                         Slider(
                             value: $model.roughCutPrePadSeconds,
                             in: RoughCutOptions.uiPadSliderRange,
@@ -323,6 +325,7 @@ struct SettingsView: View {
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
+                        .accessibilityHidden(true)
                         Slider(
                             value: $model.roughCutPostPadSeconds,
                             in: RoughCutOptions.uiPadSliderRange,

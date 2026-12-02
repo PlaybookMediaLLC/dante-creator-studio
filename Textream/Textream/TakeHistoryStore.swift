@@ -8,6 +8,7 @@
 
 import Foundation
 import Observation
+import os
 
 @Observable
 @MainActor
@@ -44,7 +45,7 @@ final class TakeHistoryStore {
     private(set) var cachedRoughCutOptions: RoughCutOptions = .default
     @ObservationIgnored private var roughCutHydrationInFlight: Set<UUID> = []
     @ObservationIgnored private var roughCutUnavailableIDs: Set<UUID> = []
-    @ObservationIgnored private var roughCutHydrationEpoch: UInt64 = 0
+    @ObservationIgnored private let roughCutHydrationEpochLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
 
     init(
         persistence: TakeHistoryPersistence? = nil,
@@ -194,9 +195,13 @@ final class TakeHistoryStore {
         return roughCutSummariesByID[id]
     }
 
+    private func bumpRoughCutHydrationEpoch() {
+        roughCutHydrationEpochLock.withLock { $0 &+= 1 }
+    }
+
     private func resetRoughCutCache(for options: RoughCutOptions) {
         cachedRoughCutOptions = options
-        roughCutHydrationEpoch &+= 1
+        bumpRoughCutHydrationEpoch()
         roughCutSummariesByID.removeAll()
         roughCutHydrationInFlight.removeAll()
         roughCutUnavailableIDs.removeAll()
@@ -219,11 +224,15 @@ final class TakeHistoryStore {
               roughCutHydrationInFlight.insert(id).inserted else {
             return
         }
-        let epoch = roughCutHydrationEpoch
+        let epochLock = roughCutHydrationEpochLock
+        let epoch = epochLock.withLock { $0 }
         let sidecarPersistence = persistence.sidecarPersistence
         let key = PersistedTakeEntry.canonicalSidecarKey(for: id)
         backgroundIOQueue.async {
+            // Short-circuit obsolete slider-drag / reload jobs before touching disk or running the solver.
+            guard epochLock.withLock({ $0 }) == epoch else { return }
             let loadedRecord = sidecarPersistence.load(for: key)
+            guard epochLock.withLock({ $0 }) == epoch else { return }
             let computed: RoughCutSummary?
             if let record = loadedRecord, !record.wordTimings.isEmpty {
                 let summary = RoughCutBuilder.build(from: record, options: options).summary
@@ -234,7 +243,7 @@ final class TakeHistoryStore {
             let sidecarMissing = (loadedRecord == nil)
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                guard epoch == self.roughCutHydrationEpoch,
+                guard epoch == self.roughCutHydrationEpochLock.withLock({ $0 }),
                       self.roughCutHydrationInFlight.remove(id) != nil,
                       self.entries.contains(where: { $0.id == id }),
                       self.roughCutSummariesByID[id] == nil else {
@@ -344,7 +353,7 @@ final class TakeHistoryStore {
     func reloadFromDisk() {
         let result = persistence.loadIndexResult()
         loadResult = result
-        roughCutHydrationEpoch &+= 1
+        bumpRoughCutHydrationEpoch()
         roughCutSummariesByID.removeAll()
         roughCutHydrationInFlight.removeAll()
         roughCutUnavailableIDs.removeAll()

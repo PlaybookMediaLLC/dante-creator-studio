@@ -858,7 +858,6 @@ class NotchSettings {
             let clamped = RoughCutOptions.clampedMinSilence(roughCutMinSilenceSeconds)
             if clamped != roughCutMinSilenceSeconds {
                 roughCutMinSilenceSeconds = clamped
-                return
             }
             defaults.set(clamped, forKey: "dante.mac.roughCutMinSilenceSeconds")
         }
@@ -870,7 +869,6 @@ class NotchSettings {
             let clamped = RoughCutOptions.clampedPad(roughCutPrePadSeconds, fallback: RoughCutOptions.defaultPrePadSeconds)
             if clamped != roughCutPrePadSeconds {
                 roughCutPrePadSeconds = clamped
-                return
             }
             defaults.set(clamped, forKey: "dante.mac.roughCutPrePadSeconds")
         }
@@ -882,7 +880,6 @@ class NotchSettings {
             let clamped = RoughCutOptions.clampedPad(roughCutPostPadSeconds, fallback: RoughCutOptions.defaultPostPadSeconds)
             if clamped != roughCutPostPadSeconds {
                 roughCutPostPadSeconds = clamped
-                return
             }
             defaults.set(clamped, forKey: "dante.mac.roughCutPostPadSeconds")
         }

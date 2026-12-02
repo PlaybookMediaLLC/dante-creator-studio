@@ -990,6 +990,12 @@ final class RoughCutBuilderTests: XCTestCase {
         XCTAssertEqual(reloaded.roughCutPrePadSeconds, RoughCutOptions.padRange.lowerBound, accuracy: 0.0001)
         XCTAssertEqual(reloaded.roughCutPostPadSeconds, RoughCutOptions.padRange.upperBound, accuracy: 0.0001)
 
+        // Clamped values must persist to UserDefaults across reloads
+        let postClampReloaded = NotchSettings(defaults: defaults, notifyServices: false)
+        XCTAssertEqual(postClampReloaded.roughCutMinSilenceSeconds, RoughCutOptions.defaultMinSilenceSeconds, accuracy: 0.0001)
+        XCTAssertEqual(postClampReloaded.roughCutPrePadSeconds, RoughCutOptions.padRange.lowerBound, accuracy: 0.0001)
+        XCTAssertEqual(postClampReloaded.roughCutPostPadSeconds, RoughCutOptions.padRange.upperBound, accuracy: 0.0001)
+
         reloaded.resetRoughCutDefaults()
         XCTAssertTrue(reloaded.roughCutOptions.hasDefaultTiming)
 
@@ -1102,7 +1108,7 @@ final class RoughCutBuilderTests: XCTestCase {
 
         for tb in flagshipTimebases {
             // 1. FCPXML v1.10 DTD header, grammar allowlist, B-lane disabled retakes & rational math
-            let xml = RoughCutBuilder.exportFCPXML(from: fixture, timebase: tb, options: defaultKeep)
+            let xml = RoughCutBuilder.exportFCPXML(from: fixture, options: defaultKeep, timebase: tb)
             XCTAssertTrue(xml.hasPrefix("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n"))
             XCTAssertTrue(xml.contains("src=\"file:///2026-12-02_Studio-CamA.mov\""))
             let dom = try FCPXMLDOMValidator.parse(xml: xml)
@@ -1111,13 +1117,13 @@ final class RoughCutBuilderTests: XCTestCase {
             XCTAssertTrue(dom.allElementNames.isSubset(of: allowedFCPXMLElements), "Unexpected FCPXML element at \(tb)")
 
             // Tight 0.5s silence threshold splits across the 0.8s pause too (3 primary clips)
-            let tightXML = RoughCutBuilder.exportFCPXML(from: fixture, timebase: tb, options: tightClean)
+            let tightXML = RoughCutBuilder.exportFCPXML(from: fixture, options: tightClean, timebase: tb)
             let tightDOM = try FCPXMLDOMValidator.parse(xml: tightXML)
             try tightDOM.assertValidRoughCut(expectedTimebase: tb, expectDisabledRetakes: false)
             XCTAssertEqual(tightDOM.primaryClips.count, 3, "Tight 0.5s threshold must cut 0.8s pause at \(tb)")
 
             // 2. DaVinci Resolve / Premiere Pro CMX 3600 EDL conformance
-            let edl = RoughCutBuilder.exportEDL(from: fixture, timebase: tb, options: .default)
+            let edl = RoughCutBuilder.exportEDL(from: fixture, options: .default, timebase: tb)
             let lines = edl.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             XCTAssertTrue(lines.first?.hasPrefix("TITLE: ") == true)
             XCTAssertEqual(lines[1], tb.isDropFrame ? "FCM: DROP FRAME" : "FCM: NON-DROP FRAME")

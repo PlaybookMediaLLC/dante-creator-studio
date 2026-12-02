@@ -650,6 +650,10 @@ struct TakesHistoryView: View {
         }
         .padding(.top, 2)
         .task(id: hydrationTaskID) {
+            if store.cachedRoughCutOptions != roughCutOptions {
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+            }
             store.hydrateRoughCutSummaryIfNeeded(for: entry, options: roughCutOptions)
         }
     }

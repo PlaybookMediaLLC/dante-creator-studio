@@ -553,7 +553,7 @@ struct CreatorFeaturesTests {
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let model = AppModel(defaults: defaults, persistence: nil)
+        let model = AppModel(defaults: defaults, filePersistence: nil)
         #expect(model.roughCutOptions.hasDefaultTiming)
         #expect(model.configuration().roughCutOptions == .default)
 
@@ -564,18 +564,23 @@ struct CreatorFeaturesTests {
         #expect(!model.roughCutOptions.hasDefaultTiming)
         #expect(model.configuration().roughCutOptions == model.roughCutOptions)
 
-        let reloaded = AppModel(defaults: defaults, persistence: nil)
+        let reloaded = AppModel(defaults: defaults, filePersistence: nil)
         #expect(abs(reloaded.roughCutMinSilenceSeconds - 0.5) < 0.0001)
         #expect(abs(reloaded.roughCutPrePadSeconds - 0.04) < 0.0001)
         #expect(abs(reloaded.roughCutPostPadSeconds - 0.06) < 0.0001)
 
-        // Hostile non-finite / out-of-range inputs clamp cleanly
+        // Hostile non-finite / out-of-range inputs clamp cleanly and persist clamped values
         reloaded.roughCutMinSilenceSeconds = .nan
         reloaded.roughCutPrePadSeconds = -1.0
         reloaded.roughCutPostPadSeconds = 42.0
         #expect(abs(reloaded.roughCutMinSilenceSeconds - RoughCutOptions.defaultMinSilenceSeconds) < 0.0001)
         #expect(abs(reloaded.roughCutPrePadSeconds - RoughCutOptions.padRange.lowerBound) < 0.0001)
         #expect(abs(reloaded.roughCutPostPadSeconds - RoughCutOptions.padRange.upperBound) < 0.0001)
+
+        let postClampReloaded = AppModel(defaults: defaults, filePersistence: nil)
+        #expect(abs(postClampReloaded.roughCutMinSilenceSeconds - RoughCutOptions.defaultMinSilenceSeconds) < 0.0001)
+        #expect(abs(postClampReloaded.roughCutPrePadSeconds - RoughCutOptions.padRange.lowerBound) < 0.0001)
+        #expect(abs(postClampReloaded.roughCutPostPadSeconds - RoughCutOptions.padRange.upperBound) < 0.0001)
 
         reloaded.resetRoughCutDefaults()
         #expect(reloaded.roughCutOptions.hasDefaultTiming)

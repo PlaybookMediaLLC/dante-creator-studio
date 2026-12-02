@@ -878,7 +878,8 @@ struct PromptSessionView: View {
             if controller.hasRecordedTimeline {
                 controller.captureController.savedRecordingsStore.saveTakeRecord(
                     controller.makeTakeRecord(),
-                    for: identifier
+                    for: identifier,
+                    options: controller.configuration.roughCutOptions
                 )
             }
             guard !accessibilityReduceMotion else {
