@@ -18,6 +18,8 @@ class NotchPreviewController {
     private var originalFrame: NSRect?
     private var cursorTimer: AnyCancellable?
     private var trackingSettings: NotchSettings?
+    private var previewLibrary: ScriptLibraryStore?
+    private var previewMenuBarHeight: CGFloat = 0
     private var animationToken: UInt64 = 0
 
     func updateAppearance(_ appearance: AppAppearance) {
@@ -27,8 +29,16 @@ class NotchPreviewController {
     }
 
     func show(settings: NotchSettings, library: ScriptLibraryStore? = nil) {
-        // If panel already exists, refresh appearance and re-show it
+        // If panel already exists, refresh appearance (and rootView if library changed) and re-show it
         if let panel {
+            if let library, library !== previewLibrary {
+                previewLibrary = library
+                hostingView?.rootView = NotchPreviewContent(
+                    settings: settings,
+                    menuBarHeight: previewMenuBarHeight,
+                    library: library
+                )
+            }
             updateAppearance(settings.appAppearance)
             panel.orderFront(nil)
             return
@@ -38,6 +48,8 @@ class NotchPreviewController {
         let screenFrame = screen.frame
         let visibleFrame = screen.visibleFrame
         let menuBarHeight = screenFrame.maxY - visibleFrame.maxY
+        previewMenuBarHeight = menuBarHeight
+        previewLibrary = library
 
         let maxWidth = NotchSettings.maxWidth
         let maxHeight = menuBarHeight + NotchSettings.maxHeight + 40
@@ -85,6 +97,7 @@ class NotchPreviewController {
         hostingView = nil
         originalFrame = nil
         trackingSettings = nil
+        previewLibrary = nil
     }
 
     var isAtCursor: Bool { originalFrame != nil }
@@ -216,13 +229,31 @@ struct NotchPreviewContent: View {
     // Phase 2: detach from top (0=stuck to top, 1=moved down + rounded)
     @State private var offsetPhase: CGFloat = 0
     @State private var modeTransitionTask: Task<Void, Never>?
+    @State private var cachedPhoneticHints: [Int: String]
+    @State private var cachedPhoneticHintsRevision: Int = 1
 
-    private var previewPhoneticHints: [Int: String] {
-        SettingsPhoneticPreviewSample.resolvedHints(
+    init(settings: NotchSettings, menuBarHeight: CGFloat, library: ScriptLibraryStore? = nil) {
+        self.settings = settings
+        self.menuBarHeight = menuBarHeight
+        self.library = library
+        _cachedPhoneticHints = State(
+            initialValue: SettingsPhoneticPreviewSample.resolvedHints(
+                for: Self.previewScript,
+                showPhoneticHints: settings.showPhoneticHints,
+                userDictionary: library?.pronunciationDictionary
+            )
+        )
+    }
+
+    private func refreshCachedPhoneticHints() {
+        let updated = SettingsPhoneticPreviewSample.resolvedHints(
             for: Self.previewScript,
             showPhoneticHints: settings.showPhoneticHints,
             userDictionary: library?.pronunciationDictionary
         )
+        guard updated != cachedPhoneticHints else { return }
+        cachedPhoneticHints = updated
+        cachedPhoneticHintsRevision &+= 1
     }
 
     private var readingPreviewLayoutIdentity: String {
@@ -230,8 +261,7 @@ struct NotchPreviewContent: View {
             settings.listeningMode.rawValue,
             settings.fontFamilyPreset.rawValue,
             "\(Int(settings.teleprompterFontSize.rounded()))",
-            settings.showParagraphDividers ? "dividers" : "continuous",
-            settings.showPhoneticHints ? "phonetics-on" : "phonetics-off"
+            settings.showParagraphDividers ? "dividers" : "continuous"
         ].joined(separator: "|")
     }
 
@@ -385,7 +415,8 @@ struct NotchPreviewContent: View {
                                 isTranslucentSurface: !isPinned && settings.floatingGlassEffect
                             ),
                             isDarkSurface: isDarkPreviewSurface,
-                            phoneticHints: previewPhoneticHints,
+                            phoneticHints: cachedPhoneticHints,
+                            phoneticHintsRevision: cachedPhoneticHintsRevision,
                             isTranslucentSurface: isTransparent || (!isPinned && settings.floatingGlassEffect)
                         )
                         .id("\(readingPreviewLayoutIdentity)|\(previewCycle)")
@@ -458,6 +489,12 @@ struct NotchPreviewContent: View {
         .onChange(of: readingPreviewLayoutIdentity) { _, _ in
             previewWordProgress = 0
             previewCycle &+= 1
+        }
+        .onChange(of: settings.showPhoneticHints) { _, _ in
+            refreshCachedPhoneticHints()
+        }
+        .onChange(of: library?.pronunciationDictionary) { _, _ in
+            refreshCachedPhoneticHints()
         }
     }
 }
