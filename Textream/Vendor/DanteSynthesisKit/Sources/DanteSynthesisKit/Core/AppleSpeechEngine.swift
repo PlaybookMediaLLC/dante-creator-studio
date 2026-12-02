@@ -611,7 +611,9 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
         let synthID = ObjectIdentifier(synthesizer)
         let utteranceID = ObjectIdentifier(utterance)
         let callback = lock.withLockUnchecked { st -> (@Sendable (NSRange) -> Void)? in
-            guard ObjectIdentifier(st.synthesizer) == synthID, st.activeLiveUtteranceID == utteranceID else { return nil }
+            guard let activeSynth = st.synthesizer,
+                  ObjectIdentifier(activeSynth) == synthID,
+                  st.activeLiveUtteranceID == utteranceID else { return nil }
             return st.liveWordCallback
         }
         callback?(characterRange)
@@ -621,7 +623,9 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
         let synthID = ObjectIdentifier(synthesizer)
         let utteranceID = ObjectIdentifier(utterance)
         let cont = lock.withLockUnchecked { st -> CheckedContinuation<Void, Error>? in
-            guard ObjectIdentifier(st.synthesizer) == synthID, st.activeLiveUtteranceID == utteranceID else { return nil }
+            guard let activeSynth = st.synthesizer,
+                  ObjectIdentifier(activeSynth) == synthID,
+                  st.activeLiveUtteranceID == utteranceID else { return nil }
             let c = st.liveContinuation
             st.liveContinuation = nil
             st.liveWordCallback = nil
@@ -635,7 +639,9 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
         let synthID = ObjectIdentifier(synthesizer)
         let utteranceID = ObjectIdentifier(utterance)
         let cont = lock.withLockUnchecked { st -> CheckedContinuation<Void, Error>? in
-            guard ObjectIdentifier(st.synthesizer) == synthID, st.activeLiveUtteranceID == utteranceID else { return nil }
+            guard let activeSynth = st.synthesizer,
+                  ObjectIdentifier(activeSynth) == synthID,
+                  st.activeLiveUtteranceID == utteranceID else { return nil }
             let c = st.liveContinuation
             st.liveContinuation = nil
             st.liveWordCallback = nil
