@@ -1390,6 +1390,22 @@ class TextreamService: NSObject, ObservableObject {
                 return .success(result)
             }
         }
+        directorServer.onSyncLibrary = { remoteScripts, remoteSnippets, _ in
+            MainActor.assumeIsolated {
+                guard NotchSettings.shared.lanScriptSyncEnabled else {
+                    return .failure(NSError(
+                        domain: "DanteDirectorSync",
+                        code: 403,
+                        userInfo: [NSLocalizedDescriptionKey: "Local Wi-Fi Script Sync is off on Mac."]
+                    ))
+                }
+                let result = ScriptLibraryStore.shared.mergeLibraryFromLAN(
+                    remoteScripts: remoteScripts,
+                    remoteSnippets: remoteSnippets
+                )
+                return .success((scripts: result.scripts, snippets: result.snippets, didChange: result.didChange))
+            }
+        }
     }
 
     // MARK: - OBS Studio WebSocket v5
@@ -1614,7 +1630,6 @@ class TextreamService: NSObject, ObservableObject {
             resolvedTitle = record.scriptTitle
         }
         let exportRecord = record.withScriptTitle(resolvedTitle)
-        let content = format.render(record: exportRecord, frameRate: normalizedFPS)
         let suggestedName = format.suggestedFilename(
             baseTitle: resolvedTitle,
             takeNumber: takeNumber
@@ -1635,6 +1650,7 @@ class TextreamService: NSObject, ObservableObject {
 
             let handleSaveResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
                 guard response == .OK, let url = panel.url else { return }
+                let content = format.render(record: exportRecord, frameRate: normalizedFPS)
                 let didAccess = url.startAccessingSecurityScopedResource()
                 defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
                 do {

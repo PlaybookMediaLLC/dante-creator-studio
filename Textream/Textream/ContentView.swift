@@ -115,9 +115,15 @@ struct ContentView: View {
     @State private var speakabilityAnalysisTask: Task<Void, Never>?
     @State private var speakabilityFormatRequest: SpeakabilityFormatCommand? = nil
     @State private var speakabilityFocusRequest: SpeakabilityFocusRequest? = nil
+    @State private var sectionBreakdownCache = SectionBreakdownCacheBox()
+    @State private var externalFileTargetWPM: Int = ScriptMetrics.defaultWPM
     @State private var editorHasSelection = false
     @State private var formatFeedbackBanner: String? = nil
     @State private var formatFeedbackTask: Task<Void, Never>? = nil
+    @State private var showSnippetsManager = false
+    @State private var snippetDraftTrigger: String? = nil
+    @State private var slashSession = SlashCommandSessionState()
+    @State private var slashCaretRect: CGRect? = nil
     @FocusState private var isTextFocused: Bool
 
     @State private var highlightClearTimer: Timer?
@@ -152,6 +158,7 @@ struct ContentView: View {
             && !showRehearsalStudio
             && !showPronunciationEditor
             && !showVoiceoverStudio
+            && !showSnippetsManager
             && !showFolderEditorSheet
             && !showTakesHistory
             && renamingScriptID == nil
@@ -208,13 +215,32 @@ struct ContentView: View {
         library.activeScript
     }
 
-    private var activeMetrics: ScriptMetrics {
-        let wpm = activeScript?.targetWPM ?? ScriptMetrics.defaultWPM
-        return ScriptMetrics.measure(pages: service.pages, wordsPerMinute: wpm)
+    private var activeTargetWPM: Int {
+        if service.currentFileURL != nil {
+            return ScriptMetrics.clampedWPM(externalFileTargetWPM)
+        }
+        return ScriptMetrics.clampedWPM(activeScript?.targetWPM ?? ScriptMetrics.defaultWPM)
     }
 
     private var activePreset: CreatorPreset? {
         activeScript?.presetID.map { CreatorPreset.preset(for: $0) }
+    }
+
+    private var activeTargetDurationSeconds: Int? {
+        service.currentFileURL == nil ? activePreset?.targetDurationSeconds : nil
+    }
+
+    private var activeSectionBreakdown: SectionDurationBreakdown {
+        sectionBreakdownCache.breakdown(
+            pages: service.pages,
+            pageTitles: service.pageTitles,
+            wordsPerMinute: activeTargetWPM,
+            targetDurationSeconds: activeTargetDurationSeconds
+        )
+    }
+
+    private var activeMetrics: ScriptMetrics {
+        activeSectionBreakdown.aggregateMetrics
     }
 
     private var setupChecklist: CreatorSetupChecklistState {
@@ -362,6 +388,32 @@ struct ContentView: View {
                 onExportCompleted: nil
             )
             .preferredColorScheme(settings.appAppearance.colorScheme)
+        }
+        .sheet(isPresented: $showSnippetsManager, onDismiss: {
+            snippetDraftTrigger = nil
+        }) {
+            StudioSnippetsManagerSheet(
+                library: library,
+                initialCreateTrigger: snippetDraftTrigger,
+                onInsertSnippet: { snippet in
+                    insertSnippetDirectlyAtCaret(snippet)
+                }
+            )
+            .preferredColorScheme(settings.appAppearance.colorScheme)
+        }
+        .onChange(of: editorDocumentIdentity) { _, _ in
+            slashSession.resetForDocumentChange()
+            slashCaretRect = nil
+        }
+        .onChange(of: library.remoteReloadRevision) { _, _ in
+            slashSession.resetForDocumentChange()
+            slashCaretRect = nil
+        }
+        .onChange(of: isRecording) { _, recording in
+            if recording {
+                slashSession.dismiss(suppressCurrentToken: false)
+                slashCaretRect = nil
+            }
         }
         .onChange(of: service.pages) { _, pages in
             tableRead.markTimelineStaleIfSourceChanged(pages: pages)
@@ -813,12 +865,14 @@ struct ContentView: View {
                 scheduleLanguageDetection(for: text)
                 scheduleSpeakabilityAnalysis(for: text, immediate: false)
             }
-            .onChange(of: service.currentPageIndex) { _, _ in
+            .onChange(of: service.currentPageIndex) { _, newIndex in
                 if isRecording {
                     stopRecording()
                 }
                 speakabilityFormatRequest = nil
-                speakabilityFocusRequest = nil
+                if speakabilityFocusRequest?.targetPageIndex != newIndex {
+                    speakabilityFocusRequest = nil
+                }
                 dismissFormatFeedbackBanner()
                 ignoredLanguageIdentifier = nil
                 scheduleLanguageDetection(for: service.currentPageText)
@@ -2323,8 +2377,53 @@ struct ContentView: View {
 
     // MARK: - Studio Editor Canvas
 
+    private func jumpToSection(_ segment: SectionDurationSegment) {
+        guard service.pages.indices.contains(segment.pageIndex) else { return }
+        tableRead.stop()
+        let expectedBase = service.activeScriptID?.uuidString ?? service.currentFileURL?.absoluteString ?? "adhoc"
+        let performJump = {
+            let currentBase = service.activeScriptID?.uuidString ?? service.currentFileURL?.absoluteString ?? "adhoc"
+            guard currentBase == expectedBase else { return }
+            let targetSegment = activeSectionBreakdown.segments.first { $0.id == segment.id } ?? segment
+            guard service.pages.indices.contains(targetSegment.pageIndex) else { return }
+            dictationCaretPosition = nil
+            dictationHighlightRange = nil
+            let targetDocIdentity = "\(currentBase):\(targetSegment.pageIndex)"
+            speakabilityFocusRequest = SpeakabilityFocusRequest(
+                utf16Range: targetSegment.utf16Range,
+                diagnosticHeadline: targetSegment.title,
+                selectRange: false,
+                targetPageIndex: targetSegment.pageIndex,
+                documentIdentity: targetDocIdentity
+            )
+            if service.currentPageIndex != targetSegment.pageIndex {
+                service.currentPageIndex = targetSegment.pageIndex
+            }
+            if let element: Any = NSApp?.mainWindow ?? NSApp {
+                let pageClause = service.pages.count > 1 ? ", page \(targetSegment.pageIndex + 1)" : ""
+                let announcement = "Jumped to \(targetSegment.title)\(pageClause), \(targetSegment.spokenAccessibilityDuration)"
+                NSAccessibility.post(
+                    element: element,
+                    notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: announcement,
+                        .priority: NSAccessibilityPriorityLevel.medium.rawValue
+                    ]
+                )
+            }
+        }
+        if isRecording {
+            stopRecording(followFinalText: false) {
+                performJump()
+            }
+        } else {
+            performJump()
+        }
+    }
+
     private var editorCanvas: some View {
-        VStack(spacing: 0) {
+        let breakdown = activeSectionBreakdown
+        return VStack(spacing: 0) {
             editorHeaderBar
 
             Rectangle()
@@ -2336,46 +2435,122 @@ struct ContentView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
+            if breakdown.shouldDisplayBar {
+                HStack {
+                    Spacer(minLength: 0)
+                    SectionRuntimeBudgetBar(
+                        breakdown: breakdown,
+                        activeSegmentID: breakdown.activeSegmentID(
+                            pageIndex: service.currentPageIndex,
+                            caretUTF16Offset: editorCaretPosition
+                        ),
+                        showOverBudgetBadge: false,
+                        compact: false,
+                        onSelectSegment: { segment in
+                            jumpToSection(segment)
+                        }
+                    )
+                    .equatable()
+                    .frame(maxWidth: 820)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 6)
+                    Spacer(minLength: 0)
+                }
+                .background(palette.canvasBackground)
+
+                Rectangle()
+                    .fill(palette.borderSubtle)
+                    .frame(height: 1)
+            }
+
             ZStack {
                 HStack {
                     Spacer(minLength: 0)
-                    HighlightingTextEditor(
-                        text: currentText,
-                        font: settings.editorFont,
-                        highlightRange: dictationHighlightRange,
-                        playbackHighlightRange: tableRead.activePageIndex == service.currentPageIndex ? tableRead.activeHighlightRange : nil,
-                        caretPosition: $dictationCaretPosition,
-                        editorCaretPosition: $editorCaretPosition,
-                        onUserSelectionChange: {
-                            if isRecording { stopRecording() }
-                        },
-                        onDropImportURLs: { urls in
-                            handleImportURLs(urls)
-                        },
-                        documentIdentity: editorDocumentIdentity,
-                        speakabilityDiagnostics: settings.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
-                        speakabilitySourceUTF16Length: speakabilityReport.sourceUTF16Length,
-                        speakabilityHighlightsEnabled: settings.speakabilityLinterEnabled,
-                        isDictating: isRecording,
-                        formatRequest: speakabilityFormatRequest,
-                        focusRequest: speakabilityFocusRequest,
-                        onSelectionHasTextChanged: { hasSelection in
-                            editorHasSelection = hasSelection
-                        },
-                        onConsumeFormatRequest: { id in
-                            if speakabilityFormatRequest?.id == id {
-                                speakabilityFormatRequest = nil
-                            }
-                        },
-                        onFormatCompleted: { result, isSelection in
-                            handleFormatCompleted(result, isSelection: isSelection)
-                        },
-                        onConsumeFocusRequest: { id in
-                            if speakabilityFocusRequest?.id == id {
-                                speakabilityFocusRequest = nil
+                    GeometryReader { editorGeo in
+                        ZStack(alignment: .topLeading) {
+                            HighlightingTextEditor(
+                                text: currentText,
+                                font: settings.editorFont,
+                                highlightRange: dictationHighlightRange,
+                                playbackHighlightRange: tableRead.activePageIndex == service.currentPageIndex ? tableRead.activeHighlightRange : nil,
+                                caretPosition: $dictationCaretPosition,
+                                editorCaretPosition: $editorCaretPosition,
+                                onUserSelectionChange: {
+                                    if isRecording { stopRecording() }
+                                },
+                                onDropImportURLs: { urls in
+                                    handleImportURLs(urls)
+                                },
+                                documentIdentity: editorDocumentIdentity,
+                                speakabilityDiagnostics: settings.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
+                                speakabilitySourceUTF16Length: speakabilityReport.sourceUTF16Length,
+                                speakabilityHighlightsEnabled: settings.speakabilityLinterEnabled,
+                                isDictating: isRecording,
+                                formatRequest: speakabilityFormatRequest,
+                                focusRequest: speakabilityFocusRequest,
+                                onSelectionHasTextChanged: { hasSelection in
+                                    editorHasSelection = hasSelection
+                                },
+                                onConsumeFormatRequest: { id in
+                                    if speakabilityFormatRequest?.id == id {
+                                        speakabilityFormatRequest = nil
+                                    }
+                                },
+                                onFormatCompleted: { result, isSelection in
+                                    handleFormatCompleted(result, isSelection: isSelection)
+                                },
+                                onConsumeFocusRequest: { id in
+                                    if speakabilityFocusRequest?.id == id {
+                                        speakabilityFocusRequest = nil
+                                    }
+                                },
+                                isSlashMenuOpen: slashSession.isOpen && !isRecording && !showSnippetsManager,
+                                slashInsertRequest: slashSession.pendingInsertCommand,
+                                onSlashMatchChanged: { match, caretRect in
+                                    slashSession.updateMatch(match)
+                                    slashCaretRect = caretRect
+                                    if let active = slashSession.activeMatch {
+                                        slashSession.clampSelection(matchCount: library.filteredSnippets(query: active.query).count)
+                                    }
+                                },
+                                onSlashKeyCommand: { event in
+                                    handleSlashKeyCommand(event)
+                                },
+                                onConsumeSlashInsertRequest: { id in
+                                    if slashSession.pendingInsertCommand?.id == id {
+                                        slashSession.pendingInsertCommand = nil
+                                    }
+                                }
+                            )
+
+                            if let activeMatch = slashSession.activeMatch,
+                               !isRecording,
+                               !showSnippetsManager {
+                                let matches = library.filteredSnippets(query: activeMatch.query)
+                                SlashCommandPopoverView(
+                                    query: activeMatch.query,
+                                    matches: matches,
+                                    selectedIndex: min(slashSession.selectedIndex, max(0, matches.count - 1)),
+                                    caretRect: slashCaretRect,
+                                    containerSize: editorGeo.size,
+                                    onSelect: { snippet in
+                                        slashSession.requestInsertion(of: snippet, documentIdentity: editorDocumentIdentity)
+                                        slashCaretRect = nil
+                                    },
+                                    onCreateWithTrigger: { query in
+                                        slashSession.dismiss(suppressCurrentToken: false)
+                                        slashCaretRect = nil
+                                        snippetDraftTrigger = query
+                                        showSnippetsManager = true
+                                    },
+                                    onDismiss: {
+                                        slashSession.dismiss()
+                                        slashCaretRect = nil
+                                    }
+                                )
                             }
                         }
-                    )
+                    }
                     .frame(maxWidth: 820, maxHeight: .infinity)
                     .padding(.horizontal, 28)
                     Spacer(minLength: 0)
@@ -2449,6 +2624,46 @@ struct ContentView: View {
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isRecording)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatFeedbackBanner)
+    }
+
+    private func handleSlashKeyCommand(_ event: SlashCommandKeyEvent) -> Bool {
+        guard let activeMatch = slashSession.activeMatch else { return false }
+        let matches = library.filteredSnippets(query: activeMatch.query)
+        switch event {
+        case .moveUp:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: -1, matchCount: matches.count)
+            return true
+        case .moveDown:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: 1, matchCount: matches.count)
+            return true
+        case .confirm:
+            guard !matches.isEmpty else {
+                // Dismiss empty-state popover and let Return/Tab pass through normally to NSTextView.
+                slashSession.dismiss(suppressCurrentToken: false)
+                slashCaretRect = nil
+                return false
+            }
+            let idx = min(slashSession.selectedIndex, matches.count - 1)
+            slashSession.requestInsertion(of: matches[idx], documentIdentity: editorDocumentIdentity)
+            slashCaretRect = nil
+            return true
+        case .dismiss:
+            slashSession.dismiss()
+            slashCaretRect = nil
+            return true
+        }
+    }
+
+    private func insertSnippetDirectlyAtCaret(_ snippet: StudioSnippet) {
+        guard !snippet.insertionText.isEmpty else { return }
+        slashSession.dismiss(suppressCurrentToken: false)
+        slashCaretRect = nil
+        slashSession.pendingInsertCommand = SlashSnippetInsertCommand(
+            documentIdentity: editorDocumentIdentity,
+            snippet: snippet
+        )
     }
 
     private var importDropOverlay: some View {
@@ -2688,7 +2903,7 @@ struct ContentView: View {
             .help("Apply a Creator Format Preset")
 
             // Target duration pill (e.g., 60s Shorts target)
-            if let targetSeconds = activePreset?.targetDurationSeconds,
+            if let targetSeconds = activeTargetDurationSeconds,
                activeMetrics.spokenWordCount > 0 {
                 let isWithinTarget = activeMetrics.estimatedSeconds <= targetSeconds
                 let tint = isWithinTarget ? palette.statusSuccess : palette.statusWarningText
@@ -2705,6 +2920,41 @@ struct ContentView: View {
                 .background((isWithinTarget ? palette.statusSuccess : palette.statusWarning).opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .fixedSize()
             }
+
+            // Studio Snippets button (ViewThatFits so 840pt min window never truncates)
+            Button {
+                showWPMPopover = false
+                showSpeakabilityPopover = false
+                showTakesHistory = false
+                snippetDraftTrigger = nil
+                showSnippetsManager = true
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "text.badge.plus")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                        Text("Snippets")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .fixedSize()
+                    }
+                    Image(systemName: "text.badge.plus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(showSnippetsManager ? palette.accent : palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Manage Studio Snippets (type / in editor)")
+            .accessibilityLabel("Studio Snippets")
+            .accessibilityIdentifier("macSnippetsButton")
 
             // Takes History pill + popover
             Button {
@@ -2847,7 +3097,15 @@ struct ContentView: View {
                     Slider(
                         value: Binding(
                             get: { Double(activeMetrics.targetWPM) },
-                            set: { library.updateActiveMetadata(targetWPM: Int($0.rounded())) }
+                            set: { newValue in
+                                let clamped = ScriptMetrics.clampedWPM(Int(newValue.rounded()))
+                                if service.currentFileURL != nil {
+                                    externalFileTargetWPM = clamped
+                                    service.activeTargetWPM = clamped
+                                } else {
+                                    library.updateActiveMetadata(targetWPM: clamped)
+                                }
+                            }
                         ),
                         in: Double(ScriptMetrics.minWPM)...Double(ScriptMetrics.maxWPM),
                         step: 5
@@ -2961,7 +3219,7 @@ struct ContentView: View {
                     Text(
                         settings.displayMode == .talkingPoints
                             ? "Use - bullets, ## sections, and [0:30] timers"
-                            : "Use [cues], **bold**, # chapters · Drop .md/.docx/.rtf/.txt/.pptx/.key"
+                            : "Use [cues], **bold**, # chapters, / snippets · Drop .md/.docx/.rtf/.txt/.pptx/.key"
                     )
                         .font(.system(size: 11))
                         .foregroundStyle(palette.textTertiary)
