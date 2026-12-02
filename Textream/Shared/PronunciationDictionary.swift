@@ -1363,8 +1363,14 @@ final class CloudKitPronunciationSyncTransport: PronunciationSyncTransport {
 
 @MainActor
 final class PronunciationSyncCoordinator {
+    private enum SyncPassStatus {
+        case succeeded
+        case unavailable
+        case failed
+    }
+
     private let transport: any PronunciationSyncTransport
-    private var activeTask: Task<(dictionary: PronunciationDictionary, didSucceed: Bool), Never>?
+    private var activeTask: Task<(dictionary: PronunciationDictionary, status: SyncPassStatus), Never>?
     private var queuedSnapshotProvider: (@MainActor () -> PronunciationDictionary)?
     private var queuedEnabled: Bool = true
     private var queuedPullOnly: Bool = true
@@ -1402,7 +1408,8 @@ final class PronunciationSyncCoordinator {
         snapshotProvider: @escaping @MainActor () -> PronunciationDictionary,
         enabled: Bool
     ) async -> (dictionary: PronunciationDictionary, didSucceed: Bool) {
-        await enqueueAndAwait(snapshotProvider: snapshotProvider, enabled: enabled, pullOnly: false)
+        let outcome = await enqueueAndAwait(snapshotProvider: snapshotProvider, enabled: enabled, pullOnly: false)
+        return (outcome.dictionary, outcome.status == .succeeded)
     }
 
     /// Pull-only remote fetch invoked by APNs silent push notifications (zero pushes back -> no push echo loop).
@@ -1415,10 +1422,14 @@ final class PronunciationSyncCoordinator {
         }
         let before = snapshotProvider()
         let outcome = await enqueueAndAwait(snapshotProvider: snapshotProvider, enabled: enabled, pullOnly: true)
-        guard outcome.didSucceed else {
+        switch outcome.status {
+        case .failed:
             return (outcome.dictionary, .failed)
+        case .unavailable:
+            return (outcome.dictionary, .noData)
+        case .succeeded:
+            return (outcome.dictionary, outcome.dictionary != before ? .newData : .noData)
         }
-        return (outcome.dictionary, outcome.dictionary != before ? .newData : .noData)
     }
 
     /// Drains any in-flight sync pass before wiping cached transport state on `CKAccountChanged`.
@@ -1434,7 +1445,7 @@ final class PronunciationSyncCoordinator {
         snapshotProvider: @escaping @MainActor () -> PronunciationDictionary,
         enabled: Bool,
         pullOnly: Bool
-    ) async -> (dictionary: PronunciationDictionary, didSucceed: Bool) {
+    ) async -> (dictionary: PronunciationDictionary, status: SyncPassStatus) {
         if let existingTask = activeTask {
             queuedSnapshotProvider = snapshotProvider
             queuedEnabled = enabled
@@ -1442,13 +1453,13 @@ final class PronunciationSyncCoordinator {
             return await existingTask.value
         }
 
-        let task = Task { @MainActor [weak self] () -> (dictionary: PronunciationDictionary, didSucceed: Bool) in
-            guard let self else { return (snapshotProvider(), false) }
+        let task = Task { @MainActor [weak self] () -> (dictionary: PronunciationDictionary, status: SyncPassStatus) in
+            guard let self else { return (snapshotProvider(), .failed) }
             var currentProvider = snapshotProvider
             var currentEnabled = enabled
             var currentPullOnly = pullOnly
             var carryover: PronunciationDictionary? = nil
-            var latestResult: (dictionary: PronunciationDictionary, didSucceed: Bool) = (currentProvider(), true)
+            var latestResult: (dictionary: PronunciationDictionary, status: SyncPassStatus) = (currentProvider(), .succeeded)
 
             while true {
                 latestResult = await self.performSyncPass(
@@ -1477,7 +1488,7 @@ final class PronunciationSyncCoordinator {
         carryover: PronunciationDictionary?,
         enabled: Bool,
         pullOnly: Bool
-    ) async -> (dictionary: PronunciationDictionary, didSucceed: Bool) {
+    ) async -> (dictionary: PronunciationDictionary, status: SyncPassStatus) {
         let baseEntries: [PronunciationEntry]
         if let carryover {
             baseEntries = PronunciationDictionary.merge(
@@ -1490,7 +1501,7 @@ final class PronunciationSyncCoordinator {
         let baseDictionary = PronunciationDictionary(entries: baseEntries)
 
         guard enabled, await transport.isAvailable() else {
-            return (baseDictionary, false)
+            return (baseDictionary, .unavailable)
         }
 
         var fetchedMerged: [PronunciationEntry]? = nil
@@ -1530,13 +1541,13 @@ final class PronunciationSyncCoordinator {
 
             // Re-merge against live snapshot after push await so concurrent edits during push are preserved.
             let finalMerged = PronunciationDictionary.merge(local: snapshotProvider().entries, remote: merged)
-            return (PronunciationDictionary(entries: finalMerged), true)
+            return (PronunciationDictionary(entries: finalMerged), .succeeded)
         } catch {
             if let fetchedMerged {
                 let preserved = PronunciationDictionary.merge(local: snapshotProvider().entries, remote: fetchedMerged)
-                return (PronunciationDictionary(entries: preserved), false)
+                return (PronunciationDictionary(entries: preserved), .failed)
             }
-            return (baseDictionary, false)
+            return (baseDictionary, .failed)
         }
     }
 }
