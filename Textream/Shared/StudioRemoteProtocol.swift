@@ -325,6 +325,8 @@ nonisolated struct StudioRemoteScriptSummary: Identifiable, Codable, Equatable, 
     let presetID: CreatorPresetID?
     let isPinned: Bool
     let updatedAt: Date
+    let localeIdentifier: String?
+    let linkedVariantGroupID: UUID?
 
     init(
         id: UUID,
@@ -336,7 +338,9 @@ nonisolated struct StudioRemoteScriptSummary: Identifiable, Codable, Equatable, 
         targetWPM: Int,
         presetID: CreatorPresetID?,
         isPinned: Bool,
-        updatedAt: Date
+        updatedAt: Date,
+        localeIdentifier: String? = nil,
+        linkedVariantGroupID: UUID? = nil
     ) {
         self.id = id
         self.title = title
@@ -348,6 +352,8 @@ nonisolated struct StudioRemoteScriptSummary: Identifiable, Codable, Equatable, 
         self.presetID = presetID
         self.isPinned = isPinned
         self.updatedAt = updatedAt
+        self.localeIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier)
+        self.linkedVariantGroupID = ScriptLanguageVariants.validatedGroupID(linkedVariantGroupID)
     }
 
     var formattedDuration: String {
@@ -376,7 +382,9 @@ extension StudioRemoteScriptSummary {
             targetWPM: script.targetWPM,
             presetID: script.presetID,
             isPinned: script.isPinned,
-            updatedAt: script.updatedAt
+            updatedAt: script.updatedAt,
+            localeIdentifier: script.localeIdentifier,
+            linkedVariantGroupID: script.linkedVariantGroupID
         )
     }
 }
@@ -586,8 +594,10 @@ nonisolated enum StudioRemoteValidationError: Error, LocalizedError, Equatable, 
 }
 
 nonisolated enum StudioRemotePayloadValidator {
-    static let maxLocaleIdentifierBytes = 64
+    static let maxLocaleIdentifierBytes = ScriptLanguageVariants.maxLocaleIdentifierBytes
     static let maxSpeakerVoiceAssignments = 64
+    static let maxVariantsPerGroup = ScriptLanguageVariants.maxVariantsPerGroup
+    private static let uuidByteSize = 36
 
     static func validateSyncScripts(
         _ scripts: [DanteScript],
@@ -598,6 +608,7 @@ nonisolated enum StudioRemotePayloadValidator {
         }
         let maxTimestamp = now.addingTimeInterval(StudioBonjour.maxFutureClockSkewSeconds)
         var totalBytes = 0
+        var groupCounts: [UUID: Int] = [:]
         var sanitized: [DanteScript] = []
         sanitized.reserveCapacity(scripts.count)
 
@@ -609,10 +620,44 @@ nonisolated enum StudioRemotePayloadValidator {
             guard script.pages.count <= StudioBonjour.maxPagesPerScript else {
                 return .failure(.tooManyPages(limit: StudioBonjour.maxPagesPerScript))
             }
-            let localeBytes = script.localeIdentifier?.utf8.count ?? 0
-            guard localeBytes <= maxLocaleIdentifierBytes else {
-                return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+
+            let sanitizedLocale: String?
+            if let rawLocale = script.localeIdentifier {
+                let rawBytes = rawLocale.utf8.count
+                guard rawBytes <= maxLocaleIdentifierBytes else {
+                    return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+                }
+                let trimmed = rawLocale.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    sanitizedLocale = nil
+                } else if let normalized = ScriptLanguageVariants.normalizeLocaleIdentifier(trimmed) {
+                    sanitizedLocale = normalized
+                } else {
+                    return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+                }
+            } else {
+                sanitizedLocale = nil
             }
+            let localeBytes = sanitizedLocale?.utf8.count ?? 0
+
+            let sanitizedGroupID: UUID?
+            if let rawGroupID = script.linkedVariantGroupID {
+                guard ScriptLanguageVariants.isValidGroupID(rawGroupID) else {
+                    return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+                }
+                if !script.isDeleted {
+                    let count = (groupCounts[rawGroupID] ?? 0) + 1
+                    guard count <= maxVariantsPerGroup else {
+                        return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+                    }
+                    groupCounts[rawGroupID] = count
+                }
+                sanitizedGroupID = rawGroupID
+            } else {
+                sanitizedGroupID = nil
+            }
+            let groupIDBytes = sanitizedGroupID == nil ? 0 : uuidByteSize
+
             var assignmentsBytes = 0
             if let assignments = script.speakerVoiceAssignments {
                 guard assignments.count <= maxSpeakerVoiceAssignments else {
@@ -633,7 +678,7 @@ nonisolated enum StudioRemotePayloadValidator {
             let boundedPageTitles = Array(script.pageTitles.prefix(StudioBonjour.maxPagesPerScript))
             let tagsBytes = normalizedTags.reduce(0) { $0 + $1.utf8.count }
             let pageTitlesBytes = boundedPageTitles.reduce(0) { $0 + $1.utf8.count }
-            let scriptBytes = titleBytes + pagesBytes + tagsBytes + pageTitlesBytes + localeBytes + assignmentsBytes
+            let scriptBytes = titleBytes + pagesBytes + tagsBytes + pageTitlesBytes + localeBytes + groupIDBytes + assignmentsBytes
             guard scriptBytes <= StudioBonjour.maxSingleScriptBytes else {
                 return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
             }
@@ -659,8 +704,9 @@ nonisolated enum StudioRemotePayloadValidator {
                     folderID: script.folderID,
                     tags: normalizedTags,
                     pageTitles: boundedPageTitles,
-                    localeIdentifier: script.localeIdentifier,
-                    speakerVoiceAssignments: script.speakerVoiceAssignments
+                    localeIdentifier: sanitizedLocale,
+                    speakerVoiceAssignments: script.speakerVoiceAssignments,
+                    linkedVariantGroupID: sanitizedGroupID
                 )
             )
         }

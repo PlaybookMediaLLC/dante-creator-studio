@@ -298,6 +298,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     var pageTitles: [String]
     var localeIdentifier: String?
     var speakerVoiceAssignments: [String: SpeakerVoiceAssignment]?
+    var linkedVariantGroupID: UUID?
 
     nonisolated static let maxTagsCount = 20
     nonisolated static let maxTagLength = 40
@@ -317,7 +318,8 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         tags: [String] = [],
         pageTitles: [String] = [],
         localeIdentifier: String? = nil,
-        speakerVoiceAssignments: [String: SpeakerVoiceAssignment]? = nil
+        speakerVoiceAssignments: [String: SpeakerVoiceAssignment]? = nil,
+        linkedVariantGroupID: UUID? = nil
     ) {
         self.id = id
         self.title = title
@@ -331,8 +333,9 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         self.folderID = folderID
         self.tags = Self.normalizedTags(tags)
         self.pageTitles = pageTitles
-        self.localeIdentifier = localeIdentifier
+        self.localeIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier)
         self.speakerVoiceAssignments = speakerVoiceAssignments
+        self.linkedVariantGroupID = ScriptLanguageVariants.validatedGroupID(linkedVariantGroupID)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -340,6 +343,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         case createdAt, updatedAt, deletedAt
         case folderID, tags, pageTitles
         case localeIdentifier, speakerVoiceAssignments
+        case linkedVariantGroupID
     }
 
     nonisolated init(from decoder: Decoder) throws {
@@ -360,6 +364,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         let pageTitles = (try? container.decodeIfPresent([String].self, forKey: .pageTitles)) ?? []
         let localeIdentifier = try? container.decodeIfPresent(String.self, forKey: .localeIdentifier)
         let speakerVoiceAssignments = try? container.decodeIfPresent([String: SpeakerVoiceAssignment].self, forKey: .speakerVoiceAssignments)
+        let linkedVariantGroupID = try? container.decodeIfPresent(UUID.self, forKey: .linkedVariantGroupID)
 
         self.init(
             id: id,
@@ -375,7 +380,8 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             tags: tags,
             pageTitles: pageTitles,
             localeIdentifier: localeIdentifier,
-            speakerVoiceAssignments: speakerVoiceAssignments
+            speakerVoiceAssignments: speakerVoiceAssignments,
+            linkedVariantGroupID: linkedVariantGroupID
         )
     }
 
@@ -427,7 +433,8 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
               tags == other.tags,
               pageTitles == other.pageTitles,
               localeIdentifier == other.localeIdentifier,
-              speakerVoiceAssignments == other.speakerVoiceAssignments else {
+              speakerVoiceAssignments == other.speakerVoiceAssignments,
+              linkedVariantGroupID == other.linkedVariantGroupID else {
             return false
         }
         let tol = Self.syncDateToleranceSeconds
@@ -470,7 +477,13 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
                 }
             }
             .joined(separator: "\u{1F}")
-        return "\(title)\u{1E}\(joinedPages)\u{1E}\(targetWPM)\u{1E}\(isPinned ? "1" : "0")\u{1E}\(presetID?.rawValue ?? "")\u{1E}\(folderID?.uuidString ?? "")\u{1E}\(joinedTags)\u{1E}\(joinedTitles)\u{1E}\(localeIdentifier ?? "")\u{1E}\(assignmentsKey)"
+        var base = "\(title)\u{1E}\(joinedPages)\u{1E}\(targetWPM)\u{1E}\(isPinned ? "1" : "0")\u{1E}\(presetID?.rawValue ?? "")\u{1E}\(folderID?.uuidString ?? "")\u{1E}\(joinedTags)\u{1E}\(joinedTitles)\u{1E}\(localeIdentifier ?? "")\u{1E}\(assignmentsKey)"
+        // Omit linkedVariantGroupID suffix when nil so pre-upgrade SyncedScriptFingerprint
+        // baselines remain byte-for-byte identical for existing standalone scripts (`#43`).
+        if let groupID = linkedVariantGroupID {
+            base += "\u{1E}vg:\(groupID.uuidString)"
+        }
+        return base
     }
 
     /// Deterministically and commutatively merges local and remote script snapshots using LWW

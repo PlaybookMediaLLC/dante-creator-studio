@@ -90,12 +90,14 @@ nonisolated enum LocalizedNarrationCoordinator {
         scriptLocaleIdentifier: String?,
         globalSpeechLocale: String
     ) -> String {
-        if let scriptLocale = scriptLocaleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !scriptLocale.isEmpty {
+        if let scriptLocale = ScriptLanguageVariants.normalizeLocaleIdentifier(scriptLocaleIdentifier) {
             return scriptLocale
         }
-        let global = globalSpeechLocale.trimmingCharacters(in: .whitespacesAndNewlines)
-        return global.isEmpty ? "en-US" : global
+        if let global = ScriptLanguageVariants.normalizeLocaleIdentifier(globalSpeechLocale) {
+            return global
+        }
+        let fallback = globalSpeechLocale.trimmingCharacters(in: .whitespacesAndNewlines)
+        return fallback.isEmpty ? "en-US" : fallback
     }
 
     /// Evaluates license & hardware rollout policy for `localeIdentifier` and `voiceID`.

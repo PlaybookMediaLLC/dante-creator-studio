@@ -901,7 +901,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         cachedSystemFieldsByID[id] = archiver.encodedData
     }
 
-    private static func applyFields(from script: DanteScript, onto record: CKRecord) {
+    internal static func applyFields(from script: DanteScript, onto record: CKRecord) {
         record["title"] = script.title as CKRecordValue
         if let pagesData = try? JSONEncoder().encode(script.pages),
            let pagesJSON = String(data: pagesData, encoding: .utf8) {
@@ -912,6 +912,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         record["isPinned"] = NSNumber(value: script.isPinned ? 1 : 0)
         record["folderID"] = script.folderID?.uuidString as CKRecordValue?
         record["localeIdentifier"] = script.localeIdentifier as CKRecordValue?
+        record["linkedVariantGroupID"] = script.linkedVariantGroupID?.uuidString as CKRecordValue?
         if let assignments = script.speakerVoiceAssignments,
            let data = try? JSONEncoder().encode(assignments),
            let json = String(data: data, encoding: .utf8) {
@@ -932,7 +933,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         record["deletedAt"] = script.deletedAt as CKRecordValue?
     }
 
-    private static func script(from record: CKRecord) -> DanteScript? {
+    internal static func script(from record: CKRecord) -> DanteScript? {
         guard let id = UUID(uuidString: record.recordID.recordName) else { return nil }
         let title = record["title"] as? String ?? ""
         let pages: [String]
@@ -948,7 +949,10 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         let targetWPM = (record["targetWPM"] as? NSNumber)?.intValue ?? ScriptMetrics.defaultWPM
         let isPinned = ((record["isPinned"] as? NSNumber)?.intValue ?? 0) != 0
         let folderID = (record["folderID"] as? String).flatMap(UUID.init(uuidString:))
-        let localeIdentifier = record["localeIdentifier"] as? String
+        let localeIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(record["localeIdentifier"] as? String)
+        let linkedVariantGroupID = ScriptLanguageVariants.validatedGroupID(
+            (record["linkedVariantGroupID"] as? String).flatMap(UUID.init(uuidString:))
+        )
         let speakerAssignments: [String: SpeakerVoiceAssignment]?
         if let json = record["speakerVoiceAssignmentsJSON"] as? String,
            let data = json.data(using: .utf8),
@@ -990,7 +994,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             tags: tags,
             pageTitles: pageTitles,
             localeIdentifier: localeIdentifier,
-            speakerVoiceAssignments: speakerAssignments
+            speakerVoiceAssignments: speakerAssignments,
+            linkedVariantGroupID: linkedVariantGroupID
         )
     }
 
@@ -1155,9 +1160,12 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         var currentBytes = 0
 
         for script in scripts {
-            let estimatedBytes = script.title.utf8.count
-                + script.pages.reduce(0) { $0 + $1.utf8.count }
-                + 256
+            let pagesBytes = script.pages.reduce(0) { $0 + $1.utf8.count }
+            let tagsBytes = script.tags.reduce(0) { $0 + $1.utf8.count }
+            let titlesBytes = script.pageTitles.reduce(0) { $0 + $1.utf8.count }
+            let localeBytes = script.localeIdentifier?.utf8.count ?? 0
+            let groupBytes = script.linkedVariantGroupID == nil ? 0 : 36
+            let estimatedBytes = script.title.utf8.count + pagesBytes + tagsBytes + titlesBytes + localeBytes + groupBytes + 256
             if !current.isEmpty,
                (current.count >= maxBatchRecordCount || currentBytes + estimatedBytes > maxBatchByteSize) {
                 chunks.append(current)
