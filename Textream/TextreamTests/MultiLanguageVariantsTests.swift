@@ -387,10 +387,13 @@ final class MultiLanguageVariantsTests: XCTestCase {
 
         // SpeechRecognizer localLanguageHint picks Spanish for multilingual model
         let multilingualInfo = LocalSpeechEngineInfo(
-            family: .whisper,
-            languages: ["en", "es", "fr", "ja"],
+            arch: "whisper",
+            variant: "whisper-small",
+            backend: "metal",
+            supportsStreaming: false,
             supportsLanguageDetection: true,
-            supportsStreaming: false
+            supportsWordTimestamps: true,
+            languages: ["en", "es", "fr", "ja"]
         )
         XCTAssertEqual(
             SpeechRecognizer.localLanguageHint(for: multilingualInfo, preferredLocale: "es_MX"),
@@ -711,8 +714,8 @@ final class MultiLanguageVariantsTests: XCTestCase {
             scripts: [summary],
             lanSyncEnabled: true
         )
-        let encoded = try StudioRemoteCodec.encode(payload)
-        let decoded = try StudioRemoteCodec.decode(StudioRemoteScriptListPayload.self, from: encoded)
+        let encoded = try StudioRemoteCodec.makeEncoder().encode(payload)
+        let decoded = try StudioRemoteCodec.makeDecoder().decode(StudioRemoteScriptListPayload.self, from: encoded)
         XCTAssertEqual(decoded.scripts.first?.localeIdentifier, "es-ES")
         XCTAssertEqual(decoded.scripts.first?.linkedVariantGroupID, groupID)
     }
