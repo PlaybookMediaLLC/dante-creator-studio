@@ -251,4 +251,87 @@ struct LocalFileSyncIOSTests {
 
         await model.localFileSync.stopAllWatchers()
     }
+
+    @Test("Follow-Up #1 & #3: Off-MainActor heading split & conflict diff engine (Swift 6)")
+    nonisolated func offMainActorHeadingSplitAndDiffEngine() {
+        let body = """
+        # Hook
+        Opening sentence.
+
+        ```md
+        # Not a heading inside fence
+        ```
+
+        # Outro
+        Closing line.
+        """
+        let projected = LinkedMarkdownCodec.projectBodyToPages(body, splitOnHeadings: true)
+        #expect(projected.pages.count == 2)
+        #expect(projected.pageTitles == ["Hook", "Outro"])
+        #expect(LinkedMarkdownCodec.canonicalBody(fromPages: projected.pages) == body)
+
+        let diff = LinkedScriptDiffEngine.makeSnapshot(
+            scriptID: UUID(),
+            displayFileName: "reel.md",
+            localPages: ["# Hook\nLocal line.\n# Outro\nSame."],
+            diskBody: "# Hook\nDisk line.\n# Outro\nSame.\nExtra disk line.",
+            diskHash: "h1",
+            diskModifiedAt: nil
+        )
+        #expect(diff.modifiedCount == 1)
+        #expect(diff.diskOnlyCount == 1)
+        #expect(diff.localOnlyCount == 0)
+        #expect(!diff.wasTruncated)
+    }
+
+    @Test("Follow-Up #1, #2, #3: iOS heading split sync, NSFilePresenter bridge, and conflict diff snapshot")
+    @MainActor
+    func iosFollowUpsHeadingSplitPresenterAndConflictDiff() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mdURL = dir.appendingPathComponent("ios-followups.md")
+        try Data("# Hook\nFirst mobile beat.\n\n# Body\nMain talking point.\n".utf8).write(to: mdURL)
+
+        let model = makeIsolatedModel(in: dir)
+        let linked = try await model.linkNewScript(from: mdURL, writeBackEnabled: false)
+        #expect(model.activePages.count == 1)
+
+        // Enable splitOnHeadings -> splits live into 2 pages with titles
+        model.localFileSync.setSplitOnHeadings(true, for: linked.id)
+        #expect(model.activePages.count == 2)
+        #expect(model.activeScript?.pageTitles == ["Hook", "Body"])
+
+        // Create conflict and verify loadConflictDiffSnapshot + localPagesOverride
+        model.script = "# Hook\nEdited in iOS."
+        try Data("# Hook\nEdited on desktop.\n\n# Body\nMain talking point.\n".utf8).write(to: mdURL, options: .atomic)
+        let hitConflict = await waitUntil {
+            model.localFileSync.status(for: linked.id)?.isConflict == true
+        }
+        #expect(hitConflict)
+
+        let snapshot = await model.localFileSync.loadConflictDiffSnapshot(
+            for: linked.id,
+            localPagesOverride: ["# Hook\nUnsaved modal draft.", "# Body\nMain talking point."]
+        )
+        #expect(snapshot?.modifiedCount == 1)
+        #expect(snapshot?.rows.first(where: { $0.kind == .modified })?.localText == "Unsaved modal draft.")
+
+        // Exercise NSFilePresenter handle lifecycle directly on iOS
+        let presenter = LocalFilePresenterHandle()
+        let started = await presenter.start(
+            url: mdURL,
+            debounce: .milliseconds(25),
+            maxWait: .milliseconds(100),
+            onEvent: { _ in }
+        )
+        #expect(started)
+        #expect(await presenter.isActivelyRegistered)
+        let delErr = await presenter.triggerAccommodateDeletionForTesting()
+        #expect(delErr == nil)
+        await presenter.stop()
+        #expect(!(await presenter.isActivelyRegistered))
+
+        await model.localFileSync.stopAllWatchers()
+    }
 }

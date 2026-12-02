@@ -925,9 +925,8 @@ final class PaceCalibrationTests: XCTestCase {
             updatedAt: Date().addingTimeInterval(120)
         )
         transport.seed(remoteReset)
-        let pulledReset = try XCTUnwrap(
-            await coordinator.synchronize(local: settings.paceCalibrationPreference, enabled: true)
-        )
+        let syncedReset = await coordinator.synchronize(local: settings.paceCalibrationPreference, enabled: true)
+        let pulledReset = try XCTUnwrap(syncedReset)
         let resetResult = settings.applySyncedPaceCalibration(pulledReset, activePresetID: .youtubeStudio)
         XCTAssertTrue(resetResult.changed)
         XCTAssertNil(settings.calibratedBaselineWPM)

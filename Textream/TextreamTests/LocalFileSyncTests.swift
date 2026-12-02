@@ -896,6 +896,369 @@ final class LocalFileSyncTests: XCTestCase {
         XCTAssertFalse(store.localFileSync.isLinked(script.id), "Unlink during slow I/O must never resurrect record")
         XCTAssertEqual(store.localFileSync.activeWatcherCount, 0)
     }
+
+    // MARK: - Follow-Up #1: Optional Bidirectional `# Heading` Multi-Page Split
+
+    func testHeadingSplitCodecSplitsATXLevel1IgnoresCodeFencesAndRoundTripsLosslessly() throws {
+        let body = """
+        Opening preamble note.
+
+        # Hook
+        Grab attention in three seconds.
+        ## Sub-beat
+        Keep talking without splitting here.
+
+        # Demo Code ###
+        ```bash
+        # This shell comment inside a backtick fence must not split
+        echo "hello"
+        ```
+        ~~~python
+        # This comment inside a tilde fence must not split either
+        print("ok")
+        ~~~
+
+        # Outro\u{202E}
+        Subscribe and leave a comment!
+        """
+
+        // Default single-page mode keeps whole body intact
+        let single = LinkedMarkdownCodec.projectBodyToPages(body, splitOnHeadings: false)
+        XCTAssertEqual(single.pages, [body])
+        XCTAssertNil(single.pageTitles)
+
+        // Opt-in heading split mode splits strictly on level-1 ATX headings outside code fences
+        let split = LinkedMarkdownCodec.projectBodyToPages(body, splitOnHeadings: true)
+        XCTAssertEqual(split.pages.count, 4)
+        XCTAssertEqual(split.pageTitles, ["", "Hook", "Demo Code", "Outro"])
+        XCTAssertEqual(split.pages[0], "Opening preamble note.")
+        XCTAssertTrue(split.pages[1].hasPrefix("# Hook\nGrab attention"))
+        XCTAssertTrue(split.pages[1].contains("## Sub-beat"))
+        XCTAssertTrue(split.pages[2].contains("# This shell comment"))
+        XCTAssertTrue(split.pages[2].contains("# This comment inside a tilde fence"))
+        XCTAssertTrue(split.pages[3].contains("Subscribe and leave a comment!"))
+
+        // Lossless round-trip back to canonical body
+        XCTAssertEqual(LinkedMarkdownCodec.canonicalBody(fromPages: split.pages), body)
+    }
+
+    func testHeadingSplitBidirectionalSyncToggleDeferralAndSidecarBackwardCompatibility() async throws {
+        let dir = try makeTempDirectory()
+        let mdURL = dir.appendingPathComponent("episode-headings.md")
+        let initialRaw = "---\r\ntitle: Multi-Page\r\n---\r\n\r\n# Hook\r\nFirst line.\r\n\r\n# Core\r\nMiddle point.\r\n\r\n# Outro\r\nCall to action.\r\n"
+        var initialData = Data([0xEF, 0xBB, 0xBF])
+        initialData.append(Data(initialRaw.utf8))
+        try initialData.write(to: mdURL)
+
+        let store = makeIsolatedStore(in: dir)
+        let script = store.createScript(
+            title: "Headings Episode",
+            pages: [""],
+            presetID: .youtubeStudio,
+            targetWPM: 162
+        )
+
+        let record = try await store.localFileSync.linkScript(
+            script.id,
+            to: mdURL,
+            writeBackEnabled: true,
+            splitOnHeadings: true
+        )
+        XCTAssertTrue(record.splitOnHeadings)
+        XCTAssertEqual(store.localFileSync.viewState(for: script.id)?.splitOnHeadings, true)
+        XCTAssertEqual(store.activeScript?.pages.count, 3)
+        XCTAssertEqual(store.activeScript?.pageTitles, ["Hook", "Core", "Outro"])
+        XCTAssertEqual(store.activeScript?.presetID, .youtubeStudio)
+        XCTAssertEqual(store.activeScript?.targetWPM, 162)
+
+        // 1. Edit page 1 in Dante -> writes back losslessly preserving frontmatter/BOM/CRLF & headings without echo
+        let reloadsBefore = store.localFileSync.externalReloadCount
+        var updatedPages = store.activeScript!.pages
+        updatedPages[1] = "# Core\nUpdated middle point from Dante."
+        store.updateActivePages(updatedPages)
+
+        let wroteBack = await waitUntil {
+            store.localFileSync.completedWriteBackCount >= 1
+        }
+        XCTAssertTrue(wroteBack)
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(store.localFileSync.externalReloadCount, reloadsBefore, "Self-write in heading split mode must not echo")
+
+        let persistedData = try Data(contentsOf: mdURL)
+        XCTAssertEqual(Array(persistedData.prefix(3)), [0xEF, 0xBB, 0xBF])
+        let persistedText = String(decoding: persistedData.dropFirst(3), as: UTF8.self)
+        XCTAssertTrue(persistedText.contains("---\r\ntitle: Multi-Page\r\n---\r\n\r\n"))
+        XCTAssertTrue(persistedText.contains("# Core\r\nUpdated middle point from Dante.\r\n\r\n# Outro"))
+
+        // 2. External edit adding a 4th `# CTA` heading -> live reload splits into 4 pages <1s
+        let externalRaw = "---\r\ntitle: Multi-Page\r\n---\r\n\r\n# Hook\r\nFirst line.\r\n\r\n# Core\r\nUpdated middle point from Dante.\r\n\r\n# Outro\r\nCall to action.\r\n\r\n# CTA\r\nLink in description.\r\n"
+        var externalData = Data([0xEF, 0xBB, 0xBF])
+        externalData.append(Data(externalRaw.utf8))
+        try externalData.write(to: mdURL, options: .atomic)
+
+        let reloaded = await waitUntil(timeout: 2.0) {
+            store.activeScript?.pages.count == 4
+        }
+        XCTAssertTrue(reloaded, "External edit adding a # Heading must reload into 4 pages")
+        XCTAssertEqual(store.activeScript?.pageTitles, ["Hook", "Core", "Outro", "CTA"])
+
+        // 3. Toggle splitOnHeadings OFF while cleanly synced -> collapses to 1 page without dirtying or write-back
+        let writesBeforeToggle = store.localFileSync.completedWriteBackCount
+        store.localFileSync.setSplitOnHeadings(false, for: script.id)
+        XCTAssertEqual(store.activeScript?.pages.count, 1)
+        XCTAssertEqual(store.activeScript?.pageTitles, [])
+        if case .synced = store.localFileSync.status(for: script.id) {
+            // Expected
+        } else {
+            XCTFail("Toggling splitOnHeadings on synced script must remain .synced")
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(store.localFileSync.completedWriteBackCount, writesBeforeToggle)
+
+        // 4. Toggle splitOnHeadings ON during active prompter deferral -> deferred until prompter stops
+        store.localFileSync.setDeferralReason(.prompterSession, active: true)
+        store.localFileSync.setSplitOnHeadings(true, for: script.id)
+        XCTAssertEqual(store.activeScript?.pages.count, 1, "Re-projection must defer during active prompter session")
+        XCTAssertEqual(store.localFileSync.viewState(for: script.id)?.isDeferredDuringSession, true)
+
+        store.localFileSync.setDeferralReason(.prompterSession, active: false)
+        let projectedAfterDeferral = await waitUntil(timeout: 2.0) {
+            store.activeScript?.pages.count == 4
+        }
+        XCTAssertTrue(projectedAfterDeferral, "Deferred splitOnHeadings re-projection must apply when deferral ends")
+        XCTAssertEqual(store.activeScript?.pageTitles, ["Hook", "Core", "Outro", "CTA"])
+
+        // 5. Persistence round-trip + backward-compatible decoding of legacy records without `splitOnHeadings`
+        await store.localFileSync.stopAllWatchers()
+        let reloadedStore = makeIsolatedStore(in: dir)
+        XCTAssertEqual(reloadedStore.localFileSync.record(for: script.id)?.splitOnHeadings, true)
+
+        let legacyJSON = """
+        [
+          {
+            "scriptID": "\(UUID().uuidString)",
+            "bookmarkData": "YWFh",
+            "displayFileName": "legacy.md",
+            "lastKnownParentDisplay": "~/Notes",
+            "writeBackEnabled": false,
+            "lastSyncedDiskHash": "abc",
+            "lastSyncedLocalHash": "abc",
+            "lastSyncedAt": "2026-01-01T00:00:00Z",
+            "linkedAt": "2026-01-01T00:00:00Z"
+          }
+        ]
+        """
+        let legacyURL = dir.appendingPathComponent("legacy-sidecar.json")
+        try Data(legacyJSON.utf8).write(to: legacyURL)
+        let legacyLoaded = LinkedFilePersistence(fileURL: legacyURL).load()
+        XCTAssertEqual(legacyLoaded.count, 1)
+        XCTAssertEqual(legacyLoaded.first?.splitOnHeadings, false)
+    }
+
+    // MARK: - Follow-Up #2: NSFilePresenter File Provider Bridge & Composite Watcher
+
+    func testFilePresenterBridgeAndCompositeWatcherLifecycleAndCallbacks() async throws {
+        let dir = try makeTempDirectory()
+        let mdURL = dir.appendingPathComponent("icloud-provider.md")
+        try Data("Initial cloud draft.\n".utf8).write(to: mdURL)
+
+        let movedURL = dir.appendingPathComponent("icloud-provider-renamed.md")
+        let eventsLock = OSAllocatedUnfairLock(initialState: [LocalFileWatchEvent]())
+        let presenter = LocalFilePresenterHandle()
+        let started = await presenter.start(
+            url: mdURL,
+            debounce: .milliseconds(25),
+            maxWait: .milliseconds(100),
+            onEvent: { event in
+                eventsLock.withLock { $0.append(event) }
+            }
+        )
+        XCTAssertTrue(started)
+        let registered = await presenter.isActivelyRegistered
+        XCTAssertTrue(registered, "LocalFilePresenterHandle must register with NSFileCoordinator on start")
+
+        // 1. presentedItemDidChange coalesces into .contentChanged
+        await presenter.triggerPresentedItemDidChangeForTesting()
+        let gotContentChange = await waitUntil {
+            eventsLock.withLock { $0.contains(.contentChanged) }
+        }
+        XCTAssertTrue(gotContentChange)
+
+        // 2. presentedItemDidMove updates currentPresentedURL and emits .inodeReplacedOrRemoved
+        await presenter.triggerPresentedItemDidMoveForTesting(to: movedURL)
+        let currentURL = await presenter.currentPresentedURL
+        XCTAssertEqual(currentURL?.standardizedFileURL, movedURL.standardizedFileURL)
+        let gotMove = await waitUntil {
+            eventsLock.withLock { $0.contains(.inodeReplacedOrRemoved) }
+        }
+        XCTAssertTrue(gotMove)
+
+        // 3. accommodatePresentedItemDeletion completes immediately without blocking
+        eventsLock.withLock { $0.removeAll() }
+        let deleteErr = await presenter.triggerAccommodateDeletionForTesting()
+        XCTAssertNil(deleteErr)
+        let gotDelete = await waitUntil {
+            eventsLock.withLock { $0.contains(.inodeReplacedOrRemoved) }
+        }
+        XCTAssertTrue(gotDelete)
+
+        // 4. relinquishPresentedItem(toWriter:) suppresses mid-write events and fires on reacquire
+        eventsLock.withLock { $0.removeAll() }
+        await presenter.triggerRelinquishToWriterForTesting {
+            // Writer block executes while presenter is relinquished
+        }
+        let gotReacquireChange = await waitUntil {
+            eventsLock.withLock { $0.contains(.contentChanged) }
+        }
+        XCTAssertTrue(gotReacquireChange)
+
+        // 5. stop() unregisters cleanly (0xdead10cc safety)
+        await presenter.stop()
+        let stillRegistered = await presenter.isActivelyRegistered
+        XCTAssertFalse(stillRegistered, "stop() must unregister NSFilePresenter cleanly")
+
+        // 6. CompositeLocalFileWatchHandle wired into LocalFileSyncCoordinator triggers live reload & clean background teardown
+        let capturedPresenterBox = OSAllocatedUnfairLock<LocalFilePresenterHandle?>(initialState: nil)
+        let coordinator = LocalFileSyncCoordinator(
+            persistence: LinkedFilePersistence(fileURL: dir.appendingPathComponent("composite-sidecar.json")),
+            watcherFactory: { url, debounce, maxWait, onEvent in
+                var handles: [any LocalFileWatchHandling] = []
+                let kqueue = LocalFileWatchHandle()
+                if await kqueue.start(url: url, debounce: debounce, maxWait: maxWait, onEvent: onEvent) {
+                    handles.append(kqueue)
+                }
+                let fp = LocalFilePresenterHandle()
+                if await fp.start(url: url, debounce: debounce, maxWait: maxWait, onEvent: onEvent) {
+                    capturedPresenterBox.withLock { $0 = fp }
+                    handles.append(fp)
+                }
+                return CompositeLocalFileWatchHandle(children: handles)
+            },
+            timing: LocalFileSyncTiming(
+                watchDebounce: .milliseconds(25),
+                watchMaxWait: .milliseconds(100),
+                writeBackDebounce: .milliseconds(50),
+                pathRetryDelaysMs: [15, 35, 75]
+            )
+        )
+        let store = ScriptLibraryStore(
+            persistence: ScriptLibraryPersistence(fileURL: dir.appendingPathComponent("composite-scripts.json")),
+            syncCoordinator: ScriptSyncCoordinator(transport: InMemoryScriptSyncTransport()),
+            notifyService: false,
+            localFileSync: coordinator
+        )
+        addTeardownBlock {
+            await coordinator.stopAllWatchers()
+        }
+
+        let script = store.createScript(title: "Composite Presenter", pages: [""])
+        _ = try await coordinator.linkScript(script.id, to: mdURL, writeBackEnabled: false)
+        let activeFP = capturedPresenterBox.withLock { $0 }
+        XCTAssertNotNil(activeFP)
+        if let activeFP {
+            let isReg = await activeFP.isActivelyRegistered
+            XCTAssertTrue(isReg)
+
+            // Write new content and trigger via presenter notification (simulating File Provider materialization)
+            try Data("Materialized via File Provider.\n".utf8).write(to: mdURL, options: .atomic)
+            await activeFP.triggerPresentedItemDidChangeForTesting()
+            let reloaded = await waitUntil(timeout: 2.0) {
+                store.activeScript?.pages == ["Materialized via File Provider."]
+            }
+            XCTAssertTrue(reloaded)
+
+            // handleEnterBackground tears down both kqueue fd and NSFilePresenter
+            await coordinator.handleEnterBackground()
+            XCTAssertEqual(coordinator.activeWatcherCount, 0)
+            let latestFP = capturedPresenterBox.withLock { $0 } ?? activeFP
+            let regAfterBG = await latestFP.isActivelyRegistered
+            XCTAssertFalse(regAfterBG)
+        }
+    }
+
+    // MARK: - Follow-Up #3: Bounded Conflict Diff Engine & Snapshot Loader
+
+    func testConflictDiffEngineAndCoordinatorSnapshotLoader() async throws {
+        let dir = try makeTempDirectory()
+        let mdURL = dir.appendingPathComponent("conflict-diff.md")
+        try Data("# Intro\nLine one.\nLine two.\nLine three.\n".utf8).write(to: mdURL)
+
+        // 1. Pure diff engine: unchanged, modified (paired), localOnly, diskOnly
+        let unitSnapshot = LinkedScriptDiffEngine.makeSnapshot(
+            scriptID: UUID(),
+            displayFileName: "conflict-diff.md",
+            localPages: ["# Intro\nLine one.\nLine two (Dante edit).\nDante extra line.\nLine three."],
+            diskBody: "# Intro\nLine one.\nLine two (Obsidian edit).\nLine three.\nDisk footer line.",
+            diskHash: "disk-hash",
+            diskModifiedAt: Date()
+        )
+        XCTAssertFalse(unitSnapshot.wasTruncated)
+        XCTAssertEqual(unitSnapshot.modifiedCount, 1)
+        XCTAssertEqual(unitSnapshot.localOnlyCount, 1)
+        XCTAssertEqual(unitSnapshot.diskOnlyCount, 1)
+        XCTAssertEqual(unitSnapshot.unchangedCount, 3)
+        let modifiedRow = unitSnapshot.rows.first(where: { $0.kind == .modified })
+        XCTAssertEqual(modifiedRow?.localText, "Line two (Dante edit).")
+        XCTAssertEqual(modifiedRow?.diskText, "Line two (Obsidian edit).")
+        XCTAssertEqual(modifiedRow?.localLineNumber, 3)
+        XCTAssertEqual(modifiedRow?.diskLineNumber, 3)
+
+        // 2. Truncation guard above `maxLinesPerSide` bounds memory & latency
+        let bigLocal = (1...1_450).map { "Local line \($0)" }.joined(separator: "\n")
+        let bigDisk = (1...1_500).map { $0 % 50 == 0 ? "Disk changed \($0)" : "Local line \($0)" }.joined(separator: "\n")
+        let startedAt = Date()
+        let truncated = LinkedScriptDiffEngine.makeSnapshot(
+            scriptID: UUID(),
+            displayFileName: "large.md",
+            localPages: [bigLocal],
+            diskBody: bigDisk,
+            diskHash: "big-hash",
+            diskModifiedAt: nil
+        )
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 2.0, "Large diff must stay bounded and fast")
+        XCTAssertTrue(truncated.wasTruncated)
+        XCTAssertEqual(truncated.omittedLocalLines, 250)
+        XCTAssertEqual(truncated.omittedDiskLines, 300)
+
+        // 3. Live coordinator.loadConflictDiffSnapshot(for:) during a real .conflict state
+        let store = makeIsolatedStore(in: dir)
+        let script = store.createScript(title: "Conflict Diff Script", pages: [""])
+        _ = try await store.localFileSync.linkScript(script.id, to: mdURL, writeBackEnabled: false)
+
+        // Edit locally while read-only, then edit externally -> triggers .conflict
+        store.updateActivePages(["# Intro\nLine one.\nLine two (Dante version).\nLine three."])
+        try Data("# Intro\nLine one.\nLine two (External version).\nLine three.\nAdded on disk.\n".utf8)
+            .write(to: mdURL, options: .atomic)
+
+        let enteredConflict = await waitUntil(timeout: 2.0) {
+            store.localFileSync.status(for: script.id)?.isConflict == true
+        }
+        XCTAssertTrue(enteredConflict)
+
+        let liveSnapshot = await store.localFileSync.loadConflictDiffSnapshot(for: script.id)
+        XCTAssertNotNil(liveSnapshot)
+        XCTAssertEqual(liveSnapshot?.displayFileName, "conflict-diff.md")
+        XCTAssertEqual(liveSnapshot?.modifiedCount, 1)
+        XCTAssertEqual(liveSnapshot?.diskOnlyCount, 1)
+        XCTAssertEqual(liveSnapshot?.localOnlyCount, 0)
+
+        // Verify localPagesOverride (used by iOS ExpandedScriptEditor for uncommitted drafts)
+        let draftOverrideSnapshot = await store.localFileSync.loadConflictDiffSnapshot(
+            for: script.id,
+            localPagesOverride: ["# Intro\nLine one.\nUnsaved expanded draft.\nLine three."]
+        )
+        XCTAssertEqual(
+            draftOverrideSnapshot?.rows.first(where: { $0.kind == .modified })?.localText,
+            "Unsaved expanded draft."
+        )
+
+        // Resolving from the diff view clears conflict cleanly
+        await store.localFileSync.resolveConflictUseExternal(for: script.id)
+        XCTAssertEqual(
+            store.activeScript?.pages,
+            ["# Intro\nLine one.\nLine two (External version).\nLine three.\nAdded on disk."]
+        )
+    }
 }
 
 private nonisolated struct MockControllableLinkedFileIO: LinkedFileIOServicing, Sendable {
