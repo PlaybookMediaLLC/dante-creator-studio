@@ -490,6 +490,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         func teardown() {
             bumpTimer?.invalidate()
             bumpTimer = nil
+            reportMarkedTextStateIfNeeded(false)
             if let scrollView {
                 scrollView.removeAllToolTips()
             }

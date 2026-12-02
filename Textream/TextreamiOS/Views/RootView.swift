@@ -2225,9 +2225,6 @@ private struct ExpandedScriptEditor: View {
                             editorHasSelection = hasSelection
                             capturedSelectionRange = range
                         },
-                        onMarkedTextStateChanged: { composing in
-                            model.localFileSync.setDeferralReason(.imeComposition, active: composing)
-                        },
                         onTapDiagnostic: { diagnostic in
                             inspectedDiagnostic = diagnostic
                             if diagnostic != nil {
@@ -2259,6 +2256,9 @@ private struct ExpandedScriptEditor: View {
                             inspectedDiagnostic = nil
                             isEditorFocused = false
                             isShowingSpeakabilitySheet = true
+                        },
+                        onMarkedTextStateChanged: { composing in
+                            model.localFileSync.setDeferralReason(.imeComposition, active: composing)
                         }
                     )
                     .scrollDismissesKeyboard(.interactively)

@@ -471,6 +471,14 @@ final class LocalFileSyncTests: XCTestCase {
         store.updateActivePages(["Local edit right before quit."])
         store.flushLinkedFilesForTermination()
         XCTAssertEqual(try String(contentsOf: mdURL, encoding: .utf8), "Local edit right before quit.\n")
+
+        let expectedHash = LinkedMarkdownCodec.sha256Hex(Data("Local edit right before quit.\n".utf8))
+        // Second termination flush (e.g. window close -> applicationWillTerminate) must preserve post-flush hashes!
+        store.flushLinkedFilesForTermination()
+        let persistedRecords = LinkedFilePersistence(fileURL: dir.appendingPathComponent("linked-files.json")).load()
+        let savedRecord = try XCTUnwrap(persistedRecords.first(where: { $0.scriptID == script.id }))
+        XCTAssertEqual(savedRecord.lastSyncedDiskHash, expectedHash)
+        XCTAssertEqual(store.localFileSync.record(for: script.id)?.lastSyncedDiskHash, expectedHash)
     }
 
     func testP0InitialWelcomeScriptLinkAttachesWatcherImmediately() async throws {
@@ -890,8 +898,8 @@ final class LocalFileSyncTests: XCTestCase {
     }
 }
 
-private struct MockControllableLinkedFileIO: LinkedFileIOServicing, Sendable {
-    private struct MutableState: Sendable {
+private nonisolated struct MockControllableLinkedFileIO: LinkedFileIOServicing, Sendable {
+    private nonisolated struct MutableState: Sendable {
         var simulateOffline = false
         var readDelayMs = 0
         var downloadRequests = 0

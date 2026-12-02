@@ -360,6 +360,7 @@ struct LinkedFileInspectorPopover: View {
                         }
                         .font(.subheadline.weight(.semibold))
                         .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                 }
 

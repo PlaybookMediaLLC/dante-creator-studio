@@ -17,6 +17,7 @@
 
 import Foundation
 import Observation
+import os
 #if canImport(Darwin)
 import Darwin
 #endif
@@ -449,6 +450,7 @@ final class LocalFileSyncCoordinator {
     @ObservationIgnored private var remoteDivergedScriptIDs: Set<UUID> = []
     @ObservationIgnored private var writeBackTasksByID: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var serializedOpTailByID: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var serializedOpTokenByID: [UUID: UUID] = [:]
     @ObservationIgnored private var deferredReloadScriptIDs: Set<UUID> = []
     @ObservationIgnored private var sidecarSaveTask: Task<Void, Never>?
     @ObservationIgnored private var reloadToastTasksByID: [UUID: Task<Void, Never>] = [:]
@@ -847,7 +849,9 @@ final class LocalFileSyncCoordinator {
             self.linkedScriptIDs.remove(scriptID)
             await self.flushSidecarAsync()
         }
-        serializedOpTailByID.removeValue(forKey: scriptID)
+        if recordsByID[scriptID] == nil && serializedOpTokenByID[scriptID] == nil {
+            serializedOpTailByID.removeValue(forKey: scriptID)
+        }
     }
 
     func setWriteBackEnabled(_ enabled: Bool, for scriptID: UUID) {
@@ -1072,13 +1076,24 @@ final class LocalFileSyncCoordinator {
             }
         }
 
+        let hadPendingSidecarSave = sidecarSaveTask != nil
+        sidecarSaveTask?.cancel()
+        sidecarSaveTask = nil
+
+        guard !dirtyJobs.isEmpty || hadPendingSidecarSave else {
+            pendingDirtyWriteScriptIDs.removeAll()
+            return
+        }
+
         let io = fileIO
         let store = persistence
         let allRecordsSnapshot = Array(recordsByID.values)
         let jobs = dirtyJobs
+        let flushedBox = OSAllocatedUnfairLock(initialState: [UUID: LinkedScriptFileRecord]())
 
         ioExecutor.runBoundedSync(timeoutSeconds: 1.5) {
             var updatedMap = Dictionary(uniqueKeysWithValues: allRecordsSnapshot.map { ($0.scriptID, $0) })
+            var newlyFlushed: [UUID: LinkedScriptFileRecord] = [:]
             for (id, record, pages) in jobs {
                 guard let resolved = try? io.resolveBookmark(record.bookmarkData),
                       let result = try? io.writeFile(
@@ -1094,16 +1109,35 @@ final class LocalFileSyncCoordinator {
                 copy.lastSyncedLocalHash = LinkedMarkdownCodec.localPagesHash(pages: pages)
                 copy.lastSyncedAt = Date()
                 copy.canonicalFileID = result.stat.canonicalID
-                if let refreshed = resolved.refreshedBookmarkData {
+                if result.didReplaceInode, let freshBookmark = try? io.createBookmark(for: resolved.url) {
+                    copy.bookmarkData = freshBookmark
+                } else if let refreshed = resolved.refreshedBookmarkData {
                     copy.bookmarkData = refreshed
                 }
                 updatedMap[id] = copy
+                newlyFlushed[id] = copy
             }
             _ = store.save(Array(updatedMap.values))
+            let flushedSnapshot = newlyFlushed
+            flushedBox.withLock { $0 = flushedSnapshot }
         }
-        pendingDirtyWriteScriptIDs.removeAll()
-        sidecarSaveTask?.cancel()
-        sidecarSaveTask = nil
+
+        // Propagate flushed hashes back into in-memory state so a second termination flush
+        // (e.g. window-close -> applicationWillTerminate) or cancelled restart never reverts
+        // `linked-files.json` to stale pre-flush hashes.
+        let flushed = flushedBox.withLock { $0 }
+        for (id, updated) in flushed {
+            guard recordsByID[id] != nil else { continue }
+            recordsByID[id] = updated
+            if !updated.lastSyncedDiskHash.isEmpty {
+                inFlightWriteHashByID[id] = updated.lastSyncedDiskHash
+            }
+            pendingDirtyWriteScriptIDs.remove(id)
+            setStatus(.synced(lastSyncedAt: updated.lastSyncedAt), for: id)
+        }
+        if dirtyJobs.count == flushed.count {
+            pendingDirtyWriteScriptIDs.removeAll()
+        }
     }
 
     func handleEnterBackground() async {
@@ -1128,19 +1162,31 @@ final class LocalFileSyncCoordinator {
     // MARK: - Core 3-Way Reconciliation Engine
 
     private func enqueueSerialized(for scriptID: UUID, operation: @escaping @MainActor () async -> Void) {
+        let token = UUID()
         let previous = serializedOpTailByID[scriptID]
-        let task = Task { @MainActor in
+        serializedOpTokenByID[scriptID] = token
+        let task = Task { @MainActor [weak self] in
             await previous?.value
             await operation()
+            if self?.serializedOpTokenByID[scriptID] == token {
+                self?.serializedOpTokenByID.removeValue(forKey: scriptID)
+                self?.serializedOpTailByID.removeValue(forKey: scriptID)
+            }
         }
         serializedOpTailByID[scriptID] = task
     }
 
     private func enqueueSerializedAndWait(for scriptID: UUID, operation: @escaping @MainActor () async -> Void) async {
+        let token = UUID()
         let previous = serializedOpTailByID[scriptID]
-        let task = Task { @MainActor in
+        serializedOpTokenByID[scriptID] = token
+        let task = Task { @MainActor [weak self] in
             await previous?.value
             await operation()
+            if self?.serializedOpTokenByID[scriptID] == token {
+                self?.serializedOpTokenByID.removeValue(forKey: scriptID)
+                self?.serializedOpTailByID.removeValue(forKey: scriptID)
+            }
         }
         serializedOpTailByID[scriptID] = task
         await task.value
@@ -1436,13 +1482,15 @@ final class LocalFileSyncCoordinator {
         guard recordsByID[scriptID] != nil else { return }
 
         do {
-            let writeRes = try await ioExecutor.runThrowing {
-                try io.writeFile(
+            let (writeRes, postWriteBookmark): (LinkedFileWriteResult, Data?) = try await ioExecutor.runThrowing {
+                let res = try io.writeFile(
                     at: resolved.url,
                     pages: pages,
                     expectedDiskHash: expectedDiskHash,
                     forceOverwrite: forceOverwrite
                 )
+                let freshBookmark = res.didReplaceInode ? (try? io.createBookmark(for: resolved.url)) : nil
+                return (res, freshBookmark)
             }
 
             // Re-fetch latest record AFTER write await so concurrent toggle/unlink is preserved (PR-3).
@@ -1456,7 +1504,9 @@ final class LocalFileSyncCoordinator {
             latest.lastSyncedLocalHash = localHash
             latest.lastSyncedAt = now
             latest.canonicalFileID = writeRes.stat.canonicalID
-            if let refreshed = resolved.refreshedBookmarkData {
+            if let postWriteBookmark {
+                latest.bookmarkData = postWriteBookmark
+            } else if let refreshed = resolved.refreshedBookmarkData {
                 latest.bookmarkData = refreshed
             }
             recordsByID[scriptID] = latest

@@ -36,6 +36,7 @@ extension AppModel: LinkedScriptLibraryHost {
         let title = LinkedMarkdownCodec.sanitizeDisplayFileName(
             rawStem.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Linked Script" : rawStem
         )
+        let previousSelectedID = selectedScriptID
         let created = createNewScript(
             title: title,
             pages: [inspection.body],
@@ -51,8 +52,11 @@ extension AppModel: LinkedScriptLibraryHost {
                 preInspected: inspection
             )
         } catch {
-            // Roll back orphan script if linking fails (PR-8 / RC-9).
+            // Roll back orphan script and restore previous selection if linking fails (PR-8 / RC-9).
             deleteScript(scriptID: created.id)
+            if let previous = scripts.first(where: { $0.id == previousSelectedID }) {
+                selectScript(previous)
+            }
             throw error
         }
         return scripts.first(where: { $0.id == created.id }) ?? created

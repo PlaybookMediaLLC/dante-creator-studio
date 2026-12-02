@@ -82,6 +82,7 @@ enum LinkedFileActionsMac {
             let cleanTitle = LinkedMarkdownCodec.sanitizeDisplayFileName(
                 rawStem.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Linked Script" : rawStem
             )
+            let previousSelectedID = library.selectedScriptID
             let created = library.createScript(
                 title: cleanTitle,
                 pages: [inspection.body],
@@ -97,8 +98,13 @@ enum LinkedFileActionsMac {
                     preInspected: inspection
                 )
             } catch {
-                // Roll back orphan script if linking fails (PR-8 / RC-9 / SCC-12).
+                // Roll back orphan script and restore previous selection so editor pages stay in sync.
                 library.deleteScript(id: created.id)
+                if let previous = library.scripts.first(where: { $0.id == previousSelectedID }) {
+                    library.selectScript(previous)
+                } else if let fallback = library.activeScript {
+                    onOpenScript(fallback)
+                }
                 throw error
             }
             TextreamService.shared.rememberDocumentURL(url)

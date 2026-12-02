@@ -709,7 +709,7 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
         }
 
         // Step 3: Verify writeability (symlink-safe via lstat/faccessat) and free space.
-        try verifyWritableAndFreeSpace(at: url, preStat: preStat, requiredBytes: encodedData.count)
+        try verifyWritableAndFreeSpace(at: url, requiredBytes: encodedData.count)
 
         // Step 4: Prefer mode-preserving atomic replacement (sibling temp file created with
         // preStat.posixMode so 0o600 private files are NEVER downgraded to 0o644) with pre-rename
@@ -777,20 +777,20 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
             }
         }
 
-        do {
-            // Preserve exact original mode even when process umask is stricter/looser.
-            _ = Darwin.fchmod(fd, mode_t(preStat.posixMode))
-            try writeAllBytes(data, to: fd)
-            if Darwin.fsync(fd) != 0 {
-                let err = errno
+        var fdOpen = true
+        defer {
+            if fdOpen {
                 Darwin.close(fd)
-                throw mapErrno(err, isWrite: true)
             }
-            Darwin.close(fd)
-        } catch {
-            Darwin.close(fd)
-            throw error
         }
+        // Preserve exact original mode even when process umask is stricter/looser.
+        _ = Darwin.fchmod(fd, mode_t(preStat.posixMode))
+        try writeAllBytes(data, to: fd)
+        if Darwin.fsync(fd) != 0 {
+            throw mapErrno(errno, isWrite: true)
+        }
+        Darwin.close(fd)
+        fdOpen = false
 
         // Re-verify target immediately before rename to catch concurrent edits or symlink swaps (SEC-2).
         var liveSt = stat()
@@ -835,7 +835,6 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
 
     private nonisolated func verifyWritableAndFreeSpace(
         at url: URL,
-        preStat: LinkedFileStatIdentity,
         requiredBytes: Int
     ) throws {
         // Symlink-safe writability check using faccessat(..., AT_SYMLINK_NOFOLLOW) — never follows symlinks.

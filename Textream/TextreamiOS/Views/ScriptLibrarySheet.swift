@@ -313,9 +313,9 @@ struct ScriptLibrarySheet: View {
                             throw LinkedFileError.duplicateTarget(existingScriptID: duplicateID)
                         }
                         if let content = model.currentScriptContent(for: scriptID) {
-                            let localBody = LinkedMarkdownCodec.serializePages(content.pages)
+                            let localBody = LinkedMarkdownCodec.canonicalBody(fromPages: content.pages)
                             let hasNonEmptyLocal = !localBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            if hasNonEmptyLocal && LinkedMarkdownCodec.sha256Hex(localBody) != inspection.bodyHash {
+                            if hasNonEmptyLocal && LinkedMarkdownCodec.localPagesHash(pages: content.pages) != inspection.bodyHash {
                                 pendingExistingScriptLink = PendingExistingScriptLink(
                                     scriptID: scriptID,
                                     url: url,
