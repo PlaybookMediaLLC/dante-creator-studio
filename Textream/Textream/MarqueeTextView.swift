@@ -256,142 +256,139 @@ struct SpeechScrollView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let resolvedInset = ReadingErgonomicsLayout.horizontalInset(
-                containerWidth: geo.size.width,
-                baseInset: baseHorizontalInset,
-                marginPercent: horizontalMarginPercent,
-                minTextWidth: minTextColumnWidth
+            applyLayoutResetModifiers(
+                to: applyTrackingModifiers(
+                    to: marqueeStage(for: geo),
+                    geoHeight: geo.size.height
+                )
             )
-            let effectiveTextWidth = max(40, geo.size.width - resolvedInset * 2)
-            let rowHeight = uniformRowHeight
-            let guideAnchorY = activeAnchorY(containerHeight: geo.size.height, rowHeight: rowHeight)
-
-            ZStack(alignment: .topLeading) {
-                // Focus band renders behind the text and outside the fade mask
-                if eyeLineIndicatorStyle.showsBand {
-                    EyeLineGuideOverlay(
-                        style: .bar,
-                        anchorY: guideAnchorY,
-                        lineHeight: rowHeight,
-                        leadingInset: resolvedInset,
-                        trailingInset: resolvedInset,
-                        accentColor: emphasisColor,
-                        isDarkSurface: isDarkSurface
-                    )
-                }
-                // Scrolling teleprompter text column with vertical edge fade
-                WordFlowLayout(
-                    words: words,
-                    highlightedCharCount: highlightedCharCount,
-                    font: font,
-                    highlightColor: highlightColor,
-                    cueColor: cueColor,
-                    cueUnreadOpacity: cueUnreadOpacity,
-                    cueReadOpacity: cueReadOpacity,
-                    highlightWords: !smoothScroll,
-                    paragraphBreakBeforeWordIndices: paragraphBreakBeforeWordIndices,
-                    showParagraphDividerDots: showParagraphDividerDots,
-                    lineSpacingOverride: lineSpacingOverride,
-                    paragraphSpacingOverride: paragraphSpacingOverride,
-                    centeredLines: centeredLines,
-                    containerWidth: effectiveTextWidth,
-                    onWordTap: { charOffset in
-                        let tappedWordIndex = wordIndex(at: charOffset)
-                        manualOffset = 0
-                        if charOffset < highlightedCharCount {
-                            allowsNextBackwardTrackingUpdate = true
-                        }
-                        onWordTap?(charOffset)
-                        repositionTracking(toWordIndex: tappedWordIndex)
-                    },
-                    scrollOffset: scrollOffset + manualOffset,
-                    viewportHeight: geo.size.height,
-                    promptScript: promptScript,
-                    contentRevision: contentRevision,
-                    lineSpacingMultiplier: lineSpacingMultiplier,
-                    emphasizedFont: effectiveEmphasizedFont,
-                    emphasisColor: emphasisColor,
-                    phoneticHints: phoneticHints,
-                    phoneticHintsRevision: phoneticHintsRevision,
-                    isDarkSurface: isDarkSurface,
-                    isTranslucentSurface: isTranslucentSurface,
-                    increaseContrast: colorSchemeContrast == .increased
-                        || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-                )
-                .padding(.horizontal, resolvedInset)
-                .onPreferenceChange(WordYPreferenceKey.self) { positions in
-                    let wasEmpty = wordYPositions.isEmpty
-                    let widthChanged = abs(anchoredLayoutWidth - effectiveTextWidth) > 0.5
-                    let spacingChanged = abs(anchoredLineSpacing - effectiveLineSpacing) > 0.5
-                    let paragraphLayoutChanged = anchoredParagraphBreakBeforeWordIndices
-                        != paragraphBreakBeforeWordIndices
-                    let hintsLayoutChanged = anchoredPhoneticHintsRevision != phoneticHintsRevision
-                        || anchoredPhoneticHintsCount != phoneticHints.count
-                    if widthChanged || spacingChanged || paragraphLayoutChanged || hintsLayoutChanged {
-                        hasAppliedTrackingTarget = false
-                    }
-                    captureStableLineMetrics(from: positions)
-                    wordYPositions = positions
-                    if pendingInlineEditReanchor, !positions.isEmpty {
-                        pendingInlineEditReanchor = false
-                        anchoredLayoutWidth = effectiveTextWidth
-                        anchoredLineSpacing = effectiveLineSpacing
-                        anchoredParagraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
-                        anchoredPhoneticHintsRevision = phoneticHintsRevision
-                        anchoredPhoneticHintsCount = phoneticHints.count
-                        recalculateTracking(containerHeight: containerHeight, force: true)
-                        return
-                    }
-                    if (wasEmpty || widthChanged || spacingChanged || paragraphLayoutChanged || hintsLayoutChanged),
-                       !positions.isEmpty {
-                        anchoredLayoutWidth = effectiveTextWidth
-                        anchoredLineSpacing = effectiveLineSpacing
-                        anchoredParagraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
-                        anchoredPhoneticHintsRevision = phoneticHintsRevision
-                        anchoredPhoneticHintsCount = phoneticHints.count
-                        recalculateTracking(containerHeight: containerHeight)
-                    }
-                }
-                .offset(y: scrollOffset + manualOffset)
-                .animation(scrollOffsetAnimation, value: scrollOffset)
-                .animation(.easeOut(duration: 0.15), value: manualOffset)
-                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-                .clipped()
-                .mask(
-                    LinearGradient(
-                        stops: readingPosition == .nearTop
-                            ? [
-                                .init(color: .white, location: 0),
-                                .init(color: .white, location: 0.05),
-                                .init(color: .white, location: 0.95),
-                                .init(color: .clear, location: 1.0)
-                            ]
-                            : [
-                                .init(color: .clear, location: 0),
-                                .init(color: .white, location: 0.05),
-                                .init(color: .white, location: 0.95),
-                                .init(color: .clear, location: 1.0)
-                            ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .animation(readingPositionTransitionAnimation, value: readingPosition)
-                )
-
-                // Side focal arrows render crisp and unmasked above the text margins
-                if eyeLineIndicatorStyle.showsArrows {
-                    EyeLineGuideOverlay(
-                        style: .arrows,
-                        anchorY: guideAnchorY,
-                        lineHeight: rowHeight,
-                        leadingInset: resolvedInset,
-                        trailingInset: resolvedInset,
-                        accentColor: emphasisColor,
-                        isDarkSurface: isDarkSurface
-                    )
-                }
+            .onAppear {
+                containerHeight = geo.size.height
+                lastScrollPreservationRevision = scrollPreservationRevision
+                lastWordsPreservationRevision = scrollPreservationRevision
+                scrollOffset = initialScrollOffset(containerHeight: containerHeight)
             }
-            .onChange(of: geo.size.height) { _, newHeight in
+            .overlay(
+                ScrollWheelView(
+                    onScroll: { delta in
+                        handleScrollWheelDelta(delta, containerHeight: geo.size.height)
+                    },
+                    onScrollEnd: {
+                        handleScrollWheelEnd(containerHeight: geo.size.height)
+                    }
+                )
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func marqueeStage(for geo: GeometryProxy) -> some View {
+        let resolvedInset = ReadingErgonomicsLayout.horizontalInset(
+            containerWidth: geo.size.width,
+            baseInset: baseHorizontalInset,
+            marginPercent: horizontalMarginPercent,
+            minTextWidth: minTextColumnWidth
+        )
+        let effectiveTextWidth = max(40, geo.size.width - resolvedInset * 2)
+        let rowHeight = uniformRowHeight
+        let guideAnchorY = activeAnchorY(containerHeight: geo.size.height, rowHeight: rowHeight)
+
+        ZStack(alignment: .topLeading) {
+            // Focus band renders behind the text and outside the fade mask
+            if eyeLineIndicatorStyle.showsBand {
+                EyeLineGuideOverlay(
+                    style: .bar,
+                    anchorY: guideAnchorY,
+                    lineHeight: rowHeight,
+                    leadingInset: resolvedInset,
+                    trailingInset: resolvedInset,
+                    accentColor: emphasisColor,
+                    isDarkSurface: isDarkSurface
+                )
+            }
+            // Scrolling teleprompter text column with vertical edge fade
+            WordFlowLayout(
+                words: words,
+                highlightedCharCount: highlightedCharCount,
+                font: font,
+                highlightColor: highlightColor,
+                cueColor: cueColor,
+                cueUnreadOpacity: cueUnreadOpacity,
+                cueReadOpacity: cueReadOpacity,
+                highlightWords: !smoothScroll,
+                paragraphBreakBeforeWordIndices: paragraphBreakBeforeWordIndices,
+                showParagraphDividerDots: showParagraphDividerDots,
+                lineSpacingOverride: lineSpacingOverride,
+                paragraphSpacingOverride: paragraphSpacingOverride,
+                centeredLines: centeredLines,
+                containerWidth: effectiveTextWidth,
+                onWordTap: { charOffset in
+                    handleWordTap(charOffset)
+                },
+                scrollOffset: scrollOffset + manualOffset,
+                viewportHeight: geo.size.height,
+                promptScript: promptScript,
+                contentRevision: contentRevision,
+                lineSpacingMultiplier: lineSpacingMultiplier,
+                emphasizedFont: effectiveEmphasizedFont,
+                emphasisColor: emphasisColor,
+                phoneticHints: phoneticHints,
+                phoneticHintsRevision: phoneticHintsRevision,
+                isDarkSurface: isDarkSurface,
+                isTranslucentSurface: isTranslucentSurface,
+                increaseContrast: colorSchemeContrast == .increased
+                    || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            )
+            .padding(.horizontal, resolvedInset)
+            .onPreferenceChange(WordYPreferenceKey.self) { positions in
+                handleWordYPreferenceChange(positions, effectiveTextWidth: effectiveTextWidth)
+            }
+            .offset(y: scrollOffset + manualOffset)
+            .animation(scrollOffsetAnimation, value: scrollOffset)
+            .animation(.easeOut(duration: 0.15), value: manualOffset)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .clipped()
+            .mask(edgeFadeMask)
+
+            // Side focal arrows render crisp and unmasked above the text margins
+            if eyeLineIndicatorStyle.showsArrows {
+                EyeLineGuideOverlay(
+                    style: .arrows,
+                    anchorY: guideAnchorY,
+                    lineHeight: rowHeight,
+                    leadingInset: resolvedInset,
+                    trailingInset: resolvedInset,
+                    accentColor: emphasisColor,
+                    isDarkSurface: isDarkSurface
+                )
+            }
+        }
+    }
+
+    private var edgeFadeMask: some View {
+        LinearGradient(
+            stops: readingPosition == .nearTop
+                ? [
+                    .init(color: .white, location: 0),
+                    .init(color: .white, location: 0.05),
+                    .init(color: .white, location: 0.95),
+                    .init(color: .clear, location: 1.0)
+                ]
+                : [
+                    .init(color: .clear, location: 0),
+                    .init(color: .white, location: 0.05),
+                    .init(color: .white, location: 0.95),
+                    .init(color: .clear, location: 1.0)
+                ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .animation(readingPositionTransitionAnimation, value: readingPosition)
+    }
+
+    private func applyTrackingModifiers<Content: View>(to content: Content, geoHeight: CGFloat) -> some View {
+        content
+            .onChange(of: geoHeight) { _, newHeight in
                 containerHeight = newHeight
                 hasAppliedTrackingTarget = false
                 if highlightedCharCount == 0 && smoothWordProgress == 0 {
@@ -419,57 +416,15 @@ struct SpeechScrollView: View {
                 }
             }
             .onChange(of: words) { _, _ in
-                if scrollPreservationRevision != lastWordsPreservationRevision {
-                    // Mid-take inline edit: keep scrollOffset, wordYPositions, and stable line
-                    // metrics intact so SwiftUI equal-PreferenceKey deduplication never leaves
-                    // wordYPositions empty or corrupts .nearTop anchor metrics.
-                    lastWordsPreservationRevision = scrollPreservationRevision
-                    manualOffset = 0
-                    pendingInlineEditReanchor = true
-                    return
-                }
-                scrollOffset = initialScrollOffset(containerHeight: containerHeight)
-                manualOffset = 0
-                wordYPositions = [:]
-                stableTopLineCenter = nil
-                stableLineAdvance = nil
-                allowsNextBackwardTrackingUpdate = false
-                hasAppliedTrackingTarget = false
-                anchoredLayoutWidth = 0
-                anchoredLineSpacing = 0
-                anchoredParagraphBreakBeforeWordIndices = []
-                anchoredPhoneticHintsRevision = 0
-                anchoredPhoneticHintsCount = 0
+                handleWordsChanged()
             }
             .onChange(of: scrollPreservationRevision) { _, newRevision in
-                guard newRevision != lastScrollPreservationRevision else { return }
-                lastScrollPreservationRevision = newRevision
-                manualOffset = 0
-                pendingInlineEditReanchor = true
-                inlineEditReanchorGeneration &+= 1
-                let expectedGen = inlineEditReanchorGeneration
-
-                // One-shot estimated jump if active word was manually scrolled out of the culling window.
-                let targetWordIdx = smoothScroll
-                    ? max(0, min(Int(smoothWordProgress), max(0, words.count - 1)))
-                    : activeWordIndex()
-                if wordYPositions[targetWordIdx] == nil, !words.isEmpty {
-                    let approxLineH = stableLineAdvance ?? ceil(font.ascender - font.descender + font.leading + 8)
-                    if let nearest = wordYPositions.min(by: { abs($0.key - targetWordIdx) < abs($1.key - targetWordIdx) }) {
-                        let estimatedY = nearest.value + CGFloat(targetWordIdx - nearest.key) * (approxLineH * 0.18)
-                        let anchor = readingPosition == .nearTop ? topReadingAnchor : containerHeight * 0.5
-                        scrollOffset = min(initialScrollOffset(containerHeight: containerHeight), anchor - max(0, estimatedY))
-                    }
-                }
-
-                // 50ms fallback handles identical-length edits that don't emit a new WordYPreferenceKey,
-                // without prematurely cancelling the real post-layout preference re-anchor.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    guard inlineEditReanchorGeneration == expectedGen, pendingInlineEditReanchor else { return }
-                    pendingInlineEditReanchor = false
-                    recalculateTracking(containerHeight: containerHeight, force: true)
-                }
+                handleScrollPreservationRevisionChanged(newRevision)
             }
+    }
+
+    private func applyLayoutResetModifiers<Content: View>(to content: Content) -> some View {
+        content
             .onChange(of: font) { _, _ in
                 resetAnchorMetricsAndRecalculate()
             }
@@ -515,97 +470,188 @@ struct SpeechScrollView: View {
                 anchoredLayoutWidth = 0
             }
             .onChange(of: readingPosition) { _, _ in
+                handleReadingPositionChanged()
+            }
+    }
+
+    private func handleWordTap(_ charOffset: Int) {
+        let tappedWordIndex = wordIndex(at: charOffset)
+        manualOffset = 0
+        if charOffset < highlightedCharCount {
+            allowsNextBackwardTrackingUpdate = true
+        }
+        onWordTap?(charOffset)
+        repositionTracking(toWordIndex: tappedWordIndex)
+    }
+
+    private func handleWordYPreferenceChange(_ positions: [Int: CGFloat], effectiveTextWidth: CGFloat) {
+        let wasEmpty = wordYPositions.isEmpty
+        let widthChanged = abs(anchoredLayoutWidth - effectiveTextWidth) > 0.5
+        let spacingChanged = abs(anchoredLineSpacing - effectiveLineSpacing) > 0.5
+        let paragraphLayoutChanged = anchoredParagraphBreakBeforeWordIndices
+            != paragraphBreakBeforeWordIndices
+        let hintsLayoutChanged = anchoredPhoneticHintsRevision != phoneticHintsRevision
+            || anchoredPhoneticHintsCount != phoneticHints.count
+        if widthChanged || spacingChanged || paragraphLayoutChanged || hintsLayoutChanged {
+            hasAppliedTrackingTarget = false
+        }
+        captureStableLineMetrics(from: positions)
+        wordYPositions = positions
+        if pendingInlineEditReanchor, !positions.isEmpty {
+            pendingInlineEditReanchor = false
+            anchoredLayoutWidth = effectiveTextWidth
+            anchoredLineSpacing = effectiveLineSpacing
+            anchoredParagraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
+            anchoredPhoneticHintsRevision = phoneticHintsRevision
+            anchoredPhoneticHintsCount = phoneticHints.count
+            recalculateTracking(containerHeight: containerHeight, force: true)
+            return
+        }
+        if (wasEmpty || widthChanged || spacingChanged || paragraphLayoutChanged || hintsLayoutChanged),
+           !positions.isEmpty {
+            anchoredLayoutWidth = effectiveTextWidth
+            anchoredLineSpacing = effectiveLineSpacing
+            anchoredParagraphBreakBeforeWordIndices = paragraphBreakBeforeWordIndices
+            anchoredPhoneticHintsRevision = phoneticHintsRevision
+            anchoredPhoneticHintsCount = phoneticHints.count
+            recalculateTracking(containerHeight: containerHeight)
+        }
+    }
+
+    private func handleWordsChanged() {
+        if scrollPreservationRevision != lastWordsPreservationRevision {
+            // Mid-take inline edit: keep scrollOffset, wordYPositions, and stable line
+            // metrics intact so SwiftUI equal-PreferenceKey deduplication never leaves
+            // wordYPositions empty or corrupts .nearTop anchor metrics.
+            lastWordsPreservationRevision = scrollPreservationRevision
+            manualOffset = 0
+            pendingInlineEditReanchor = true
+            return
+        }
+        scrollOffset = initialScrollOffset(containerHeight: containerHeight)
+        manualOffset = 0
+        wordYPositions = [:]
+        stableTopLineCenter = nil
+        stableLineAdvance = nil
+        allowsNextBackwardTrackingUpdate = false
+        hasAppliedTrackingTarget = false
+        anchoredLayoutWidth = 0
+        anchoredLineSpacing = 0
+        anchoredParagraphBreakBeforeWordIndices = []
+        anchoredPhoneticHintsRevision = 0
+        anchoredPhoneticHintsCount = 0
+    }
+
+    private func handleScrollPreservationRevisionChanged(_ newRevision: Int) {
+        guard newRevision != lastScrollPreservationRevision else { return }
+        lastScrollPreservationRevision = newRevision
+        manualOffset = 0
+        pendingInlineEditReanchor = true
+        inlineEditReanchorGeneration &+= 1
+        let expectedGen = inlineEditReanchorGeneration
+
+        // One-shot estimated jump if active word was manually scrolled out of the culling window.
+        let targetWordIdx = smoothScroll
+            ? max(0, min(Int(smoothWordProgress), max(0, words.count - 1)))
+            : activeWordIndex()
+        if wordYPositions[targetWordIdx] == nil, !words.isEmpty {
+            let approxLineH = stableLineAdvance ?? ceil(font.ascender - font.descender + font.leading + 8)
+            if let nearest = wordYPositions.min(by: { abs($0.key - targetWordIdx) < abs($1.key - targetWordIdx) }) {
+                let estimatedY = nearest.value + CGFloat(targetWordIdx - nearest.key) * (approxLineH * 0.18)
+                let anchor = readingPosition == .nearTop ? topReadingAnchor : containerHeight * 0.5
+                scrollOffset = min(initialScrollOffset(containerHeight: containerHeight), anchor - max(0, estimatedY))
+            }
+        }
+
+        // 50ms fallback handles identical-length edits that don't emit a new WordYPreferenceKey,
+        // without prematurely cancelling the real post-layout preference re-anchor.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard inlineEditReanchorGeneration == expectedGen, pendingInlineEditReanchor else { return }
+            pendingInlineEditReanchor = false
+            recalculateTracking(containerHeight: containerHeight, force: true)
+        }
+    }
+
+    private func handleReadingPositionChanged() {
+        manualOffset = 0
+        stableTopLineCenter = nil
+        stableLineAdvance = nil
+        allowsNextBackwardTrackingUpdate = false
+        hasAppliedTrackingTarget = false
+
+        if let transitionDuration = readingPositionTransitionDuration {
+            captureStableLineMetrics(from: wordYPositions)
+            readingPositionAnimationGeneration &+= 1
+            let generation = readingPositionAnimationGeneration
+            isAnimatingReadingPositionChange = transitionDuration > 0
+
+            if let animation = readingPositionTransitionAnimation {
+                withAnimation(animation) {
+                    recalculateTracking(containerHeight: containerHeight)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + transitionDuration) {
+                    guard generation == readingPositionAnimationGeneration else { return }
+                    isAnimatingReadingPositionChange = false
+                }
+            } else {
+                recalculateTracking(containerHeight: containerHeight)
+            }
+        } else {
+            scrollOffset = initialScrollOffset(containerHeight: containerHeight)
+            DispatchQueue.main.async {
+                recalculateTracking(containerHeight: containerHeight)
+            }
+        }
+    }
+
+    private func handleScrollWheelDelta(_ delta: CGFloat, containerHeight height: CGFloat) {
+        guard isScrollWheelEnabled else { return }
+        let canScroll = smoothScroll ? isListening : !isListening
+        guard canScroll else { return }
+
+        if smoothScroll && !isUserScrolling {
+            isUserScrolling = true
+            onManualScroll?(true, 0)
+        }
+
+        let maxY = wordYPositions.values.max() ?? 0
+        let maxUp = height * 0.5
+        let maxDown = max(0, maxY - height * 0.5)
+
+        let newOffset = manualOffset + delta
+        let upperBound = maxUp
+        let lowerBound = -maxDown
+
+        if newOffset > upperBound {
+            let over = newOffset - upperBound
+            manualOffset = upperBound + over * 0.2
+        } else if newOffset < lowerBound {
+            let over = lowerBound - newOffset
+            manualOffset = lowerBound - over * 0.2
+        } else {
+            manualOffset = newOffset
+        }
+    }
+
+    private func handleScrollWheelEnd(containerHeight height: CGFloat) {
+        if smoothScroll && isUserScrolling {
+            let newProgress = wordProgressAtCurrentOffset()
+            withAnimation(.easeOut(duration: 0.15)) {
                 manualOffset = 0
-                stableTopLineCenter = nil
-                stableLineAdvance = nil
-                allowsNextBackwardTrackingUpdate = false
-                hasAppliedTrackingTarget = false
+            }
+            isUserScrolling = false
+            allowsNextBackwardTrackingUpdate = true
+            onManualScroll?(false, newProgress)
+        } else {
+            let maxY = wordYPositions.values.max() ?? 0
+            let upperBound = height * 0.5
+            let lowerBound = -max(0, maxY - height * 0.5)
 
-                if let transitionDuration = readingPositionTransitionDuration {
-                    captureStableLineMetrics(from: wordYPositions)
-                    readingPositionAnimationGeneration &+= 1
-                    let generation = readingPositionAnimationGeneration
-                    isAnimatingReadingPositionChange = transitionDuration > 0
-
-                    if let animation = readingPositionTransitionAnimation {
-                        withAnimation(animation) {
-                            recalculateTracking(containerHeight: containerHeight)
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + transitionDuration) {
-                            guard generation == readingPositionAnimationGeneration else { return }
-                            isAnimatingReadingPositionChange = false
-                        }
-                    } else {
-                        recalculateTracking(containerHeight: containerHeight)
-                    }
-                } else {
-                    scrollOffset = initialScrollOffset(containerHeight: containerHeight)
-                    DispatchQueue.main.async {
-                        recalculateTracking(containerHeight: containerHeight)
-                    }
+            if manualOffset > upperBound || manualOffset < lowerBound {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                    manualOffset = min(upperBound, max(lowerBound, manualOffset))
                 }
             }
-            .onAppear {
-                containerHeight = geo.size.height
-                lastScrollPreservationRevision = scrollPreservationRevision
-                lastWordsPreservationRevision = scrollPreservationRevision
-                scrollOffset = initialScrollOffset(containerHeight: containerHeight)
-            }
-            .overlay(
-                ScrollWheelView(
-                    onScroll: { delta in
-                        guard isScrollWheelEnabled else { return }
-                        let canScroll = smoothScroll ? isListening : !isListening
-                        guard canScroll else { return }
-
-                        if smoothScroll && !isUserScrolling {
-                            isUserScrolling = true
-                            onManualScroll?(true, 0)
-                        }
-
-                        let maxY = wordYPositions.values.max() ?? 0
-                        let h = geo.size.height
-                        let maxUp = h * 0.5
-                        let maxDown = max(0, maxY - h * 0.5)
-
-                        let newOffset = manualOffset + delta
-                        let upperBound = maxUp
-                        let lowerBound = -maxDown
-
-                        if newOffset > upperBound {
-                            let over = newOffset - upperBound
-                            manualOffset = upperBound + over * 0.2
-                        } else if newOffset < lowerBound {
-                            let over = lowerBound - newOffset
-                            manualOffset = lowerBound - over * 0.2
-                        } else {
-                            manualOffset = newOffset
-                        }
-                    },
-                    onScrollEnd: {
-                        if smoothScroll && isUserScrolling {
-                            let newProgress = wordProgressAtCurrentOffset()
-                            withAnimation(.easeOut(duration: 0.15)) {
-                                manualOffset = 0
-                            }
-                            isUserScrolling = false
-                            allowsNextBackwardTrackingUpdate = true
-                            onManualScroll?(false, newProgress)
-                        } else {
-                            let maxY = wordYPositions.values.max() ?? 0
-                            let h = geo.size.height
-                            let upperBound = h * 0.5
-                            let lowerBound = -max(0, maxY - h * 0.5)
-
-                            if manualOffset > upperBound || manualOffset < lowerBound {
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                                    manualOffset = min(upperBound, max(lowerBound, manualOffset))
-                                }
-                            }
-                        }
-                    }
-                )
-            )
         }
     }
 

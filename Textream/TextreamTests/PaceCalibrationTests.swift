@@ -964,7 +964,7 @@ final class PaceCalibrationTests: XCTestCase {
         let paceTransport = InMemoryPaceCalibrationSyncTransport()
         let scriptTransport = InMemoryScriptSyncTransport()
         let store = ScriptLibraryStore(
-            persistence: ScriptLibraryPersistence(directoryURL: tempDir),
+            persistence: ScriptLibraryPersistence(fileURL: tempDir.appendingPathComponent("scripts.json")),
             syncCoordinator: ScriptSyncCoordinator(transport: scriptTransport),
             notifyService: false,
             baselineWPMProvider: { settings.calibratedBaselineWPM },
