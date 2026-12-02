@@ -840,6 +840,13 @@ nonisolated enum SlashCommandDetector {
     }
 }
 
+nonisolated enum SlashCommandKeyEvent: Equatable, Hashable, Sendable {
+    case moveUp
+    case moveDown
+    case confirm
+    case dismiss
+}
+
 /// Shared value-type session state for the inline `/` autocomplete picker across macOS & iOS.
 nonisolated struct SlashCommandSessionState: Equatable, Sendable {
     var activeMatch: SlashCommandMatch? = nil

@@ -38,6 +38,8 @@ struct RootView: View {
     @State private var formatUndoCanUndo = false
     @State private var formatUndoTask: Task<Void, Never>?
     @State private var lastFormattedScript: String?
+    @State private var slashSession = SlashCommandSessionState()
+    @State private var snippetDraftTrigger: String? = nil
 
     init(model: AppModel, initialShowSpeakabilitySheet: Bool = false) {
         self.model = model
@@ -298,6 +300,21 @@ struct RootView: View {
                     onExportCompleted: nil
                 )
                 .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $model.isShowingSnippetsSheet, onDismiss: {
+                snippetDraftTrigger = nil
+            }) {
+                StudioSnippetsSheet(
+                    model: model,
+                    initialCreateTrigger: snippetDraftTrigger,
+                    onInsertSnippet: { snippet in
+                        appendSnippetToInlineScript(snippet)
+                    }
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .onChange(of: editorDocumentIdentity) { _, _ in
+                slashSession.resetForDocumentChange()
             }
             .onChange(of: tableRead.activePageIndex) { _, pageIndex in
                 guard tableRead.isPlaying, pageIndex != model.currentPageIndex else { return }
@@ -783,12 +800,54 @@ struct RootView: View {
                         inspectedDiagnostic = nil
                         isInlineScriptEditorFocused = false
                         isShowingSpeakabilitySheet = true
+                    },
+                    isSlashMenuOpen: slashSession.isOpen && !model.isShowingSnippetsSheet,
+                    slashInsertRequest: slashSession.pendingInsertCommand,
+                    onSlashMatchChanged: { match in
+                        slashSession.updateMatch(match)
+                        if let active = slashSession.activeMatch {
+                            slashSession.clampSelection(matchCount: model.filteredSnippets(query: active.query).count)
+                        }
+                    },
+                    onSlashKeyCommand: { event in
+                        handleInlineSlashKeyCommand(event)
+                    },
+                    onConsumeSlashInsertRequest: { id in
+                        if slashSession.pendingInsertCommand?.id == id {
+                            slashSession.pendingInsertCommand = nil
+                        }
+                    },
+                    onAccessibilityInsertSnippet: {
+                        snippetDraftTrigger = nil
+                        isInlineScriptEditorFocused = false
+                        model.isShowingSnippetsSheet = true
                     }
                 )
                 .padding(2)
                 .frame(maxWidth: .infinity, minHeight: 110, maxHeight: .infinity)
 
-                if let summary = formatUndoSummary {
+                if let activeMatch = slashSession.activeMatch, !model.isShowingSnippetsSheet {
+                    let matches = model.filteredSnippets(query: activeMatch.query)
+                    SlashCommandTrayView(
+                        query: activeMatch.query,
+                        matches: matches,
+                        selectedIndex: min(slashSession.selectedIndex, max(0, matches.count - 1)),
+                        onSelect: { snippet in
+                            slashSession.requestInsertion(of: snippet, documentIdentity: editorDocumentIdentity)
+                        },
+                        onCreateWithTrigger: { query in
+                            slashSession.dismiss(suppressCurrentToken: false)
+                            snippetDraftTrigger = query
+                            isInlineScriptEditorFocused = false
+                            model.isShowingSnippetsSheet = true
+                        },
+                        onDismiss: {
+                            slashSession.dismiss()
+                        }
+                    )
+                    .padding(.bottom, 4)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                } else if let summary = formatUndoSummary {
                     SpeakabilityEditorOverlayPill(
                         content: .formatUndo(summary: summary, canUndo: formatUndoCanUndo),
                         onInspectAll: nil,
@@ -817,6 +876,7 @@ struct RootView: View {
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: inspectedDiagnostic?.id)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatUndoSummary)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: slashSession.isOpen)
 
             editorBottomUtilityBar
         }
@@ -829,6 +889,47 @@ struct RootView: View {
         )
         .onDrop(of: ScriptImportFormat.allowedContentTypes, isTargeted: $isDroppingDocument) { providers in
             handleDroppedDocumentProviders(providers)
+        }
+    }
+
+    private func handleInlineSlashKeyCommand(_ event: SlashCommandKeyEvent) -> Bool {
+        guard let activeMatch = slashSession.activeMatch else { return false }
+        let matches = model.filteredSnippets(query: activeMatch.query)
+        switch event {
+        case .moveUp:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: -1, matchCount: matches.count)
+            return true
+        case .moveDown:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: 1, matchCount: matches.count)
+            return true
+        case .confirm:
+            guard !matches.isEmpty else {
+                slashSession.dismiss(suppressCurrentToken: false)
+                snippetDraftTrigger = activeMatch.query
+                isInlineScriptEditorFocused = false
+                model.isShowingSnippetsSheet = true
+                return true
+            }
+            let idx = min(slashSession.selectedIndex, matches.count - 1)
+            slashSession.requestInsertion(of: matches[idx], documentIdentity: editorDocumentIdentity)
+            return true
+        case .dismiss:
+            slashSession.dismiss()
+            return true
+        }
+    }
+
+    private func appendSnippetToInlineScript(_ snippet: StudioSnippet) {
+        let insertion = snippet.insertionText
+        guard !insertion.isEmpty else { return }
+        if model.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            model.script = insertion
+        } else if model.script.hasSuffix("\n") || model.script.hasSuffix(" ") {
+            model.script += insertion
+        } else {
+            model.script += "\n\n" + insertion
         }
     }
 
@@ -1040,12 +1141,45 @@ struct RootView: View {
         .accessibilityIdentifier("iosAudioStudioMenuButton")
     }
 
+    private func iosSnippetsButton(compact: Bool, allowWrapping: Bool = false) -> some View {
+        Button {
+            snippetDraftTrigger = nil
+            isInlineScriptEditorFocused = false
+            model.isShowingSnippetsSheet = true
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "text.badge.plus")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                if !compact {
+                    Text("Snippets")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(allowWrapping ? nil : 1)
+                        .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
+                }
+            }
+            .padding(.horizontal, compact ? 10 : 10)
+            .padding(.vertical, allowWrapping ? 8 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Studio Snippets")
+        .accessibilityIdentifier("iosSnippetsButton")
+    }
+
     @ViewBuilder
     private var editorBottomUtilityBar: some View {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 8) {
                 if !canFormatScript {
-                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                    Text("Use [cues], **bold**, # chapters, and / snippets. Cues and chapter headers are skipped while following your voice.")
                         .font(.caption2)
                         .foregroundStyle(palette.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1057,6 +1191,7 @@ struct RootView: View {
                     rambleButton(allowWrapping: true)
                     formatForTeleprompterButton(compact: false, allowWrapping: true)
                 }
+                iosSnippetsButton(compact: false, allowWrapping: true)
                 iosTableReadButton(compact: false, allowWrapping: true)
                 iosAudioStudioMenu(compact: false, allowWrapping: true)
             }
@@ -1064,23 +1199,25 @@ struct RootView: View {
         } else if !canFormatScript {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                    Text("Use [cues], **bold**, # chapters, and / snippets. Cues and chapter headers are skipped while following your voice.")
                         .font(.caption2)
                         .foregroundStyle(palette.textTertiary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
+                    iosSnippetsButton(compact: true)
                     iosTableReadButton(compact: true)
                     iosAudioStudioMenu(compact: false)
                     rambleButton(allowWrapping: false)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                    Text("Use [cues], **bold**, # chapters, and / snippets. Cues and chapter headers are skipped while following your voice.")
                         .font(.caption2)
                         .foregroundStyle(palette.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
+                        iosSnippetsButton(compact: false)
                         iosTableReadButton(compact: false)
                         iosAudioStudioMenu(compact: false)
                         Spacer(minLength: 4)
@@ -1095,13 +1232,14 @@ struct RootView: View {
                     if model.speakabilityLinterEnabled {
                         speakabilityPillButton(compact: false)
                     } else {
-                        Text("Use [cues], **bold**, # chapters")
+                        Text("Use [cues], **bold**, # chapters, / snippets")
                             .font(.caption2)
                             .foregroundStyle(palette.textTertiary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     Spacer(minLength: 4)
+                    iosSnippetsButton(compact: false)
                     iosTableReadButton(compact: true)
                     iosAudioStudioMenu(compact: false)
                     rambleButton(allowWrapping: false)
@@ -1114,6 +1252,7 @@ struct RootView: View {
                         speakabilityPillButton(compact: true)
                     }
                     Spacer(minLength: 4)
+                    iosSnippetsButton(compact: true)
                     iosTableReadButton(compact: true)
                     iosAudioStudioMenu(compact: true)
                     rambleButton(allowWrapping: false)
@@ -1734,6 +1873,9 @@ private struct ExpandedScriptEditor: View {
     @State private var formatUndoCanUndo = false
     @State private var formatUndoTask: Task<Void, Never>?
     @State private var lastFormattedDraft: String?
+    @State private var slashSession = SlashCommandSessionState()
+    @State private var isShowingSnippetsSheet = false
+    @State private var snippetDraftTrigger: String? = nil
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -1938,6 +2080,27 @@ private struct ExpandedScriptEditor: View {
                             inspectedDiagnostic = nil
                             isEditorFocused = false
                             isShowingSpeakabilitySheet = true
+                        },
+                        isSlashMenuOpen: slashSession.isOpen && !isShowingSnippetsSheet,
+                        slashInsertRequest: slashSession.pendingInsertCommand,
+                        onSlashMatchChanged: { match in
+                            slashSession.updateMatch(match)
+                            if let active = slashSession.activeMatch {
+                                slashSession.clampSelection(matchCount: model.filteredSnippets(query: active.query).count)
+                            }
+                        },
+                        onSlashKeyCommand: { event in
+                            handleExpandedSlashKeyCommand(event)
+                        },
+                        onConsumeSlashInsertRequest: { id in
+                            if slashSession.pendingInsertCommand?.id == id {
+                                slashSession.pendingInsertCommand = nil
+                            }
+                        },
+                        onAccessibilityInsertSnippet: {
+                            snippetDraftTrigger = nil
+                            isEditorFocused = false
+                            isShowingSnippetsSheet = true
                         }
                     )
                     .scrollDismissesKeyboard(.interactively)
@@ -1945,7 +2108,29 @@ private struct ExpandedScriptEditor: View {
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    if let summary = formatUndoSummary {
+                    if let activeMatch = slashSession.activeMatch, !isShowingSnippetsSheet {
+                        let matches = model.filteredSnippets(query: activeMatch.query)
+                        SlashCommandTrayView(
+                            query: activeMatch.query,
+                            matches: matches,
+                            selectedIndex: min(slashSession.selectedIndex, max(0, matches.count - 1)),
+                            onSelect: { snippet in
+                                slashSession.requestInsertion(of: snippet, documentIdentity: editorDocumentIdentity)
+                            },
+                            onCreateWithTrigger: { query in
+                                slashSession.dismiss(suppressCurrentToken: false)
+                                snippetDraftTrigger = query
+                                isEditorFocused = false
+                                isShowingSnippetsSheet = true
+                            },
+                            onDismiss: {
+                                slashSession.dismiss()
+                            }
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    } else if let summary = formatUndoSummary {
                         SpeakabilityEditorOverlayPill(
                             content: .formatUndo(summary: summary, canUndo: formatUndoCanUndo),
                             onInspectAll: nil,
@@ -1977,6 +2162,7 @@ private struct ExpandedScriptEditor: View {
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: inspectedDiagnostic?.id)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatUndoSummary)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: slashSession.isOpen)
             }
             .background(AppBackground().ignoresSafeArea())
             .navigationTitle(model.activeScript?.displayTitle ?? "Edit Script")
@@ -1991,6 +2177,13 @@ private struct ExpandedScriptEditor: View {
                 }
 
                 ToolbarItemGroup(placement: .keyboard) {
+                    Button {
+                        snippetDraftTrigger = nil
+                        isEditorFocused = false
+                        isShowingSnippetsSheet = true
+                    } label: {
+                        Label("Snippets", systemImage: "text.badge.plus")
+                    }
                     Button {
                         triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
                     } label: {
@@ -2025,6 +2218,18 @@ private struct ExpandedScriptEditor: View {
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $isShowingSnippetsSheet, onDismiss: {
+                snippetDraftTrigger = nil
+            }) {
+                StudioSnippetsSheet(
+                    model: model,
+                    initialCreateTrigger: snippetDraftTrigger,
+                    onInsertSnippet: { snippet in
+                        appendSnippetToExpandedDraft(snippet)
+                    }
+                )
                 .preferredColorScheme(model.appAppearance.colorScheme)
             }
         }
@@ -2068,6 +2273,48 @@ private struct ExpandedScriptEditor: View {
             formatUndoTask?.cancel()
             commitDraft()
         }
+    }
+
+    private func handleExpandedSlashKeyCommand(_ event: SlashCommandKeyEvent) -> Bool {
+        guard let activeMatch = slashSession.activeMatch else { return false }
+        let matches = model.filteredSnippets(query: activeMatch.query)
+        switch event {
+        case .moveUp:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: -1, matchCount: matches.count)
+            return true
+        case .moveDown:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: 1, matchCount: matches.count)
+            return true
+        case .confirm:
+            guard !matches.isEmpty else {
+                slashSession.dismiss(suppressCurrentToken: false)
+                snippetDraftTrigger = activeMatch.query
+                isEditorFocused = false
+                isShowingSnippetsSheet = true
+                return true
+            }
+            let idx = min(slashSession.selectedIndex, matches.count - 1)
+            slashSession.requestInsertion(of: matches[idx], documentIdentity: editorDocumentIdentity)
+            return true
+        case .dismiss:
+            slashSession.dismiss()
+            return true
+        }
+    }
+
+    private func appendSnippetToExpandedDraft(_ snippet: StudioSnippet) {
+        let insertion = snippet.insertionText
+        guard !insertion.isEmpty else { return }
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft = insertion
+        } else if draft.hasSuffix("\n") || draft.hasSuffix(" ") {
+            draft += insertion
+        } else {
+            draft += "\n\n" + insertion
+        }
+        hasLocalEdits = true
     }
 
     private func commitDraft() {
