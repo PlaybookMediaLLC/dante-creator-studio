@@ -860,7 +860,7 @@ final class ScriptLibraryStore {
         var didScheduleSync = false
         if update.hasChanges {
             allScripts = ScriptLibraryPersistence.sorted(update.scripts)
-            scripts = allScripts.filter { !$0.isDeleted }
+            refreshDerivedVisibleScripts()
             persistence.save(allScripts)
             if triggerCloudSync && update.shouldTriggerSync {
                 scheduleSync()
@@ -944,13 +944,19 @@ final class ScriptLibraryStore {
         allScripts[idx] = candidate
         if immediateDiskWrite {
             allScripts = ScriptLibraryPersistence.sorted(allScripts)
-            scripts = allScripts.filter { !$0.isDeleted }
+            refreshDerivedVisibleScripts()
         } else if let visibleIdx = scripts.firstIndex(where: { $0.id == candidate.id }) {
             // Update in place during debounced typing to avoid O(N log N) library resort on every keystroke.
             scripts[visibleIdx] = candidate
+            if let groupID = ScriptLanguageVariants.validatedGroupID(candidate.linkedVariantGroupID),
+               var bucket = variantGroupIndex[groupID],
+               let bucketIdx = bucket.firstIndex(where: { $0.id == candidate.id }) {
+                bucket[bucketIdx] = candidate
+                variantGroupIndex[groupID] = bucket
+            }
         } else {
             allScripts = ScriptLibraryPersistence.sorted(allScripts)
-            scripts = allScripts.filter { !$0.isDeleted }
+            refreshDerivedVisibleScripts()
         }
         persistScripts(immediateDiskWrite: immediateDiskWrite)
         scheduleSync()
@@ -979,7 +985,7 @@ final class ScriptLibraryStore {
         candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
         allScripts[idx] = candidate
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        scripts = allScripts.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         persistScripts(immediateDiskWrite: true)
         scheduleSync()
         scheduleLANBroadcast()
@@ -1148,11 +1154,11 @@ final class ScriptLibraryStore {
             selectedScriptID = variant.id
             syncActiveScriptToService(variant)
             flushPendingLibrarySave()
+            localFileSync.setActiveScript(variant.id)
             scheduleSync()
             scheduleLANBroadcast()
         case .existing(let existing):
-            selectedScriptID = existing.id
-            syncActiveScriptToService(existing)
+            selectScript(existing)
         case .groupLimitReached, .invalidLocale, .sourceNotFound:
             break
         }
@@ -1340,7 +1346,7 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         let updated = allScripts[idx]
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        scripts = allScripts.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         flushPendingLibrarySave()
         if scriptID == selectedScriptID {
             if notifyService,
