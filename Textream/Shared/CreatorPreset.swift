@@ -116,16 +116,48 @@ nonisolated struct CreatorPreset: Identifiable, Hashable, Sendable {
         id == .shortsReels
     }
 
+    /// Relative WPM offset from the 150 WPM neutral studio baseline
+    /// (YouTube +0, Shorts +15, Podcast -10, Keynote -15).
+    var baselineWPMOffset: Int {
+        targetWPM - ScriptMetrics.defaultWPM
+    }
+
+    /// Computes the effective target WPM for this preset given the creator's
+    /// personal baseline WPM (or returns the factory preset target when uncalibrated).
+    func targetWPM(forBaseline baselineWPM: Int?) -> Int {
+        guard let baselineWPM else { return targetWPM }
+        let safeBaseline = ScriptMetrics.clampedWPM(baselineWPM)
+        return ScriptMetrics.clampedWPM(safeBaseline + baselineWPMOffset)
+    }
+
+    static func effectiveTargetWPM(
+        for presetID: CreatorPresetID?,
+        baseline baselineWPM: Int?
+    ) -> Int {
+        if let presetID {
+            return preset(for: presetID).targetWPM(forBaseline: baselineWPM)
+        }
+        if let baselineWPM {
+            return ScriptMetrics.clampedWPM(baselineWPM)
+        }
+        return ScriptMetrics.defaultWPM
+    }
+
     var badgeLabel: String {
+        badgeLabel(forBaseline: nil)
+    }
+
+    func badgeLabel(forBaseline baselineWPM: Int?) -> String {
+        let wpm = targetWPM(forBaseline: baselineWPM)
         switch id {
         case .youtubeStudio:
-            return "\(targetWPM) WPM · 16:9"
+            return "\(wpm) WPM · 16:9"
         case .shortsReels:
-            return "60s Target · \(targetWPM) WPM"
+            return "60s Target · \(wpm) WPM"
         case .podcastInterview:
-            return "\(targetWPM) WPM · Ad-lib Safe"
+            return "\(wpm) WPM · Ad-lib Safe"
         case .keynoteLive:
-            return "\(targetWPM) WPM · Multi-Slide"
+            return "\(wpm) WPM · Multi-Slide"
         }
     }
 
