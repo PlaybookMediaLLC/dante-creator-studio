@@ -337,6 +337,89 @@ class AppcastGeneratorTests(unittest.TestCase):
             )
             self.assertNotEqual(bad.returncode, 0)
 
+    def test_structured_release_notes_filter_mac_public_and_preserve_sections(self):
+        md = """
+# [1.14.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.13.0...v1.14.0) (2026-12-02)
+
+### Features
+
+* **updates:** bottom-right floating update card with changelog dropdown ([abc1234](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/abc1234)), closes #130
+* **ios:** camera rig controls on iPhone ([def5678](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/def5678))
+* **ci:** cache SwiftPM artifacts ([1112223](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/1112223))
+
+### Bug Fixes
+
+* prevent <script>alert(1)</script> injection in notes ([4445556](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/4445556))
+* **web:** fix dark mode button ([7778889](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/7778889))
+"""
+        xml_text = appcast.generate_appcast_xml(
+            version="1.14.0",
+            build_number="140",
+            download_url="https://github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.14.0/Dante-for-Creators-macOS-universal.app.zip",
+            byte_length=12_345_678,
+            ed_signature=VALID_SIG,
+            release_notes_url="https://creators.usedante.app/changelog#v1-14-0",
+            release_notes=md,
+            filter_mac_public=True,
+        )
+        items = appcast.validate_appcast_xml(xml_text, expected_archive_size=12_345_678)
+        self.assertEqual(items[0]["version"], "1.14.0")
+
+        root = ET.fromstring(xml_text)
+        desc = root.find("./channel/item/description").text or ""
+        link = root.findtext(f"./channel/item/{{{appcast.SPARKLE_NS}}}releaseNotesLink")
+        self.assertEqual(link, "https://creators.usedante.app/changelog#v1-14-0")
+        self.assertIn("<h4>Features</h4>", desc)
+        self.assertIn("<h4>Bug Fixes</h4>", desc)
+        self.assertIn("updates: bottom-right floating update card with changelog dropdown", desc)
+        self.assertIn("prevent &lt;script&gt;alert(1)&lt;/script&gt; injection in notes", desc)
+        self.assertNotIn("<script>", desc)
+        self.assertNotIn("iPhone", desc)
+        self.assertNotIn("SwiftPM", desc)
+        self.assertNotIn("dark mode button", desc)
+        self.assertNotIn("abc1234", desc)
+
+    def test_extract_release_notes_from_semantic_release_dry_run_log_and_cli(self):
+        dry_log = """
+[4:00:01 PM] [semantic-release] › ℹ  The next release version is 1.14.0
+[4:00:01 PM] [semantic-release] › ℹ  Start step "generateNotes" of plugin "@semantic-release/release-notes-generator"
+[4:00:02 PM] [semantic-release] › ✔  Completed step "generateNotes" of plugin "@semantic-release/release-notes-generator"
+[4:00:02 PM] [semantic-release] › ℹ  Release note for version 1.14.0:
+# [1.14.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.13.0...v1.14.0) (2026-12-02)
+
+### Features
+
+* bottom-right floating update card ([abc1234](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/abc1234))
+
+[4:00:02 PM] [semantic-release] › ⚠  Skip step "prepare" of plugin "@semantic-release/changelog" in dry-run mode
+"""
+        extracted = appcast.extract_release_notes_from_semantic_release_log(dry_log)
+        self.assertIsNotNone(extracted)
+        assert extracted is not None
+        self.assertIn("### Features", extracted)
+        self.assertIn("bottom-right floating update card", extracted)
+        self.assertNotIn("Skip step", extracted)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "dry.log"
+            out_path = Path(tmp) / "notes.md"
+            log_path.write_text(dry_log, encoding="utf-8")
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/generate_appcast.py"),
+                    "extract-notes",
+                    "--dry-run-log", str(log_path),
+                    "--output", str(out_path),
+                ],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("Extracted", res.stdout)
+            written = out_path.read_text(encoding="utf-8")
+            self.assertIn("bottom-right floating update card", written)
+
 
 if __name__ == "__main__":
     unittest.main()

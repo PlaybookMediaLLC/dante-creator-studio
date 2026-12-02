@@ -304,6 +304,75 @@ final class DanteScreenshotCaptureTests: XCTestCase {
 
         try captureIssue22Screenshots(outputDir: outputDir)
         try captureIssue29Screenshots(outputDir: outputDir)
+        try captureUpdateCardScreenshots(outputDir: outputDir)
+    }
+
+    private func captureUpdateCardScreenshots(outputDir: URL) throws {
+        let savedDirectorMode = NotchSettings.shared.directorModeEnabled
+        let savedAppearance = NotchSettings.shared.appAppearance
+        defer {
+            NotchSettings.shared.directorModeEnabled = savedDirectorMode
+            NotchSettings.shared.appAppearance = savedAppearance
+            savedAppearance.applyToApplication()
+        }
+
+        NotchSettings.shared.directorModeEnabled = false
+
+        let sampleNotes = AppUpdateReleaseNotesParser.parse(
+            rawDescription: """
+            <h3>Dante for Creators 1.14.0</h3>
+            <h4>Features</h4>
+            <ul>
+              <li>Floating bottom-right update card with Restart to Update CTA</li>
+              <li>Interactive changelog dropdown with categorized release highlights</li>
+              <li>Section Runtime Budget Bar above the script editor</li>
+            </ul>
+            <h4>Bug Fixes</h4>
+            <ul>
+              <li>Postpones relaunch automatically while a teleprompter take is active</li>
+              <li>Restores scroll position cleanly after mid-take edits</li>
+            </ul>
+            """,
+            version: "1.14.0",
+            buildNumber: "140",
+            publishedAt: Date(timeIntervalSince1970: 1_796_227_200),
+            releaseNotesURL: URL(string: "https://creators.usedante.app/changelog#v1-14-0")
+        )
+        let previewModel = AppUpdateCardModel(
+            phase: .readyToInstall(version: "1.14.0"),
+            currentVersion: "1.13.0",
+            releaseNotes: sampleNotes,
+            deferralNotice: nil
+        )
+
+        let specs: [(filename: String, appearance: AppAppearance, scheme: ColorScheme, expanded: Bool)] = [
+            ("macos-update-card-dark.png", .dark, .dark, false),
+            ("macos-update-card-dropdown-dark.png", .dark, .dark, true),
+            ("macos-update-card-light.png", .light, .light, false),
+            ("macos-update-card-dropdown-light.png", .light, .light, true),
+        ]
+
+        let size = NSSize(width: 1180, height: 740)
+        for spec in specs {
+            NotchSettings.shared.appAppearance = spec.appearance
+            spec.appearance.applyToApplication()
+
+            let view = ContentView(
+                initialWorkspaceView: .editor,
+                initialUpdateCardPreview: previewModel,
+                initialShowUpdateDropdown: spec.expanded
+            )
+            .preferredColorScheme(spec.scheme)
+            .frame(width: size.width, height: size.height)
+
+            let png = try renderPNG(
+                view: view,
+                size: size,
+                appearanceName: spec.scheme == .dark ? .darkAqua : .aqua
+            )
+            try png.write(to: outputDir.appendingPathComponent(spec.filename))
+            XCTAssertGreaterThan(png.count, 10_000, "Screenshot \(spec.filename) unexpectedly small")
+        }
     }
 
     private func captureIssue29Screenshots(outputDir: URL) throws {

@@ -95,24 +95,126 @@ def is_allowed_https_url(
     return True
 
 
-def render_safe_release_notes_html(notes: str | None, version: str) -> str | None:
-    """Convert plain/markdown release notes into safe escaped HTML bullet list."""
+INTERNAL_CHANGELOG_SCOPES = frozenset({
+    "build", "chore", "ci", "deps", "docs", "ios", "release", "sync", "test", "tests", "web",
+})
+UNRELEASED_MAC_CLAIMS_RE = re.compile(r"\b(?:iOS|iPhone|iPad|App Store|iCloud|CloudKit)\b", re.IGNORECASE)
+SCOPE_PREFIX_RE = re.compile(r"^\*\*([^*:]+):\*\*")
+TRAILING_LINK_REF_RE = re.compile(r"\s*\(\[[^\]]+\]\([^)]*\)\)")
+MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+BOLD_SCOPE_RE = re.compile(r"\*\*([^*]+?):\*\*\s*")
+CLOSES_CLAUSE_RE = re.compile(r",?\s+closes\s+#\S+(?:\s+#\S+)*\s*$", re.IGNORECASE)
+RELEASE_TITLE_HEADING_RE = re.compile(
+    r"^#{1,2}\s+\[?\d+\.\d+\.\d+\]?(?:\([^)]*\))?(?:\s+\(\d{4}-\d{2}-\d{2}\))?\s*$"
+)
+SEMANTIC_RELEASE_NOTES_HEADER_RE = re.compile(
+    r"Release note for version \d+\.\d+\.\d+:\s*$"
+)
+SEMANTIC_RELEASE_LOG_PREFIX_RE = re.compile(r"^\[[^\]]+\]\s+\[semantic-release\]")
+
+
+def _clean_changelog_entry(raw: str) -> str:
+    text = TRAILING_LINK_REF_RE.sub("", raw)
+    text = MARKDOWN_LINK_RE.sub(r"\1", text)
+    text = BOLD_SCOPE_RE.sub(r"\1: ", text)
+    text = CLOSES_CLAUSE_RE.sub("", text)
+    return " ".join(text.split()).strip()
+
+
+def _is_public_mac_entry(raw: str) -> bool:
+    scope_match = SCOPE_PREFIX_RE.match(raw)
+    if scope_match and scope_match.group(1).strip().lower() in INTERNAL_CHANGELOG_SCOPES:
+        return False
+    return not UNRELEASED_MAC_CLAIMS_RE.search(_clean_changelog_entry(raw))
+
+
+def extract_release_notes_from_semantic_release_log(log_text: str) -> str | None:
+    """Extract the Markdown release notes block emitted by `semantic-release --dry-run`."""
+    if not log_text:
+        return None
+    lines = log_text.splitlines()
+    start_idx: int | None = None
+    for idx, line in enumerate(lines):
+        if SEMANTIC_RELEASE_NOTES_HEADER_RE.search(line.strip()):
+            start_idx = idx + 1
+            break
+    if start_idx is None:
+        return None
+
+    collected: list[str] = []
+    for line in lines[start_idx:]:
+        stripped = line.strip()
+        if SEMANTIC_RELEASE_LOG_PREFIX_RE.match(stripped):
+            break
+        collected.append(line)
+    notes = "\n".join(collected).strip()
+    return notes or None
+
+
+def render_safe_release_notes_html(
+    notes: str | None,
+    version: str,
+    *,
+    filter_mac_public: bool = False,
+    max_items: int = 16,
+) -> str | None:
+    """Convert plain/markdown release notes into safe escaped HTML sections & bullets."""
     if not notes or not notes.strip():
         return None
-    lines: list[str] = []
+
+    sections: list[tuple[str | None, list[str]]] = []
+    current_section: str | None = None
+    total_items = 0
+
     for raw_line in notes.splitlines():
         stripped = raw_line.strip()
         if not stripped:
             continue
-        cleaned = stripped.lstrip("#*-• ").strip()
-        if cleaned:
-            lines.append(f"<li>{html.escape(cleaned)}</li>")
-        if len(lines) >= 12:
+        if RELEASE_TITLE_HEADING_RE.match(stripped):
+            continue
+        if stripped.startswith("### "):
+            sec_title = stripped.lstrip("# ").strip()
+            if sec_title and "dante for creators" not in sec_title.lower():
+                current_section = sec_title
+            continue
+        if stripped.startswith("#"):
+            heading_body = stripped.lstrip("# ").strip()
+            if not heading_body or "dante for creators" in heading_body.lower() or heading_body.lower() in {
+                version.lower(), f"v{version.lower()}", f"version {version.lower()}"
+            }:
+                continue
+            current_section = heading_body
+            continue
+
+        bullet_raw = stripped
+        if bullet_raw[0] in ("*", "-", "•"):
+            bullet_raw = bullet_raw[1:].strip()
+        if not bullet_raw:
+            continue
+        if filter_mac_public and not _is_public_mac_entry(bullet_raw):
+            continue
+        cleaned = _clean_changelog_entry(bullet_raw)
+        if not cleaned:
+            continue
+
+        if sections and sections[-1][0] == current_section:
+            sections[-1][1].append(f"<li>{html.escape(cleaned)}</li>")
+        else:
+            sections.append((current_section, [f"<li>{html.escape(cleaned)}</li>"]))
+        total_items += 1
+        if total_items >= max_items:
             break
-    if not lines:
+
+    if total_items == 0:
         return None
+
     heading = html.escape(f"Dante for Creators {version}")
-    return f"<h3>{heading}</h3><ul>{''.join(lines)}</ul>"
+    parts = [f"<h3>{heading}</h3>"]
+    for sec_title, items in sections:
+        if sec_title:
+            parts.append(f"<h4>{html.escape(sec_title)}</h4>")
+        parts.append(f"<ul>{''.join(items)}</ul>")
+    return "".join(parts)
 
 
 def build_item_element(
@@ -125,6 +227,7 @@ def build_item_element(
     minimum_system_version: str = "15.0",
     release_notes_url: str = CHANNEL_LINK,
     release_notes: str | None = None,
+    filter_mac_public: bool = False,
     pub_date: datetime | None = None,
 ) -> ET.Element:
     if not SEMVER_RE.match(version):
@@ -152,7 +255,11 @@ def build_item_element(
     ET.SubElement(item, f"{{{SPARKLE_NS}}}minimumSystemVersion").text = minimum_system_version
     ET.SubElement(item, f"{{{SPARKLE_NS}}}releaseNotesLink").text = release_notes_url
 
-    notes_html = render_safe_release_notes_html(release_notes, version)
+    notes_html = render_safe_release_notes_html(
+        release_notes,
+        version,
+        filter_mac_public=filter_mac_public,
+    )
     if notes_html:
         ET.SubElement(item, "description").text = notes_html
 
@@ -255,6 +362,7 @@ def generate_appcast_xml(
     minimum_system_version: str = "15.0",
     release_notes_url: str = CHANNEL_LINK,
     release_notes: str | None = None,
+    filter_mac_public: bool = False,
     previous_appcast_xml: str | None = None,
     max_items: int = 10,
     pub_date: datetime | None = None,
@@ -278,6 +386,7 @@ def generate_appcast_xml(
         minimum_system_version=minimum_system_version,
         release_notes_url=release_notes_url,
         release_notes=release_notes,
+        filter_mac_public=filter_mac_public,
         pub_date=pub_date,
     )
     channel.append(latest_item)
@@ -406,6 +515,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         minimum_system_version=args.min_macos,
         release_notes_url=args.release_notes_url,
         release_notes=notes,
+        filter_mac_public=args.filter_mac_changelog,
         previous_appcast_xml=previous_xml,
         max_items=args.max_items,
     )
@@ -436,6 +546,16 @@ def _cmd_check_key_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_extract_notes(args: argparse.Namespace) -> int:
+    log_text = Path(args.dry_run_log).read_text(encoding="utf-8", errors="replace")
+    notes = extract_release_notes_from_semantic_release_log(log_text) or ""
+    output_path = Path(args.output)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(notes + ("\n" if notes else ""), encoding="utf-8")
+    print(f"Extracted {len(notes)} bytes of release notes to {output_path}.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate and validate Sparkle 2 appcast.xml feeds.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -451,6 +571,11 @@ def main(argv: list[str] | None = None) -> int:
     gen.add_argument("--release-notes-url", default=CHANNEL_LINK, help="URL to full changelog")
     gen.add_argument("--release-notes", help="Inline release notes text")
     gen.add_argument("--release-notes-file", help="Path to a release notes text/markdown file")
+    gen.add_argument(
+        "--filter-mac-changelog",
+        action="store_true",
+        help="Exclude internal/CI/web/iOS entries when rendering release notes into <description>",
+    )
     gen.add_argument("--previous-appcast", help="Optional existing appcast.xml to preserve prior release history")
     gen.add_argument("--max-items", type=int, default=10, help="Maximum release items to retain (default: 10)")
     gen.add_argument("--output", required=True, help="Destination path for generated appcast.xml")
@@ -465,6 +590,11 @@ def main(argv: list[str] | None = None) -> int:
     chk.add_argument("--info-plist", required=True, help="Path to Direct macOS Info.plist")
     chk.add_argument("--private-key-present", action="store_true", help="Pass when SPARKLE_ED_PRIVATE_KEY secret is non-empty")
     chk.set_defaults(func=_cmd_check_key_config)
+
+    ext = sub.add_parser("extract-notes", help="Extract Markdown release notes from a semantic-release --dry-run log.")
+    ext.add_argument("--dry-run-log", required=True, help="Path to semantic-release --dry-run log")
+    ext.add_argument("--output", required=True, help="Destination path for extracted Markdown notes")
+    ext.set_defaults(func=_cmd_extract_notes)
 
     parsed = parser.parse_args(argv)
     return parsed.func(parsed)

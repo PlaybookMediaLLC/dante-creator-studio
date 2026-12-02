@@ -77,6 +77,8 @@ struct ContentView: View {
     @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
     @State private var showTakesHistory = false
     @State private var showSpeakabilityPopover: Bool
+    @State private var isUpdateDropdownOpen: Bool
+    private let previewUpdateCardModel: AppUpdateCardModel?
     @State private var showRambleSheet = false
     @State private var rambleInitialPresetID: CreatorPresetID = .shortsReels
     @State private var pendingStartPrompterAfterRambleDismiss = false
@@ -88,14 +90,18 @@ struct ContentView: View {
         initialShowSettings: Bool = false,
         initialSettingsTab: SettingsTab = .general,
         initialShowSpeakabilityPopover: Bool = false,
+        initialUpdateCardPreview: AppUpdateCardModel? = nil,
+        initialShowUpdateDropdown: Bool = false,
         takeHistoryStore: TakeHistoryStore? = nil
     ) {
         self.takeHistoryStore = takeHistoryStore ?? .shared
+        self.previewUpdateCardModel = initialUpdateCardPreview
         _workspaceView = State(initialValue: initialWorkspaceView)
         _showQuickComposer = State(initialValue: initialShowQuickComposer)
         _showSettings = State(initialValue: initialShowSettings)
         _settingsInitialTab = State(initialValue: initialSettingsTab)
         _showSpeakabilityPopover = State(initialValue: initialShowSpeakabilityPopover)
+        _isUpdateDropdownOpen = State(initialValue: initialShowUpdateDropdown)
     }
     @State private var showWPMPopover = false
     @State private var renamingScriptID: UUID?
@@ -316,6 +322,10 @@ struct ContentView: View {
             .allowsHitTesting(!showSettings)
             .accessibilityHidden(showSettings)
 
+            if !showSettings && !showQuickComposer && !isRunning {
+                floatingUpdateCardLayer
+            }
+
             if showSettings {
                 SettingsView(
                     settings: settings,
@@ -393,6 +403,93 @@ struct ContentView: View {
                   pageIndex != service.currentPageIndex else { return }
             service.currentPageIndex = pageIndex
         }
+        .onChange(of: isRunning) { _, running in
+            if running && isUpdateDropdownOpen {
+                isUpdateDropdownOpen = false
+            }
+        }
+    }
+
+    private var activeUpdateCardModel: AppUpdateCardModel? {
+        if let preview = previewUpdateCardModel {
+            return preview
+        }
+        #if !APP_STORE
+        return updateController.cardModel(isPrompterActive: isRunning)
+        #else
+        return nil
+        #endif
+    }
+
+    private var floatingUpdateCardBottomInset: CGFloat {
+        (!settings.directorModeEnabled && workspaceView == .editor) ? 58 : 20
+    }
+
+    @ViewBuilder
+    private var floatingUpdateCardLayer: some View {
+        if let cardModel = activeUpdateCardModel {
+            if isUpdateDropdownOpen {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            isUpdateDropdownOpen = false
+                        }
+                    }
+                    .zIndex(34)
+                    .accessibilityHidden(true)
+            }
+
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    AppUpdateFloatingCard(
+                        model: cardModel,
+                        isDropdownOpen: $isUpdateDropdownOpen,
+                        palette: palette,
+                        onPrimaryAction: {
+                            handleUpdateCardPrimaryAction(for: cardModel)
+                        },
+                        onOpenChangelog: { url in
+                            NSWorkspace.shared.open(url)
+                        },
+                        onDismiss: {
+                            isUpdateDropdownOpen = false
+                            #if !APP_STORE
+                            updateController.dismissReadyBanner()
+                            #endif
+                        },
+                        onOpenUpdateSettings: {
+                            isUpdateDropdownOpen = false
+                            openSettings(tab: .about)
+                        }
+                    )
+                }
+            }
+            .padding(.trailing, 20)
+            .padding(.bottom, floatingUpdateCardBottomInset)
+            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            .zIndex(35)
+        }
+    }
+
+    private func handleUpdateCardPrimaryAction(for model: AppUpdateCardModel) {
+        #if !APP_STORE
+        switch model.phase {
+        case .readyToInstall:
+            updateController.installStagedUpdateNow()
+            if updateController.deferralNotice != nil {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86)) {
+                    isUpdateDropdownOpen = true
+                }
+            }
+        case .updateAvailable:
+            updateController.checkForUpdates()
+        case .downloading:
+            break
+        }
+        #endif
     }
 
     private func openSettings(tab: SettingsTab = .general) {
@@ -409,6 +506,7 @@ struct ContentView: View {
         if showTakesHistory { showTakesHistory = false }
         if showWPMPopover { showWPMPopover = false }
         if showSpeakabilityPopover { showSpeakabilityPopover = false }
+        if isUpdateDropdownOpen { isUpdateDropdownOpen = false }
         speakabilityFormatRequest = nil
         isTextFocused = false
         settingsInitialTab = tab
@@ -428,6 +526,7 @@ struct ContentView: View {
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false
+        isUpdateDropdownOpen = false
         speakabilityFormatRequest = nil
         isTextFocused = false
         rambleInitialPresetID = presetID ?? library.activeScript?.presetID ?? .shortsReels
@@ -438,6 +537,7 @@ struct ContentView: View {
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false
+        isUpdateDropdownOpen = false
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
             showQuickComposer = true
         }
@@ -1399,63 +1499,6 @@ struct ContentView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
             }
-
-            #if !APP_STORE
-            if let readyVersion = updateController.readyToInstallVersion,
-               !updateController.isReadyToInstallBannerDismissed,
-               !isRunning {
-                HStack(spacing: 8) {
-                    Button {
-                        updateController.installStagedUpdateNow()
-                    } label: {
-                        HStack(spacing: 7) {
-                            Circle()
-                                .fill(palette.accent)
-                                .frame(width: 7, height: 7)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Update v\(readyVersion) ready")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Text("Click to restart & install")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(palette.textSecondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                            Spacer(minLength: 4)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Restart Dante for Creators to install verified update v\(readyVersion)")
-
-                    Button {
-                        updateController.dismissReadyBanner()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(palette.textTertiary)
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss update banner")
-                    .help("Dismiss (update will still install automatically when you quit)")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
-            }
-            #endif
 
             // Bottom utility dock (Screenshot 1 bottom-left footer)
             Rectangle()
@@ -4144,6 +4187,7 @@ struct ContentView: View {
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false
+        isUpdateDropdownOpen = false
         speakabilityFormatRequest = nil
         isTextFocused = false
         settings.hasCompletedFirstSession = true

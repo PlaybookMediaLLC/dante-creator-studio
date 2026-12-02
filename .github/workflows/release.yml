@@ -71,11 +71,22 @@ jobs:
           if [ -n "$NEXT_VERSION" ] && [ "${{ github.ref }}" = "refs/heads/master" ]; then
             echo "should_release=true" >> "$GITHUB_OUTPUT"
             echo "next_version=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
+            python3 scripts/generate_appcast.py extract-notes \
+              --dry-run-log "$DRY_LOG" \
+              --output "$RUNNER_TEMP/release-notes.md"
           else
             echo "should_release=false" >> "$GITHUB_OUTPUT"
             echo "next_version=$FALLBACK_VERSION" >> "$GITHUB_OUTPUT"
           fi
           echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Upload planned release notes for Sparkle appcast
+        if: steps.plan.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: planned-release-notes
+          path: ${{ runner.temp }}/release-notes.md
+          if-no-files-found: ignore
 
   build-macos:
     name: Build, Test & Package macOS
@@ -270,6 +281,14 @@ jobs:
             release-artifacts/Dante-for-Creators-macOS-AppStore.xcarchive.zip
           ls -lh release-artifacts/
 
+      - name: Download planned release notes for Sparkle appcast
+        if: steps.sparkle_config.outputs.state == 'enabled' && needs.plan-release.outputs.should_release == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: planned-release-notes
+          path: ${{ runner.temp }}/planned-release-notes
+
       - name: Sign update archive & generate Sparkle appcast.xml
         if: steps.sparkle_config.outputs.state == 'enabled' && needs.plan-release.outputs.should_release == 'true'
         env:
@@ -357,6 +376,8 @@ jobs:
             exit 1
           fi
 
+          RELEASE_ANCHOR="v${NEXT_VERSION//./-}"
+          RELEASE_NOTES_FILE="$RUNNER_TEMP/planned-release-notes/release-notes.md"
           GEN_ARGS=(
             generate
             --version "$NEXT_VERSION"
@@ -365,9 +386,12 @@ jobs:
             --archive-path "$ARCHIVE"
             --ed-signature "$ED_SIG"
             --min-macos "15.0"
-            --release-notes-url "https://creators.usedante.app/changelog"
+            --release-notes-url "https://creators.usedante.app/changelog#${RELEASE_ANCHOR}"
             --output "release-artifacts/appcast.xml"
           )
+          if [ -s "$RELEASE_NOTES_FILE" ]; then
+            GEN_ARGS+=(--release-notes-file "$RELEASE_NOTES_FILE" --filter-mac-changelog)
+          fi
           if [ -f "$PREV_APPCAST" ]; then
             GEN_ARGS+=(--previous-appcast "$PREV_APPCAST")
           fi
