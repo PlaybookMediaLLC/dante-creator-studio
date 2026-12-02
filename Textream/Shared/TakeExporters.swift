@@ -1350,9 +1350,12 @@ nonisolated struct TakeSidecarPersistence: Sendable {
     func exists(for key: String) -> Bool {
         guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         let url = fileURL(for: key)
-        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]),
               values.isSymbolicLink != true,
-              values.isRegularFile == true else {
+              values.isRegularFile == true,
+              let size = values.fileSize,
+              size >= 0,
+              size <= Self.maxSidecarBytes else {
             return false
         }
         return true

@@ -3981,9 +3981,9 @@ struct NotchOverlayView: View {
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(palette.textMuted)
+                                .foregroundStyle(palette.textTertiary)
                                 .frame(width: 18, height: 18)
-                                .background(palette.surfaceElevated, in: Circle())
+                                .background(palette.elevatedSurface, in: Circle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Close take summary")
@@ -5259,9 +5259,9 @@ struct FloatingOverlayView: View {
                             } label: {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(palette.textMuted)
+                                    .foregroundStyle(palette.textTertiary)
                                     .frame(width: 18, height: 18)
-                                    .background(palette.surfaceElevated, in: Circle())
+                                    .background(palette.elevatedSurface, in: Circle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Close take summary")

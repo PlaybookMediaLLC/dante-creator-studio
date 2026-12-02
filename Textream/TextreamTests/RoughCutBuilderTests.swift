@@ -765,7 +765,22 @@ final class RoughCutBuilderTests: XCTestCase {
         let edl = RoughCutBuilder.exportEDL(from: duplicateMarkerRecord, timebase: .fps30)
         XCTAssertFalse(parseEDLEvents(edl).isEmpty)
 
-        // Zero-word record with a NaN marker timestamp must not crash NLEMarkerExporter fallback
+        // Zero-word record with a decoded NaN marker timestamp (simulating corrupt sidecar JSON)
+        // must not crash NLEMarkerExporter fallback and must omit the corrupt NaN marker.
+        let corruptMarkerJSON = Data(
+            """
+            {"id":"\(UUID().uuidString)","kind":"manual","timestampSeconds":"NaN","label":"Bad Timestamp","wordIndex":0}
+            """.utf8
+        )
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "Inf",
+            negativeInfinity: "-Inf",
+            nan: "NaN"
+        )
+        let decodedNaNMarker = try decoder.decode(TakeMarker.self, from: corruptMarkerJSON)
+        XCTAssertTrue(decodedNaNMarker.timestampSeconds.isNaN)
+
         let zeroWordNaNRecord = TakeTranscriptRecord(
             id: UUID(),
             scriptTitle: "NaN Marker Fallback",
@@ -774,13 +789,14 @@ final class RoughCutBuilderTests: XCTestCase {
             targetWPM: 150,
             wordTimings: [],
             markers: [
-                TakeMarker(kind: .manual, timestampSeconds: .nan, label: "Bad Timestamp", wordIndex: nil),
-                TakeMarker(kind: .chapter, timestampSeconds: 1.0, label: "Valid Marker", wordIndex: nil),
+                decodedNaNMarker,
+                TakeMarker(kind: .chapter, timestampSeconds: 1.0, label: "Valid Marker", wordIndex: 0),
             ]
         )
         let fallbackXML = RoughCutBuilder.exportFCPXML(from: zeroWordNaNRecord, timebase: .fps30)
         let fallbackDOM = try FCPXMLDOMValidator.parse(xml: fallbackXML)
         XCTAssertEqual(fallbackDOM.root?.name, "fcpxml")
+        XCTAssertTrue(fallbackXML.contains("Valid Marker"))
         XCTAssertFalse(fallbackXML.contains("Bad Timestamp"))
     }
 

@@ -51,11 +51,12 @@ nonisolated struct SidecarBadgeMetadata: Equatable, Sendable {
 /// Lazy `Transferable` wrapper that renders and writes a temporary export file ONLY when
 /// the user actually activates a `ShareLink`, avoiding main-thread I/O inside `.contextMenu`.
 nonisolated struct TakeExportTransferable: Transferable, Sendable {
+    static let fcpxmlContentType: UTType = UTType(filenameExtension: "fcpxml", conformingTo: .xml) ?? .xml
+
     let assetIdentifier: String
     let format: TakeExportFormat
     let frameRate: Int
     let roughCutOptions: RoughCutOptions?
-    let suggestedFilename: String
     let sidecarPersistence: TakeSidecarPersistence
 
     private func writeExportedFile() throws -> SentTransferredFile {
@@ -72,7 +73,7 @@ nonisolated struct TakeExportTransferable: Transferable, Sendable {
     }
 
     static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(exportedContentType: .xml) { item in
+        FileRepresentation(exportedContentType: fcpxmlContentType) { item in
             try item.writeExportedFile()
         }
         .exportingCondition { item in
@@ -561,13 +562,11 @@ final class SavedRecordingsStore {
         frameRate: Int = 30,
         roughCutOptions: RoughCutOptions? = nil
     ) -> TakeExportTransferable {
-        let baseTitle = sidecarMetadataByAssetID[assetIdentifier]?.scriptTitle ?? "Dante Take"
-        return TakeExportTransferable(
+        TakeExportTransferable(
             assetIdentifier: assetIdentifier,
             format: format,
             frameRate: frameRate,
             roughCutOptions: roughCutOptions,
-            suggestedFilename: format.suggestedFilename(baseTitle: baseTitle),
             sidecarPersistence: sidecarPersistence
         )
     }
