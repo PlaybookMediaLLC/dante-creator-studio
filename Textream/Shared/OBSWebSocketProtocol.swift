@@ -391,7 +391,7 @@ enum OBSWebSocketProtocol {
 
     /// Extracts a safe display-only basename from an OBS output path (supporting both POSIX `/`
     /// and Windows `\` separators) so full user directories are never stored or exposed.
-    static func sanitizeOutputFilename(_ rawPath: String?) -> String? {
+    nonisolated static func sanitizeOutputFilename(_ rawPath: String?) -> String? {
         guard let rawPath else { return nil }
         let stripped = stripControlAndBidiScalars(rawPath)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -421,7 +421,7 @@ enum OBSWebSocketProtocol {
         return cleaned.count > 256 ? String(cleaned.prefix(256)) : cleaned
     }
 
-    private static func stripControlAndBidiScalars(_ text: String) -> String {
+    nonisolated private static func stripControlAndBidiScalars(_ text: String) -> String {
         let filtered = text.unicodeScalars.filter { scalar in
             let v = scalar.value
             // Strip C0 controls, DEL, and C1 controls.
