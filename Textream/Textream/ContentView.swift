@@ -118,6 +118,7 @@ struct ContentView: View {
     @State private var speakabilityFocusRequest: SpeakabilityFocusRequest? = nil
     @State private var sectionBreakdownCache = SectionBreakdownCacheBox()
     @State private var externalFileTargetWPM: Int = ScriptMetrics.defaultWPM
+    @State private var isComposingMarkedText = false
     @State private var editorHasSelection = false
     @State private var formatFeedbackBanner: String? = nil
     @State private var formatFeedbackTask: Task<Void, Never>? = nil
@@ -626,7 +627,27 @@ struct ContentView: View {
                     onImport: { options, targetFolderID in
                         pendingImportRequest = nil
                         executeImports(urls: [request.url], options: options, targetFolderID: targetFolderID)
-                    }
+                    },
+                    onLinkLive: LinkedScriptFileFormat.isSupported(url: request.url) ? { writeBackEnabled, targetFolderID in
+                        pendingImportRequest = nil
+                        Task { @MainActor in
+                            await LinkedFileActionsMac.linkURLAsNewScript(
+                                request.url,
+                                writeBackEnabled: writeBackEnabled,
+                                presetID: activePreset?.id,
+                                folderID: targetFolderID,
+                                in: library,
+                                onOpenScript: { linked in
+                                    loadScriptIntoEditor(linked)
+                                    workspaceView = .editor
+                                },
+                                onError: { title, message in
+                                    dropAlertTitle = title
+                                    dropError = message
+                                }
+                            )
+                        }
+                    } : nil
                 )
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
@@ -755,6 +776,25 @@ struct ContentView: View {
                 speakabilityFormatRequest = nil
                 createNewScript()
             }
+            .onReceive(NotificationCenter.default.publisher(for: .linkLocalMarkdownFile)) { _ in
+                guard service.currentFileURL == nil,
+                      !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                if isRecording { stopRecording() }
+                tableRead.stop()
+                LinkedFileActionsMac.linkNewScriptFromPicker(
+                    in: library,
+                    presetID: activePreset?.id,
+                    folderID: activeFolderFilterID,
+                    onOpenScript: { linked in
+                        loadScriptIntoEditor(linked)
+                        workspaceView = .editor
+                    },
+                    onError: { title, message in
+                        dropAlertTitle = title
+                        dropError = message
+                    }
+                )
+            }
     }
 
     private func withScriptStateModifiers<Content: View>(_ content: Content) -> some View {
@@ -774,6 +814,7 @@ struct ContentView: View {
                 speakabilityFormatRequest = nil
             }
             .onChange(of: service.isPrompterActive) { _, active in
+                updateLinkedFileDeferralState()
                 if active {
                     tableRead.stop()
                     DictationManager.stopAllActive()
@@ -789,6 +830,12 @@ struct ContentView: View {
                     applyRemoteReloadIfNeeded()
                 }
             }
+            .onChange(of: tableRead.isPlaying) { _, _ in
+                updateLinkedFileDeferralState()
+            }
+            .onChange(of: tableRead.isSynthesizing) { _, _ in
+                updateLinkedFileDeferralState()
+            }
             .onChange(of: library.remoteReloadRevision) { _, _ in
                 guard service.currentFileURL == nil else { return }
                 if service.isPrompterActive || isRecording {
@@ -798,6 +845,7 @@ struct ContentView: View {
                 }
             }
             .onChange(of: isRecording) { _, recording in
+                updateLinkedFileDeferralState()
                 if recording {
                     tableRead.stop()
                     showSpeakabilityPopover = false
@@ -869,10 +917,26 @@ struct ContentView: View {
             }
     }
 
+    private func updateLinkedFileDeferralState() {
+        library.localFileSync.isDeferringExternalReloads =
+            service.isPrompterActive
+            || isRecording
+            || tableRead.isPlaying
+            || tableRead.isSynthesizing
+            || isComposingMarkedText
+    }
+
     private func applyRemoteReloadIfNeeded() {
         pendingRemoteReload = false
         guard service.currentFileURL == nil,
               let active = library.activeScript else { return }
+        guard service.activeScriptID != active.id
+                || service.pages != active.pages
+                || service.pageTitles != active.pageTitles
+                || service.activeScriptTitle != active.displayTitle
+                || service.activeTargetWPM != active.targetWPM else {
+            return
+        }
         service.activeScriptID = active.id
         service.activeScriptTitle = active.displayTitle
         service.activeTargetWPM = active.targetWPM
@@ -1293,6 +1357,12 @@ struct ContentView: View {
                                         .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                                         .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
                                         .lineLimit(1)
+                                    if library.localFileSync.linkedScriptIDs.contains(script.id) {
+                                        Image(systemName: "link")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(palette.accentText)
+                                            .accessibilityHidden(true)
+                                    }
                                     Spacer(minLength: 4)
                                     if isSelected {
                                         Circle()
@@ -2404,6 +2474,46 @@ struct ContentView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
+            if service.currentFileURL == nil,
+               let activeID = activeScript?.id,
+               library.localFileSync.linkedScriptIDs.contains(activeID),
+               let linkedState = library.localFileSync.viewState(for: activeID) {
+                HStack {
+                    Spacer(minLength: 0)
+                    LinkedFileEditorChrome(
+                        viewState: linkedState,
+                        compact: false,
+                        maxWidth: 820,
+                        actions: LinkedFileActionsMac.makeViewActions(
+                            for: activeID,
+                            library: library,
+                            onOpenScript: { target in
+                                selectScript(target)
+                                workspaceView = .editor
+                            },
+                            onError: { title, message in
+                                dropAlertTitle = title
+                                dropError = message
+                            }
+                        ),
+                        onPopoverOpened: {
+                            showTakesHistory = false
+                            showWPMPopover = false
+                            showSpeakabilityPopover = false
+                        },
+                        onStatusAnnouncement: { message, highPriority in
+                            LinkedFileActionsMac.postVoiceOverAnnouncement(message, highPriority: highPriority)
+                        }
+                    )
+                    Spacer(minLength: 0)
+                }
+                .background(palette.canvasBackground)
+
+                Rectangle()
+                    .fill(palette.borderSubtle)
+                    .frame(height: 1)
+            }
+
             if breakdown.shouldDisplayBar {
                 HStack {
                     Spacer(minLength: 0)
@@ -2470,6 +2580,10 @@ struct ContentView: View {
                             if speakabilityFocusRequest?.id == id {
                                 speakabilityFocusRequest = nil
                             }
+                        },
+                        onMarkedTextStateChanged: { composing in
+                            isComposingMarkedText = composing
+                            updateLinkedFileDeferralState()
                         }
                     )
                     .frame(maxWidth: 820, maxHeight: .infinity)
@@ -3742,6 +3856,38 @@ struct ContentView: View {
         } label: {
             Label("Duplicate", systemImage: "plus.square.on.square")
         }
+        Divider()
+        if library.localFileSync.linkedScriptIDs.contains(script.id) {
+            Button {
+                LinkedFileActionsMac.revealInFinder(scriptID: script.id, in: library)
+            } label: {
+                Label("Reveal Linked File in Finder", systemImage: "folder")
+            }
+            Button {
+                Task { @MainActor in
+                    await library.localFileSync.unlinkScript(script.id)
+                }
+            } label: {
+                Label("Unlink Local File", systemImage: "link.badge.minus")
+            }
+        } else {
+            Button {
+                LinkedFileActionsMac.linkExistingScriptFromPicker(
+                    script,
+                    in: library,
+                    onOpenScript: { target in
+                        selectScript(target)
+                        workspaceView = .editor
+                    },
+                    onError: { title, message in
+                        dropAlertTitle = title
+                        dropError = message
+                    }
+                )
+            } label: {
+                Label("Link to Local .md / .txt File…", systemImage: "link")
+            }
+        }
         if library.scripts.count > 1 {
             Divider()
             Button(role: .destructive) {
@@ -4627,7 +4773,10 @@ private struct ScriptImportOptionsSheet: View {
     let folders: [DanteFolder]
     let onCancel: () -> Void
     let onImport: (_ options: ScriptImportOptions, _ folderID: UUID?) -> Void
+    let onLinkLive: ((_ writeBackEnabled: Bool, _ folderID: UUID?) -> Void)?
 
+    @State private var linkLiveToFile: Bool = false
+    @State private var writeBackEnabled: Bool = false
     @State private var splitHeadings: Bool
     @State private var splitLevel: MarkdownHeadingSplitLevel
     @State private var preserveBold: Bool
@@ -4639,12 +4788,14 @@ private struct ScriptImportOptionsSheet: View {
         initialOptions: ScriptImportOptions,
         initialFolderID: UUID?,
         onCancel: @escaping () -> Void,
-        onImport: @escaping (_ options: ScriptImportOptions, _ folderID: UUID?) -> Void
+        onImport: @escaping (_ options: ScriptImportOptions, _ folderID: UUID?) -> Void,
+        onLinkLive: ((_ writeBackEnabled: Bool, _ folderID: UUID?) -> Void)? = nil
     ) {
         self.request = request
         self.folders = folders
         self.onCancel = onCancel
         self.onImport = onImport
+        self.onLinkLive = onLinkLive
         _splitHeadings = State(initialValue: initialOptions.splitMarkdownHeadings)
         _splitLevel = State(initialValue: initialOptions.headingSplitLevel)
         _preserveBold = State(initialValue: initialOptions.preserveBoldEmphasis)
@@ -4658,11 +4809,11 @@ private struct ScriptImportOptionsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
-                Image(systemName: "doc.text.fill")
+                Image(systemName: linkLiveToFile ? "link.circle.fill" : "doc.text.fill")
                     .font(.system(size: 18))
                     .foregroundStyle(palette.accent)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Import \(request.format.displayName)")
+                    Text(linkLiveToFile ? "Link \(request.format.displayName)" : "Import \(request.format.displayName)")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                     Text("\(request.url.lastPathComponent) · \(request.detectedHeadingCount) heading\(request.detectedHeadingCount == 1 ? "" : "s") detected")
@@ -4673,26 +4824,44 @@ private struct ScriptImportOptionsSheet: View {
                 Spacer()
             }
 
-            Toggle("Split into pages on headings", isOn: $splitHeadings)
-                .font(.system(size: 12, weight: .medium))
-
-            if splitHeadings {
+            if onLinkLive != nil {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Heading split level")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                    Picker("Heading split level", selection: $splitLevel) {
-                        ForEach(MarkdownHeadingSplitLevel.allCases) { level in
-                            Text(level.displayName).tag(level)
-                        }
+                    Toggle("Link live to source file (stays synced)", isOn: $linkLiveToFile)
+                        .font(.system(size: 12, weight: .medium))
+                    if linkLiveToFile {
+                        Toggle("Two-way write-back to file", isOn: $writeBackEnabled)
+                            .font(.system(size: 12))
+                            .padding(.leading, 16)
+                        Text("Preserves YAML frontmatter, # Headings, [stage cues], and **bold** losslessly.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.leading, 16)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
                 }
             }
 
-            Toggle("Preserve **bold** vocal emphasis", isOn: $preserveBold)
-                .font(.system(size: 12, weight: .medium))
+            if !linkLiveToFile {
+                Toggle("Split into pages on headings", isOn: $splitHeadings)
+                    .font(.system(size: 12, weight: .medium))
+
+                if splitHeadings {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Heading split level")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                        Picker("Heading split level", selection: $splitLevel) {
+                            ForEach(MarkdownHeadingSplitLevel.allCases) { level in
+                                Text(level.displayName).tag(level)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                }
+
+                Toggle("Preserve **bold** vocal emphasis", isOn: $preserveBold)
+                    .font(.system(size: 12, weight: .medium))
+            }
 
             if !folders.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -4713,20 +4882,24 @@ private struct ScriptImportOptionsSheet: View {
                 Spacer()
                 Button("Cancel", action: onCancel)
                     .keyboardShortcut(.cancelAction)
-                Button("Import Script") {
-                    let options = ScriptImportOptions(
-                        splitMarkdownHeadings: splitHeadings,
-                        headingSplitLevel: splitLevel,
-                        preserveBoldEmphasis: preserveBold
-                    )
-                    onImport(options, selectedFolderID)
+                Button(linkLiveToFile ? "Link Script" : "Import Script") {
+                    if linkLiveToFile, let onLinkLive {
+                        onLinkLive(writeBackEnabled, selectedFolderID)
+                    } else {
+                        let options = ScriptImportOptions(
+                            splitMarkdownHeadings: splitHeadings,
+                            headingSplitLevel: splitLevel,
+                            preserveBoldEmphasis: preserveBold
+                        )
+                        onImport(options, selectedFolderID)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 390)
+        .frame(width: 400)
         .background(palette.elevatedSurface)
     }
 }

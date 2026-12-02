@@ -14,6 +14,7 @@ final class ScriptLibraryStore {
     private let persistence: ScriptLibraryPersistence
     private let syncCoordinator: ScriptSyncCoordinator
     private let notifyService: Bool
+    let localFileSync: LocalFileSyncCoordinator
     private var allScripts: [DanteScript] = []
     private var allFolders: [DanteFolder] = []
     private(set) var scripts: [DanteScript] = []
@@ -33,16 +34,21 @@ final class ScriptLibraryStore {
     @ObservationIgnored private var needsFollowUpSync = false
     @ObservationIgnored private var lanBroadcastTask: Task<Void, Never>?
     @ObservationIgnored private var lastCloudSyncAttemptAt: Date?
+    @ObservationIgnored private var debouncedDiskSaveTask: Task<Void, Never>?
 
     init(
         persistence: ScriptLibraryPersistence = ScriptLibraryPersistence(),
         syncCoordinator: ScriptSyncCoordinator? = nil,
-        notifyService: Bool = true
+        notifyService: Bool = true,
+        localFileSync: LocalFileSyncCoordinator? = nil
     ) {
         self.persistence = persistence
         self.notifyService = notifyService
         let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
         self.syncCoordinator = coordinator
+        self.localFileSync = localFileSync ?? LocalFileSyncCoordinator(
+            persistence: LinkedFilePersistence(alongsideLibraryFileURL: persistence.fileURL)
+        )
 
         let loadedFolders = persistence.loadFolders()
         self.allFolders = loadedFolders
@@ -64,6 +70,10 @@ final class ScriptLibraryStore {
 
         coordinator.onStatusChange = { [weak self] status in
             self?.syncStatus = status
+        }
+        self.localFileSync.host = self
+        if self.localFileSync.isLinked(visible[0].id) {
+            self.localFileSync.setActiveScript(visible[0].id)
         }
     }
 
@@ -407,6 +417,15 @@ final class ScriptLibraryStore {
         }
 
         persistence.save(allScripts)
+        let previousPagesByID = Dictionary(uniqueKeysWithValues: previousAll.map { ($0.id, $0.pages) })
+        let liveIDs = Set(visible.map(\.id))
+        let changedIDs = Set(visible.compactMap { script -> UUID? in
+            previousPagesByID[script.id] != script.pages ? script.id : nil
+        })
+        localFileSync.handleLibraryScriptsMerged(liveScriptIDs: liveIDs, changedScriptIDs: changedIDs)
+        if selectedScriptID != previousSelectedID {
+            localFileSync.setActiveScript(selectedScriptID)
+        }
         if triggerCloudSync {
             scheduleSync()
         }
@@ -453,15 +472,18 @@ final class ScriptLibraryStore {
         scripts = allScripts.filter { !$0.isDeleted }
         selectedScriptID = script.id
         syncActiveScriptToService(script)
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
+        localFileSync.setActiveScript(script.id)
         scheduleSync()
         scheduleLANBroadcast()
         return script
     }
 
     func selectScript(_ script: DanteScript) {
+        flushPendingLibrarySave()
         selectedScriptID = script.id
         syncActiveScriptToService(script)
+        localFileSync.setActiveScript(script.id)
     }
 
     func updateActivePages(_ pages: [String], pageTitles: [String]? = nil) {
@@ -469,6 +491,7 @@ final class ScriptLibraryStore {
         let normalized = pages.isEmpty ? [""] : pages
         let nextTitles = pageTitles ?? allScripts[idx].pageTitles
         guard allScripts[idx].pages != normalized || allScripts[idx].pageTitles != nextTitles else { return }
+        let scriptID = allScripts[idx].id
         allScripts[idx].pages = normalized
         allScripts[idx].pageTitles = nextTitles
         // Lazily clear orphan folderID on a legitimate edit
@@ -478,7 +501,8 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
-        persistence.save(allScripts)
+        saveLibrary(debounced: notifyService)
+        didMutateLocalPages(for: scriptID)
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -494,7 +518,8 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
+        didMutateLocalPages(for: scriptID)
         scheduleSync()
         scheduleLANBroadcast()
         return true
@@ -618,7 +643,8 @@ final class ScriptLibraryStore {
         scripts = allScripts.filter { !$0.isDeleted }
         selectedScriptID = copy.id
         syncActiveScriptToService(copy)
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
+        localFileSync.setActiveScript(copy.id)
         scheduleSync()
         scheduleLANBroadcast()
         return copy
@@ -635,7 +661,81 @@ final class ScriptLibraryStore {
             selectedScriptID = first.id
             syncActiveScriptToService(first)
         }
+        flushPendingLibrarySave()
+        if localFileSync.isLinked(id) {
+            Task { @MainActor [weak self] in
+                await self?.localFileSync.unlinkScript(id)
+                if let activeID = self?.selectedScriptID {
+                    self?.localFileSync.setActiveScript(activeID)
+                }
+            }
+        } else {
+            localFileSync.setActiveScript(selectedScriptID)
+        }
+        scheduleSync()
+        scheduleLANBroadcast()
+    }
+
+    // MARK: - Local File Sync Internal Bridge Helpers
+
+    func flushPendingLibrarySave() {
+        debouncedDiskSaveTask?.cancel()
+        debouncedDiskSaveTask = nil
         persistence.save(allScripts)
+    }
+
+    private func saveLibrary(debounced: Bool) {
+        guard debounced else {
+            flushPendingLibrarySave()
+            return
+        }
+        debouncedDiskSaveTask?.cancel()
+        debouncedDiskSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self else { return }
+            self.debouncedDiskSaveTask = nil
+            self.persistence.save(self.allScripts)
+        }
+    }
+
+    private func didMutateLocalPages(for scriptID: UUID) {
+        localFileSync.notifyLocalEdit(scriptID: scriptID)
+    }
+
+    /// Targeted external linked-file update: replaces ONLY `pages`, `pageTitles`, and monotonic
+    /// `updatedAt`, preserving `presetID`, `targetWPM`, `title`, `folderID`, `tags`, `isPinned`,
+    /// `localeIdentifier`, and `speakerVoiceAssignments` verbatim (AC-1).
+    func applyExternalLinkedFileUpdateInternal(
+        scriptID: UUID,
+        pages: [String],
+        pageTitles: [String]?
+    ) {
+        guard let idx = allScripts.firstIndex(where: { $0.id == scriptID && !$0.isDeleted }) else {
+            return
+        }
+        let normalized = pages.isEmpty ? [""] : pages
+        let nextTitles = pageTitles ?? allScripts[idx].pageTitles
+        guard allScripts[idx].pages != normalized || allScripts[idx].pageTitles != nextTitles else {
+            return
+        }
+        allScripts[idx].pages = normalized
+        allScripts[idx].pageTitles = nextTitles
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        let updated = allScripts[idx]
+        allScripts = ScriptLibraryPersistence.sorted(allScripts)
+        scripts = allScripts.filter { !$0.isDeleted }
+        flushPendingLibrarySave()
+        if scriptID == selectedScriptID {
+            if notifyService,
+               TextreamService.shared.currentFileURL == nil,
+               !TextreamService.shared.directorIsReading,
+               !TextreamService.shared.isPrompterActive,
+               TextreamService.shared.activeScriptID == updated.id {
+                syncActiveScriptToService(updated)
+            }
+            remoteReloadRevision &+= 1
+            onActiveScriptUpdatedRemotely?(updated)
+        }
         scheduleSync()
         scheduleLANBroadcast()
     }

@@ -847,6 +847,7 @@ class TextreamService: NSObject, ObservableObject {
     /// immediate update restart. Returns true only when changes are saved on
     /// disk or explicitly discarded by the user.
     func confirmSaveOrDiscardBeforeRestart() -> Bool {
+        ScriptLibraryStore.shared.flushLinkedFilesForTermination()
         guard hasUnsavedChanges else { return true }
 
         let alert = NSAlert()

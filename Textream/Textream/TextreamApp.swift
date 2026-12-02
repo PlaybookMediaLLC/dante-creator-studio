@@ -21,6 +21,7 @@ extension Notification.Name {
     static let openRambleComposer = Notification.Name("openRambleComposer")
     static let openTakesHistory = Notification.Name("openTakesHistory")
     static let newScript = Notification.Name("newScript")
+    static let linkLocalMarkdownFile = Notification.Name("linkLocalMarkdownFile")
     static let startPrompter = Notification.Name("startPrompter")
     static let formatForTeleprompter = Notification.Name("formatForTeleprompter")
 }
@@ -32,6 +33,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     )
     private var accountChangedObserver: NSObjectProtocol?
     private var becomeActiveObserver: NSObjectProtocol?
+    private var willUnmountObserver: NSObjectProtocol?
+    private var didMountObserver: NSObjectProtocol?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -105,6 +108,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             _ = RecordingCueScheduler.shared
 
             configureCloudKitPushSyncIfEligible()
+            configureVolumeLifecycleObservers()
         }
 
         // Set window delegate to intercept close, disable tabs, and make titlebar seamless
@@ -124,9 +128,37 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         #endif
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        ScriptLibraryStore.shared.recheckLinkedFilesOnAppActive()
+    }
+
     func applicationDidResignActive(_ notification: Notification) {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         AudioRoutingCoordinator.shared.handleAppSceneInactiveOrBackgrounded()
+    }
+
+    private func configureVolumeLifecycleObservers() {
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        willUnmountObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.willUnmountNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            guard let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            Task { @MainActor in
+                await ScriptLibraryStore.shared.localFileSync.handleVolumeWillUnmount(volumeURL: url)
+            }
+        }
+        didMountObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.didMountNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                ScriptLibraryStore.shared.localFileSync.handleVolumeDidMount()
+            }
+        }
     }
 
     private func configureCloudKitPushSyncIfEligible() {
@@ -195,6 +227,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if TextreamService.shared.hasUnsavedChanges {
             guard TextreamService.shared.confirmDiscardIfNeeded() else { return false }
         }
+        ScriptLibraryStore.shared.flushLinkedFilesForTermination()
         DictationManager.stopAllActive()
         NSApp.terminate(nil)
         return false
@@ -224,6 +257,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         DictationManager.stopAllActive()
+        ScriptLibraryStore.shared.flushLinkedFilesForTermination()
         TextreamService.shared.overlayController.finalizeBeforeTermination()
         TakeHistoryStore.shared.flushBackgroundIO()
         TextreamService.shared.obsClient.disconnect()
@@ -359,6 +393,12 @@ struct TextreamApp: App {
                     TextreamService.shared.openFile()
                 }
                 .keyboardShortcut("o", modifiers: .command)
+
+                Button("Link Local Markdown File…") {
+                    NotificationCenter.default.post(name: .linkLocalMarkdownFile, object: nil)
+                }
+                .keyboardShortcut("o", modifiers: [.command, .option])
+                .disabled(service.currentFileURL != nil)
 
                 Divider()
 
