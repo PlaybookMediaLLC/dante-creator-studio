@@ -747,7 +747,9 @@ nonisolated enum ScriptLanguageVariants {
             pageTitles: existing.pageTitles,
             localeIdentifier: existing.localeIdentifier,
             speakerVoiceAssignments: existing.speakerVoiceAssignments,
-            linkedVariantGroupID: nil
+            linkedVariantGroupID: nil,
+            hookVariants: existing.hookVariants,
+            activeHookVariantIndex: existing.clampedActiveHookVariantIndex
         )
     }
 

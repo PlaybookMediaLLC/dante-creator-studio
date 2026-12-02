@@ -21,7 +21,6 @@ struct RootView: View {
     @State private var languageSuggestions = SpeechLanguageSuggestionCoordinator()
     @State private var foldLayout: PromptFoldLayout?
     @State private var tableRead = TableReadController()
-    @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
 
     // View-local Speakability state (independent from ExpandedScriptEditor)
     @State private var speakabilityReport: SpeakabilityReport = .empty()
@@ -40,6 +39,11 @@ struct RootView: View {
     @State private var formatUndoCanUndo = false
     @State private var formatUndoTask: Task<Void, Never>?
     @State private var lastFormattedScript: String?
+    @State private var isComposingMarkedText = false
+    @State private var isRelocatingLinkedFile = false
+    @State private var linkedFileErrorMessage: String? = nil
+    @State private var slashSession = SlashCommandSessionState()
+    @State private var snippetDraftTrigger: String? = nil
 
     init(model: AppModel, initialShowSpeakabilitySheet: Bool = false) {
         self.model = model
@@ -216,6 +220,7 @@ struct RootView: View {
                         model.lineSpacingMultiplier = settings.lineSpacingMultiplier
                         model.eyeLineIndicatorStyle = settings.eyeLineIndicatorStyle
                         model.smartTextFit = settings.smartTextFit
+                        model.showPhoneticHints = settings.showPhoneticHints
                     },
                     onCaptureSettingsChanged: { rigSettings in
                         model.applyCaptureRigSettings(rigSettings)
@@ -223,6 +228,14 @@ struct RootView: View {
                     onPagesDidUpdate: { pages, scriptID in
                         model.updatePages(pages, forScriptID: scriptID)
                         tableRead.markTimelineStaleIfSourceChanged(pages: model.activePages)
+                    },
+                    onHookVariantDidUpdate: { scriptID, variantIndex, expectedText, newText in
+                        model.updateHookVariant(
+                            scriptID: scriptID,
+                            at: variantIndex,
+                            replacing: expectedText,
+                            with: newText
+                        )
                     }
                 )
                 .preferredColorScheme(.dark)
@@ -265,12 +278,9 @@ struct RootView: View {
                     scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
                     pages: model.activePages,
                     targetWPM: model.activeTargetWPM,
-                    dictionary: pronunciationDictionary,
+                    dictionary: model.pronunciationDictionary,
                     onAddPronunciationAlias: { entry in
-                        var updated = pronunciationDictionary
-                        updated.upsert(entry, mergeAliasesOnly: true)
-                        pronunciationDictionary = updated
-                        PronunciationDictionaryPersistence().save(updated)
+                        model.upsertPronunciationEntry(entry, mergeAliasesOnly: true)
                     },
                     onStartProductionShoot: { handoff in
                         model.setActiveTargetWPM(handoff.targetWPM)
@@ -284,9 +294,12 @@ struct RootView: View {
                     scriptID: model.selectedScriptID,
                     rawScriptText: model.activePages.joined(separator: "\n\n"),
                     localeIdentifier: model.effectiveSpeechLocaleIdentifier,
-                    dictionary: $pronunciationDictionary,
+                    dictionary: Binding(
+                        get: { model.pronunciationDictionary },
+                        set: { _ in }
+                    ),
                     onSave: { updated in
-                        PronunciationDictionaryPersistence().save(updated)
+                        model.savePronunciationDictionary(updated)
                     }
                 )
                 .preferredColorScheme(model.appAppearance.colorScheme)
@@ -297,12 +310,27 @@ struct RootView: View {
                     scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
                     pages: model.activePages,
                     localeIdentifier: model.effectiveSpeechLocaleIdentifier,
-                    dictionary: pronunciationDictionary,
+                    dictionary: model.pronunciationDictionary,
                     speakerAssignments: model.activeScript?.speakerVoiceAssignments,
                     installedModelRevision: "kokoro-v3",
                     onExportCompleted: nil
                 )
                 .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $model.isShowingSnippetsSheet, onDismiss: {
+                snippetDraftTrigger = nil
+            }) {
+                StudioSnippetsSheet(
+                    model: model,
+                    initialCreateTrigger: snippetDraftTrigger,
+                    onInsertSnippet: { snippet in
+                        appendSnippetToInlineScript(snippet)
+                    }
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .onChange(of: editorDocumentIdentity) { _, _ in
+                slashSession.resetForDocumentChange()
             }
             .onChange(of: tableRead.activePageIndex) { _, pageIndex in
                 guard tableRead.isPlaying, pageIndex != model.currentPageIndex else { return }
@@ -382,11 +410,46 @@ struct RootView: View {
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
             }
             .onChange(of: model.isShowingSession) { _, showing in
+                updateLinkedFileDeferralState()
                 if showing {
                     tableRead.stop()
                     isShowingSpeakabilitySheet = false
                     inspectedDiagnostic = nil
                 }
+            }
+            .onChange(of: tableRead.isPlaying) { _, _ in
+                updateLinkedFileDeferralState()
+            }
+            .onChange(of: tableRead.isSynthesizing) { _, _ in
+                updateLinkedFileDeferralState()
+            }
+            .fileImporter(
+                isPresented: $isRelocatingLinkedFile,
+                allowedContentTypes: LinkedScriptFileFormat.allowedContentTypes,
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    let targetID = model.selectedScriptID
+                    Task { @MainActor in
+                        do {
+                            try await model.relocateLinkedFile(for: targetID, to: url)
+                        } catch {
+                            linkedFileErrorMessage = error.localizedDescription
+                        }
+                    }
+                case .failure(let error):
+                    linkedFileErrorMessage = error.localizedDescription
+                }
+            }
+            .alert("Linked File Error", isPresented: Binding(
+                get: { linkedFileErrorMessage != nil },
+                set: { if !$0 { linkedFileErrorMessage = nil } }
+            )) {
+                Button("OK") { linkedFileErrorMessage = nil }
+            } message: {
+                Text(linkedFileErrorMessage ?? "")
             }
             .onChange(of: isShowingExpandedScriptEditor) { _, showing in
                 if showing {
@@ -817,6 +880,39 @@ struct RootView: View {
                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
 
+            if model.localFileSync.linkedScriptIDs.contains(model.selectedScriptID),
+               let linkedState = model.localFileSync.viewState(for: model.selectedScriptID) {
+                LinkedFileEditorChrome(
+                    viewState: linkedState,
+                    compact: true,
+                    maxWidth: nil,
+                    actions: makeLinkedFileActions(for: model.selectedScriptID),
+                    onStatusAnnouncement: { message, _ in
+                        UIAccessibility.post(notification: .announcement, argument: message)
+                    }
+                )
+                .id(model.selectedScriptID)
+            }
+
+            HookVariantsStripView(
+                variants: model.activeHookVariants,
+                activeIndex: model.activeHookVariantIndex,
+                targetWPM: model.activeTargetWPM,
+                palette: palette,
+                onSelectVariant: { index in
+                    model.selectHookVariant(at: index)
+                },
+                onAddVariant: {
+                    model.addHookVariant()
+                },
+                onUpdateVariant: { index, newValue in
+                    model.updateHookVariant(at: index, text: newValue, immediateDiskWrite: false)
+                },
+                onRemoveVariant: { index in
+                    model.removeHookVariant(at: index)
+                }
+            )
+
             if breakdown.shouldDisplayBar {
                 SectionRuntimeBudgetBar(
                     breakdown: breakdown,
@@ -879,12 +975,59 @@ struct RootView: View {
                         inspectedDiagnostic = nil
                         isInlineScriptEditorFocused = false
                         isShowingSpeakabilitySheet = true
+                    },
+                    onMarkedTextStateChanged: { composing in
+                        isComposingMarkedText = composing
+                        updateLinkedFileDeferralState()
+                    },
+                    isSlashMenuOpen: !model.isShowingSnippetsSheet
+                        && (slashSession.activeMatch.map { !model.filteredSnippets(query: $0.query).isEmpty } ?? false),
+                    slashInsertRequest: slashSession.pendingInsertCommand,
+                    onSlashMatchChanged: { match in
+                        slashSession.updateMatch(match)
+                        if let active = slashSession.activeMatch {
+                            slashSession.clampSelection(matchCount: model.filteredSnippets(query: active.query).count)
+                        }
+                    },
+                    onSlashKeyCommand: { event in
+                        handleInlineSlashKeyCommand(event)
+                    },
+                    onConsumeSlashInsertRequest: { id in
+                        if slashSession.pendingInsertCommand?.id == id {
+                            slashSession.pendingInsertCommand = nil
+                        }
+                    },
+                    onAccessibilityInsertSnippet: {
+                        snippetDraftTrigger = nil
+                        isInlineScriptEditorFocused = false
+                        model.isShowingSnippetsSheet = true
                     }
                 )
                 .padding(2)
                 .frame(maxWidth: .infinity, minHeight: 110, maxHeight: .infinity)
 
-                if let summary = formatUndoSummary {
+                if let activeMatch = slashSession.activeMatch, !model.isShowingSnippetsSheet {
+                    let matches = model.filteredSnippets(query: activeMatch.query)
+                    SlashCommandTrayView(
+                        query: activeMatch.query,
+                        matches: matches,
+                        selectedIndex: min(slashSession.selectedIndex, max(0, matches.count - 1)),
+                        onSelect: { snippet in
+                            slashSession.requestInsertion(of: snippet, documentIdentity: editorDocumentIdentity)
+                        },
+                        onCreateWithTrigger: { query in
+                            slashSession.dismiss(suppressCurrentToken: false)
+                            snippetDraftTrigger = query
+                            isInlineScriptEditorFocused = false
+                            model.isShowingSnippetsSheet = true
+                        },
+                        onDismiss: {
+                            slashSession.dismiss()
+                        }
+                    )
+                    .padding(.bottom, 4)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                } else if let summary = formatUndoSummary {
                     SpeakabilityEditorOverlayPill(
                         content: .formatUndo(summary: summary, canUndo: formatUndoCanUndo),
                         onInspectAll: nil,
@@ -913,6 +1056,7 @@ struct RootView: View {
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: inspectedDiagnostic?.id)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatUndoSummary)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: slashSession.isOpen)
 
             editorBottomUtilityBar
         }
@@ -926,6 +1070,41 @@ struct RootView: View {
         .onDrop(of: ScriptImportFormat.allowedContentTypes, isTargeted: $isDroppingDocument) { providers in
             handleDroppedDocumentProviders(providers)
         }
+    }
+
+    private func handleInlineSlashKeyCommand(_ event: SlashCommandKeyEvent) -> Bool {
+        guard let activeMatch = slashSession.activeMatch else { return false }
+        let matches = model.filteredSnippets(query: activeMatch.query)
+        switch event {
+        case .moveUp:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: -1, matchCount: matches.count)
+            return true
+        case .moveDown:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: 1, matchCount: matches.count)
+            return true
+        case .confirm:
+            guard !matches.isEmpty else {
+                slashSession.dismiss(suppressCurrentToken: false)
+                return false
+            }
+            let idx = min(slashSession.selectedIndex, matches.count - 1)
+            slashSession.requestInsertion(of: matches[idx], documentIdentity: editorDocumentIdentity)
+            return true
+        case .dismiss:
+            slashSession.dismiss()
+            return true
+        }
+    }
+
+    private func appendSnippetToInlineScript(_ snippet: StudioSnippet) {
+        guard !snippet.insertionText.isEmpty else { return }
+        slashSession.dismiss(suppressCurrentToken: false)
+        slashSession.pendingInsertCommand = SlashSnippetInsertCommand(
+            documentIdentity: editorDocumentIdentity,
+            snippet: snippet
+        )
     }
 
     private func handleDroppedDocumentProviders(_ providers: [NSItemProvider]) -> Bool {
@@ -980,6 +1159,53 @@ struct RootView: View {
         return true
     }
 
+    private func updateLinkedFileDeferralState() {
+        model.localFileSync.setDeferralReason(.prompterSession, active: model.isShowingSession)
+        model.localFileSync.setDeferralReason(.tableRead, active: tableRead.isPlaying || tableRead.isSynthesizing)
+        model.localFileSync.setDeferralReason(.imeComposition, active: isComposingMarkedText)
+    }
+
+    private func makeLinkedFileActions(for scriptID: UUID) -> LinkedFileViewActions {
+        LinkedFileViewActions(
+            onToggleWriteBack: { enabled in
+                model.localFileSync.setWriteBackEnabled(enabled, for: scriptID)
+            },
+            onReloadFromDisk: {
+                Task { @MainActor in
+                    await model.localFileSync.reloadFromDiskNow(for: scriptID)
+                }
+            },
+            onWriteToDiskNow: {
+                Task { @MainActor in
+                    await model.localFileSync.writeToDiskNow(for: scriptID)
+                }
+            },
+            onResolveUseExternal: {
+                Task { @MainActor in
+                    await model.localFileSync.resolveConflictUseExternal(for: scriptID)
+                }
+            },
+            onResolveKeepLocal: {
+                Task { @MainActor in
+                    await model.localFileSync.resolveConflictKeepLocal(for: scriptID)
+                }
+            },
+            onRetry: {
+                Task { @MainActor in
+                    await model.localFileSync.retryLink(for: scriptID)
+                }
+            },
+            onRelocate: {
+                isRelocatingLinkedFile = true
+            },
+            onUnlink: {
+                Task { @MainActor in
+                    await model.localFileSync.unlinkScript(scriptID)
+                }
+            }
+        )
+    }
+
     private var isTableReadActive: Bool {
         tableRead.isPlaying || tableRead.isSynthesizing
     }
@@ -1020,7 +1246,7 @@ struct RootView: View {
         tableRead.startTableRead(
             scriptID: model.selectedScriptID,
             pages: model.activePages,
-            dictionary: pronunciationDictionary
+            dictionary: model.pronunciationDictionary
         )
         UIAccessibility.post(notification: .announcement, argument: "Started Table Read")
     }
@@ -1136,12 +1362,45 @@ struct RootView: View {
         .accessibilityIdentifier("iosAudioStudioMenuButton")
     }
 
+    private func iosSnippetsButton(compact: Bool, allowWrapping: Bool = false) -> some View {
+        Button {
+            snippetDraftTrigger = nil
+            isInlineScriptEditorFocused = false
+            model.isShowingSnippetsSheet = true
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "text.badge.plus")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                if !compact {
+                    Text("Snippets")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(allowWrapping ? nil : 1)
+                        .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
+                }
+            }
+            .padding(.horizontal, compact ? 10 : 10)
+            .padding(.vertical, allowWrapping ? 8 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Studio Snippets")
+        .accessibilityIdentifier("iosSnippetsButton")
+    }
+
     @ViewBuilder
     private var editorBottomUtilityBar: some View {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 8) {
                 if !canFormatScript {
-                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                    Text("Use [cues], **bold**, # chapters, and / snippets. Cues and chapter headers are skipped while following your voice.")
                         .font(.caption2)
                         .foregroundStyle(palette.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1153,6 +1412,7 @@ struct RootView: View {
                     rambleButton(allowWrapping: true)
                     formatForTeleprompterButton(compact: false, allowWrapping: true)
                 }
+                iosSnippetsButton(compact: false, allowWrapping: true)
                 iosTableReadButton(compact: false, allowWrapping: true)
                 iosAudioStudioMenu(compact: false, allowWrapping: true)
             }
@@ -1160,23 +1420,25 @@ struct RootView: View {
         } else if !canFormatScript {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                    Text("Use [cues], **bold**, # chapters, and / snippets. Cues and chapter headers are skipped while following your voice.")
                         .font(.caption2)
                         .foregroundStyle(palette.textTertiary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
+                    iosSnippetsButton(compact: true)
                     iosTableReadButton(compact: true)
                     iosAudioStudioMenu(compact: false)
                     rambleButton(allowWrapping: false)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                    Text("Use [cues], **bold**, # chapters, and / snippets. Cues and chapter headers are skipped while following your voice.")
                         .font(.caption2)
                         .foregroundStyle(palette.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
+                        iosSnippetsButton(compact: false)
                         iosTableReadButton(compact: false)
                         iosAudioStudioMenu(compact: false)
                         Spacer(minLength: 4)
@@ -1191,13 +1453,14 @@ struct RootView: View {
                     if model.speakabilityLinterEnabled {
                         speakabilityPillButton(compact: false)
                     } else {
-                        Text("Use [cues], **bold**, # chapters")
+                        Text("Use [cues], **bold**, # chapters, / snippets")
                             .font(.caption2)
                             .foregroundStyle(palette.textTertiary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     Spacer(minLength: 4)
+                    iosSnippetsButton(compact: false)
                     iosTableReadButton(compact: true)
                     iosAudioStudioMenu(compact: false)
                     rambleButton(allowWrapping: false)
@@ -1210,6 +1473,7 @@ struct RootView: View {
                         speakabilityPillButton(compact: true)
                     }
                     Spacer(minLength: 4)
+                    iosSnippetsButton(compact: true)
                     iosTableReadButton(compact: true)
                     iosAudioStudioMenu(compact: true)
                     rambleButton(allowWrapping: false)
@@ -1634,6 +1898,31 @@ struct RootView: View {
                 }
             }
 
+            if model.activeHookVariants.count >= 2 && model.displayMode == .teleprompter {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: $model.filmAllHookVariants) {
+                        Label("Film All Hook Variants", systemImage: "bolt.horizontal.fill")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.textPrimary)
+                    }
+                    .disabled(!model.canFilmAllHookVariants)
+                    .tint(palette.accent)
+                    .accessibilityIdentifier("rootFilmAllHooksToggle")
+
+                    if !model.canFilmAllHookVariants {
+                        Text("Add text to at least 2 hook variants to roll through them sequentially.")
+                            .font(.caption)
+                            .foregroundStyle(palette.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if model.effectiveFilmAllHookVariants {
+                        Text("Rolls through all \(model.nonEmptyHookVariantCount) hooks with a 2s reset cue between takes, then flows straight into Main Body with automatic NLE markers.")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
             if model.sessionMode == .record {
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle(isOn: $model.multiTakeEnabled) {
@@ -1641,10 +1930,16 @@ struct RootView: View {
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.textPrimary)
                     }
+                    .disabled(model.effectiveFilmAllHookVariants)
                     .tint(palette.accent)
                     .accessibilityIdentifier("rootMultiTakeToggle")
 
-                    if model.multiTakeEnabled {
+                    if model.effectiveFilmAllHookVariants {
+                        Text("Paused while Film All Hook Variants is active so every hook and Main Body share one continuous NLE timeline.")
+                            .font(.caption)
+                            .foregroundStyle(palette.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if model.multiTakeEnabled {
                         Text("Record scene by scene, pick keeper takes, and export stitched videos with optional burned-in kinetic captions.")
                             .font(.caption)
                             .foregroundStyle(palette.textSecondary)
@@ -1905,6 +2200,11 @@ private struct ExpandedScriptEditor: View {
     @State private var formatUndoCanUndo = false
     @State private var formatUndoTask: Task<Void, Never>?
     @State private var lastFormattedDraft: String?
+    @State private var isRelocatingLinkedFile = false
+    @State private var linkedFileErrorMessage: String? = nil
+    @State private var slashSession = SlashCommandSessionState()
+    @State private var isShowingSnippetsSheet = false
+    @State private var snippetDraftTrigger: String? = nil
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -2024,7 +2324,18 @@ private struct ExpandedScriptEditor: View {
             wordsPerMinute: model.activeTargetWPM,
             targetDurationSeconds: model.activePreset?.targetDurationSeconds
         )
-        let metrics = breakdown.aggregateMetrics
+        let metrics: ScriptMetrics = {
+            if model.activePages.count <= 1,
+               let hook = model.activeHookText,
+               hook.contains(where: { !$0.isWhitespace }) {
+                return ScriptMetrics.measure(
+                    activeHook: hook,
+                    pages: [draft],
+                    wordsPerMinute: model.activeTargetWPM
+                )
+            }
+            return breakdown.aggregateMetrics
+        }()
         let multiPageOverrunLabel: String? = {
             guard model.activePages.count > 1,
                   let target = model.activePreset?.targetDurationSeconds,
@@ -2035,7 +2346,11 @@ private struct ExpandedScriptEditor: View {
             if combinedPages.indices.contains(model.selectedPageIndex) {
                 combinedPages[model.selectedPageIndex] = draft
             }
-            let totalMetrics = ScriptMetrics.measure(pages: combinedPages, wordsPerMinute: model.activeTargetWPM)
+            let totalMetrics = ScriptMetrics.measure(
+                activeHook: model.activeHookText,
+                pages: combinedPages,
+                wordsPerMinute: model.activeTargetWPM
+            )
             guard totalMetrics.estimatedSeconds > target else { return nil }
             let over = totalMetrics.estimatedSeconds - target
             return "All pages: +\(over)s over \(ScriptMetrics.formattedDuration(seconds: target))"
@@ -2135,6 +2450,98 @@ private struct ExpandedScriptEditor: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 }
 
+                if model.localFileSync.linkedScriptIDs.contains(model.selectedScriptID),
+                   let linkedState = model.localFileSync.viewState(for: model.selectedScriptID) {
+                    LinkedFileEditorChrome(
+                        viewState: linkedState,
+                        compact: true,
+                        maxWidth: nil,
+                        actions: LinkedFileViewActions(
+                            onToggleWriteBack: { enabled in
+                                model.localFileSync.setWriteBackEnabled(enabled, for: model.selectedScriptID)
+                            },
+                            onReloadFromDisk: {
+                                let targetID = model.selectedScriptID
+                                Task { @MainActor in
+                                    await model.localFileSync.reloadFromDiskNow(for: targetID)
+                                    if case .synced = model.localFileSync.status(for: targetID) {
+                                        initialScriptSnapshot = model.script
+                                        draft = model.script
+                                        hasLocalEdits = false
+                                    }
+                                }
+                            },
+                            onWriteToDiskNow: {
+                                commitDraft()
+                                initialScriptSnapshot = draft
+                                hasLocalEdits = false
+                                let targetID = model.selectedScriptID
+                                Task { @MainActor in
+                                    await model.localFileSync.writeToDiskNow(for: targetID)
+                                }
+                            },
+                            onResolveUseExternal: {
+                                let targetID = model.selectedScriptID
+                                Task { @MainActor in
+                                    await model.localFileSync.resolveConflictUseExternal(for: targetID)
+                                    if case .synced = model.localFileSync.status(for: targetID) {
+                                        initialScriptSnapshot = model.script
+                                        draft = model.script
+                                        hasLocalEdits = false
+                                    }
+                                }
+                            },
+                            onResolveKeepLocal: {
+                                commitDraft()
+                                initialScriptSnapshot = draft
+                                hasLocalEdits = false
+                                let targetID = model.selectedScriptID
+                                Task { @MainActor in
+                                    await model.localFileSync.resolveConflictKeepLocal(for: targetID)
+                                }
+                            },
+                            onRetry: {
+                                Task { @MainActor in
+                                    await model.localFileSync.retryLink(for: model.selectedScriptID)
+                                }
+                            },
+                            onRelocate: {
+                                isRelocatingLinkedFile = true
+                            },
+                            onUnlink: {
+                                Task { @MainActor in
+                                    await model.localFileSync.unlinkScript(model.selectedScriptID)
+                                }
+                            }
+                        ),
+                        onStatusAnnouncement: { message, _ in
+                            UIAccessibility.post(notification: .announcement, argument: message)
+                        }
+                    )
+                    .id(model.selectedScriptID)
+                    .padding(.horizontal, 14)
+                }
+
+                HookVariantsStripView(
+                    variants: model.activeHookVariants,
+                    activeIndex: model.activeHookVariantIndex,
+                    targetWPM: model.activeTargetWPM,
+                    palette: palette,
+                    onSelectVariant: { index in
+                        model.selectHookVariant(at: index)
+                    },
+                    onAddVariant: {
+                        model.addHookVariant()
+                    },
+                    onUpdateVariant: { index, newValue in
+                        model.updateHookVariant(at: index, text: newValue, immediateDiskWrite: false)
+                    },
+                    onRemoveVariant: { index in
+                        model.removeHookVariant(at: index)
+                    }
+                )
+                .padding(.horizontal, 12)
+
                 if breakdown.shouldDisplayBar {
                     SectionRuntimeBudgetBar(
                         breakdown: breakdown,
@@ -2197,6 +2604,31 @@ private struct ExpandedScriptEditor: View {
                             inspectedDiagnostic = nil
                             isEditorFocused = false
                             isShowingSpeakabilitySheet = true
+                        },
+                        onMarkedTextStateChanged: { composing in
+                            model.localFileSync.setDeferralReason(.imeComposition, active: composing)
+                        },
+                        isSlashMenuOpen: !isShowingSnippetsSheet
+                            && (slashSession.activeMatch.map { !model.filteredSnippets(query: $0.query).isEmpty } ?? false),
+                        slashInsertRequest: slashSession.pendingInsertCommand,
+                        onSlashMatchChanged: { match in
+                            slashSession.updateMatch(match)
+                            if let active = slashSession.activeMatch {
+                                slashSession.clampSelection(matchCount: model.filteredSnippets(query: active.query).count)
+                            }
+                        },
+                        onSlashKeyCommand: { event in
+                            handleExpandedSlashKeyCommand(event)
+                        },
+                        onConsumeSlashInsertRequest: { id in
+                            if slashSession.pendingInsertCommand?.id == id {
+                                slashSession.pendingInsertCommand = nil
+                            }
+                        },
+                        onAccessibilityInsertSnippet: {
+                            snippetDraftTrigger = nil
+                            isEditorFocused = false
+                            isShowingSnippetsSheet = true
                         }
                     )
                     .scrollDismissesKeyboard(.interactively)
@@ -2204,7 +2636,29 @@ private struct ExpandedScriptEditor: View {
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    if let summary = formatUndoSummary {
+                    if let activeMatch = slashSession.activeMatch, !isShowingSnippetsSheet {
+                        let matches = model.filteredSnippets(query: activeMatch.query)
+                        SlashCommandTrayView(
+                            query: activeMatch.query,
+                            matches: matches,
+                            selectedIndex: min(slashSession.selectedIndex, max(0, matches.count - 1)),
+                            onSelect: { snippet in
+                                slashSession.requestInsertion(of: snippet, documentIdentity: editorDocumentIdentity)
+                            },
+                            onCreateWithTrigger: { query in
+                                slashSession.dismiss(suppressCurrentToken: false)
+                                snippetDraftTrigger = query
+                                isEditorFocused = false
+                                isShowingSnippetsSheet = true
+                            },
+                            onDismiss: {
+                                slashSession.dismiss()
+                            }
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    } else if let summary = formatUndoSummary {
                         SpeakabilityEditorOverlayPill(
                             content: .formatUndo(summary: summary, canUndo: formatUndoCanUndo),
                             onInspectAll: nil,
@@ -2236,6 +2690,7 @@ private struct ExpandedScriptEditor: View {
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: inspectedDiagnostic?.id)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatUndoSummary)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: slashSession.isOpen)
             }
             .background(AppBackground().ignoresSafeArea())
             .navigationTitle(model.activeScript?.displayTitle ?? "Edit Script")
@@ -2250,6 +2705,13 @@ private struct ExpandedScriptEditor: View {
                 }
 
                 ToolbarItemGroup(placement: .keyboard) {
+                    Button {
+                        snippetDraftTrigger = nil
+                        isEditorFocused = false
+                        isShowingSnippetsSheet = true
+                    } label: {
+                        Label("Snippets", systemImage: "text.badge.plus")
+                    }
                     Button {
                         triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
                     } label: {
@@ -2284,6 +2746,49 @@ private struct ExpandedScriptEditor: View {
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .onChange(of: hasLocalEdits) { _, edited in
+                model.localFileSync.setDeferralReason(.expandedDraft, active: edited)
+            }
+            .fileImporter(
+                isPresented: $isRelocatingLinkedFile,
+                allowedContentTypes: LinkedScriptFileFormat.allowedContentTypes,
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    let targetID = model.selectedScriptID
+                    Task { @MainActor in
+                        do {
+                            try await model.relocateLinkedFile(for: targetID, to: url)
+                        } catch {
+                            linkedFileErrorMessage = error.localizedDescription
+                        }
+                    }
+                case .failure(let error):
+                    linkedFileErrorMessage = error.localizedDescription
+                }
+            }
+            .alert("Linked File Error", isPresented: Binding(
+                get: { linkedFileErrorMessage != nil },
+                set: { if !$0 { linkedFileErrorMessage = nil } }
+            )) {
+                Button("OK") { linkedFileErrorMessage = nil }
+            } message: {
+                Text(linkedFileErrorMessage ?? "")
+            }
+            .sheet(isPresented: $isShowingSnippetsSheet, onDismiss: {
+                snippetDraftTrigger = nil
+            }) {
+                StudioSnippetsSheet(
+                    model: model,
+                    initialCreateTrigger: snippetDraftTrigger,
+                    onInsertSnippet: { snippet in
+                        appendSnippetToExpandedDraft(snippet)
+                    }
+                )
                 .preferredColorScheme(model.appAppearance.colorScheme)
             }
         }
@@ -2345,7 +2850,45 @@ private struct ExpandedScriptEditor: View {
             speakabilityAnalysisTask?.cancel()
             formatUndoTask?.cancel()
             commitDraft()
+            model.localFileSync.setDeferralReason(.expandedDraft, active: false)
+            model.localFileSync.setDeferralReason(.imeComposition, active: false)
         }
+    }
+
+    private func handleExpandedSlashKeyCommand(_ event: SlashCommandKeyEvent) -> Bool {
+        guard let activeMatch = slashSession.activeMatch else { return false }
+        let matches = model.filteredSnippets(query: activeMatch.query)
+        switch event {
+        case .moveUp:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: -1, matchCount: matches.count)
+            return true
+        case .moveDown:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: 1, matchCount: matches.count)
+            return true
+        case .confirm:
+            guard !matches.isEmpty else {
+                slashSession.dismiss(suppressCurrentToken: false)
+                return false
+            }
+            let idx = min(slashSession.selectedIndex, matches.count - 1)
+            slashSession.requestInsertion(of: matches[idx], documentIdentity: editorDocumentIdentity)
+            return true
+        case .dismiss:
+            slashSession.dismiss()
+            return true
+        }
+    }
+
+    private func appendSnippetToExpandedDraft(_ snippet: StudioSnippet) {
+        guard !snippet.insertionText.isEmpty else { return }
+        slashSession.dismiss(suppressCurrentToken: false)
+        slashSession.pendingInsertCommand = SlashSnippetInsertCommand(
+            documentIdentity: editorDocumentIdentity,
+            snippet: snippet
+        )
+        hasLocalEdits = true
     }
 
     private func commitDraft() {

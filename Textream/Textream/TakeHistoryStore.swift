@@ -8,6 +8,7 @@
 
 import Foundation
 import Observation
+import os
 
 @Observable
 @MainActor
@@ -40,6 +41,11 @@ final class TakeHistoryStore {
     private(set) var loadResult: TakeHistoryLoadResult = .missing
     private(set) var latestExportableEntry: PersistedTakeEntry? = nil
     private(set) var missingSidecarIDs: Set<UUID> = []
+    private(set) var roughCutSummariesByID: [UUID: RoughCutSummary] = [:]
+    private(set) var cachedRoughCutOptions: RoughCutOptions = .default
+    @ObservationIgnored private var roughCutHydrationInFlight: Set<UUID> = []
+    @ObservationIgnored private var roughCutUnavailableIDs: Set<UUID> = []
+    @ObservationIgnored private let roughCutHydrationEpochLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
 
     init(
         persistence: TakeHistoryPersistence? = nil,
@@ -124,7 +130,8 @@ final class TakeHistoryStore {
         scriptID: UUID?,
         obsAnchored: Bool,
         obsOutputFilename: String? = nil,
-        maxRetainedTakes: Int? = nil
+        maxRetainedTakes: Int? = nil,
+        roughCutOptions: RoughCutOptions? = nil
     ) -> PersistedTakeEntry? {
         guard !isReadOnlyFutureVersion else { return nil }
 
@@ -154,13 +161,106 @@ final class TakeHistoryStore {
         entries = merged.entries
         loadResult = .loaded(entries)
         missingSidecarIDs.remove(merged.entry.id)
+        let resolvedOptions = roughCutOptions ?? cachedRoughCutOptions
+        if resolvedOptions != cachedRoughCutOptions {
+            resetRoughCutCache(for: resolvedOptions)
+        }
+        roughCutHydrationInFlight.remove(merged.entry.id)
+        roughCutUnavailableIDs.remove(merged.entry.id)
+        if !merged.effectiveRecord.wordTimings.isEmpty {
+            let computed = RoughCutBuilder.build(from: merged.effectiveRecord, options: resolvedOptions).summary
+            if computed.isAvailable {
+                roughCutSummariesByID[merged.entry.id] = computed
+            } else {
+                roughCutSummariesByID.removeValue(forKey: merged.entry.id)
+                roughCutUnavailableIDs.insert(merged.entry.id)
+            }
+        } else {
+            roughCutSummariesByID.removeValue(forKey: merged.entry.id)
+        }
         for prunedID in merged.prunedIDs {
             missingSidecarIDs.remove(prunedID)
+            roughCutSummariesByID.removeValue(forKey: prunedID)
+            roughCutHydrationInFlight.remove(prunedID)
+            roughCutUnavailableIDs.remove(prunedID)
             persistence.deleteSidecar(for: prunedID)
         }
         rebuildCaches()
         refreshLatestExportableEntry()
         return merged.entry
+    }
+
+    func roughCutSummary(for id: UUID, options: RoughCutOptions = .default) -> RoughCutSummary? {
+        guard options == cachedRoughCutOptions else { return nil }
+        return roughCutSummariesByID[id]
+    }
+
+    private func bumpRoughCutHydrationEpoch() {
+        roughCutHydrationEpochLock.withLock { $0 &+= 1 }
+    }
+
+    private func resetRoughCutCache(for options: RoughCutOptions) {
+        cachedRoughCutOptions = options
+        bumpRoughCutHydrationEpoch()
+        roughCutSummariesByID.removeAll()
+        roughCutHydrationInFlight.removeAll()
+        roughCutUnavailableIDs.removeAll()
+    }
+
+    /// Lazily hydrates a persisted take's rough-cut summary off `@MainActor` so `TakesHistoryView`
+    /// never blocks the UI thread with synchronous sidecar disk reads.
+    func hydrateRoughCutSummaryIfNeeded(
+        for entry: PersistedTakeEntry,
+        options: RoughCutOptions = .default
+    ) {
+        if options != cachedRoughCutOptions {
+            resetRoughCutCache(for: options)
+        }
+        let id = entry.id
+        guard entry.hasCaptions,
+              !missingSidecarIDs.contains(id),
+              !roughCutUnavailableIDs.contains(id),
+              roughCutSummariesByID[id] == nil,
+              roughCutHydrationInFlight.insert(id).inserted else {
+            return
+        }
+        let epochLock = roughCutHydrationEpochLock
+        let epoch = epochLock.withLock { $0 }
+        let sidecarPersistence = persistence.sidecarPersistence
+        let key = PersistedTakeEntry.canonicalSidecarKey(for: id)
+        backgroundIOQueue.async {
+            // Short-circuit obsolete slider-drag / reload jobs before touching disk or running the solver.
+            guard epochLock.withLock({ $0 }) == epoch else { return }
+            let loadedRecord = sidecarPersistence.load(for: key)
+            guard epochLock.withLock({ $0 }) == epoch else { return }
+            let computed: RoughCutSummary?
+            if let record = loadedRecord, !record.wordTimings.isEmpty {
+                let summary = RoughCutBuilder.build(from: record, options: options).summary
+                computed = summary.isAvailable ? summary : nil
+            } else {
+                computed = nil
+            }
+            let sidecarMissing = (loadedRecord == nil)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard epoch == self.roughCutHydrationEpochLock.withLock({ $0 }),
+                      self.roughCutHydrationInFlight.remove(id) != nil,
+                      self.entries.contains(where: { $0.id == id }),
+                      self.roughCutSummariesByID[id] == nil else {
+                    return
+                }
+                if let computed {
+                    self.roughCutSummariesByID[id] = computed
+                } else if sidecarMissing {
+                    self.missingSidecarIDs.insert(id)
+                    if self.latestExportableEntry?.id == id {
+                        self.refreshLatestExportableEntry()
+                    }
+                } else {
+                    self.roughCutUnavailableIDs.insert(id)
+                }
+            }
+        }
     }
 
     func attachOBSOutputFilename(_ rawFilename: String, to takeID: UUID) {
@@ -198,6 +298,9 @@ final class TakeHistoryStore {
 
         entries = nextEntries
         missingSidecarIDs.remove(id)
+        roughCutSummariesByID.removeValue(forKey: id)
+        roughCutHydrationInFlight.remove(id)
+        roughCutUnavailableIDs.remove(id)
         persistence.deleteSidecar(for: id)
         rebuildCaches()
         refreshLatestExportableEntry()
@@ -215,6 +318,9 @@ final class TakeHistoryStore {
         entries = nextEntries
         for id in removedIDs {
             missingSidecarIDs.remove(id)
+            roughCutSummariesByID.removeValue(forKey: id)
+            roughCutHydrationInFlight.remove(id)
+            roughCutUnavailableIDs.remove(id)
             persistence.deleteSidecar(for: id)
         }
         rebuildCaches()
@@ -236,6 +342,8 @@ final class TakeHistoryStore {
             let expectedFilename = "\(PersistedTakeEntry.canonicalSidecarKey(for: entry.id)).json"
             if !existingFilenames.contains(expectedFilename) {
                 missing.insert(entry.id)
+                roughCutSummariesByID.removeValue(forKey: entry.id)
+                roughCutUnavailableIDs.remove(entry.id)
             }
         }
         missingSidecarIDs = missing
@@ -245,6 +353,10 @@ final class TakeHistoryStore {
     func reloadFromDisk() {
         let result = persistence.loadIndexResult()
         loadResult = result
+        bumpRoughCutHydrationEpoch()
+        roughCutSummariesByID.removeAll()
+        roughCutHydrationInFlight.removeAll()
+        roughCutUnavailableIDs.removeAll()
         switch result {
         case .loaded(let loaded):
             entries = loaded

@@ -556,6 +556,11 @@ class NotchSettings {
         didSet { defaults.set(showLastSpokenWords, forKey: "showLastSpokenWords") }
     }
 
+    /// Displays subtle phonetic pronunciation guides above matched dictionary terms in teleprompter overlays (`#39`).
+    var showPhoneticHints: Bool {
+        didSet { defaults.set(showPhoneticHints, forKey: "dante.mac.showPhoneticHints") }
+    }
+
     var selectedMicUID: String {
         didSet { defaults.set(selectedMicUID, forKey: "selectedMicUID") }
     }
@@ -629,6 +634,111 @@ class NotchSettings {
     var showPacingCoach: Bool {
         didSet { defaults.set(showPacingCoach, forKey: "dante.mac.showPacingCoach") }
     }
+
+    /// Personal calibrated natural speaking pace (WPM), nil until calibrated.
+    var calibratedBaselineWPM: Int? {
+        didSet {
+            if let value = calibratedBaselineWPM {
+                let clamped = ScriptMetrics.clampedWPM(value)
+                if clamped != value {
+                    calibratedBaselineWPM = clamped
+                    return
+                }
+            }
+            if isApplyingSyncedCalibration {
+                return
+            }
+            if calibratedBaselineWPM == nil && oldValue == nil {
+                return
+            }
+            let nextTimestamp = SyncedPaceCalibration.nextMonotonicTimestamp(after: calibratedBaselineUpdatedAt)
+            calibratedBaselineUpdatedAt = nextTimestamp
+            PaceCalibrationPolicy.storePreference(
+                SyncedPaceCalibration(baselineWPM: calibratedBaselineWPM, updatedAt: nextTimestamp),
+                in: defaults,
+                valueKey: Self.calibratedBaselineWPMKey,
+                updatedAtKey: Self.calibratedBaselineUpdatedAtKey
+            )
+        }
+    }
+
+    private(set) var calibratedBaselineUpdatedAt: Date?
+    @ObservationIgnored private var isApplyingSyncedCalibration = false
+
+    var paceCalibrationPreference: SyncedPaceCalibration? {
+        guard let updatedAt = calibratedBaselineUpdatedAt else { return nil }
+        return SyncedPaceCalibration(baselineWPM: calibratedBaselineWPM, updatedAt: updatedAt)
+    }
+
+    var effectiveBaselineWPM: Int {
+        PaceCalibrationPolicy.effectiveBaselineWPM(calibrated: calibratedBaselineWPM)
+    }
+
+    var hasCalibratedPace: Bool {
+        calibratedBaselineWPM != nil
+    }
+
+    func effectiveTargetWPM(for preset: CreatorPreset?) -> Int {
+        CreatorPreset.effectiveTargetWPM(for: preset?.id, baseline: calibratedBaselineWPM)
+    }
+
+    func effectiveTargetWPM(for presetID: CreatorPresetID?) -> Int {
+        CreatorPreset.effectiveTargetWPM(for: presetID, baseline: calibratedBaselineWPM)
+    }
+
+    /// Saves or resets the creator's personal baseline WPM and updates Classic auto-scroll speed
+    /// when `scrollSpeed` has not been manually customized away from the previous default.
+    @discardableResult
+    func applyCalibratedBaselineWPM(
+        _ newBaselineWPM: Int?,
+        activePresetID: CreatorPresetID?
+    ) -> Int? {
+        let previous = calibratedBaselineWPM
+        calibratedBaselineWPM = newBaselineWPM
+        scrollSpeed = PaceCalibrationPolicy.updatedScrollSpeed(
+            current: scrollSpeed,
+            activePresetID: activePresetID,
+            previousBaselineWPM: previous,
+            newBaselineWPM: calibratedBaselineWPM
+        )
+        return previous
+    }
+
+    /// Applies a CloudKit-synced personal pace preference if it wins LWW over local state.
+    @discardableResult
+    func applySyncedPaceCalibration(
+        _ synced: SyncedPaceCalibration,
+        activePresetID: CreatorPresetID?
+    ) -> (changed: Bool, previousBaselineWPM: Int?) {
+        let merged = SyncedPaceCalibration.merge(local: paceCalibrationPreference, remote: synced)
+        guard let merged, !SyncedPaceCalibration.isSyncEquivalent(merged, paceCalibrationPreference) else {
+            return (false, calibratedBaselineWPM)
+        }
+        let previous = calibratedBaselineWPM
+        isApplyingSyncedCalibration = true
+        calibratedBaselineWPM = merged.baselineWPM
+        calibratedBaselineUpdatedAt = merged.updatedAt
+        isApplyingSyncedCalibration = false
+        PaceCalibrationPolicy.storePreference(
+            merged,
+            in: defaults,
+            valueKey: Self.calibratedBaselineWPMKey,
+            updatedAtKey: Self.calibratedBaselineUpdatedAtKey
+        )
+        if previous != calibratedBaselineWPM {
+            scrollSpeed = PaceCalibrationPolicy.updatedScrollSpeed(
+                current: scrollSpeed,
+                activePresetID: activePresetID,
+                previousBaselineWPM: previous,
+                newBaselineWPM: calibratedBaselineWPM
+            )
+            return (true, previous)
+        }
+        return (false, previous)
+    }
+
+    static let calibratedBaselineWPMKey = "dante.mac.calibratedBaselineWPM"
+    static let calibratedBaselineUpdatedAtKey = "dante.mac.calibratedBaselineUpdatedAt"
 
     var iCloudSyncEnabled: Bool {
         didSet { defaults.set(iCloudSyncEnabled, forKey: "dante.mac.iCloudSyncEnabled") }
@@ -738,6 +848,55 @@ class NotchSettings {
             }
             defaults.set(normalized, forKey: "dante.mac.takeExportFrameRate")
         }
+    }
+
+    // MARK: - Auto-Rough-Cut Export Settings
+
+    /// Minimum silence duration (in seconds) removed during Auto-Rough-Cut export (`0.1...30.0`, default `1.2`).
+    var roughCutMinSilenceSeconds: Double {
+        didSet {
+            let clamped = RoughCutOptions.clampedMinSilence(roughCutMinSilenceSeconds)
+            if clamped != roughCutMinSilenceSeconds {
+                roughCutMinSilenceSeconds = clamped
+            }
+            defaults.set(clamped, forKey: "dante.mac.roughCutMinSilenceSeconds")
+        }
+    }
+
+    /// Pre-word breath padding (in seconds) preserved before each kept rough-cut segment (`0.0...2.0`, default `0.12`).
+    var roughCutPrePadSeconds: Double {
+        didSet {
+            let clamped = RoughCutOptions.clampedPad(roughCutPrePadSeconds, fallback: RoughCutOptions.defaultPrePadSeconds)
+            if clamped != roughCutPrePadSeconds {
+                roughCutPrePadSeconds = clamped
+            }
+            defaults.set(clamped, forKey: "dante.mac.roughCutPrePadSeconds")
+        }
+    }
+
+    /// Post-word breath padding (in seconds) preserved after each kept rough-cut segment (`0.0...2.0`, default `0.18`).
+    var roughCutPostPadSeconds: Double {
+        didSet {
+            let clamped = RoughCutOptions.clampedPad(roughCutPostPadSeconds, fallback: RoughCutOptions.defaultPostPadSeconds)
+            if clamped != roughCutPostPadSeconds {
+                roughCutPostPadSeconds = clamped
+            }
+            defaults.set(clamped, forKey: "dante.mac.roughCutPostPadSeconds")
+        }
+    }
+
+    var roughCutOptions: RoughCutOptions {
+        RoughCutOptions(
+            minSilenceToCutSeconds: roughCutMinSilenceSeconds,
+            prePadSeconds: roughCutPrePadSeconds,
+            postPadSeconds: roughCutPostPadSeconds
+        )
+    }
+
+    func resetRoughCutDefaults() {
+        roughCutMinSilenceSeconds = RoughCutOptions.defaultMinSilenceSeconds
+        roughCutPrePadSeconds = RoughCutOptions.defaultPrePadSeconds
+        roughCutPostPadSeconds = RoughCutOptions.defaultPostPadSeconds
     }
 
     // MARK: - Reading Ergonomics & Import Settings
@@ -1168,6 +1327,7 @@ class NotchSettings {
         self.readingPosition = ReadingPosition(rawValue: defaults.string(forKey: "readingPosition") ?? "") ?? .centered
         self.showParagraphDividers = defaults.object(forKey: "showParagraphDividers") as? Bool ?? false
         self.showLastSpokenWords = defaults.object(forKey: "showLastSpokenWords") as? Bool ?? true
+        self.showPhoneticHints = defaults.object(forKey: "dante.mac.showPhoneticHints") as? Bool ?? true
         self.selectedMicUID = defaults.string(forKey: "selectedMicUID") ?? ""
         self.autoNextPage = defaults.object(forKey: "autoNextPage") as? Bool ?? false
         let savedDelay = defaults.integer(forKey: "autoNextPageDelay")
@@ -1188,6 +1348,13 @@ class NotchSettings {
         self.hasCompletedFirstSession = defaults.bool(forKey: "dante.mac.completedFirstSession")
         self.smartRetakeEnabled = defaults.object(forKey: "dante.mac.smartRetakeEnabled") as? Bool ?? true
         self.showPacingCoach = defaults.object(forKey: "dante.mac.showPacingCoach") as? Bool ?? true
+        let loadedPacePreference = PaceCalibrationPolicy.loadPreference(
+            from: defaults,
+            valueKey: Self.calibratedBaselineWPMKey,
+            updatedAtKey: Self.calibratedBaselineUpdatedAtKey
+        )
+        self.calibratedBaselineWPM = loadedPacePreference?.baselineWPM
+        self.calibratedBaselineUpdatedAt = loadedPacePreference?.updatedAt
         self.iCloudSyncEnabled = defaults.object(forKey: "dante.mac.iCloudSyncEnabled") as? Bool ?? true
         self.lanScriptSyncEnabled = defaults.bool(forKey: "dante.mac.lanScriptSyncEnabled")
         self.obsWebSocketEnabled = defaults.bool(forKey: "dante.mac.obsWebSocketEnabled")
@@ -1210,6 +1377,29 @@ class NotchSettings {
             self.takeExportFrameRate = TakeExportFormat.normalizedFrameRate(defaults.integer(forKey: "dante.mac.takeExportFrameRate"))
         } else {
             self.takeExportFrameRate = 30
+        }
+        if defaults.object(forKey: "dante.mac.roughCutMinSilenceSeconds") != nil {
+            self.roughCutMinSilenceSeconds = RoughCutOptions.clampedMinSilence(
+                defaults.double(forKey: "dante.mac.roughCutMinSilenceSeconds")
+            )
+        } else {
+            self.roughCutMinSilenceSeconds = RoughCutOptions.defaultMinSilenceSeconds
+        }
+        if defaults.object(forKey: "dante.mac.roughCutPrePadSeconds") != nil {
+            self.roughCutPrePadSeconds = RoughCutOptions.clampedPad(
+                defaults.double(forKey: "dante.mac.roughCutPrePadSeconds"),
+                fallback: RoughCutOptions.defaultPrePadSeconds
+            )
+        } else {
+            self.roughCutPrePadSeconds = RoughCutOptions.defaultPrePadSeconds
+        }
+        if defaults.object(forKey: "dante.mac.roughCutPostPadSeconds") != nil {
+            self.roughCutPostPadSeconds = RoughCutOptions.clampedPad(
+                defaults.double(forKey: "dante.mac.roughCutPostPadSeconds"),
+                fallback: RoughCutOptions.defaultPostPadSeconds
+            )
+        } else {
+            self.roughCutPostPadSeconds = RoughCutOptions.defaultPostPadSeconds
         }
         if defaults.object(forKey: "dante.mac.readingMarginPercent") != nil {
             self.readingMarginPercent = ReadingErgonomicsBounds.clampMargin(
@@ -1327,6 +1517,7 @@ class NotchSettings {
         readingPosition = .centered
         showParagraphDividers = false
         showLastSpokenWords = true
+        showPhoneticHints = true
         selectedMicUID = ""
         autoNextPage = false
         autoNextPageDelay = 3
@@ -1338,6 +1529,9 @@ class NotchSettings {
         hasDismissedSetupChecklist = false
         smartRetakeEnabled = true
         showPacingCoach = true
+        if calibratedBaselineWPM != nil {
+            calibratedBaselineWPM = nil
+        }
         iCloudSyncEnabled = true
         lanScriptSyncEnabled = false
         obsWebSocketEnabled = false
@@ -1355,6 +1549,7 @@ class NotchSettings {
         obsTriggerRecordingOnStart = false
         obsStopRecordingOnStop = true
         takeExportFrameRate = 30
+        resetRoughCutDefaults()
         readingMarginPercent = ReadingErgonomicsBounds.defaultMargin
         lineSpacingMultiplier = ReadingErgonomicsBounds.defaultLineSpacing
         eyeLineIndicatorStyle = .off

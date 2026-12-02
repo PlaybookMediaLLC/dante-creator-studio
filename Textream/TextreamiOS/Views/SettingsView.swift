@@ -8,6 +8,8 @@ struct SettingsView: View {
     @Bindable var model: AppModel
     var onOpenStudioRemote: (() -> Void)? = nil
     @State private var locales: [Locale] = []
+    @State private var isShowingPaceCalibration = false
+    @State private var isShowingPronunciationEditor = false
 
     var body: some View {
         NavigationStack {
@@ -151,6 +153,10 @@ struct SettingsView: View {
                     Text("Near Camera keeps the active line just below the camera and controls for better eye contact. Center keeps it in the middle of the screen.")
                 }
 
+                PaceCalibrationSettingsSection(model: model) {
+                    isShowingPaceCalibration = true
+                }
+
                 Section {
                     Toggle("Live speakability linter", isOn: $model.speakabilityLinterEnabled)
                         .tint(Color.accentColor)
@@ -170,6 +176,35 @@ struct SettingsView: View {
                     Text("Script Speakability")
                 } footer: {
                     Text("Highlights breath traps, tongue-twisters, and dense paragraphs while writing. Optional pronunciation hints add Smart-Follow-safe cues like [one thousand two hundred dollars] when formatting for teleprompter.")
+                }
+
+                Section {
+                    Toggle("Show phonetic guides on teleprompter", isOn: $model.showPhoneticHints)
+                        .tint(Color.accentColor)
+                        .accessibilityIdentifier("settingsShowPhoneticHintsToggle")
+
+                    Button {
+                        isShowingPronunciationEditor = true
+                    } label: {
+                        HStack {
+                            Label("Pronunciation Dictionary", systemImage: "character.book.closed")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text("\(model.pronunciationDictionary.activeEntries.count)")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .accessibilityValue("\(model.pronunciationDictionary.activeEntries.count) entries")
+                    .accessibilityIdentifier("settingsPronunciationDictionaryButton")
+                } header: {
+                    Text("Pronunciation Dictionary")
+                } footer: {
+                    Text("Displays subtle phonetic guides above matched terms on the teleprompter and teaches Word Tracking how you pronounce names, acronyms, and jargon. Syncs via iCloud.")
                 }
 
                 Section {
@@ -239,6 +274,79 @@ struct SettingsView: View {
                     Text("Reading ergonomics")
                 } footer: {
                     Text("Tighter margins reduce horizontal eye scan near the lens. Wrap phrases in **bold** to make key words stand out while reading.")
+                }
+
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Silence Cut Threshold")
+                            Spacer()
+                            Text(String(format: "%.1fs", model.roughCutMinSilenceSeconds))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityHidden(true)
+                        Slider(
+                            value: $model.roughCutMinSilenceSeconds,
+                            in: RoughCutOptions.uiSilenceSliderRange,
+                            step: RoughCutOptions.uiSilenceSliderStep
+                        )
+                        .tint(Color.accentColor)
+                        .accessibilityLabel("Silence Cut Threshold")
+                        .accessibilityValue(String(format: "%.1f seconds", model.roughCutMinSilenceSeconds))
+                        .accessibilityIdentifier("settingsRoughCutSilenceSlider")
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Pre-Word Breath Pad")
+                            Spacer()
+                            Text(String(format: "%.2fs", model.roughCutPrePadSeconds))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityHidden(true)
+                        Slider(
+                            value: $model.roughCutPrePadSeconds,
+                            in: RoughCutOptions.uiPadSliderRange,
+                            step: RoughCutOptions.uiPadSliderStep
+                        )
+                        .tint(Color.accentColor)
+                        .accessibilityLabel("Pre-Word Breath Pad")
+                        .accessibilityValue(String(format: "%.2f seconds", model.roughCutPrePadSeconds))
+                        .accessibilityIdentifier("settingsRoughCutPrePadSlider")
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Post-Word Breath Pad")
+                            Spacer()
+                            Text(String(format: "%.2fs", model.roughCutPostPadSeconds))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityHidden(true)
+                        Slider(
+                            value: $model.roughCutPostPadSeconds,
+                            in: RoughCutOptions.uiPadSliderRange,
+                            step: RoughCutOptions.uiPadSliderStep
+                        )
+                        .tint(Color.accentColor)
+                        .accessibilityLabel("Post-Word Breath Pad")
+                        .accessibilityValue(String(format: "%.2f seconds", model.roughCutPostPadSeconds))
+                        .accessibilityIdentifier("settingsRoughCutPostPadSlider")
+                    }
+
+                    if !model.roughCutOptions.hasDefaultTiming {
+                        Button("Reset Rough Cut Defaults") {
+                            model.resetRoughCutDefaults()
+                        }
+                        .accessibilityIdentifier("settingsRoughCutResetButton")
+                    }
+                } header: {
+                    Text("Auto-Rough-Cut Export")
+                } footer: {
+                    Text("Dead air longer than the threshold is automatically pre-cut in exported .FCPXML and .EDL timelines while preserving breath padding around spoken lines.")
                 }
 
                 Section {
@@ -730,6 +838,24 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(model.appAppearance.colorScheme)
+        .sheet(isPresented: $isShowingPaceCalibration) {
+            PaceCalibrationSheet(model: model)
+        }
+        .sheet(isPresented: $isShowingPronunciationEditor) {
+            PronunciationEditorSheet(
+                scriptID: model.selectedScriptID,
+                rawScriptText: model.activePages.joined(separator: "\n\n"),
+                localeIdentifier: model.effectiveSpeechLocaleIdentifier,
+                dictionary: Binding(
+                    get: { model.pronunciationDictionary },
+                    set: { _ in }
+                ),
+                onSave: { updated in
+                    model.savePronunciationDictionary(updated)
+                }
+            )
+            .preferredColorScheme(model.appAppearance.colorScheme)
+        }
         .task {
             guard locales.isEmpty else { return }
             let supported = await Task.detached(priority: .userInitiated) {

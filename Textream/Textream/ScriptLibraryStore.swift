@@ -13,12 +13,17 @@ final class ScriptLibraryStore {
 
     private let persistence: ScriptLibraryPersistence
     private let syncCoordinator: ScriptSyncCoordinator
+    private let pronunciationStore: PronunciationDictionaryStore
     private let notifyService: Bool
+    let localFileSync: LocalFileSyncCoordinator
     private var allScripts: [DanteScript] = []
     private var allFolders: [DanteFolder] = []
+    private var allSnippets: [StudioSnippet] = []
+    private var snippetsDeferredDueToUnreadableStorage = false
     private(set) var scripts: [DanteScript] = []
     private(set) var folders: [DanteFolder] = []
     @ObservationIgnored private var variantGroupIndex: [UUID: [DanteScript]] = [:]
+    private(set) var snippets: [StudioSnippet] = []
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
     private(set) var lastLANSyncAt: Date?
     private(set) var remoteReloadRevision: Int = 0
@@ -27,27 +32,99 @@ final class ScriptLibraryStore {
     var selectedFolderFilter: ScriptFolderFilter = .all
     var selectedTagFilter: String? = nil
 
+    var pronunciationDictionary: PronunciationDictionary {
+        pronunciationStore.dictionary
+    }
+
     /// Notifies `ContentView` if the active script's pages or pageTitles changed via remote CloudKit sync.
     @ObservationIgnored var onActiveScriptUpdatedRemotely: ((DanteScript) -> Void)?
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var isSyncing = false
     @ObservationIgnored private var needsFollowUpSync = false
     @ObservationIgnored private var lanBroadcastTask: Task<Void, Never>?
+    @ObservationIgnored private var diskSaveTask: Task<Void, Never>?
+    @ObservationIgnored private let baselineWPMProvider: () -> Int?
+    @ObservationIgnored private let paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator
+    @ObservationIgnored private let paceCalibrationPreferenceProvider: () -> SyncedPaceCalibration?
+    @ObservationIgnored private let applySyncedPaceCalibrationHandler: (SyncedPaceCalibration, CreatorPresetID?) -> (changed: Bool, previousBaselineWPM: Int?)
+    @ObservationIgnored private let iCloudSyncEnabledProvider: () -> Bool
     @ObservationIgnored private var lastCloudSyncAttemptAt: Date?
 
     init(
         persistence: ScriptLibraryPersistence = ScriptLibraryPersistence(),
         syncCoordinator: ScriptSyncCoordinator? = nil,
-        notifyService: Bool = true
+        notifyService: Bool = true,
+        baselineWPMProvider: @escaping () -> Int? = { NotchSettings.shared.calibratedBaselineWPM },
+        paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator? = nil,
+        paceCalibrationPreferenceProvider: (() -> SyncedPaceCalibration?)? = nil,
+        applySyncedPaceCalibrationHandler: ((SyncedPaceCalibration, CreatorPresetID?) -> (changed: Bool, previousBaselineWPM: Int?))? = nil,
+        iCloudSyncEnabledProvider: (() -> Bool)? = nil,
+        pronunciationPersistence: PronunciationDictionaryPersistence? = nil,
+        pronunciationSyncCoordinator: PronunciationSyncCoordinator? = nil,
+        localFileSync: LocalFileSyncCoordinator? = nil
     ) {
         self.persistence = persistence
         self.notifyService = notifyService
+        self.baselineWPMProvider = baselineWPMProvider
+        self.paceCalibrationSyncCoordinator = paceCalibrationSyncCoordinator
+            ?? PaceCalibrationSyncCoordinator.makeDefault()
+        self.paceCalibrationPreferenceProvider = paceCalibrationPreferenceProvider ?? {
+            notifyService ? NotchSettings.shared.paceCalibrationPreference : nil
+        }
+        self.applySyncedPaceCalibrationHandler = applySyncedPaceCalibrationHandler ?? { synced, presetID in
+            guard notifyService else { return (false, nil) }
+            return NotchSettings.shared.applySyncedPaceCalibration(synced, activePresetID: presetID)
+        }
+        self.iCloudSyncEnabledProvider = iCloudSyncEnabledProvider ?? {
+            NotchSettings.shared.iCloudSyncEnabled
+        }
         let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
         self.syncCoordinator = coordinator
+        self.localFileSync = localFileSync ?? LocalFileSyncCoordinator(
+            persistence: LinkedFilePersistence(alongsideLibraryFileURL: persistence.fileURL)
+        )
+
+        let defaultLibraryURL = ScriptLibraryPersistence().fileURL
+        let resolvedPronunciationPersistence: PronunciationDictionaryPersistence
+        if let pronunciationPersistence {
+            resolvedPronunciationPersistence = pronunciationPersistence
+        } else if persistence.fileURL != defaultLibraryURL || !notifyService {
+            let siblingURL = persistence.fileURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("pronunciations.json")
+            resolvedPronunciationPersistence = PronunciationDictionaryPersistence(fileURL: siblingURL)
+        } else {
+            resolvedPronunciationPersistence = PronunciationDictionaryPersistence()
+        }
+
+        let resolvedPronunciationSync: PronunciationSyncCoordinator
+        if let pronunciationSyncCoordinator {
+            resolvedPronunciationSync = pronunciationSyncCoordinator
+        } else if syncCoordinator != nil || CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() {
+            resolvedPronunciationSync = PronunciationSyncCoordinator(
+                transport: InMemoryPronunciationSyncTransport(available: false)
+            )
+        } else {
+            resolvedPronunciationSync = PronunciationSyncCoordinator.makeDefault()
+        }
+
+        self.pronunciationStore = PronunciationDictionaryStore(
+            persistence: resolvedPronunciationPersistence,
+            syncCoordinator: resolvedPronunciationSync
+        )
 
         let loadedFolders = persistence.loadFolders()
         self.allFolders = loadedFolders
         self.folders = loadedFolders.filter { !$0.isDeleted }
+
+        let snippetLoadResult = persistence.loadSnippetsResult()
+        self.snippetsDeferredDueToUnreadableStorage = (snippetLoadResult == .unreadable)
+        let initialSnippets = StudioSnippetLibrary.initialSnippets(from: snippetLoadResult)
+        self.allSnippets = initialSnippets.all
+        self.snippets = StudioSnippetLibrary.visible(initialSnippets.all)
+        if initialSnippets.shouldPersist {
+            persistence.saveSnippets(initialSnippets.all)
+        }
 
         var loaded = persistence.load()
         let activeLoaded = loaded.filter { !$0.isDeleted }
@@ -67,6 +144,28 @@ final class ScriptLibraryStore {
         coordinator.onStatusChange = { [weak self] status in
             self?.syncStatus = status
         }
+        self.localFileSync.host = self
+        // Unconditionally register the initially selected script so linking it immediately attaches a watcher (RC-2 / SCC-1).
+        self.localFileSync.setActiveScript(visible[0].id)
+    }
+
+    func savePronunciationDictionary(_ updated: PronunciationDictionary) {
+        pronunciationStore.save(updated)
+        scheduleSync()
+    }
+
+    func upsertPronunciationEntry(
+        _ entry: PronunciationEntry,
+        replacingID: UUID? = nil,
+        mergeAliasesOnly: Bool = false
+    ) {
+        pronunciationStore.upsert(entry, replacingID: replacingID, mergeAliasesOnly: mergeAliasesOnly)
+        scheduleSync()
+    }
+
+    func deletePronunciationEntry(id: UUID) {
+        pronunciationStore.deleteEntry(id: id)
+        scheduleSync()
     }
 
     var validFolderIDs: Set<UUID> {
@@ -159,6 +258,18 @@ final class ScriptLibraryStore {
         allScripts
     }
 
+    var allSnippetsSnapshot: [StudioSnippet] {
+        allSnippets
+    }
+
+    var outboundSnippetsForSync: [StudioSnippet] {
+        StudioSnippetLibrary.syncableOutboundSnapshot(from: allSnippets)
+    }
+
+    func filteredSnippets(query: String) -> [StudioSnippet] {
+        StudioSnippet.filtered(snippets, query: query)
+    }
+
     func scriptSummaries() -> [StudioRemoteScriptSummary] {
         scripts.map(StudioRemoteScriptSummary.init(script:))
     }
@@ -190,10 +301,27 @@ final class ScriptLibraryStore {
         repeat {
             needsFollowUpSync = false
             lastCloudSyncAttemptAt = Date()
+            let syncEnabled = iCloudSyncEnabledProvider()
+            let localPace = paceCalibrationPreferenceProvider()
+            if let syncedPace = await paceCalibrationSyncCoordinator.synchronize(
+                local: localPace,
+                enabled: syncEnabled
+            ) {
+                let outcome = applySyncedPaceCalibrationHandler(syncedPace, activeScript?.presetID)
+                if outcome.changed {
+                    _ = applyCalibratedBaselineWPM(
+                        syncedPace.baselineWPM,
+                        previousBaselineWPM: outcome.previousBaselineWPM,
+                        includeActiveScript: false,
+                        triggerCloudSync: false
+                    )
+                }
+            }
             let merged = await syncCoordinator.synchronize(
-                localScripts: allScripts,
-                localFolders: allFolders,
-                enabled: NotchSettings.shared.iCloudSyncEnabled
+                scriptsProvider: { [weak self] in self?.allScripts ?? [] },
+                foldersProvider: { [weak self] in self?.allFolders ?? [] },
+                snippetsProvider: { [weak self] in self?.allSnippets ?? [] },
+                enabled: syncEnabled
             )
             let scriptsChanged = applyMergedScripts(
                 merged.scripts,
@@ -203,16 +331,47 @@ final class ScriptLibraryStore {
                 notifyLANPeers: true
             )
             let localFolderEdited = applyMergedFolders(merged.folders)
-            if (localFolderEdited || (scriptsChanged && merged.scripts != allScripts))
-                && NotchSettings.shared.iCloudSyncEnabled {
+            let pronBeforeSync = pronunciationStore.dictionary
+            let localPronunciationEdited = await pronunciationStore.syncWithCloud(
+                enabled: syncEnabled
+            )
+            if notifyService && pronunciationStore.dictionary != pronBeforeSync {
+                TextreamService.shared.refreshPronunciationHintsForActiveSession()
+            }
+            let snippetOutcome = applyMergedSnippets(
+                merged.snippets,
+                enforceLANBounds: false,
+                triggerCloudSync: false,
+                notifyLANPeers: true
+            )
+            if (localFolderEdited || localPronunciationEdited || snippetOutcome.localWon || (scriptsChanged && merged.scripts != allScripts))
+                && syncEnabled {
                 needsFollowUpSync = true
             }
         } while needsFollowUpSync
     }
 
-    func handleRemoteCloudKitNotification() async {
-        guard NotchSettings.shared.iCloudSyncEnabled else { return }
+    @discardableResult
+    func handleRemoteCloudKitNotification() async -> BackgroundPullResult {
+        guard iCloudSyncEnabledProvider() else { return .noData }
         lastCloudSyncAttemptAt = Date()
+        var paceDidChange = false
+        let localPace = paceCalibrationPreferenceProvider()
+        if let syncedPace = await paceCalibrationSyncCoordinator.pullRemote(
+            local: localPace,
+            enabled: true
+        ) {
+            let outcome = applySyncedPaceCalibrationHandler(syncedPace, activeScript?.presetID)
+            if outcome.changed {
+                paceDidChange = true
+                _ = applyCalibratedBaselineWPM(
+                    syncedPace.baselineWPM,
+                    previousBaselineWPM: outcome.previousBaselineWPM,
+                    includeActiveScript: false,
+                    triggerCloudSync: false
+                )
+            }
+        }
         let outcome = await syncCoordinator.pullRemoteChanges(
             snapshotProvider: { [weak self] in self?.allScripts ?? [] },
             enabled: true
@@ -224,10 +383,36 @@ final class ScriptLibraryStore {
             triggerCloudSync: false,
             notifyLANPeers: true
         )
+        let pronBeforePull = pronunciationStore.dictionary
+        let pronResult = await pronunciationStore.pullRemoteChanges(enabled: true)
+        if notifyService && pronunciationStore.dictionary != pronBeforePull {
+            TextreamService.shared.refreshPronunciationHintsForActiveSession()
+        }
+        let remoteSnippets = await syncCoordinator.fetchCachedRemoteSnippets()
+        let snippetsChanged: Bool
+        if !remoteSnippets.isEmpty {
+            snippetsChanged = applyMergedSnippets(
+                remoteSnippets,
+                enforceLANBounds: false,
+                triggerCloudSync: false,
+                notifyLANPeers: true
+            ).didChange
+        } else {
+            snippetsChanged = false
+        }
+        if outcome.result == .newData || pronResult == .newData || snippetsChanged || paceDidChange {
+            return .newData
+        }
+        if outcome.result == .failed || pronResult == .failed {
+            return .failed
+        }
+        return .noData
     }
 
     func handleCloudAccountChanged() async {
+        await paceCalibrationSyncCoordinator.handleAccountChanged()
         await syncCoordinator.handleAccountChanged()
+        await pronunciationStore.handleCloudAccountChanged()
         await startCloudSyncOnLaunch()
     }
 
@@ -245,6 +430,152 @@ final class ScriptLibraryStore {
         )
         lastLANSyncAt = Date()
         return (allScripts, didChange)
+    }
+
+    /// Merges incoming scripts and optional snippets from a PIN-authenticated iOS/iPadOS peer
+    /// over LAN Bonjour. When `remoteSnippets == nil` (older iOS client), local snippets remain intact
+    /// and the reply omits snippets (`nil`) for strict wire compatibility.
+    func mergeLibraryFromLAN(
+        remoteScripts: [DanteScript],
+        remoteSnippets: [StudioSnippet]?
+    ) -> (scripts: [DanteScript], snippets: [StudioSnippet]?, didChange: Bool) {
+        let scriptsChanged = applyMergedScripts(
+            remoteScripts,
+            hardDeletedIDs: [],
+            enforceLANBounds: true,
+            triggerCloudSync: true,
+            notifyLANPeers: false
+        )
+        var snippetsChanged = false
+        let replySnippets: [StudioSnippet]?
+        if let remoteSnippets {
+            let outcome = applyMergedSnippets(
+                remoteSnippets,
+                enforceLANBounds: true,
+                triggerCloudSync: true,
+                notifyLANPeers: false
+            )
+            snippetsChanged = outcome.didChange
+            let byteBudget = StudioRemotePayloadValidator.remainingSnippetByteBudget(forScripts: allScripts)
+            replySnippets = StudioSnippetLibrary.lanOutboundSnapshot(
+                from: allSnippets,
+                maxCount: StudioBonjour.maxSyncSnippetCount,
+                maxBytes: byteBudget
+            )
+        } else {
+            replySnippets = nil
+        }
+        lastLANSyncAt = Date()
+        return (allScripts, replySnippets, scriptsChanged || snippetsChanged)
+    }
+
+    // MARK: - Studio Snippets CRUD
+
+    private func saveSnippetsSafely() {
+        if snippetsDeferredDueToUnreadableStorage {
+            switch persistence.loadSnippetsResult() {
+            case .unreadable:
+                return
+            case .loaded(let diskSnippets):
+                let merged = StudioSnippet.merge(local: allSnippets, remote: diskSnippets)
+                allSnippets = merged
+                snippets = StudioSnippetLibrary.visible(merged)
+                snippetsDeferredDueToUnreadableStorage = false
+            case .missing, .corrupt:
+                snippetsDeferredDueToUnreadableStorage = false
+            }
+        }
+        persistence.saveSnippets(allSnippets)
+    }
+
+    @discardableResult
+    func createSnippet(
+        trigger: String,
+        title: String,
+        body: String,
+        isLocked: Bool
+    ) -> Result<StudioSnippet, StudioSnippetLibraryError> {
+        switch StudioSnippetLibrary.create(
+            in: allSnippets,
+            trigger: trigger,
+            title: title,
+            body: body,
+            isLocked: isLocked
+        ) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let outcome):
+            allSnippets = outcome.all
+            snippets = StudioSnippetLibrary.visible(allSnippets)
+            saveSnippetsSafely()
+            scheduleSync()
+            scheduleLANBroadcast()
+            return .success(outcome.snippet)
+        }
+    }
+
+    @discardableResult
+    func updateSnippet(
+        id: UUID,
+        trigger: String,
+        title: String,
+        body: String,
+        isLocked: Bool
+    ) -> Result<Void, StudioSnippetLibraryError> {
+        switch StudioSnippetLibrary.update(
+            in: allSnippets,
+            id: id,
+            trigger: trigger,
+            title: title,
+            body: body,
+            isLocked: isLocked
+        ) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let updatedAll):
+            allSnippets = updatedAll
+            snippets = StudioSnippetLibrary.visible(allSnippets)
+            saveSnippetsSafely()
+            scheduleSync()
+            scheduleLANBroadcast()
+            return .success(())
+        }
+    }
+
+    func deleteSnippet(id: UUID) {
+        let updatedAll = StudioSnippetLibrary.softDelete(in: allSnippets, id: id)
+        guard updatedAll != allSnippets else { return }
+        allSnippets = updatedAll
+        snippets = StudioSnippetLibrary.visible(allSnippets)
+        saveSnippetsSafely()
+        scheduleSync()
+        scheduleLANBroadcast()
+    }
+
+    @discardableResult
+    private func applyMergedSnippets(
+        _ incomingSnippets: [StudioSnippet],
+        enforceLANBounds: Bool,
+        triggerCloudSync: Bool,
+        notifyLANPeers: Bool
+    ) -> StudioSnippetMergeOutcome {
+        let outcome = StudioSnippetLibrary.reconcileMerged(
+            local: allSnippets,
+            incoming: incomingSnippets,
+            maxCount: enforceLANBounds ? StudioBonjour.maxSyncSnippetCount : nil
+        )
+        if outcome.didChange {
+            allSnippets = outcome.allSnippets
+            snippets = outcome.visibleSnippets
+            saveSnippetsSafely()
+            if triggerCloudSync {
+                scheduleSync()
+            }
+            if notifyLANPeers {
+                scheduleLANBroadcast()
+            }
+        }
+        return outcome
     }
 
     private func scheduleSync() {
@@ -423,7 +754,9 @@ final class ScriptLibraryStore {
             if previousActive?.pages != active.pages
                 || previousActive?.pageTitles != active.pageTitles
                 || previousActive?.title != active.title
-                || previousActive?.targetWPM != active.targetWPM {
+                || previousActive?.targetWPM != active.targetWPM
+                || previousActive?.hookVariants != active.hookVariants
+                || previousActive?.clampedActiveHookVariantIndex != active.clampedActiveHookVariantIndex {
                 remoteReloadRevision &+= 1
                 onActiveScriptUpdatedRemotely?(active)
             }
@@ -443,7 +776,16 @@ final class ScriptLibraryStore {
             onActiveScriptUpdatedRemotely?(fallback)
         }
 
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
+        let previousPagesByID = Dictionary(uniqueKeysWithValues: previousAll.map { ($0.id, $0.pages) })
+        let liveIDs = Set(visible.map(\.id))
+        let changedIDs = Set(visible.compactMap { script -> UUID? in
+            previousPagesByID[script.id] != script.pages ? script.id : nil
+        })
+        localFileSync.handleLibraryScriptsMerged(liveScriptIDs: liveIDs, changedScriptIDs: changedIDs)
+        if selectedScriptID != previousSelectedID {
+            localFileSync.setActiveScript(selectedScriptID)
+        }
         if triggerCloudSync {
             scheduleSync()
         }
@@ -465,8 +807,9 @@ final class ScriptLibraryStore {
         tags: [String] = [],
         pageTitles: [String] = []
     ) -> DanteScript {
-        let preset = presetID.map { CreatorPreset.preset(for: $0) }
-        let resolvedWPM = ScriptMetrics.clampedWPM(targetWPM ?? preset?.targetWPM ?? ScriptMetrics.defaultWPM)
+        let resolvedWPM = ScriptMetrics.clampedWPM(
+            targetWPM ?? CreatorPreset.effectiveTargetWPM(for: presetID, baseline: baselineWPMProvider())
+        )
         let resolvedFolderID: UUID?
         if let folderID {
             resolvedFolderID = validFolderIDs.contains(folderID) ? folderID : nil
@@ -490,15 +833,157 @@ final class ScriptLibraryStore {
         refreshDerivedVisibleScripts()
         selectedScriptID = script.id
         syncActiveScriptToService(script)
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
+        localFileSync.setActiveScript(script.id)
         scheduleSync()
         scheduleLANBroadcast()
         return script
     }
 
+    /// Applies a newly calibrated (or reset) personal baseline WPM across the active script
+    /// and uncustomized default-target library scripts in a single O(N) pass, delegating to
+    /// `PaceCalibrationPolicy` so tombstones, Welcome seeds, and custom targets stay intact.
+    @discardableResult
+    func applyCalibratedBaselineWPM(
+        _ newBaselineWPM: Int?,
+        previousBaselineWPM: Int?,
+        includeActiveScript: Bool = true,
+        triggerCloudSync: Bool = true
+    ) -> Set<UUID> {
+        let update = PaceCalibrationPolicy.applyingBaselineChange(
+            to: allScripts,
+            activeScriptID: includeActiveScript ? selectedScriptID : nil,
+            previousBaselineWPM: previousBaselineWPM,
+            newBaselineWPM: newBaselineWPM
+        )
+
+        var didScheduleSync = false
+        if update.hasChanges {
+            allScripts = ScriptLibraryPersistence.sorted(update.scripts)
+            scripts = allScripts.filter { !$0.isDeleted }
+            persistence.save(allScripts)
+            if triggerCloudSync && update.shouldTriggerSync {
+                scheduleSync()
+                didScheduleSync = true
+            }
+            scheduleLANBroadcast()
+        }
+
+        if triggerCloudSync && !didScheduleSync && notifyService && iCloudSyncEnabledProvider() {
+            scheduleSync()
+        }
+
+        if notifyService {
+            if let active = activeScript, TextreamService.shared.activeScriptID == selectedScriptID {
+                TextreamService.shared.activeTargetWPM = active.targetWPM
+            } else if TextreamService.shared.currentFileURL != nil {
+                TextreamService.shared.activeTargetWPM = PaceCalibrationPolicy.effectiveBaselineWPM(
+                    calibrated: newBaselineWPM
+                )
+            }
+        }
+
+        return update.changedIDs
+    }
+
     func selectScript(_ script: DanteScript) {
+        flushPendingDiskSave()
         selectedScriptID = script.id
         syncActiveScriptToService(script)
+        localFileSync.setActiveScript(script.id)
+    }
+
+    func flushPendingDiskSave() {
+        guard diskSaveTask != nil else { return }
+        diskSaveTask?.cancel()
+        diskSaveTask = nil
+        persistence.save(allScripts)
+    }
+
+    private func persistScripts(immediateDiskWrite: Bool) {
+        if immediateDiskWrite {
+            diskSaveTask?.cancel()
+            diskSaveTask = nil
+            persistence.save(allScripts)
+        } else {
+            diskSaveTask?.cancel()
+            diskSaveTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, let self else { return }
+                self.diskSaveTask = nil
+                self.persistence.save(self.allScripts)
+            }
+        }
+    }
+
+    /// Updates hook variants and active hook selection on the active script, enforcing the 5-variant cap
+    /// and combined CloudKit/LAN 512 KB byte budget while debouncing disk writes during typing.
+    @discardableResult
+    func updateActiveHookVariants(
+        _ hookVariants: [String],
+        activeIndex: Int,
+        immediateDiskWrite: Bool = false
+    ) -> Bool {
+        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return false }
+        let boundedHooks = Array(hookVariants.prefix(DanteScript.maxHookVariantsCount))
+        let clampedIndex = DanteScript.clampedHookVariantIndex(activeIndex, count: boundedHooks.count)
+
+        var candidate = allScripts[idx]
+        candidate.hookVariants = boundedHooks
+        candidate.activeHookVariantIndex = clampedIndex
+        guard candidate.estimatedPayloadUTF8Bytes <= StudioBonjour.maxSingleScriptBytes else { return false }
+
+        guard allScripts[idx].hookVariants != boundedHooks
+            || allScripts[idx].clampedActiveHookVariantIndex != clampedIndex else {
+            return true
+        }
+        if let fid = candidate.folderID, !validFolderIDs.contains(fid) {
+            candidate.folderID = nil
+        }
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
+        if immediateDiskWrite {
+            allScripts = ScriptLibraryPersistence.sorted(allScripts)
+            scripts = allScripts.filter { !$0.isDeleted }
+        } else if let visibleIdx = scripts.firstIndex(where: { $0.id == candidate.id }) {
+            // Update in place during debounced typing to avoid O(N log N) library resort on every keystroke.
+            scripts[visibleIdx] = candidate
+        } else {
+            allScripts = ScriptLibraryPersistence.sorted(allScripts)
+            scripts = allScripts.filter { !$0.isDeleted }
+        }
+        persistScripts(immediateDiskWrite: immediateDiskWrite)
+        scheduleSync()
+        scheduleLANBroadcast()
+        return true
+    }
+
+    /// Targeted single-hook update for mid-take inline edits so remote edits to other hooks/pages are never clobbered.
+    @discardableResult
+    func updateHookVariant(
+        scriptID: UUID,
+        at variantIndex: Int,
+        replacing expectedText: String,
+        with newText: String
+    ) -> Bool {
+        guard let idx = allScripts.firstIndex(where: { $0.id == scriptID && !$0.isDeleted }),
+              allScripts[idx].hookVariants.indices.contains(variantIndex),
+              allScripts[idx].hookVariants[variantIndex] == expectedText else {
+            return false
+        }
+        guard expectedText != newText else { return true }
+        var candidate = allScripts[idx]
+        candidate.hookVariants[variantIndex] = newText
+        guard candidate.estimatedPayloadUTF8Bytes <= StudioBonjour.maxSingleScriptBytes else { return false }
+
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
+        allScripts = ScriptLibraryPersistence.sorted(allScripts)
+        scripts = allScripts.filter { !$0.isDeleted }
+        persistScripts(immediateDiskWrite: true)
+        scheduleSync()
+        scheduleLANBroadcast()
+        return true
     }
 
     func updateActivePages(_ pages: [String], pageTitles: [String]? = nil) {
@@ -506,6 +991,7 @@ final class ScriptLibraryStore {
         let normalized = pages.isEmpty ? [""] : pages
         let nextTitles = pageTitles ?? allScripts[idx].pageTitles
         guard allScripts[idx].pages != normalized || allScripts[idx].pageTitles != nextTitles else { return }
+        let scriptID = allScripts[idx].id
         allScripts[idx].pages = normalized
         allScripts[idx].pageTitles = nextTitles
         // Lazily clear orphan folderID on a legitimate edit
@@ -515,7 +1001,8 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         refreshDerivedVisibleScripts()
-        persistence.save(allScripts)
+        persistScripts(immediateDiskWrite: !notifyService)
+        didMutateLocalPages(for: scriptID)
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -531,7 +1018,8 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         refreshDerivedVisibleScripts()
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
+        didMutateLocalPages(for: scriptID)
         scheduleSync()
         scheduleLANBroadcast()
         return true
@@ -632,7 +1120,7 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         refreshDerivedVisibleScripts()
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -659,7 +1147,7 @@ final class ScriptLibraryStore {
             refreshDerivedVisibleScripts()
             selectedScriptID = variant.id
             syncActiveScriptToService(variant)
-            persistence.save(allScripts)
+            flushPendingLibrarySave()
             scheduleSync()
             scheduleLANBroadcast()
         case .existing(let existing):
@@ -680,7 +1168,7 @@ final class ScriptLibraryStore {
             if notifyService && id == selectedScriptID && TextreamService.shared.activeScriptID == id {
                 TextreamService.shared.activeScriptLocaleIdentifier = updated.localeIdentifier
             }
-            persistence.save(allScripts)
+            flushPendingLibrarySave()
             scheduleSync()
             scheduleLANBroadcast()
         }
@@ -692,7 +1180,7 @@ final class ScriptLibraryStore {
     func unlinkLanguageVariant(id: UUID) -> Bool {
         guard ScriptLanguageVariants.unlinkVariant(id: id, in: &allScripts) else { return false }
         refreshDerivedVisibleScripts()
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
         return true
@@ -705,7 +1193,7 @@ final class ScriptLibraryStore {
             in: &allScripts
         ) else { return }
         refreshDerivedVisibleScripts()
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -718,7 +1206,7 @@ final class ScriptLibraryStore {
             in: &allScripts
         ) else { return }
         refreshDerivedVisibleScripts()
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -731,7 +1219,7 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         refreshDerivedVisibleScripts()
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -744,7 +1232,7 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         refreshDerivedVisibleScripts()
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -758,7 +1246,7 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         refreshDerivedVisibleScripts()
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -769,7 +1257,7 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         refreshDerivedVisibleScripts()
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -783,7 +1271,8 @@ final class ScriptLibraryStore {
         refreshDerivedVisibleScripts()
         selectedScriptID = copy.id
         syncActiveScriptToService(copy)
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
+        localFileSync.setActiveScript(copy.id)
         scheduleSync()
         scheduleLANBroadcast()
         return copy
@@ -805,7 +1294,65 @@ final class ScriptLibraryStore {
             selectedScriptID = next.id
             syncActiveScriptToService(next)
         }
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
+        if localFileSync.isLinked(id) {
+            Task { @MainActor [weak self] in
+                await self?.localFileSync.unlinkScript(id)
+                if let activeID = self?.selectedScriptID {
+                    self?.localFileSync.setActiveScript(activeID)
+                }
+            }
+        } else {
+            localFileSync.setActiveScript(selectedScriptID)
+        }
+        scheduleSync()
+        scheduleLANBroadcast()
+    }
+
+    // MARK: - Local File Sync Internal Bridge Helpers
+
+    func flushPendingLibrarySave() {
+        persistScripts(immediateDiskWrite: true)
+    }
+
+    private func didMutateLocalPages(for scriptID: UUID) {
+        localFileSync.notifyLocalEdit(scriptID: scriptID)
+    }
+
+    /// Targeted external linked-file update: replaces ONLY `pages`, `pageTitles`, and monotonic
+    /// `updatedAt`, preserving `presetID`, `targetWPM`, `title`, `folderID`, `tags`, `isPinned`,
+    /// `localeIdentifier`, and `speakerVoiceAssignments` verbatim (AC-1).
+    func applyExternalLinkedFileUpdateInternal(
+        scriptID: UUID,
+        pages: [String],
+        pageTitles: [String]?
+    ) {
+        guard let idx = allScripts.firstIndex(where: { $0.id == scriptID && !$0.isDeleted }) else {
+            return
+        }
+        let normalized = pages.isEmpty ? [""] : pages
+        let nextTitles = pageTitles ?? allScripts[idx].pageTitles
+        guard allScripts[idx].pages != normalized || allScripts[idx].pageTitles != nextTitles else {
+            return
+        }
+        allScripts[idx].pages = normalized
+        allScripts[idx].pageTitles = nextTitles
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        let updated = allScripts[idx]
+        allScripts = ScriptLibraryPersistence.sorted(allScripts)
+        scripts = allScripts.filter { !$0.isDeleted }
+        flushPendingLibrarySave()
+        if scriptID == selectedScriptID {
+            if notifyService,
+               TextreamService.shared.currentFileURL == nil,
+               !TextreamService.shared.directorIsReading,
+               !TextreamService.shared.isPrompterActive,
+               TextreamService.shared.activeScriptID == updated.id {
+                syncActiveScriptToService(updated)
+            }
+            remoteReloadRevision &+= 1
+            onActiveScriptUpdatedRemotely?(updated)
+        }
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -814,7 +1361,7 @@ final class ScriptLibraryStore {
 extension NotchSettings {
     func apply(preset: CreatorPreset) {
         listeningMode = preset.prefersWordTracking ? .wordTracking : .classic
-        scrollSpeed = preset.recommendedScrollWordsPerSecond
+        scrollSpeed = preset.recommendedScrollWordsPerSecond(forBaseline: calibratedBaselineWPM)
         fontSizePreset = preset.prefersLargeFont ? .lg : .sm
         readingPosition = preset.prefersNearCamera ? .nearTop : .centered
         showParagraphDividers = preset.prefersParagraphDividers

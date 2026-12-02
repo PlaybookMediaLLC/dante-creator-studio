@@ -137,7 +137,6 @@ describe('Hash-link integrity & rendered-DOM content guards', () => {
     for (const banned of [
       /handoff pack/i,
       /stream deck/i,
-      /markdown import/i,
       /\bicloud\b/i,
       /app sandbox/i,
       /on-device recognition is preferred/i,

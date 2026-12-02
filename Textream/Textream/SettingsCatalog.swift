@@ -254,6 +254,15 @@ enum SettingsSearchIndex {
             icon: "gauge.with.needle"
         ),
         SettingsSearchItem(
+            id: "general.calibratePace",
+            tab: .general,
+            section: "Live session",
+            title: "Calibrate My Pace (30-Second WPM Test)",
+            subtitle: "Measure your natural speaking speed with a guided 30-second read-aloud to calibrate script duration estimates and Pacing Coach targets.",
+            keywords: ["calibrate", "calibration", "pace", "wpm", "30-second", "30", "seconds", "baseline", "speaking speed", "natural", "pacing coach", "duration"],
+            icon: "gauge.with.needle"
+        ),
+        SettingsSearchItem(
             id: "general.markdownImport",
             tab: .general,
             section: "Script import",
@@ -261,6 +270,24 @@ enum SettingsSearchIndex {
             subtitle: "Split imported .md and .docx headings into pages and NLE chapter markers.",
             keywords: ["import", "markdown", "docx", "keynote", "pptx", "rtf", "heading", "chapters", "fcpxml", "edl", "split"],
             icon: "doc.badge.arrow.up"
+        ),
+        SettingsSearchItem(
+            id: "general.roughCutSilence",
+            tab: .general,
+            section: "Auto-Rough-Cut Export",
+            title: "Rough Cut Silence Threshold",
+            subtitle: "Configure the minimum dead-air pause duration automatically cut in .FCPXML and .EDL rough-cut timelines.",
+            keywords: ["rough cut", "silence", "dead air", "threshold", "fcpxml", "edl", "nle", "export", "retake", "cut"],
+            icon: "scissors"
+        ),
+        SettingsSearchItem(
+            id: "general.roughCutPadding",
+            tab: .general,
+            section: "Auto-Rough-Cut Export",
+            title: "Rough Cut Breath Padding",
+            subtitle: "Tune pre-word and post-word breath padding preserved around kept clips in Auto-Rough-Cut exports.",
+            keywords: ["rough cut", "breath pad", "padding", "pre-pad", "post-pad", "room tone", "fcpxml", "edl", "export"],
+            icon: "waveform.path"
         ),
 
         // Appearance
@@ -483,6 +510,15 @@ enum SettingsSearchIndex {
             subtitle: "Display recently recognized words while Word Tracking is active.",
             keywords: ["spoken", "transcript", "caption", "recognized", "feedback"],
             icon: "captions.bubble"
+        ),
+        SettingsSearchItem(
+            id: "reading.showPhoneticHints",
+            tab: .reading,
+            section: "Layout & alignment",
+            title: "Show Phonetic Guides on Teleprompter",
+            subtitle: "Display subtle phonetic pronunciation guides above matched custom dictionary terms.",
+            keywords: ["phonetic", "dictionary", "ruby", "pronunciation", "guides", "aliases", "brand", "names"],
+            icon: "character.book.closed"
         ),
         SettingsSearchItem(
             id: "reading.speakability",

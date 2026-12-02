@@ -7,6 +7,7 @@ struct CreatorOnboardingSheet: View {
     @Bindable var model: AppModel
     @State private var step = 0
     @State private var selectedPresetID: CreatorPresetID = .shortsReels
+    @State private var isShowingPaceCalibration = false
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -76,6 +77,9 @@ struct CreatorOnboardingSheet: View {
             }
         }
         .preferredColorScheme(model.appAppearance.colorScheme)
+        .sheet(isPresented: $isShowingPaceCalibration) {
+            PaceCalibrationSheet(model: model)
+        }
     }
 
     private var welcomeContent: some View {
@@ -138,7 +142,7 @@ struct CreatorOnboardingSheet: View {
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(palette.textPrimary)
                                     Spacer()
-                                    Text(preset.badgeLabel)
+                                    Text(preset.badgeLabel(forBaseline: model.calibratedBaselineWPM))
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(palette.textTertiary)
                                 }
@@ -204,6 +208,53 @@ struct CreatorOnboardingSheet: View {
                 icon: "photo.on.rectangle.angled",
                 title: "Photos Library",
                 detail: "Uses add-only access to save recordings. Read/write access is requested only if you open the saved-recordings gallery."
+            )
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "gauge.with.needle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(model.hasCalibratedPace ? palette.statusSuccess : palette.accentText)
+                        .frame(width: 38, height: 38)
+                        .background(
+                            (model.hasCalibratedPace ? palette.statusSuccess : palette.accent).opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Calibrate Your Speaking Pace (Optional)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        Text(
+                            model.hasCalibratedPace
+                                ? "Personal baseline saved at \(model.effectiveBaselineWPM) WPM. Script durations, Pacing Coach targets, and Classic auto-scroll speed match your voice."
+                                : "Read a balanced 80-word passage for 30 seconds so Dante measures your natural WPM instead of assuming 150 WPM."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Button {
+                    isShowingPaceCalibration = true
+                } label: {
+                    Label(
+                        model.hasCalibratedPace ? "Recalibrate My Pace (30s)" : "Calibrate My Pace (30s)",
+                        systemImage: "waveform"
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("iosOnboardingCalibratePaceButton")
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
             )
         }
         .padding(20)

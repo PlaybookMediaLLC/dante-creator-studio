@@ -342,6 +342,20 @@ class EntitlementAndManifestTests(unittest.TestCase):
             self.assertNotIn("com.apple.developer.aps-environment", ent)
             self.assertNotIn("aps-environment", ent)
 
+    def test_sandboxed_macos_entitlements_enable_app_scoped_bookmarks_and_developer_id_stays_minimal(self):
+        for rel in (
+            "Textream/Textream/Textream.entitlements",
+            "Textream/Textream/Textream-AppStore.entitlements",
+        ):
+            ent = self._load_plist(rel)
+            self.assertTrue(ent.get("com.apple.security.app-sandbox"))
+            self.assertTrue(ent.get("com.apple.security.files.user-selected.read-write"))
+            self.assertTrue(ent.get("com.apple.security.files.bookmarks.app-scope"))
+
+        dev_id = self._load_plist("Textream/Textream/Textream-DeveloperID.entitlements")
+        self.assertNotIn("com.apple.security.app-sandbox", dev_id)
+        self.assertNotIn("com.apple.security.files.bookmarks.app-scope", dev_id)
+
     def test_info_plists_declare_bonjour_service_and_remote_notification_background_mode(self):
         ios_info = self._load_plist("Textream/TextreamiOS-Info.plist")
         self.assertIn("_dante-director._tcp", ios_info.get("NSBonjourServices", []))
@@ -376,6 +390,14 @@ class EntitlementAndManifestTests(unittest.TestCase):
         ):
             manifest = self._load_plist(rel)
             self.assertIsInstance(manifest, dict)
+            api_types = manifest.get("NSPrivacyAccessedAPITypes", [])
+            file_ts_entry = next(
+                (entry for entry in api_types if entry.get("NSPrivacyAccessedAPIType") == "NSPrivacyAccessedAPICategoryFileTimestamp"),
+                None,
+            )
+            self.assertIsNotNone(file_ts_entry, f"Missing FileTimestamp entry in {rel}")
+            reasons = set(file_ts_entry.get("NSPrivacyAccessedAPITypeReasons", []))
+            self.assertTrue({"C617.1", "3B52.1", "DDA9.1"}.issubset(reasons), f"Missing required reasons in {rel}: {reasons}")
 
 
 if __name__ == "__main__":

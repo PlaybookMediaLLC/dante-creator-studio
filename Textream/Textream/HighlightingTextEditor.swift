@@ -196,6 +196,14 @@ struct HighlightingTextEditor: NSViewRepresentable {
     var onConsumeFormatRequest: ((UUID) -> Void)? = nil
     var onFormatCompleted: ((SpokenLineFormatResult, Bool) -> Void)? = nil
     var onConsumeFocusRequest: ((UUID) -> Void)? = nil
+    var onMarkedTextStateChanged: ((Bool) -> Void)? = nil
+
+    // Slash-command reusable snippets integration (appended with defaults)
+    var isSlashMenuOpen: Bool = false
+    var slashInsertRequest: SlashSnippetInsertCommand? = nil
+    var onSlashMatchChanged: ((SlashCommandMatch?, CGRect?) -> Void)? = nil
+    var onSlashKeyCommand: ((SlashCommandKeyEvent) -> Bool)? = nil
+    var onConsumeSlashInsertRequest: ((UUID) -> Void)? = nil
 
     var prefersIncreasedContrast: Bool {
         colorSchemeContrast == .increased || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
@@ -247,8 +255,8 @@ struct HighlightingTextEditor: NSViewRepresentable {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         let helpText = onFormatCompleted != nil
-            ? "Use square brackets for stage directions. Press Shift Command F to format for teleprompter."
-            : "Use square brackets for stage directions."
+            ? "Use square brackets for stage directions. Type / to insert reusable studio snippets. Press Shift Command F to format for teleprompter."
+            : "Use square brackets for stage directions. Type / to insert reusable studio snippets."
         textView.setAccessibilityHelp(helpText)
         if let accessibilityLabel {
             textView.setAccessibilityLabel(accessibilityLabel)
@@ -265,6 +273,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         context.coordinator.lastFont = font
         context.coordinator.lastDocumentIdentity = documentIdentity
         context.coordinator.installToolTipOwner(on: scrollView, textView: textView)
+        context.coordinator.installScrollObserver(on: scrollView)
 
         // Set initial text and apply Layer 1 + Layer 2 highlighting
         textView.string = text
@@ -317,6 +326,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
             if textView.hasMarkedText() {
                 textView.unmarkText()
             }
+            coordinator.reportMarkedTextStateIfNeeded(false)
             coordinator.lastDocumentIdentity = documentIdentity
             coordinator.editorUndoManager.removeAllActions()
             coordinator.clearHoverAndBump(on: textView)
@@ -420,6 +430,15 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 coordinator.performFocus(req, on: textView, showFindIndicator: shouldAnimateFindIndicator)
             }
         }
+
+        // Handle one-shot Slash-Command Snippet insertion asynchronously outside updateNSView
+        if let req = slashInsertRequest, coordinator.lastHandledSlashInsertRequestID != req.id {
+            coordinator.lastHandledSlashInsertRequestID = req.id
+            DispatchQueue.main.async { [weak coordinator, weak textView] in
+                guard let coordinator, let textView else { return }
+                coordinator.performSlashInsert(req, on: textView)
+            }
+        }
     }
 
     /// Set the text view's base writing direction based on the content's script.
@@ -462,6 +481,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         var lastHandledFormatRequestID: UUID?
         var lastHandledFocusRequestID: UUID?
+        var lastHandledSlashInsertRequestID: UUID?
         var lastRequestedBumpRange: NSRange?
 
         private var cachedBaseFont: NSFont?
@@ -471,6 +491,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         private var hoveredDiagnosticRange: NSRange?
         private var lastAppliedBumpRange: NSRange?
         nonisolated(unsafe) private var bumpTimer: Timer?
+        nonisolated(unsafe) private var scrollBoundsObserver: NSObjectProtocol?
         private var lastReportedSelectionHasText: Bool?
         private var toolTipOwner: SpeakabilityScrollViewToolTipOwner?
         private var lastToolTipBounds: NSRect = .zero
@@ -483,15 +504,38 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         deinit {
             bumpTimer?.invalidate()
+            if let observer = scrollBoundsObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
         }
 
         func teardown() {
             bumpTimer?.invalidate()
             bumpTimer = nil
+            reportMarkedTextStateIfNeeded(false)
+            if let observer = scrollBoundsObserver {
+                NotificationCenter.default.removeObserver(observer)
+                scrollBoundsObserver = nil
+            }
             if let scrollView {
                 scrollView.removeAllToolTips()
             }
             toolTipOwner = nil
+        }
+
+        func installScrollObserver(on scrollView: NSScrollView) {
+            let clipView = scrollView.contentView
+            clipView.postsBoundsChangedNotifications = true
+            scrollBoundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: clipView,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.parent.isSlashMenuOpen, let tv = self.textView else { return }
+                    self.reportSlashMatch(for: tv)
+                }
+            }
         }
 
         func installToolTipOwner(on scrollView: NSScrollView, textView: SpeakabilityTextView) {
@@ -517,14 +561,44 @@ struct HighlightingTextEditor: NSViewRepresentable {
             editorUndoManager
         }
 
+        func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard parent.isSlashMenuOpen, !textView.hasMarkedText() else {
+                return false
+            }
+            switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)):
+                return parent.onSlashKeyCommand?(.moveUp) ?? false
+            case #selector(NSResponder.moveDown(_:)):
+                return parent.onSlashKeyCommand?(.moveDown) ?? false
+            case #selector(NSResponder.insertNewline(_:)),
+                 #selector(NSResponder.insertTab(_:)):
+                return parent.onSlashKeyCommand?(.confirm) ?? false
+            case #selector(NSResponder.cancelOperation(_:)):
+                return parent.onSlashKeyCommand?(.dismiss) ?? false
+            default:
+                return false
+            }
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.onSlashMatchChanged?(nil, nil)
+            }
+        }
+
         func textDidChange(_ notification: Notification) {
             guard !isUpdating else { return }
             guard let textView = notification.object as? NSTextView else { return }
             clearPlaybackTemporaryHighlight(on: textView, fullStorage: true)
             guard !textView.hasMarkedText() else {
                 needsHighlightingAfterMarkedText = true
+                reportMarkedTextStateIfNeeded(true)
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.onSlashMatchChanged?(nil, nil)
+                }
                 return
             }
+            reportMarkedTextStateIfNeeded(false)
             parent.text = textView.string
             parent.updateWritingDirection(textView, text: textView.string)
             let newLength = textView.string.utf16.count
@@ -536,6 +610,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
             if let speakabilityTextView = textView as? SpeakabilityTextView {
                 clearHoveredRange(on: speakabilityTextView)
             }
+            reportSlashMatch(for: textView)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -545,6 +620,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
             let pos = selected.location
             let hasSelection = selected.length > 0
             reportSelectionHasTextIfNeeded(hasSelection)
+            reportSlashMatch(for: textView)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.parent.editorCaretPosition = pos
@@ -552,11 +628,110 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
         }
 
+        func reportSlashMatch(for textView: NSTextView) {
+            guard parent.onSlashMatchChanged != nil else { return }
+            guard !textView.hasMarkedText(), !parent.isDictating else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.onSlashMatchChanged?(nil, nil)
+                }
+                return
+            }
+            let match = SlashCommandDetector.activeMatch(
+                in: textView.string as NSString,
+                selectionUTF16: textView.selectedRange()
+            )
+            let rect = match != nil ? caretRectInScrollView(on: textView) : nil
+            let effectiveMatch = rect != nil ? match : nil
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.onSlashMatchChanged?(effectiveMatch, rect)
+            }
+        }
+
+        private func caretRectInScrollView(on textView: NSTextView) -> CGRect? {
+            guard let layoutManager = textView.layoutManager,
+                  let textContainer = textView.textContainer,
+                  let scrollView else { return nil }
+            let sel = textView.selectedRange()
+            let storageLen = textView.textStorage?.length ?? 0
+            guard sel.location <= storageLen else { return nil }
+
+            let ensureRange = NSRange(location: max(0, sel.location - 1), length: min(storageLen - max(0, sel.location - 1), 2))
+            if ensureRange.length > 0 {
+                layoutManager.ensureLayout(forCharacterRange: ensureRange)
+            } else {
+                layoutManager.ensureLayout(for: textContainer)
+            }
+
+            // Prefer AppKit's authoritative firstRect(forCharacterRange:) when attached to a window
+            if let window = textView.window {
+                let screenRect = textView.firstRect(
+                    forCharacterRange: NSRange(location: sel.location, length: 0),
+                    actualRange: nil
+                )
+                if screenRect.height > 1 {
+                    let windowRect = window.convertFromScreen(screenRect)
+                    let inScrollView = scrollView.convert(windowRect, from: nil)
+                    guard scrollView.bounds.intersects(inScrollView) else { return nil }
+                    let topY = scrollView.isFlipped ? inScrollView.minY : (scrollView.bounds.height - inScrollView.maxY)
+                    return CGRect(x: inScrollView.minX, y: topY, width: max(2, inScrollView.width), height: max(18, inScrollView.height))
+                }
+            }
+
+            let origin = textView.textContainerOrigin
+            let glyphRange = layoutManager.glyphRange(
+                forCharacterRange: NSRange(location: sel.location, length: 0),
+                actualCharacterRange: nil
+            )
+            var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+            if rect.height <= 1, sel.location > 0 {
+                let nsText = textView.string as NSString
+                let prevUnit = nsText.character(at: sel.location - 1)
+                if prevUnit == 0x0A || prevUnit == 0x0D {
+                    rect = layoutManager.extraLineFragmentRect
+                } else {
+                    let prevGlyphRange = layoutManager.glyphRange(
+                        forCharacterRange: NSRange(location: sel.location - 1, length: 1),
+                        actualCharacterRange: nil
+                    )
+                    let prevRect = layoutManager.boundingRect(forGlyphRange: prevGlyphRange, in: textContainer)
+                    if prevRect.height > 1 {
+                        rect = NSRect(x: prevRect.maxX, y: prevRect.minY, width: 2, height: prevRect.height)
+                    }
+                }
+            }
+            if rect.height <= 1 {
+                rect = layoutManager.extraLineFragmentRect
+                if rect.height <= 1 {
+                    rect = NSRect(x: 0, y: 0, width: 2, height: max(18, parent.font.pointSize * 1.4))
+                }
+            }
+            let inTextView = NSRect(
+                x: rect.origin.x + origin.x,
+                y: rect.origin.y + origin.y,
+                width: max(2, rect.width),
+                height: max(18, rect.height)
+            )
+            let inScrollView = scrollView.convert(inTextView, from: textView)
+            guard scrollView.bounds.intersects(inScrollView) else { return nil }
+            let topY = scrollView.isFlipped ? inScrollView.minY : (scrollView.bounds.height - inScrollView.maxY)
+            return CGRect(x: inScrollView.minX, y: topY, width: inScrollView.width, height: inScrollView.height)
+        }
+
         func reportSelectionHasTextIfNeeded(_ hasSelection: Bool) {
             guard lastReportedSelectionHasText != hasSelection else { return }
             lastReportedSelectionHasText = hasSelection
             DispatchQueue.main.async { [weak self] in
                 self?.parent.onSelectionHasTextChanged?(hasSelection)
+            }
+        }
+
+        private var lastReportedHasMarkedText: Bool = false
+
+        func reportMarkedTextStateIfNeeded(_ hasMarkedText: Bool) {
+            guard lastReportedHasMarkedText != hasMarkedText else { return }
+            lastReportedHasMarkedText = hasMarkedText
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.onMarkedTextStateChanged?(hasMarkedText)
             }
         }
 
@@ -713,6 +888,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         func handleIMEUnmarkText(_ textView: SpeakabilityTextView) {
             guard !isUpdating else { return }
+            reportMarkedTextStateIfNeeded(false)
             applyHighlighting(textView, fullDocument: true)
             lastStyledLength = textView.string.utf16.count
             if let colorScheme = lastColorScheme {
@@ -832,6 +1008,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
 
             let delimiterColor: NSColor = increaseContrast ? .secondaryLabelColor : .tertiaryLabelColor
+            let lockedStyle = DanteLockedBlockStyle.editor(isDark: isDark, increaseContrast: increaseContrast)
+            let lockedDelimiterColor = lockedStyle.delimiterColor.nsColor
+            let lockedContentWash = lockedStyle.contentBackground.nsColor
 
             for token in markupTokens {
                 let globalRange = NSRange(
@@ -862,6 +1041,19 @@ struct HighlightingTextEditor: NSViewRepresentable {
                     textStorage.addAttributes([
                         .font: derived.heading,
                         .foregroundColor: headingTint,
+                        .paragraphStyle: paragraphStyle
+                    ], range: globalRange)
+                case .lockedDelimiter:
+                    textStorage.addAttributes([
+                        .font: derived.bold,
+                        .foregroundColor: lockedDelimiterColor,
+                        .backgroundColor: lockedContentWash,
+                        .paragraphStyle: paragraphStyle
+                    ], range: globalRange)
+                case .lockedContent:
+                    // Keep body text in primary labelColor for >= 12:1 contrast & no collision with amber Speakability underlines.
+                    textStorage.addAttributes([
+                        .backgroundColor: lockedContentWash,
                         .paragraphStyle: paragraphStyle
                     ], range: globalRange)
                 }
@@ -1242,6 +1434,67 @@ struct HighlightingTextEditor: NSViewRepresentable {
             reportSelectionHasTextIfNeeded(resolved.hasSelection)
         }
 
+        func performSlashInsert(
+            _ command: SlashSnippetInsertCommand,
+            on textView: SpeakabilityTextView
+        ) {
+            defer { parent.onConsumeSlashInsertRequest?(command.id) }
+            guard textView.isEditable,
+                  !textView.hasMarkedText(),
+                  command.documentIdentity == parent.documentIdentity,
+                  let textStorage = textView.textStorage else {
+                return
+            }
+
+            let liveNS = textStorage.string as NSString
+            guard let plan = SlashCommandDetector.planInsertion(
+                for: command,
+                in: liveNS,
+                liveSelectionUTF16: textView.selectedRange()
+            ), Self.isValidRangeOrEmpty(plan.targetUTF16Range, length: textStorage.length) else {
+                return
+            }
+
+            clearPlaybackTemporaryHighlight(on: textView)
+            textView.window?.makeFirstResponder(textView)
+            textView.breakUndoCoalescing()
+            editorUndoManager.beginUndoGrouping()
+
+            let didReplace: Bool
+            if textView.shouldChangeText(in: plan.targetUTF16Range, replacementString: plan.replacementText) {
+                textStorage.beginEditing()
+                textStorage.replaceCharacters(in: plan.targetUTF16Range, with: plan.replacementText)
+                textStorage.endEditing()
+                textView.didChangeText()
+                didReplace = true
+            } else {
+                didReplace = false
+            }
+
+            if didReplace {
+                editorUndoManager.setActionName("Insert Snippet")
+            }
+            editorUndoManager.endUndoGrouping()
+            textView.breakUndoCoalescing()
+
+            guard didReplace else { return }
+
+            let newLength = textStorage.length
+            applyHighlighting(textView, fullDocument: true)
+            lastStyledLength = newLength
+
+            let clampedCaret = max(0, min(plan.newCaretUTF16Location, newLength))
+            let newRange = NSRange(location: clampedCaret, length: 0)
+            textView.setSelectedRange(newRange)
+            textView.scrollRangeToVisible(newRange)
+            reportSelectionHasTextIfNeeded(false)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.parent.editorCaretPosition = clampedCaret
+                self.parent.onSlashMatchChanged?(nil, nil)
+            }
+        }
+
         // MARK: - Styling & Range Helpers
 
         static func paintOrder(for kind: SpeakabilityDiagnosticKind) -> Int {
@@ -1335,12 +1588,35 @@ struct HighlightingTextEditor: NSViewRepresentable {
             let clampedLoc = max(0, min(selection.location, length))
             let searchBefore = NSRange(location: 0, length: clampedLoc)
             let prevBreak = nsString.range(of: "\n\n", options: .backwards, range: searchBefore)
-            let blockStart = prevBreak.location == NSNotFound ? 0 : prevBreak.location + prevBreak.length
+            var blockStart = prevBreak.location == NSNotFound ? 0 : prevBreak.location + prevBreak.length
 
             let selEnd = min(length, clampedLoc + selection.length)
             let searchAfter = NSRange(location: selEnd, length: max(0, length - selEnd))
             let nextBreak = nsString.range(of: "\n\n", options: [], range: searchAfter)
-            let blockEnd = nextBreak.location == NSNotFound ? length : nextBreak.location
+            var blockEnd = nextBreak.location == NSNotFound ? length : nextBreak.location
+
+            let windowStart = max(0, blockStart - 16_384)
+            let windowEnd = min(length, blockEnd + 16_384)
+            let windowRange = NSRange(location: windowStart, length: max(0, windowEnd - windowStart))
+            let windowText = nsString.substring(with: windowRange)
+            if StageCueParser.containsLockedPrefix(in: windowText) {
+                let scan = StageCueParser.scanBracketStructure(in: windowText)
+                for block in scan.lockedBlocks {
+                    let fullStart = windowStart + block.fullUTF16Range.location
+                    let fullEnd = fullStart + block.fullUTF16Range.length
+                    if fullStart <= blockEnd && fullEnd >= blockStart {
+                        blockStart = min(blockStart, fullStart)
+                        blockEnd = max(blockEnd, fullEnd)
+                    }
+                }
+                if let unclosed = scan.firstUnclosedOpenUTF16 {
+                    let absOpen = windowStart + unclosed
+                    if absOpen <= blockEnd {
+                        blockStart = min(blockStart, absOpen)
+                        blockEnd = max(blockEnd, windowEnd)
+                    }
+                }
+            }
             return NSRange(location: blockStart, length: max(0, blockEnd - blockStart))
         }
     }

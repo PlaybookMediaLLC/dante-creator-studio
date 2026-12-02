@@ -74,14 +74,39 @@ struct ContentView: View {
     @State private var showPronunciationEditor = false
     @State private var showVoiceoverStudio = false
     @State private var tableRead = TableReadController()
-    @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
     @State private var showTakesHistory = false
     @State private var showSpeakabilityPopover: Bool
+    #if !APP_STORE
+    @State private var isUpdateDropdownOpen: Bool
+    private let previewUpdateCardModel: AppUpdateCardModel?
+    #endif
     @State private var showRambleSheet = false
+    @State private var showPaceCalibration = false
     @State private var rambleInitialPresetID: CreatorPresetID = .shortsReels
     @State private var pendingStartPrompterAfterRambleDismiss = false
     @State private var pendingOpenModelsSettingsAfterRambleDismiss = false
 
+    #if !APP_STORE
+    init(
+        initialWorkspaceView: StudioWorkspaceView = .editor,
+        initialShowQuickComposer: Bool = false,
+        initialShowSettings: Bool = false,
+        initialSettingsTab: SettingsTab = .general,
+        initialShowSpeakabilityPopover: Bool = false,
+        initialUpdateCardPreview: AppUpdateCardModel? = nil,
+        initialShowUpdateDropdown: Bool = false,
+        takeHistoryStore: TakeHistoryStore? = nil
+    ) {
+        self.takeHistoryStore = takeHistoryStore ?? .shared
+        self.previewUpdateCardModel = initialUpdateCardPreview
+        _workspaceView = State(initialValue: initialWorkspaceView)
+        _showQuickComposer = State(initialValue: initialShowQuickComposer)
+        _showSettings = State(initialValue: initialShowSettings)
+        _settingsInitialTab = State(initialValue: initialSettingsTab)
+        _showSpeakabilityPopover = State(initialValue: initialShowSpeakabilityPopover)
+        _isUpdateDropdownOpen = State(initialValue: initialShowUpdateDropdown)
+    }
+    #else
     init(
         initialWorkspaceView: StudioWorkspaceView = .editor,
         initialShowQuickComposer: Bool = false,
@@ -97,6 +122,7 @@ struct ContentView: View {
         _settingsInitialTab = State(initialValue: initialSettingsTab)
         _showSpeakabilityPopover = State(initialValue: initialShowSpeakabilityPopover)
     }
+    #endif
     @State private var showWPMPopover = false
     @State private var renamingScriptID: UUID?
     @State private var renameDraft: String = ""
@@ -119,9 +145,14 @@ struct ContentView: View {
     @State private var speakabilityFocusRequest: SpeakabilityFocusRequest? = nil
     @State private var sectionBreakdownCache = SectionBreakdownCacheBox()
     @State private var externalFileTargetWPM: Int = ScriptMetrics.defaultWPM
+    @State private var isComposingMarkedText = false
     @State private var editorHasSelection = false
     @State private var formatFeedbackBanner: String? = nil
     @State private var formatFeedbackTask: Task<Void, Never>? = nil
+    @State private var showSnippetsManager = false
+    @State private var snippetDraftTrigger: String? = nil
+    @State private var slashSession = SlashCommandSessionState()
+    @State private var slashCaretRect: CGRect? = nil
     @FocusState private var isTextFocused: Bool
 
     @State private var highlightClearTimer: Timer?
@@ -153,9 +184,11 @@ struct ContentView: View {
             && !showAbout
             && !showQuickComposer
             && !showRambleSheet
+            && !showPaceCalibration
             && !showRehearsalStudio
             && !showPronunciationEditor
             && !showVoiceoverStudio
+            && !showSnippetsManager
             && !showFolderEditorSheet
             && !showTakesHistory
             && renamingScriptID == nil
@@ -222,7 +255,7 @@ struct ContentView: View {
         if service.currentFileURL != nil {
             return ScriptMetrics.clampedWPM(externalFileTargetWPM)
         }
-        return ScriptMetrics.clampedWPM(activeScript?.targetWPM ?? ScriptMetrics.defaultWPM)
+        return ScriptMetrics.clampedWPM(activeScript?.targetWPM ?? settings.effectiveBaselineWPM)
     }
 
     private var activePreset: CreatorPreset? {
@@ -243,7 +276,16 @@ struct ContentView: View {
     }
 
     private var activeMetrics: ScriptMetrics {
-        activeSectionBreakdown.aggregateMetrics
+        if service.currentFileURL == nil,
+           let activeHook = service.activeHookText,
+           activeHook.contains(where: { !$0.isWhitespace }) {
+            return ScriptMetrics.measure(
+                activeHook: activeHook,
+                pages: service.pages,
+                wordsPerMinute: activeTargetWPM
+            )
+        }
+        return activeSectionBreakdown.aggregateMetrics
     }
 
     private var setupChecklist: CreatorSetupChecklistState {
@@ -254,7 +296,8 @@ struct ContentView: View {
             hasChosenPreset: activePreset != nil,
             hasConfiguredGuidance: guidanceReady,
             hasCustomScript: library.scripts.count > 1 || service.currentFileURL != nil,
-            hasRunSession: settings.hasCompletedFirstSession
+            hasRunSession: settings.hasCompletedFirstSession,
+            hasCalibratedPace: settings.hasCalibratedPace
         )
     }
 
@@ -279,7 +322,7 @@ struct ContentView: View {
     }
 
     private var hasAnyContent: Bool {
-        service.pages.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        service.hasPlayableContent
     }
 
     private var isRecording: Bool {
@@ -315,6 +358,12 @@ struct ContentView: View {
             .allowsHitTesting(!showSettings)
             .accessibilityHidden(showSettings)
 
+            #if !APP_STORE
+            if !showSettings && !showQuickComposer && !isRunning && !isRecording {
+                floatingUpdateCardLayer
+            }
+            #endif
+
             if showSettings {
                 SettingsView(
                     settings: settings,
@@ -343,13 +392,12 @@ struct ContentView: View {
                 scriptID: library.selectedScriptID,
                 scriptTitle: library.activeScript?.displayTitle ?? "Current Script",
                 pages: service.pages,
-                targetWPM: library.activeScript?.targetWPM ?? ScriptMetrics.defaultWPM,
-                dictionary: pronunciationDictionary,
+                targetWPM: service.currentFileURL != nil
+                    ? service.activeTargetWPM
+                    : (library.activeScript?.targetWPM ?? settings.effectiveBaselineWPM),
+                dictionary: library.pronunciationDictionary,
                 onAddPronunciationAlias: { entry in
-                    var updated = pronunciationDictionary
-                    updated.upsert(entry, mergeAliasesOnly: true)
-                    pronunciationDictionary = updated
-                    PronunciationDictionaryPersistence().save(updated)
+                    library.upsertPronunciationEntry(entry, mergeAliasesOnly: true)
                 },
                 onStartProductionShoot: { handoff in
                     library.updateActiveMetadata(targetWPM: handoff.targetWPM)
@@ -363,9 +411,13 @@ struct ContentView: View {
                 scriptID: library.selectedScriptID,
                 rawScriptText: service.pages.joined(separator: "\n\n"),
                 localeIdentifier: effectiveSpeechLocaleIdentifier,
-                dictionary: $pronunciationDictionary,
+                dictionary: Binding(
+                    get: { library.pronunciationDictionary },
+                    set: { _ in }
+                ),
                 onSave: { updated in
-                    PronunciationDictionaryPersistence().save(updated)
+                    library.savePronunciationDictionary(updated)
+                    service.refreshPronunciationHintsForActiveSession()
                 }
             )
             .preferredColorScheme(settings.appAppearance.colorScheme)
@@ -376,12 +428,38 @@ struct ContentView: View {
                 scriptTitle: library.activeScript?.displayTitle ?? "Current Script",
                 pages: service.pages,
                 localeIdentifier: effectiveSpeechLocaleIdentifier,
-                dictionary: pronunciationDictionary,
+                dictionary: library.pronunciationDictionary,
                 speakerAssignments: library.activeScript?.speakerVoiceAssignments,
                 installedModelRevision: "kokoro-v3",
                 onExportCompleted: nil
             )
             .preferredColorScheme(settings.appAppearance.colorScheme)
+        }
+        .sheet(isPresented: $showSnippetsManager, onDismiss: {
+            snippetDraftTrigger = nil
+        }) {
+            StudioSnippetsManagerSheet(
+                library: library,
+                initialCreateTrigger: snippetDraftTrigger,
+                onInsertSnippet: { snippet in
+                    insertSnippetDirectlyAtCaret(snippet)
+                }
+            )
+            .preferredColorScheme(settings.appAppearance.colorScheme)
+        }
+        .onChange(of: editorDocumentIdentity) { _, _ in
+            slashSession.resetForDocumentChange()
+            slashCaretRect = nil
+        }
+        .onChange(of: library.remoteReloadRevision) { _, _ in
+            slashSession.resetForDocumentChange()
+            slashCaretRect = nil
+        }
+        .onChange(of: isRecording) { _, recording in
+            if recording {
+                slashSession.dismiss(suppressCurrentToken: false)
+                slashCaretRect = nil
+            }
         }
         .onChange(of: service.pages) { _, pages in
             tableRead.markTimelineStaleIfSourceChanged(pages: pages)
@@ -392,7 +470,118 @@ struct ContentView: View {
                   pageIndex != service.currentPageIndex else { return }
             service.currentPageIndex = pageIndex
         }
+        #if !APP_STORE
+        .modifier(UpdateDropdownDismissalModifier(
+            isDropdownOpen: $isUpdateDropdownOpen,
+            isRunning: isRunning,
+            isRecording: isRecording,
+            showQuickComposer: showQuickComposer,
+            showTakesHistory: showTakesHistory,
+            showAbout: showAbout,
+            showOnboarding: showOnboarding,
+            directorModeEnabled: settings.directorModeEnabled,
+            workspaceView: workspaceView
+        ))
+        #endif
     }
+
+    private var isFloatingUpdateCardVisible: Bool {
+        #if !APP_STORE
+        guard !showSettings && !showQuickComposer && !isRunning && !isRecording else { return false }
+        return activeUpdateCardModel != nil
+        #else
+        return false
+        #endif
+    }
+
+    #if !APP_STORE
+    private var activeUpdateCardModel: AppUpdateCardModel? {
+        if let preview = previewUpdateCardModel {
+            return preview
+        }
+        return updateController.cardModel(isPrompterActive: isRunning)
+    }
+
+    private var floatingUpdateCardBottomInset: CGFloat {
+        (!settings.directorModeEnabled && workspaceView == .editor) ? 58 : 20
+    }
+
+    private var floatingUpdateCardTopInset: CGFloat {
+        settings.directorModeEnabled ? 16 : 48
+    }
+
+    @ViewBuilder
+    private var floatingUpdateCardLayer: some View {
+        if let cardModel = activeUpdateCardModel {
+            if isUpdateDropdownOpen {
+                Color.clear
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            isUpdateDropdownOpen = false
+                        }
+                    }
+                    .zIndex(34)
+                    .accessibilityHidden(true)
+            }
+
+            ZStack(alignment: .bottomTrailing) {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+
+                AppUpdateFloatingCard(
+                    model: cardModel,
+                    isDropdownOpen: $isUpdateDropdownOpen,
+                    palette: palette,
+                    onPrimaryAction: {
+                        handleUpdateCardPrimaryAction(for: cardModel)
+                    },
+                    onOpenChangelog: { url in
+                        let safeURL = AppUpdatePolicy.sanitizedReleaseNotesURL(url, version: cardModel.version)
+                        NSWorkspace.shared.open(safeURL)
+                    },
+                    onDismiss: {
+                        isUpdateDropdownOpen = false
+                        updateController.dismissReadyBanner()
+                    },
+                    onOpenUpdateSettings: {
+                        isUpdateDropdownOpen = false
+                        openSettings(tab: .about)
+                    }
+                )
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            .padding(.top, floatingUpdateCardTopInset)
+            .padding(.trailing, 20)
+            .padding(.bottom, floatingUpdateCardBottomInset)
+            .zIndex(35)
+        }
+    }
+
+    private func handleUpdateCardPrimaryAction(for model: AppUpdateCardModel) {
+        switch model.phase {
+        case .readyToInstall:
+            updateController.installStagedUpdateNow()
+            revealDeferralNoticeIfPresent()
+        case .updateAvailable:
+            updateController.checkForUpdates()
+            revealDeferralNoticeIfPresent()
+        case .downloading:
+            break
+        }
+    }
+
+    private func revealDeferralNoticeIfPresent() {
+        guard let notice = updateController.deferralNotice else { return }
+        withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86)) {
+            isUpdateDropdownOpen = true
+        }
+        AccessibilityNotification.Announcement(notice).post()
+    }
+    #endif
 
     private func openSettings(tab: SettingsTab = .general) {
         if isRecording {
@@ -408,6 +597,9 @@ struct ContentView: View {
         if showTakesHistory { showTakesHistory = false }
         if showWPMPopover { showWPMPopover = false }
         if showSpeakabilityPopover { showSpeakabilityPopover = false }
+        #if !APP_STORE
+        if isUpdateDropdownOpen { isUpdateDropdownOpen = false }
+        #endif
         speakabilityFormatRequest = nil
         isTextFocused = false
         settingsInitialTab = tab
@@ -417,8 +609,29 @@ struct ContentView: View {
     }
 
     private func openRambleSheet(presetID: CreatorPresetID? = nil) {
-        guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+        guard !showSettings, !showOnboarding, !showAbout, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
         tableRead.stop()
+        if isRecording {
+            dictation.stop()
+            clearDictationCallbacks()
+        }
+        showQuickComposer = false
+        showTakesHistory = false
+        showWPMPopover = false
+        showSpeakabilityPopover = false
+        #if !APP_STORE
+        isUpdateDropdownOpen = false
+        #endif
+        speakabilityFormatRequest = nil
+        isTextFocused = false
+        rambleInitialPresetID = presetID ?? library.activeScript?.presetID ?? .shortsReels
+        showRambleSheet = true
+    }
+
+    private func openPaceCalibration() {
+        guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+        tableRead.stop()
+        DictationManager.stopAllActive()
         if isRecording {
             dictation.stop()
             clearDictationCallbacks()
@@ -429,14 +642,16 @@ struct ContentView: View {
         showSpeakabilityPopover = false
         speakabilityFormatRequest = nil
         isTextFocused = false
-        rambleInitialPresetID = presetID ?? library.activeScript?.presetID ?? .shortsReels
-        showRambleSheet = true
+        showPaceCalibration = true
     }
 
     private func openQuickComposer() {
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false
+        #if !APP_STORE
+        isUpdateDropdownOpen = false
+        #endif
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
             showQuickComposer = true
         }
@@ -625,7 +840,30 @@ struct ContentView: View {
                     onImport: { options, targetFolderID in
                         pendingImportRequest = nil
                         executeImports(urls: [request.url], options: options, targetFolderID: targetFolderID)
-                    }
+                    },
+                    onLinkLive: LinkedScriptFileFormat.isSupported(url: request.url) ? { writeBackEnabled, targetFolderID in
+                        pendingImportRequest = nil
+                        Task { @MainActor in
+                            await LinkedFileActionsMac.linkURLAsNewScript(
+                                request.url,
+                                writeBackEnabled: writeBackEnabled,
+                                presetID: activePreset?.id,
+                                folderID: targetFolderID,
+                                in: library,
+                                onOpenScript: { linked in
+                                    if linked.id != library.selectedScriptID {
+                                        library.selectScript(linked)
+                                    }
+                                    loadScriptIntoEditor(linked)
+                                    workspaceView = .editor
+                                },
+                                onError: { title, message in
+                                    dropAlertTitle = title
+                                    dropError = message
+                                }
+                            )
+                        }
+                    } : nil
                 )
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
@@ -663,6 +901,16 @@ struct ContentView: View {
                     }
                 )
             }
+            .sheet(isPresented: $showPaceCalibration) {
+                PaceCalibrationSheet(settings: settings) { calibratedWPM in
+                    let previous = settings.applyCalibratedBaselineWPM(
+                        calibratedWPM,
+                        activePresetID: library.activeScript?.presetID
+                    )
+                    library.applyCalibratedBaselineWPM(calibratedWPM, previousBaselineWPM: previous)
+                }
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
     }
 
     private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
@@ -687,7 +935,7 @@ struct ContentView: View {
     private func withNotificationModifiers<Content: View>(_ content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .startPrompter)) { _ in
-                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
+                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
                 isTextFocused = false
                 run()
             }
@@ -696,7 +944,7 @@ struct ContentView: View {
                 triggerFormatForTeleprompter()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openQuickComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled else { return }
                 if isRecording { stopRecording() }
                 showTakesHistory = false
                 showWPMPopover = false
@@ -707,12 +955,12 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openRambleComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
                 if showRambleSheet { return }
                 openRambleSheet()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTakesHistory)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !isRunning, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !isRunning, !settings.directorModeEnabled else { return }
                 showQuickComposer = false
                 showWPMPopover = false
                 showSpeakabilityPopover = false
@@ -726,7 +974,7 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { _ in
-                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 if showSettings {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
                         showSettings = false
@@ -736,23 +984,48 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openAbout)) { _ in
-                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 showAbout = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .openOnboarding)) { _ in
-                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 showOnboarding = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .newScript)) { _ in
-                guard !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showSettings, !showOnboarding, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 tableRead.stop()
                 showSpeakabilityPopover = false
+                #if !APP_STORE
+                isUpdateDropdownOpen = false
+                #endif
                 speakabilityFormatRequest = nil
                 createNewScript()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .linkLocalMarkdownFile)) { _ in
+                guard service.currentFileURL == nil,
+                      !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                if isRecording { stopRecording() }
+                tableRead.stop()
+                LinkedFileActionsMac.linkNewScriptFromPicker(
+                    in: library,
+                    presetID: activePreset?.id,
+                    folderID: activeFolderFilterID,
+                    onOpenScript: { linked in
+                        if linked.id != library.selectedScriptID {
+                            library.selectScript(linked)
+                        }
+                        loadScriptIntoEditor(linked)
+                        workspaceView = .editor
+                    },
+                    onError: { title, message in
+                        dropAlertTitle = title
+                        dropError = message
+                    }
+                )
             }
     }
 
@@ -773,10 +1046,12 @@ struct ContentView: View {
                 speakabilityFormatRequest = nil
             }
             .onChange(of: service.isPrompterActive) { _, active in
+                updateLinkedFileDeferralState()
                 if active {
                     tableRead.stop()
                     DictationManager.stopAllActive()
                     showRambleSheet = false
+                    showPaceCalibration = false
                     showRehearsalStudio = false
                     showPronunciationEditor = false
                     showVoiceoverStudio = false
@@ -792,6 +1067,12 @@ struct ContentView: View {
                     service.activeScriptLocaleIdentifier = activeScript.localeIdentifier
                 }
             }
+            .onChange(of: tableRead.isPlaying) { _, _ in
+                updateLinkedFileDeferralState()
+            }
+            .onChange(of: tableRead.isSynthesizing) { _, _ in
+                updateLinkedFileDeferralState()
+            }
             .onChange(of: library.remoteReloadRevision) { _, _ in
                 guard service.currentFileURL == nil else { return }
                 if service.isPrompterActive || isRecording {
@@ -801,6 +1082,7 @@ struct ContentView: View {
                 }
             }
             .onChange(of: isRecording) { _, recording in
+                updateLinkedFileDeferralState()
                 if recording {
                     tableRead.stop()
                     showSpeakabilityPopover = false
@@ -878,14 +1160,37 @@ struct ContentView: View {
             }
     }
 
+    private func updateLinkedFileDeferralState() {
+        library.localFileSync.setDeferralReason(.prompterSession, active: service.isPrompterActive)
+        library.localFileSync.setDeferralReason(.dictation, active: isRecording)
+        library.localFileSync.setDeferralReason(.tableRead, active: tableRead.isPlaying || tableRead.isSynthesizing)
+        library.localFileSync.setDeferralReason(.imeComposition, active: isComposingMarkedText)
+    }
+
     private func applyRemoteReloadIfNeeded() {
         pendingRemoteReload = false
         guard service.currentFileURL == nil,
               let active = library.activeScript else { return }
+        let switchingScripts = service.activeScriptID != active.id
+        guard switchingScripts
+                || service.pages != active.pages
+                || service.pageTitles != active.pageTitles
+                || service.activeScriptTitle != active.displayTitle
+                || service.activeTargetWPM != active.targetWPM
+                || service.activeScriptLocaleIdentifier != active.localeIdentifier
+                || service.hookVariants != active.hookVariants
+                || service.activeHookVariantIndex != active.clampedActiveHookVariantIndex else {
+            return
+        }
         service.applyActiveLibraryScript(active)
         service.pages = active.pages
         service.pageTitles = active.pageTitles
         service.savedPages = active.pages
+        service.hookVariants = active.hookVariants
+        service.activeHookVariantIndex = active.clampedActiveHookVariantIndex
+        if switchingScripts || service.nonEmptyHookVariantCount < 2 {
+            service.filmAllHookVariants = false
+        }
         if service.currentPageIndex >= active.pages.count {
             service.currentPageIndex = max(0, active.pages.count - 1)
         }
@@ -912,6 +1217,9 @@ struct ContentView: View {
             if showRambleSheet {
                 showRambleSheet = false
             }
+            if showPaceCalibration {
+                showPaceCalibration = false
+            }
         }
         if service.currentFileURL == nil,
            let active = library.activeScript {
@@ -921,9 +1229,13 @@ struct ContentView: View {
                 service.savedPages = active.pages
                 service.currentPageIndex = 0
                 service.applyActiveLibraryScript(active)
+                service.hookVariants = active.hookVariants
+                service.activeHookVariantIndex = active.clampedActiveHookVariantIndex
             } else if service.activeScriptID == nil && service.pages == active.pages {
                 service.pageTitles = active.pageTitles
                 service.applyActiveLibraryScript(active)
+                service.hookVariants = active.hookVariants
+                service.activeHookVariantIndex = active.clampedActiveHookVariantIndex
             } else if service.activeScriptID == active.id {
                 service.activeScriptLocaleIdentifier = active.localeIdentifier
             }
@@ -933,6 +1245,7 @@ struct ContentView: View {
                 && !showOnboarding
                 && !showQuickComposer
                 && !showRambleSheet
+                && !showPaceCalibration
                 && !showRehearsalStudio
                 && !showPronunciationEditor
                 && !showVoiceoverStudio
@@ -1069,7 +1382,7 @@ struct ContentView: View {
                                     Button {
                                         applyPreset(preset)
                                     } label: {
-                                        Label("\(preset.name) (\(preset.targetWPM) WPM)", systemImage: preset.systemImage)
+                                        Label("\(preset.name) (\(settings.effectiveTargetWPM(for: preset)) WPM)", systemImage: preset.systemImage)
                                     }
                                 }
                             } label: {
@@ -1089,7 +1402,7 @@ struct ContentView: View {
                                 Button {
                                     applyPreset(preset)
                                 } label: {
-                                    Label("\(preset.name) · \(preset.targetWPM) WPM", systemImage: preset.systemImage)
+                                    Label("\(preset.name) · \(settings.effectiveTargetWPM(for: preset)) WPM", systemImage: preset.systemImage)
                                 }
                             }
                         } label: {
@@ -1107,7 +1420,7 @@ struct ContentView: View {
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(palette.textPrimary)
                                         .lineLimit(1)
-                                    Text("\(currentPreset.targetWPM) WPM · \(settings.listeningMode.label)")
+                                    Text("\(settings.effectiveTargetWPM(for: currentPreset)) WPM · \(settings.listeningMode.label)")
                                         .font(.system(size: 10))
                                         .foregroundStyle(palette.textTertiary)
                                         .lineLimit(1)
@@ -1305,6 +1618,12 @@ struct ContentView: View {
                                         .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                                         .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
                                         .lineLimit(1)
+                                    if library.localFileSync.linkedScriptIDs.contains(script.id) {
+                                        Image(systemName: "link")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(palette.accentText)
+                                            .accessibilityHidden(true)
+                                    }
                                     Spacer(minLength: 4)
                                     if group.isGrouped {
                                         Text("\(activeBadge)·\(group.variants.count)")
@@ -1341,6 +1660,11 @@ struct ContentView: View {
                                     : ""
                             )
                             .padding(.horizontal, 8)
+                            .accessibilityValue(
+                                library.localFileSync.linkedScriptIDs.contains(script.id)
+                                    ? "Linked to local file"
+                                    : ""
+                            )
                             .draggable(script.id.uuidString)
                             .contextMenu { scriptContextMenu(for: group) }
                         }
@@ -1427,63 +1751,6 @@ struct ContentView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
             }
-
-            #if !APP_STORE
-            if let readyVersion = updateController.readyToInstallVersion,
-               !updateController.isReadyToInstallBannerDismissed,
-               !isRunning {
-                HStack(spacing: 8) {
-                    Button {
-                        updateController.installStagedUpdateNow()
-                    } label: {
-                        HStack(spacing: 7) {
-                            Circle()
-                                .fill(palette.accent)
-                                .frame(width: 7, height: 7)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Update v\(readyVersion) ready")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Text("Click to restart & install")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(palette.textSecondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                            Spacer(minLength: 4)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Restart Dante for Creators to install verified update v\(readyVersion)")
-
-                    Button {
-                        updateController.dismissReadyBanner()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(palette.textTertiary)
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss update banner")
-                    .help("Dismiss (update will still install automatically when you quit)")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
-            }
-            #endif
 
             // Bottom utility dock (Screenshot 1 bottom-left footer)
             Rectangle()
@@ -1631,15 +1898,43 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(setupChecklist.steps) { step in
-                    HStack(spacing: 7) {
-                        Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(step.isCompleted ? palette.accent : palette.textTertiary)
-                        Text(step.title)
-                            .font(.system(size: 11))
-                            .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textSecondary)
-                            .strikethrough(step.isCompleted, color: palette.textTertiary)
-                            .lineLimit(1)
+                    if step.id == CreatorSetupChecklistState.calibratePaceStepID {
+                        Button {
+                            openPaceCalibration()
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(step.isCompleted ? palette.accent : palette.textTertiary)
+                                Text(step.title)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textPrimary)
+                                    .strikethrough(step.isCompleted, color: palette.textTertiary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if !step.isCompleted {
+                                    Text("30s")
+                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(palette.accentText)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isRunning)
+                        .accessibilityHint("Opens the 30-second speaking pace calibration test")
+                        .accessibilityIdentifier("macChecklistCalibratePaceButton")
+                    } else {
+                        HStack(spacing: 7) {
+                            Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 11))
+                                .foregroundStyle(step.isCompleted ? palette.accent : palette.textTertiary)
+                            Text(step.title)
+                                .font(.system(size: 11))
+                                .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textSecondary)
+                                .strikethrough(step.isCompleted, color: palette.textTertiary)
+                                .lineLimit(1)
+                        }
                     }
                 }
             }
@@ -2178,6 +2473,7 @@ struct ContentView: View {
                             .padding(10)
                         }
                     }
+                    .padding(.bottom, isFloatingUpdateCardVisible ? 64 : 0)
                 }
 
                 if isDroppingInLibrary {
@@ -2396,7 +2692,7 @@ struct ContentView: View {
                         Circle()
                             .fill(palette.accent)
                             .frame(width: 5, height: 5)
-                        Text(preset.badgeLabel)
+                        Text(preset.badgeLabel(forBaseline: settings.calibratedBaselineWPM))
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                     }
@@ -2483,6 +2779,122 @@ struct ContentView: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
 
+            if service.currentFileURL == nil,
+               let activeID = activeScript?.id,
+               library.localFileSync.linkedScriptIDs.contains(activeID),
+               let linkedState = library.localFileSync.viewState(for: activeID) {
+                HStack {
+                    Spacer(minLength: 0)
+                    LinkedFileEditorChrome(
+                        viewState: linkedState,
+                        compact: false,
+                        maxWidth: 820,
+                        actions: LinkedFileActionsMac.makeViewActions(
+                            for: activeID,
+                            library: library,
+                            onOpenScript: { target in
+                                selectScript(target)
+                                workspaceView = .editor
+                            },
+                            onError: { title, message in
+                                dropAlertTitle = title
+                                dropError = message
+                            }
+                        ),
+                        onPopoverOpened: {
+                            showTakesHistory = false
+                            showWPMPopover = false
+                            showSpeakabilityPopover = false
+                        },
+                        onStatusAnnouncement: { message, highPriority in
+                            LinkedFileActionsMac.postVoiceOverAnnouncement(message, highPriority: highPriority)
+                        }
+                    )
+                    .id(activeID)
+                    Spacer(minLength: 0)
+                }
+                .background(palette.canvasBackground)
+
+                Rectangle()
+                    .fill(palette.borderSubtle)
+                    .frame(height: 1)
+            }
+
+            if service.currentFileURL == nil {
+                HookVariantsStripView(
+                    variants: service.hookVariants,
+                    activeIndex: service.activeHookVariantIndex,
+                    targetWPM: activeTargetWPM,
+                    filmAllHookVariants: $service.filmAllHookVariants,
+                    isDisabled: isRunning || isRecording,
+                    palette: palette,
+                    reduceMotion: reduceMotion,
+                    onSelectVariant: { index in
+                        guard service.hookVariants.indices.contains(index) else { return }
+                        service.activeHookVariantIndex = index
+                        library.updateActiveHookVariants(
+                            service.hookVariants,
+                            activeIndex: index,
+                            immediateDiskWrite: true
+                        )
+                    },
+                    onAddVariant: {
+                        guard service.hookVariants.count < DanteScript.maxHookVariantsCount else { return }
+                        var candidate = service.hookVariants
+                        candidate.append("")
+                        let newIndex = candidate.count - 1
+                        guard library.updateActiveHookVariants(
+                            candidate,
+                            activeIndex: newIndex,
+                            immediateDiskWrite: true
+                        ) else { return }
+                        service.hookVariants = candidate
+                        service.activeHookVariantIndex = newIndex
+                    },
+                    onUpdateVariant: { index, newValue in
+                        guard service.hookVariants.indices.contains(index) else { return }
+                        var candidate = service.hookVariants
+                        candidate[index] = newValue
+                        guard library.updateActiveHookVariants(
+                            candidate,
+                            activeIndex: service.activeHookVariantIndex,
+                            immediateDiskWrite: false
+                        ) else { return }
+                        service.hookVariants = candidate
+                        if service.nonEmptyHookVariantCount < 2 && service.filmAllHookVariants {
+                            service.filmAllHookVariants = false
+                        }
+                    },
+                    onRemoveVariant: { index in
+                        guard service.hookVariants.indices.contains(index) else { return }
+                        var candidate = service.hookVariants
+                        candidate.remove(at: index)
+                        let nextIndex: Int
+                        if candidate.isEmpty {
+                            nextIndex = 0
+                        } else if service.activeHookVariantIndex > index {
+                            nextIndex = service.activeHookVariantIndex - 1
+                        } else {
+                            nextIndex = DanteScript.clampedHookVariantIndex(
+                                service.activeHookVariantIndex,
+                                count: candidate.count
+                            )
+                        }
+                        guard library.updateActiveHookVariants(
+                            candidate,
+                            activeIndex: nextIndex,
+                            immediateDiskWrite: true
+                        ) else { return }
+                        service.hookVariants = candidate
+                        service.activeHookVariantIndex = nextIndex
+                        if service.nonEmptyHookVariantCount < 2 {
+                            service.filmAllHookVariants = false
+                        }
+                    }
+                )
+                .id(activeScript?.id)
+            }
+
             if breakdown.shouldDisplayBar {
                 HStack {
                     Spacer(minLength: 0)
@@ -2514,43 +2926,95 @@ struct ContentView: View {
             ZStack {
                 HStack {
                     Spacer(minLength: 0)
-                    HighlightingTextEditor(
-                        text: currentText,
-                        font: settings.editorFont,
-                        highlightRange: dictationHighlightRange,
-                        playbackHighlightRange: tableRead.activePageIndex == service.currentPageIndex ? tableRead.activeHighlightRange : nil,
-                        caretPosition: $dictationCaretPosition,
-                        editorCaretPosition: $editorCaretPosition,
-                        onUserSelectionChange: {
-                            if isRecording { stopRecording() }
-                        },
-                        onDropImportURLs: { urls in
-                            handleImportURLs(urls)
-                        },
-                        documentIdentity: editorDocumentIdentity,
-                        speakabilityDiagnostics: settings.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
-                        speakabilitySourceUTF16Length: speakabilityReport.sourceUTF16Length,
-                        speakabilityHighlightsEnabled: settings.speakabilityLinterEnabled,
-                        isDictating: isRecording,
-                        formatRequest: speakabilityFormatRequest,
-                        focusRequest: speakabilityFocusRequest,
-                        onSelectionHasTextChanged: { hasSelection in
-                            editorHasSelection = hasSelection
-                        },
-                        onConsumeFormatRequest: { id in
-                            if speakabilityFormatRequest?.id == id {
-                                speakabilityFormatRequest = nil
-                            }
-                        },
-                        onFormatCompleted: { result, isSelection in
-                            handleFormatCompleted(result, isSelection: isSelection)
-                        },
-                        onConsumeFocusRequest: { id in
-                            if speakabilityFocusRequest?.id == id {
-                                speakabilityFocusRequest = nil
+                    GeometryReader { editorGeo in
+                        ZStack(alignment: .topLeading) {
+                            HighlightingTextEditor(
+                                text: currentText,
+                                font: settings.editorFont,
+                                highlightRange: dictationHighlightRange,
+                                playbackHighlightRange: tableRead.activePageIndex == service.currentPageIndex ? tableRead.activeHighlightRange : nil,
+                                caretPosition: $dictationCaretPosition,
+                                editorCaretPosition: $editorCaretPosition,
+                                onUserSelectionChange: {
+                                    if isRecording { stopRecording() }
+                                },
+                                onDropImportURLs: { urls in
+                                    handleImportURLs(urls)
+                                },
+                                documentIdentity: editorDocumentIdentity,
+                                speakabilityDiagnostics: settings.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
+                                speakabilitySourceUTF16Length: speakabilityReport.sourceUTF16Length,
+                                speakabilityHighlightsEnabled: settings.speakabilityLinterEnabled,
+                                isDictating: isRecording,
+                                formatRequest: speakabilityFormatRequest,
+                                focusRequest: speakabilityFocusRequest,
+                                onSelectionHasTextChanged: { hasSelection in
+                                    editorHasSelection = hasSelection
+                                },
+                                onConsumeFormatRequest: { id in
+                                    if speakabilityFormatRequest?.id == id {
+                                        speakabilityFormatRequest = nil
+                                    }
+                                },
+                                onFormatCompleted: { result, isSelection in
+                                    handleFormatCompleted(result, isSelection: isSelection)
+                                },
+                                onConsumeFocusRequest: { id in
+                                    if speakabilityFocusRequest?.id == id {
+                                        speakabilityFocusRequest = nil
+                                    }
+                                },
+                                onMarkedTextStateChanged: { composing in
+                                    isComposingMarkedText = composing
+                                    updateLinkedFileDeferralState()
+                                },
+                                isSlashMenuOpen: slashSession.isOpen && !isRecording && !showSnippetsManager,
+                                slashInsertRequest: slashSession.pendingInsertCommand,
+                                onSlashMatchChanged: { match, caretRect in
+                                    slashSession.updateMatch(match)
+                                    slashCaretRect = caretRect
+                                    if let active = slashSession.activeMatch {
+                                        slashSession.clampSelection(matchCount: library.filteredSnippets(query: active.query).count)
+                                    }
+                                },
+                                onSlashKeyCommand: { event in
+                                    handleSlashKeyCommand(event)
+                                },
+                                onConsumeSlashInsertRequest: { id in
+                                    if slashSession.pendingInsertCommand?.id == id {
+                                        slashSession.pendingInsertCommand = nil
+                                    }
+                                }
+                            )
+
+                            if let activeMatch = slashSession.activeMatch,
+                               !isRecording,
+                               !showSnippetsManager {
+                                let matches = library.filteredSnippets(query: activeMatch.query)
+                                SlashCommandPopoverView(
+                                    query: activeMatch.query,
+                                    matches: matches,
+                                    selectedIndex: min(slashSession.selectedIndex, max(0, matches.count - 1)),
+                                    caretRect: slashCaretRect,
+                                    containerSize: editorGeo.size,
+                                    onSelect: { snippet in
+                                        slashSession.requestInsertion(of: snippet, documentIdentity: editorDocumentIdentity)
+                                        slashCaretRect = nil
+                                    },
+                                    onCreateWithTrigger: { query in
+                                        slashSession.dismiss(suppressCurrentToken: false)
+                                        slashCaretRect = nil
+                                        snippetDraftTrigger = query
+                                        showSnippetsManager = true
+                                    },
+                                    onDismiss: {
+                                        slashSession.dismiss()
+                                        slashCaretRect = nil
+                                    }
+                                )
                             }
                         }
-                    )
+                    }
                     .frame(maxWidth: 820, maxHeight: .infinity)
                     .padding(.horizontal, 28)
                     Spacer(minLength: 0)
@@ -2587,7 +3051,7 @@ struct ContentView: View {
                                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
                         )
                         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 10, y: 4)
-                        .padding(.bottom, 14)
+                        .padding(.bottom, isFloatingUpdateCardVisible ? 64 : 14)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
                 }
@@ -2624,6 +3088,46 @@ struct ContentView: View {
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isRecording)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatFeedbackBanner)
+    }
+
+    private func handleSlashKeyCommand(_ event: SlashCommandKeyEvent) -> Bool {
+        guard let activeMatch = slashSession.activeMatch else { return false }
+        let matches = library.filteredSnippets(query: activeMatch.query)
+        switch event {
+        case .moveUp:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: -1, matchCount: matches.count)
+            return true
+        case .moveDown:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: 1, matchCount: matches.count)
+            return true
+        case .confirm:
+            guard !matches.isEmpty else {
+                // Dismiss empty-state popover and let Return/Tab pass through normally to NSTextView.
+                slashSession.dismiss(suppressCurrentToken: false)
+                slashCaretRect = nil
+                return false
+            }
+            let idx = min(slashSession.selectedIndex, matches.count - 1)
+            slashSession.requestInsertion(of: matches[idx], documentIdentity: editorDocumentIdentity)
+            slashCaretRect = nil
+            return true
+        case .dismiss:
+            slashSession.dismiss()
+            slashCaretRect = nil
+            return true
+        }
+    }
+
+    private func insertSnippetDirectlyAtCaret(_ snippet: StudioSnippet) {
+        guard !snippet.insertionText.isEmpty else { return }
+        slashSession.dismiss(suppressCurrentToken: false)
+        slashCaretRect = nil
+        slashSession.pendingInsertCommand = SlashSnippetInsertCommand(
+            documentIdentity: editorDocumentIdentity,
+            snippet: snippet
+        )
     }
 
     private var importDropOverlay: some View {
@@ -2876,7 +3380,7 @@ struct ContentView: View {
                     Button {
                         applyPreset(preset)
                     } label: {
-                        Label("\(preset.name) (\(preset.targetWPM) WPM)", systemImage: preset.systemImage)
+                        Label("\(preset.name) (\(settings.effectiveTargetWPM(for: preset)) WPM)", systemImage: preset.systemImage)
                     }
                 }
             } label: {
@@ -2916,14 +3420,15 @@ struct ContentView: View {
             .help("Apply a Creator Format Preset")
 
             // Target duration pill (e.g., 60s Shorts target)
+            let targetPillMetrics = activeMetrics
             if let targetSeconds = activeTargetDurationSeconds,
-               activeMetrics.spokenWordCount > 0 {
-                let isWithinTarget = activeMetrics.estimatedSeconds <= targetSeconds
+               targetPillMetrics.spokenWordCount > 0 {
+                let isWithinTarget = targetPillMetrics.estimatedSeconds <= targetSeconds
                 let tint = isWithinTarget ? palette.statusSuccess : palette.statusWarningText
                 Label(
                     isWithinTarget
                         ? "Fits \(targetSeconds)s"
-                        : "+\(activeMetrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s",
+                        : "+\(targetPillMetrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s",
                     systemImage: isWithinTarget ? "checkmark.circle.fill" : "clock.badge.exclamationmark"
                 )
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -2933,6 +3438,41 @@ struct ContentView: View {
                 .background((isWithinTarget ? palette.statusSuccess : palette.statusWarning).opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .fixedSize()
             }
+
+            // Studio Snippets button (ViewThatFits so 840pt min window never truncates)
+            Button {
+                showWPMPopover = false
+                showSpeakabilityPopover = false
+                showTakesHistory = false
+                snippetDraftTrigger = nil
+                showSnippetsManager = true
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "text.badge.plus")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                        Text("Snippets")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .fixedSize()
+                    }
+                    Image(systemName: "text.badge.plus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(showSnippetsManager ? palette.accent : palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Manage Studio Snippets (type / in editor)")
+            .accessibilityLabel("Studio Snippets")
+            .accessibilityIdentifier("macSnippetsButton")
 
             // Takes History pill + popover
             Button {
@@ -2994,10 +3534,11 @@ struct ContentView: View {
             }
 
             // WPM / Read-time metrics popover (adapts cleanly down to 840px window width)
+            let metrics = activeMetrics
             let talkingPointsDeck: TalkingPointsDeck? = settings.displayMode == .talkingPoints
                 ? TalkingPointsParser.parse(
                     service.currentPageText,
-                    targetWPM: activeMetrics.targetWPM,
+                    targetWPM: metrics.targetWPM,
                     defaultCardSeconds: settings.talkingPointsDefaultCardSeconds
                 )
                 : nil
@@ -3028,20 +3569,20 @@ struct ContentView: View {
                 } else {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 4) {
-                            Text(activeMetrics.summaryLabel)
+                            Text(metrics.summaryLabel)
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 .foregroundStyle(palette.textSecondary)
                                 .fixedSize()
-                            Text("· \(activeMetrics.targetWPM) WPM")
+                            Text("· \(metrics.targetWPM) WPM")
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(palette.textTertiary)
                                 .fixedSize()
                         }
-                        Text(activeMetrics.summaryLabel)
+                        Text(metrics.summaryLabel)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .fixedSize()
-                        Text(activeMetrics.formattedDuration)
+                        Text(metrics.formattedDuration)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .fixedSize()
@@ -3059,8 +3600,8 @@ struct ContentView: View {
             .accessibilityLabel(talkingPointsDeck != nil ? "Talking Points card count and pace" : "Speaking pace and read time")
             .accessibilityValue(
                 talkingPointsDeck.map {
-                    "\($0.cards.count) \($0.cards.count == 1 ? "card" : "cards"), estimated \($0.formattedTotalDuration), \(activeMetrics.targetWPM) words per minute"
-                } ?? "\(activeMetrics.summaryLabel), \(activeMetrics.targetWPM) words per minute"
+                    "\($0.cards.count) \($0.cards.count == 1 ? "card" : "cards"), estimated \($0.formattedTotalDuration), \(metrics.targetWPM) words per minute"
+                } ?? "\(metrics.summaryLabel), \(metrics.targetWPM) words per minute"
             )
             .popover(isPresented: $showWPMPopover, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -3068,9 +3609,9 @@ struct ContentView: View {
                         Text("Speaking Pace")
                             .font(.system(size: 12, weight: .semibold))
                         Spacer()
-                        Text("\(activeMetrics.targetWPM) WPM")
+                        Text("\(metrics.targetWPM) WPM")
                             .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(palette.accentText)
                     }
                     Slider(
                         value: Binding(
@@ -3088,12 +3629,35 @@ struct ContentView: View {
                         in: Double(ScriptMetrics.minWPM)...Double(ScriptMetrics.maxWPM),
                         step: 5
                     )
-                    Text("Estimated read time: \(activeMetrics.formattedDuration) for \(activeMetrics.spokenWordCount) spoken words.")
+                    Text("Estimated read time: \(metrics.formattedDuration) for \(metrics.spokenWordCount) spoken words.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+
+                    Divider()
+
+                    HStack {
+                        Text(
+                            settings.hasCalibratedPace
+                                ? "Baseline: \(settings.effectiveBaselineWPM) WPM"
+                                : "Baseline: 150 WPM (Default)"
+                        )
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(palette.textTertiary)
+                        Spacer()
+                        Button(settings.hasCalibratedPace ? "Recalibrate…" : "Calibrate My Pace…") {
+                            showWPMPopover = false
+                            Task { @MainActor in
+                                openPaceCalibration()
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isRunning)
+                        .accessibilityIdentifier("macWPMPopoverCalibrateButton")
+                    }
                 }
                 .padding(14)
-                .frame(width: 240)
+                .frame(width: 264)
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
             .help("Adjust target speaking pace (WPM)")
@@ -3197,7 +3761,7 @@ struct ContentView: View {
                     Text(
                         settings.displayMode == .talkingPoints
                             ? "Use - bullets, ## sections, and [0:30] timers"
-                            : "Use [cues], **bold**, # chapters · Drop .md/.docx/.rtf/.txt/.pptx/.key"
+                            : "Use [cues], **bold**, # chapters, / snippets · Drop .md/.docx/.rtf/.txt/.pptx/.key"
                     )
                         .font(.system(size: 11))
                         .foregroundStyle(palette.textTertiary)
@@ -3437,6 +4001,7 @@ struct ContentView: View {
                 && !showAbout
                 && !showQuickComposer
                 && !showRambleSheet
+                && !showPaceCalibration
                 && !showRehearsalStudio
                 && !showPronunciationEditor
                 && !showVoiceoverStudio
@@ -3457,7 +4022,7 @@ struct ContentView: View {
                 tableRead.startTableRead(
                     scriptID: library.selectedScriptID,
                     pages: service.pages,
-                    dictionary: pronunciationDictionary
+                    dictionary: library.pronunciationDictionary
                 )
             }
             let openPronunciationsAction: () -> Void = {
@@ -3915,6 +4480,38 @@ struct ContentView: View {
         } label: {
             Label("Duplicate", systemImage: "plus.square.on.square")
         }
+        Divider()
+        if library.localFileSync.linkedScriptIDs.contains(script.id) {
+            Button {
+                LinkedFileActionsMac.revealInFinder(scriptID: script.id, in: library)
+            } label: {
+                Label("Reveal Linked File in Finder", systemImage: "folder")
+            }
+            Button {
+                Task { @MainActor in
+                    await library.localFileSync.unlinkScript(script.id)
+                }
+            } label: {
+                Label("Unlink Local File", systemImage: "minus.circle")
+            }
+        } else {
+            Button {
+                LinkedFileActionsMac.linkExistingScriptFromPicker(
+                    script,
+                    in: library,
+                    onOpenScript: { target in
+                        selectScript(target)
+                        workspaceView = .editor
+                    },
+                    onError: { title, message in
+                        dropAlertTitle = title
+                        dropError = message
+                    }
+                )
+            } label: {
+                Label("Link to Local .md / .txt File…", systemImage: "link")
+            }
+        }
         if library.scripts.count > 1 {
             Divider()
             Button(role: .destructive) {
@@ -4256,7 +4853,10 @@ struct ContentView: View {
 
     private func applyPreset(_ preset: CreatorPreset) {
         settings.apply(preset: preset)
-        library.updateActiveMetadata(targetWPM: preset.targetWPM, presetID: .some(preset.id))
+        library.updateActiveMetadata(
+            targetWPM: settings.effectiveTargetWPM(for: preset),
+            presetID: .some(preset.id)
+        )
     }
 
     private func createNewScript() {
@@ -4414,10 +5014,16 @@ struct ContentView: View {
     }
 
     private func loadScriptIntoEditor(_ script: DanteScript, preservePageIndex: Bool = false) {
+        library.flushPendingDiskSave()
         pendingRemoteReload = false
         service.pages = script.pages
         service.pageTitles = script.pageTitles
         service.savedPages = script.pages
+        service.hookVariants = script.hookVariants
+        service.activeHookVariantIndex = script.clampedActiveHookVariantIndex
+        if !preservePageIndex || service.nonEmptyHookVariantCount < 2 {
+            service.filmAllHookVariants = false
+        }
         if preservePageIndex {
             service.currentPageIndex = min(max(0, service.currentPageIndex), max(0, script.pages.count - 1))
         } else {
@@ -4465,9 +5071,13 @@ struct ContentView: View {
             return
         }
         guard hasAnyContent else { return }
+        library.flushPendingDiskSave()
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false
+        #if !APP_STORE
+        isUpdateDropdownOpen = false
+        #endif
         speakabilityFormatRequest = nil
         isTextFocused = false
         settings.hasCompletedFirstSession = true
@@ -4951,7 +5561,10 @@ private struct ScriptImportOptionsSheet: View {
     let folders: [DanteFolder]
     let onCancel: () -> Void
     let onImport: (_ options: ScriptImportOptions, _ folderID: UUID?) -> Void
+    let onLinkLive: ((_ writeBackEnabled: Bool, _ folderID: UUID?) -> Void)?
 
+    @State private var linkLiveToFile: Bool = false
+    @State private var writeBackEnabled: Bool = false
     @State private var splitHeadings: Bool
     @State private var splitLevel: MarkdownHeadingSplitLevel
     @State private var preserveBold: Bool
@@ -4963,12 +5576,14 @@ private struct ScriptImportOptionsSheet: View {
         initialOptions: ScriptImportOptions,
         initialFolderID: UUID?,
         onCancel: @escaping () -> Void,
-        onImport: @escaping (_ options: ScriptImportOptions, _ folderID: UUID?) -> Void
+        onImport: @escaping (_ options: ScriptImportOptions, _ folderID: UUID?) -> Void,
+        onLinkLive: ((_ writeBackEnabled: Bool, _ folderID: UUID?) -> Void)? = nil
     ) {
         self.request = request
         self.folders = folders
         self.onCancel = onCancel
         self.onImport = onImport
+        self.onLinkLive = onLinkLive
         _splitHeadings = State(initialValue: initialOptions.splitMarkdownHeadings)
         _splitLevel = State(initialValue: initialOptions.headingSplitLevel)
         _preserveBold = State(initialValue: initialOptions.preserveBoldEmphasis)
@@ -4982,14 +5597,14 @@ private struct ScriptImportOptionsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
-                Image(systemName: "doc.text.fill")
+                Image(systemName: linkLiveToFile ? "link.circle.fill" : "doc.text.fill")
                     .font(.system(size: 18))
                     .foregroundStyle(palette.accent)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Import \(request.format.displayName)")
+                    Text(linkLiveToFile ? "Link \(request.format.displayName)" : "Import \(request.format.displayName)")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
-                    Text("\(request.url.lastPathComponent) · \(request.detectedHeadingCount) heading\(request.detectedHeadingCount == 1 ? "" : "s") detected")
+                    Text("\(LinkedMarkdownCodec.sanitizeDisplayFileName(request.url.lastPathComponent)) · \(request.detectedHeadingCount) heading\(request.detectedHeadingCount == 1 ? "" : "s") detected")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
@@ -4997,26 +5612,44 @@ private struct ScriptImportOptionsSheet: View {
                 Spacer()
             }
 
-            Toggle("Split into pages on headings", isOn: $splitHeadings)
-                .font(.system(size: 12, weight: .medium))
-
-            if splitHeadings {
+            if onLinkLive != nil {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Heading split level")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                    Picker("Heading split level", selection: $splitLevel) {
-                        ForEach(MarkdownHeadingSplitLevel.allCases) { level in
-                            Text(level.displayName).tag(level)
-                        }
+                    Toggle("Link live to source file (stays synced)", isOn: $linkLiveToFile)
+                        .font(.system(size: 12, weight: .medium))
+                    if linkLiveToFile {
+                        Toggle("Two-way write-back to file", isOn: $writeBackEnabled)
+                            .font(.system(size: 12))
+                            .padding(.leading, 16)
+                        Text("Preserves YAML frontmatter, # Headings, [stage cues], and **bold** losslessly.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.leading, 16)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
                 }
             }
 
-            Toggle("Preserve **bold** vocal emphasis", isOn: $preserveBold)
-                .font(.system(size: 12, weight: .medium))
+            if !linkLiveToFile {
+                Toggle("Split into pages on headings", isOn: $splitHeadings)
+                    .font(.system(size: 12, weight: .medium))
+
+                if splitHeadings {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Heading split level")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                        Picker("Heading split level", selection: $splitLevel) {
+                            ForEach(MarkdownHeadingSplitLevel.allCases) { level in
+                                Text(level.displayName).tag(level)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                }
+
+                Toggle("Preserve **bold** vocal emphasis", isOn: $preserveBold)
+                    .font(.system(size: 12, weight: .medium))
+            }
 
             if !folders.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -5037,20 +5670,24 @@ private struct ScriptImportOptionsSheet: View {
                 Spacer()
                 Button("Cancel", action: onCancel)
                     .keyboardShortcut(.cancelAction)
-                Button("Import Script") {
-                    let options = ScriptImportOptions(
-                        splitMarkdownHeadings: splitHeadings,
-                        headingSplitLevel: splitLevel,
-                        preserveBoldEmphasis: preserveBold
-                    )
-                    onImport(options, selectedFolderID)
+                Button(linkLiveToFile ? "Link Script" : "Import Script") {
+                    if linkLiveToFile, let onLinkLive {
+                        onLinkLive(writeBackEnabled, selectedFolderID)
+                    } else {
+                        let options = ScriptImportOptions(
+                            splitMarkdownHeadings: splitHeadings,
+                            headingSplitLevel: splitLevel,
+                            preserveBoldEmphasis: preserveBold
+                        )
+                        onImport(options, selectedFolderID)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 390)
+        .frame(width: 400)
         .background(palette.elevatedSurface)
     }
 }
@@ -5182,6 +5819,48 @@ struct AboutView: View {
         )
     }
 }
+
+#if !APP_STORE
+private struct UpdateDropdownDismissalModifier: ViewModifier {
+    @Binding var isDropdownOpen: Bool
+    let isRunning: Bool
+    let isRecording: Bool
+    let showQuickComposer: Bool
+    let showTakesHistory: Bool
+    let showAbout: Bool
+    let showOnboarding: Bool
+    let directorModeEnabled: Bool
+    let workspaceView: StudioWorkspaceView
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isRunning) { _, active in
+                if active && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: isRecording) { _, active in
+                if active && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showQuickComposer) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showTakesHistory) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showAbout) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showOnboarding) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: directorModeEnabled) { _, _ in
+                if isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: workspaceView) { _, _ in
+                if isDropdownOpen { isDropdownOpen = false }
+            }
+    }
+}
+#endif
 
 #Preview {
     ContentView()

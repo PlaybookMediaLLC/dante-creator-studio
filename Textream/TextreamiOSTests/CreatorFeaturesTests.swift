@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
+import UniformTypeIdentifiers
 @testable import TextreamiOS
 
 struct CreatorFeaturesTests {
@@ -385,6 +386,244 @@ struct CreatorFeaturesTests {
         #expect(pullResult == .newData)
         #expect(cloudTransport.pushCallCount == savesBefore)
         #expect(model.scripts.contains(where: { $0.id == cloudScript.id }))
+    }
+
+    @Test
+    func roughCutBuilderComputesSavingsAndExportsValidTimelinesOnIOS() {
+        let record = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "iPhone Studio Reel",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_000),
+            durationSeconds: 14.0,
+            targetWPM: 165,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Hook", startSeconds: 0.4, endSeconds: 1.0, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "stumble", startSeconds: 1.3, endSeconds: 2.3, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "clean", startSeconds: 2.8, endSeconds: 3.4, passIndex: 1),
+                WordTimingSample(wordIndex: 2, text: "outro", startSeconds: 6.4, endSeconds: 7.2, passIndex: 1),
+            ],
+            markers: [
+                TakeMarker(kind: .chapter, timestampSeconds: 0.0, label: "Hook", wordIndex: 0),
+                TakeMarker(kind: .manual, timestampSeconds: 6.6, label: "CTA", wordIndex: 2),
+            ]
+        )
+
+        let plan = RoughCutBuilder.build(from: record, options: RoughCutOptions(keepRetakesAsDisabledClips: true))
+        #expect(plan.isAvailable)
+        #expect(plan.clips.count == 3)
+        #expect(plan.discardedRetakes.count == 1)
+        #expect(plan.summary.hasCuts)
+        #expect(abs((plan.summary.retakeSecondsRemoved + plan.summary.silenceSecondsRemoved) - plan.summary.totalSavedSeconds) < 0.001)
+        #expect(plan.summary.badgeText.hasPrefix("Rough Cut ready · Cuts "))
+
+        let fcpxmlKeep = TakeExportFormat.roughCutFCPXMLKeepRetakes.render(record: record, frameRate: 30)
+        #expect(fcpxmlKeep.contains("<fcpxml version=\"1.10\">"))
+        #expect(fcpxmlKeep.contains("enabled=\"0\""))
+        #expect(fcpxmlKeep.contains("CTA"))
+
+        let edl = TakeExportFormat.roughCutEDL.render(record: record, frameRate: 30)
+        #expect(edl.contains("FCM: NON-DROP FRAME"))
+        #expect(edl.contains("AA/V"))
+        #expect(edl.contains("* FROM CLIP NAME: iPhone-Studio-Reel-Source.mov"))
+    }
+
+    @MainActor
+    @Test
+    func savedRecordingsStoreHydratesCachesInvalidatesAndExportsRoughCuts() async throws {
+        let suiteName = "CreatorFeaturesTests.RoughCut.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteIOSRoughCut-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sidecarPersistence = TakeSidecarPersistence(directoryURL: tempDir)
+        let store = SavedRecordingsStore(
+            defaults: defaults,
+            defaultsKey: "test.roughcut.assets",
+            sidecarPersistence: sidecarPersistence
+        )
+        let assetID = "PHAsset/TEST-ROUGH-CUT:L0/001"
+        store.remember(assetIdentifier: assetID)
+
+        let initialRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "iOS Rough Cut Take",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_000),
+            durationSeconds: 12.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "First", startSeconds: 0.5, endSeconds: 1.2, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "mistake", startSeconds: 1.5, endSeconds: 2.5, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "clean", startSeconds: 3.0, endSeconds: 3.8, passIndex: 1),
+                WordTimingSample(wordIndex: 2, text: "done", startSeconds: 7.0, endSeconds: 8.0, passIndex: 1),
+            ],
+            markers: [TakeMarker(kind: .chapter, timestampSeconds: 0.0, label: "Opening", wordIndex: 0)]
+        )
+
+        // Save directly to disk so we test async background hydration from cold cache
+        #expect(sidecarPersistence.save(initialRecord, for: assetID))
+        #expect(store.sidecarMetadata(for: assetID) == nil)
+        await store.hydrateSidecarMetadata(for: assetID)
+
+        let hydrated = try #require(store.sidecarMetadata(for: assetID))
+        #expect(hydrated.hasSidecar)
+        #expect(hydrated.hasWordTimings)
+        let hydratedSummary = try #require(hydrated.roughCutSummary)
+        #expect(hydratedSummary.hasCuts)
+
+        // Non-tautological cache proof: delete file on disk directly -> cached metadata still returns hydrated summary
+        sidecarPersistence.delete(for: assetID)
+        #expect(store.roughCutSummary(for: assetID) == hydratedSummary)
+
+        // Saving updated record invalidates cache and reflects new clean take immediately
+        let cleanRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "iOS Clean Take",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_100),
+            durationSeconds: 2.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Clean", startSeconds: 0.2, endSeconds: 0.9, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "take", startSeconds: 0.9, endSeconds: 1.6, passIndex: 0),
+            ],
+            markers: []
+        )
+        store.saveTakeRecord(cleanRecord, for: assetID)
+        let updatedSummary = try #require(store.roughCutSummary(for: assetID))
+        #expect(!updatedSummary.hasCuts)
+
+        // Temporary exports produce valid .fcpxml (clean & keepRetakes) and .edl files
+        store.saveTakeRecord(initialRecord, for: assetID)
+        let cleanXMLURL = try #require(store.exportURL(for: assetID, format: .roughCutFCPXML))
+        let keepXMLURL = try #require(store.exportURL(for: assetID, format: .roughCutFCPXMLKeepRetakes))
+        let edlURL = try #require(store.exportURL(for: assetID, format: .roughCutEDL))
+        defer {
+            try? FileManager.default.removeItem(at: cleanXMLURL.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: keepXMLURL.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: edlURL.deletingLastPathComponent())
+        }
+
+        let cleanXML = try String(contentsOf: cleanXMLURL, encoding: .utf8)
+        let keepXML = try String(contentsOf: keepXMLURL, encoding: .utf8)
+        let edlText = try String(contentsOf: edlURL, encoding: .utf8)
+        #expect(!cleanXML.contains("enabled=\"0\""))
+        #expect(keepXML.contains("enabled=\"0\""))
+        #expect(edlText.contains("AA/V"))
+
+        // Lazy TakeExportTransferable exports format-accurate UTTypes (fcpxml conforming to .xml, .data for EDL)
+        #expect(TakeExportTransferable.fcpxmlContentType.conforms(to: .xml))
+        #expect(TakeExportTransferable.fcpxmlContentType.preferredFilenameExtension == "fcpxml")
+        let xmlTransferable = store.exportTransferable(for: assetID, format: .roughCutFCPXMLKeepRetakes)
+        let edlTransferable = store.exportTransferable(for: assetID, format: .roughCutEDL)
+        let exportedXMLData = try await xmlTransferable.exported(as: TakeExportTransferable.fcpxmlContentType)
+        let exportedEDLData = try await edlTransferable.exported(as: .data)
+        let exportedXMLStr = String(decoding: exportedXMLData, as: UTF8.self)
+        let exportedEDLStr = String(decoding: exportedEDLData, as: UTF8.self)
+        #expect(exportedXMLStr.contains("<fcpxml version=\"1.10\">"))
+        #expect(exportedXMLStr.contains("enabled=\"0\""))
+        #expect(exportedEDLStr.contains("AA/V"))
+
+        // Sidecar with all-non-finite wordTimings reports roughCutSummary == nil (unavailable)
+        let badWordRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Non-Finite Words",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_200),
+            durationSeconds: 5.0,
+            targetWPM: 150,
+            wordTimings: [WordTimingSample(wordIndex: 0, text: "Bad", startSeconds: .nan, endSeconds: .nan, passIndex: 0)],
+            markers: []
+        )
+        let badMeta = SidecarBadgeMetadata.from(record: badWordRecord)
+        #expect(badMeta.hasSidecar)
+        #expect(badMeta.roughCutSummary == nil)
+
+        // Forget deletes sidecar and evicts in-memory cache; hydrating a forgotten ID does not resurrect metadata
+        store.forget(assetIdentifiers: [assetID])
+        #expect(store.sidecarMetadata(for: assetID) == nil)
+        #expect(!sidecarPersistence.exists(for: assetID))
+        await store.hydrateSidecarMetadata(for: assetID)
+        #expect(store.sidecarMetadata(for: assetID) == nil)
+    }
+
+    @Test @MainActor
+    func appModelPersistsClampsResetsAndPropagatesRoughCutOptionsToStore() async throws {
+        let suiteName = "CreatorFeaturesTests.RoughCutSettings.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let model = AppModel(defaults: defaults, filePersistence: nil)
+        #expect(model.roughCutOptions.hasDefaultTiming)
+        #expect(model.configuration().roughCutOptions == .default)
+
+        // Custom values persist across reloads and flow into PromptSessionConfiguration
+        model.roughCutMinSilenceSeconds = 0.5
+        model.roughCutPrePadSeconds = 0.04
+        model.roughCutPostPadSeconds = 0.06
+        #expect(!model.roughCutOptions.hasDefaultTiming)
+        #expect(model.configuration().roughCutOptions == model.roughCutOptions)
+
+        let reloaded = AppModel(defaults: defaults, filePersistence: nil)
+        #expect(abs(reloaded.roughCutMinSilenceSeconds - 0.5) < 0.0001)
+        #expect(abs(reloaded.roughCutPrePadSeconds - 0.04) < 0.0001)
+        #expect(abs(reloaded.roughCutPostPadSeconds - 0.06) < 0.0001)
+
+        // Hostile non-finite / out-of-range inputs clamp cleanly and persist clamped values
+        reloaded.roughCutMinSilenceSeconds = .nan
+        reloaded.roughCutPrePadSeconds = -1.0
+        reloaded.roughCutPostPadSeconds = 42.0
+        #expect(abs(reloaded.roughCutMinSilenceSeconds - RoughCutOptions.defaultMinSilenceSeconds) < 0.0001)
+        #expect(abs(reloaded.roughCutPrePadSeconds - RoughCutOptions.padRange.lowerBound) < 0.0001)
+        #expect(abs(reloaded.roughCutPostPadSeconds - RoughCutOptions.padRange.upperBound) < 0.0001)
+
+        let postClampReloaded = AppModel(defaults: defaults, filePersistence: nil)
+        #expect(abs(postClampReloaded.roughCutMinSilenceSeconds - RoughCutOptions.defaultMinSilenceSeconds) < 0.0001)
+        #expect(abs(postClampReloaded.roughCutPrePadSeconds - RoughCutOptions.padRange.lowerBound) < 0.0001)
+        #expect(abs(postClampReloaded.roughCutPostPadSeconds - RoughCutOptions.padRange.upperBound) < 0.0001)
+
+        reloaded.resetRoughCutDefaults()
+        #expect(reloaded.roughCutOptions.hasDefaultTiming)
+
+        // SavedRecordingsStore invalidates and rehydrates cached SidecarBadgeMetadata when options change
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteiOSRoughCutOpts-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sidecarPersistence = TakeSidecarPersistence(directoryURL: tempDir)
+        let store = SavedRecordingsStore(
+            defaults: defaults,
+            defaultsKey: "ios.savedRecordings.roughCutOpts",
+            sidecarPersistence: sidecarPersistence
+        )
+        let assetID = "ios-asset-opts-\(UUID().uuidString)"
+        store.remember(assetIdentifier: assetID)
+
+        let record = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "iOS Custom Threshold",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_500),
+            durationSeconds: 6.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "First", startSeconds: 0.2, endSeconds: 1.0, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "Second", startSeconds: 1.9, endSeconds: 2.8, passIndex: 0),
+                WordTimingSample(wordIndex: 2, text: "Third", startSeconds: 5.0, endSeconds: 5.8, passIndex: 0),
+            ],
+            markers: []
+        )
+        let tight = RoughCutOptions(minSilenceToCutSeconds: 0.5, prePadSeconds: 0.05, postPadSeconds: 0.05)
+        let relaxed = RoughCutOptions(minSilenceToCutSeconds: 1.5, prePadSeconds: 0.12, postPadSeconds: 0.18)
+
+        store.saveTakeRecord(record, for: assetID, options: tight)
+        let tightSummary = try #require(store.sidecarMetadata(for: assetID, options: tight)?.roughCutSummary)
+        #expect(tightSummary.keptClipCount == 3)
+        #expect(store.sidecarMetadata(for: assetID, options: relaxed) == nil)
+
+        await store.hydrateSidecarMetadata(for: assetID, options: relaxed)
+        let relaxedSummary = try #require(store.sidecarMetadata(for: assetID, options: relaxed)?.roughCutSummary)
+        #expect(relaxedSummary.keptClipCount == 2)
+        #expect(tightSummary.silenceSecondsRemoved > relaxedSummary.silenceSecondsRemoved)
     }
 }
 

@@ -127,6 +127,7 @@ class DictationManager {
     private var retryCount: Int = 0
     private let maxRetries: Int = 10
     private var requireOnDeviceRecognition: Bool = false
+    private var localeIdentifierOverride: String?
     private var restartPolicy = RecognitionRestartPolicy()
     @ObservationIgnored nonisolated(unsafe) private var rolloverBackstopTimer: Timer?
 
@@ -229,6 +230,7 @@ class DictationManager {
         }
         self.engine = engine
         self.requireOnDeviceRecognition = requireOnDevice
+        self.localeIdentifierOverride = localeIdentifier
         if engine != .local {
             localEngineInfo = nil
         }
@@ -259,6 +261,8 @@ class DictationManager {
         sessionGeneration &+= 1
         isRecording = false
         isStarting = false
+        error = nil
+        permissionSettingsURL = nil
         cleanup()
         activeLocaleIdentifier = nil
         isFinalizing = false
