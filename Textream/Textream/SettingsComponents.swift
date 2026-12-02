@@ -1480,6 +1480,44 @@ struct SettingsFontSizeSliderRow: View {
     }
 }
 
+// MARK: - Live Settings Phonetic Hint Preview Support
+
+nonisolated enum SettingsPhoneticPreviewSample {
+    static let fallbackDictionary = PronunciationDictionary(entries: [
+        PronunciationEntry(term: "Dante", displayPhoneticHint: "DAHN-tay", scope: .personal),
+        PronunciationEntry(term: "DaVinci Resolve", displayPhoneticHint: "duh-VIN-chee", scope: .personal)
+    ])
+
+    /// Resolves live phonetic guides for macOS Settings preview surfaces.
+    /// Returns empty when `showPhoneticHints` is off; when on, merges the creator's
+    /// live pronunciation dictionary over built-in sample entries so toggling the
+    /// setting always demonstrates realistic ruby guides immediately.
+    static func resolvedHints(
+        for script: PromptScript,
+        showPhoneticHints: Bool,
+        userDictionary: PronunciationDictionary? = nil,
+        localeIdentifier: String? = nil
+    ) -> [Int: String] {
+        guard showPhoneticHints else { return [:] }
+        var hints = fallbackDictionary.phoneticHints(
+            for: script,
+            scriptID: nil,
+            localeIdentifier: localeIdentifier
+        )
+        if let userDictionary, !userDictionary.activeEntries.isEmpty {
+            let userHints = userDictionary.phoneticHints(
+                for: script,
+                scriptID: nil,
+                localeIdentifier: localeIdentifier
+            )
+            for (wordIndex, hint) in userHints {
+                hints[wordIndex] = hint
+            }
+        }
+        return hints
+    }
+}
+
 // MARK: - Inline Live Teleprompter Preview Strip
 
 struct SettingsInlinePrompterPreview: View {
@@ -1493,6 +1531,19 @@ struct SettingsInlinePrompterPreview: View {
     var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
     var eyeLineIndicatorStyle: EyeLineIndicatorStyle = .off
     var emphasisColorPreset: EmphasisColorPreset = .auto
+    var showPhoneticHints: Bool = false
+    var pronunciationDictionary: PronunciationDictionary? = nil
+
+    static let previewText = "Clear delivery in Dante begins when we **slow down** [look at camera] and connect one on one."
+    static let previewScript = PromptScript(previewText)
+    private static let previewWords = previewScript.words.map(\.text)
+    /// Anchors active-word tracking directly on "Dante" so the preview showcases read dimming,
+    /// active-word ruby contrast (0.92), bold emphasis, stage cues, and upcoming text together.
+    private static let activeWordIndex = 3
+    private static let highlightedCharCount: Int = {
+        guard activeWordIndex < previewScript.words.count else { return 0 }
+        return previewScript.words[activeWordIndex].characterRange.lowerBound
+    }()
 
     private var previewPointSize: CGFloat {
         min(max(fontSize, 12), 36)
@@ -1513,33 +1564,31 @@ struct SettingsInlinePrompterPreview: View {
         )
     }
 
-    private var previewAttributedText: AttributedString {
-        var spoken = AttributedString("Clear communication begins when we ")
-        spoken.foregroundColor = highlightColor.color
-
-        var boldWord = AttributedString("slow down")
-        boldWord.foregroundColor = emphasisColor
-        boldWord.font = Font(fontFamily.emphasizedFont(size: previewPointSize))
-
-        var mid = AttributedString(" ")
-        mid.foregroundColor = highlightColor.color
-
-        var cue = AttributedString("[look at camera] ")
-        cue.foregroundColor = cueColor.color.opacity(cueBrightness.unreadOpacity)
-
-        var upcoming = AttributedString("and connect with one person at a time.")
-        upcoming.foregroundColor = Color.white.opacity(0.42)
-
-        return spoken + boldWord + mid + cue + upcoming
+    private var resolvedPhoneticHints: [Int: String] {
+        SettingsPhoneticPreviewSample.resolvedHints(
+            for: Self.previewScript,
+            showPhoneticHints: showPhoneticHints,
+            userDictionary: pronunciationDictionary
+        )
     }
 
     var body: some View {
         let nsFont = fontFamily.font(size: previewPointSize, weight: .semibold)
+        let empFont = fontFamily.emphasizedFont(size: previewPointSize)
         let intrinsicH = nsFont.ascender - nsFont.descender + nsFont.leading
+        let baseRowHeight = ceil(intrinsicH)
+        let empRowHeight = ceil(empFont.ascender - empFont.descender + empFont.leading)
+        let rowHeight = max(18, max(baseRowHeight, empRowHeight))
         let computedLineSpacing = ReadingErgonomicsLayout.macOSLineSpacing(
             fontPointSize: previewPointSize,
             intrinsicLineHeight: intrinsicH,
             multiplier: lineSpacingMultiplier
+        )
+        let hints = resolvedPhoneticHints
+        let rubyHeadroom = PhoneticHintTypography.headroom(forBodyPointSize: previewPointSize)
+        let previewMinHeight = max(
+            64,
+            rowHeight * 2 + computedLineSpacing + (hints.isEmpty ? 0 : rubyHeadroom) + 20
         )
 
         VStack(alignment: .leading, spacing: 8) {
@@ -1564,14 +1613,36 @@ struct SettingsInlinePrompterPreview: View {
                     marginPercent: marginPercent,
                     minTextWidth: 160
                 )
-                let lineH = max(18, ceil(intrinsicH))
-                let anchorY = lineH * 0.5 + 4
+                let flowWidth = max(160, geo.size.width - inset * 2)
+                let flow = WordFlowLayout(
+                    words: Self.previewWords,
+                    highlightedCharCount: Self.highlightedCharCount,
+                    font: nsFont,
+                    highlightColor: highlightColor.color,
+                    cueColor: cueColor.color,
+                    cueUnreadOpacity: cueBrightness.unreadOpacity,
+                    cueReadOpacity: cueBrightness.readOpacity,
+                    highlightWords: true,
+                    containerWidth: flowWidth,
+                    promptScript: Self.previewScript,
+                    lineSpacingMultiplier: lineSpacingMultiplier,
+                    emphasizedFont: empFont,
+                    emphasisColor: emphasisColor,
+                    phoneticHints: hints,
+                    isDarkSurface: true,
+                    isTranslucentSurface: false
+                )
+                let layout = flow.cachedLayout()
+                let lineZeroHasRuby = layout.rubyPrefixCounts.count > 1 && layout.rubyPrefixCounts[1] > 0
+                let lineZeroTopOffset: CGFloat = lineZeroHasRuby ? rubyHeadroom : 0
+                let anchorY = 4 + lineZeroTopOffset + rowHeight * 0.5
+
                 ZStack(alignment: .topLeading) {
                     if eyeLineIndicatorStyle.showsBand {
                         EyeLineGuideOverlay(
                             style: eyeLineIndicatorStyle,
                             anchorY: anchorY,
-                            lineHeight: lineH,
+                            lineHeight: rowHeight,
                             leadingInset: inset,
                             trailingInset: inset,
                             accentColor: emphasisColor,
@@ -1581,18 +1652,17 @@ struct SettingsInlinePrompterPreview: View {
                         )
                     }
 
-                    Text(previewAttributedText)
-                        .font(Font(nsFont))
-                        .lineSpacing(computedLineSpacing)
+                    flow
                         .padding(.top, 4)
                         .padding(.horizontal, inset)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .allowsHitTesting(false)
 
                     if eyeLineIndicatorStyle.showsArrows {
                         EyeLineGuideOverlay(
                             style: eyeLineIndicatorStyle,
                             anchorY: anchorY,
-                            lineHeight: lineH,
+                            lineHeight: rowHeight,
                             leadingInset: inset,
                             trailingInset: inset,
                             accentColor: emphasisColor,
@@ -1603,7 +1673,8 @@ struct SettingsInlinePrompterPreview: View {
                     }
                 }
             }
-            .frame(minHeight: max(58, ceil(intrinsicH) * 2 + computedLineSpacing + 16))
+            .frame(minHeight: previewMinHeight)
+            .clipped()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
@@ -1615,6 +1686,10 @@ struct SettingsInlinePrompterPreview: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            "Live prompter preview, \(fontFamily.label) \(sizeDescriptor), phonetic guides \(hints.isEmpty ? "hidden" : "shown")"
         )
     }
 }

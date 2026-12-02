@@ -669,4 +669,82 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(SettingsSearchIndex.search("two-way").contains(where: { $0.id == "obs.twoWaySync" }))
         XCTAssertTrue(SettingsSearchIndex.search("takes history").contains(where: { $0.tab == .shortcuts }))
     }
+
+    func testSettingsPhoneticPreviewSampleResolvesFallbackOverridesAndToggles() {
+        let inlineScript = SettingsInlinePrompterPreview.previewScript
+        let notchScript = NotchPreviewContent.previewScript
+
+        // Anchor-word invariants ensure active-word ruby guides sit at the intended tracked words.
+        XCTAssertEqual(inlineScript.words[3].text, "Dante")
+        XCTAssertEqual(notchScript.words[18].text, "Dante:")
+
+        // Disabled toggle clears all preview hints immediately.
+        XCTAssertTrue(
+            SettingsPhoneticPreviewSample.resolvedHints(
+                for: inlineScript,
+                showPhoneticHints: false
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            SettingsPhoneticPreviewSample.resolvedHints(
+                for: notchScript,
+                showPhoneticHints: false
+            ).isEmpty
+        )
+
+        // Enabled toggle resolves fallback sample hints across both inline and notch preview scripts.
+        let inlineFallback = SettingsPhoneticPreviewSample.resolvedHints(
+            for: inlineScript,
+            showPhoneticHints: true
+        )
+        XCTAssertEqual(inlineFallback[3], "DAHN-tay")
+
+        let notchFallback = SettingsPhoneticPreviewSample.resolvedHints(
+            for: notchScript,
+            showPhoneticHints: true
+        )
+        XCTAssertEqual(notchFallback[18], "DAHN-tay")
+        XCTAssertTrue(
+            notchFallback.values.contains("duh-VIN-chee"),
+            "Notch preview should also demonstrate multi-word DaVinci Resolve ruby guide"
+        )
+
+        // Creator's custom dictionary overrides sample hints and augments additional matched terms live.
+        let customDict = PronunciationDictionary(entries: [
+            PronunciationEntry(term: "Dante", displayPhoneticHint: "DAHN-teh", scope: .personal),
+            PronunciationEntry(term: "delivery", displayPhoneticHint: "dih-LIV-er-ee", scope: .personal)
+        ])
+        let merged = SettingsPhoneticPreviewSample.resolvedHints(
+            for: inlineScript,
+            showPhoneticHints: true,
+            userDictionary: customDict
+        )
+        XCTAssertEqual(merged[3], "DAHN-teh")
+        XCTAssertEqual(merged[1], "dih-LIV-er-ee")
+
+        // Verify WordFlowLayout produces rubyPrefixCounts for inline preview when hints are enabled and none when off.
+        let font = FontFamilyPreset.sans.font(size: 20, weight: .semibold)
+        let words = inlineScript.words.map(\.text)
+        let flowOn = WordFlowLayout(
+            words: words,
+            highlightedCharCount: inlineScript.words[3].characterRange.lowerBound,
+            font: font,
+            containerWidth: 420,
+            promptScript: inlineScript,
+            phoneticHints: inlineFallback
+        )
+        let layoutOn = flowOn.cachedLayout()
+        XCTAssertGreaterThan(layoutOn.rubyPrefixCounts.last ?? 0, 0)
+
+        let flowOff = WordFlowLayout(
+            words: words,
+            highlightedCharCount: inlineScript.words[3].characterRange.lowerBound,
+            font: font,
+            containerWidth: 420,
+            promptScript: inlineScript,
+            phoneticHints: [:]
+        )
+        let layoutOff = flowOff.cachedLayout()
+        XCTAssertTrue(layoutOff.rubyPrefixCounts.isEmpty)
+    }
 }

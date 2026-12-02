@@ -26,7 +26,7 @@ class NotchPreviewController {
         panel?.appearance = nsAppearance
     }
 
-    func show(settings: NotchSettings) {
+    func show(settings: NotchSettings, library: ScriptLibraryStore? = nil) {
         // If panel already exists, refresh appearance and re-show it
         if let panel {
             updateAppearance(settings.appAppearance)
@@ -45,7 +45,11 @@ class NotchPreviewController {
         let xPosition = screenFrame.midX - maxWidth / 2
         let yPosition = screenFrame.maxY - maxHeight
 
-        let content = NotchPreviewContent(settings: settings, menuBarHeight: menuBarHeight)
+        let content = NotchPreviewContent(
+            settings: settings,
+            menuBarHeight: menuBarHeight,
+            library: library
+        )
         let hostingView = NSHostingView(rootView: content)
         hostingView.appearance = settings.appAppearance.nsAppearance
         self.hostingView = hostingView
@@ -178,26 +182,30 @@ struct NotchPreviewContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     let menuBarHeight: CGFloat
+    var library: ScriptLibraryStore? = nil
 
     private var darkPalette: DantePalette { DantePalette(colorScheme: .dark) }
     private var floatingPalette: DantePalette { DantePalette(colorScheme: colorScheme) }
 
-    private static let previewText = """
+    static let previewText = """
     Good morning, and thank you for being here. [smile]
 
-    Today I want to share a simple idea: clear communication begins when we **slow down** and connect with one person at a time. The words matter, but the space between them matters too. [pause]
+    Today I want to share a simple idea in Dante: clear communication begins when we **slow down** and connect with one person at a time. The words matter, but the space between them matters too. [pause]
 
-    Take a breath, look into the camera, and let **each sentence land**. [look at camera] When we speak with calm and purpose, even a complex message becomes easier to understand.
+    Take a breath, look into the camera, and let **each sentence land**. [look at camera] When we speak with calm and purpose, even a complex walkthrough in DaVinci Resolve becomes easier to understand.
 
     So keep your pace steady, trust the story, and bring the message home. Thank you for listening. [nod]
     """
-    private static let previewScript = PromptScript(previewText)
+    static let previewScript = PromptScript(previewText)
     private static let previewWords = previewScript.words.map(\.text)
     private static let paragraphBreaks = paragraphBreakWordIndices(in: previewText)
     private static let wordTrackingAnchorWordIndex = 18
-    private static let highlightedCount = previewWords
-        .prefix(wordTrackingAnchorWordIndex)
-        .reduce(0) { $0 + $1.count + 1 }
+    private static let highlightedCount: Int = {
+        guard wordTrackingAnchorWordIndex < previewScript.words.count else {
+            return previewScript.characterCount
+        }
+        return previewScript.words[wordTrackingAnchorWordIndex].characterRange.lowerBound
+    }()
 
     @State private var previewWordProgress = 0.0
     @State private var previewCycle = 0
@@ -209,12 +217,21 @@ struct NotchPreviewContent: View {
     @State private var offsetPhase: CGFloat = 0
     @State private var modeTransitionTask: Task<Void, Never>?
 
+    private var previewPhoneticHints: [Int: String] {
+        SettingsPhoneticPreviewSample.resolvedHints(
+            for: Self.previewScript,
+            showPhoneticHints: settings.showPhoneticHints,
+            userDictionary: library?.pronunciationDictionary
+        )
+    }
+
     private var readingPreviewLayoutIdentity: String {
         [
             settings.listeningMode.rawValue,
             settings.fontFamilyPreset.rawValue,
             "\(Int(settings.teleprompterFontSize.rounded()))",
-            settings.showParagraphDividers ? "dividers" : "continuous"
+            settings.showParagraphDividers ? "dividers" : "continuous",
+            settings.showPhoneticHints ? "phonetics-on" : "phonetics-off"
         ].joined(separator: "|")
     }
 
@@ -367,7 +384,9 @@ struct NotchPreviewContent: View {
                                 isDarkSurface: isDarkPreviewSurface,
                                 isTranslucentSurface: !isPinned && settings.floatingGlassEffect
                             ),
-                            isDarkSurface: isDarkPreviewSurface
+                            isDarkSurface: isDarkPreviewSurface,
+                            phoneticHints: previewPhoneticHints,
+                            isTranslucentSurface: isTransparent || (!isPinned && settings.floatingGlassEffect)
                         )
                         .id("\(readingPreviewLayoutIdentity)|\(previewCycle)")
                         .padding(.top, textTopPadding)
@@ -780,7 +799,7 @@ struct SettingsView: View {
                 previewCursorTask?.cancel()
                 previewController.dismiss()
             } else {
-                previewController.show(settings: settings)
+                previewController.show(settings: settings, library: library)
                 if mode == .floating && settings.followCursorWhenUndocked {
                     previewController.animateToCursor(settings: settings)
                 } else if previewController.isAtCursor {
@@ -1633,7 +1652,10 @@ struct SettingsView: View {
                     highlightColor: settings.fontColorPreset,
                     cueColor: settings.cueColorPreset,
                     cueBrightness: settings.cueBrightness,
-                    palette: palette
+                    palette: palette,
+                    emphasisColorPreset: settings.emphasisColorPreset,
+                    showPhoneticHints: settings.showPhoneticHints,
+                    pronunciationDictionary: library.pronunciationDictionary
                 )
                 .padding(14)
 
@@ -2126,7 +2148,9 @@ struct SettingsView: View {
                     marginPercent: settings.readingMarginPercent,
                     lineSpacingMultiplier: settings.lineSpacingMultiplier,
                     eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
-                    emphasisColorPreset: settings.emphasisColorPreset
+                    emphasisColorPreset: settings.emphasisColorPreset,
+                    showPhoneticHints: settings.showPhoneticHints,
+                    pronunciationDictionary: library.pronunciationDictionary
                 )
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -2672,7 +2696,7 @@ struct SettingsView: View {
             previewController.dismiss()
             return
         }
-        previewController.show(settings: settings)
+        previewController.show(settings: settings, library: library)
         if settings.followCursorWhenUndocked && settings.overlayMode == .floating {
             previewCursorTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(100))
