@@ -118,7 +118,7 @@ class DictationManager {
 
     private var transcript = DictationTranscript()
     @ObservationIgnored nonisolated(unsafe) private var appleSession: AppleDictationSession?
-    @ObservationIgnored nonisolated(unsafe) private var audioEngine = AVAudioEngine()
+    @ObservationIgnored nonisolated(unsafe) private var audioEngine: AVAudioEngine?
     @ObservationIgnored nonisolated(unsafe) private var configurationChangeObserver: Any?
     private var suppressConfigChange: Bool = false
     @ObservationIgnored nonisolated(unsafe) private var pendingRestart: DispatchWorkItem?
@@ -158,10 +158,12 @@ class DictationManager {
         if let observer = configurationChangeObserver {
             NotificationCenter.default.removeObserver(observer)
         }
-        if audioEngine.isRunning {
-            audioEngine.stop()
+        if let captureEngine = audioEngine {
+            if captureEngine.isRunning {
+                captureEngine.stop()
+            }
+            captureEngine.inputNode.removeTap(onBus: 0)
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
 
         requestLock.lock()
         let activeApple = appleSession
@@ -331,6 +333,13 @@ class DictationManager {
     private func requestMicrophoneAccessAndBegin(for generation: Int) {
         guard shouldRecord, sessionGeneration == generation else { return }
 
+        // Headless XCTest runners have no CoreAudio input devices or TCC prompt UI;
+        // preserve session state for unit tests without touching CoreAudio HAL or TCC.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            isStarting = false
+            return
+        }
+
         // Check microphone permission
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .denied, .restricted:
@@ -467,10 +476,13 @@ class DictationManager {
             NotificationCenter.default.removeObserver(observer)
             configurationChangeObserver = nil
         }
-        if audioEngine.isRunning {
-            audioEngine.stop()
+        if let captureEngine = audioEngine {
+            if captureEngine.isRunning {
+                captureEngine.stop()
+            }
+            captureEngine.inputNode.removeTap(onBus: 0)
+            audioEngine = nil
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
     }
 
     private func resetAppleRolloverWindow(for generation: Int) {
@@ -504,14 +516,15 @@ class DictationManager {
         cleanup()
         guard shouldRecord, sessionGeneration == expectedSessionGeneration else { return }
 
-        audioEngine = AVAudioEngine()
+        let captureEngine = AVAudioEngine()
+        audioEngine = captureEngine
         suppressConfigChange = false
 
         // Set selected microphone if configured
         let micUID = NotchSettings.shared.selectedMicUID
         if !micUID.isEmpty, let deviceID = AudioInputDevice.deviceID(forUID: micUID) {
             suppressConfigChange = true
-            if let audioUnit = audioEngine.inputNode.audioUnit {
+            if let audioUnit = captureEngine.inputNode.audioUnit {
                 var devID = deviceID
                 AudioUnitSetProperty(
                     audioUnit,
@@ -574,7 +587,7 @@ class DictationManager {
             requestLock.unlock()
         }
 
-        let inputNode = audioEngine.inputNode
+        let inputNode = captureEngine.inputNode
         let recordingFormat = inputNode.outputFormat(forBus: 0)
 
         guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
@@ -595,7 +608,7 @@ class DictationManager {
         // Observe audio configuration changes
         configurationChangeObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
-            object: audioEngine,
+            object: captureEngine,
             queue: .main
         ) { [weak self] _ in
             guard let self,
@@ -683,8 +696,8 @@ class DictationManager {
         guard shouldRecord else { return }
 
         do {
-            audioEngine.prepare()
-            try audioEngine.start()
+            captureEngine.prepare()
+            try captureEngine.start()
             guard shouldRecord, sessionGeneration == expectedSessionGeneration else {
                 cleanup()
                 return
