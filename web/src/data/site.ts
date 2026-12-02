@@ -148,8 +148,4 @@ export const ROADMAP_ITEMS: { title: string; detail: string }[] = [
     title: 'Stream Deck integration',
     detail: 'Trigger prompter controls from Elgato Stream Deck keys.',
   },
-  {
-    title: 'Markdown import',
-    detail: 'Bring scripts in from Markdown files with headings as pages.',
-  },
 ]
