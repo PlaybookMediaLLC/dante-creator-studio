@@ -45,6 +45,37 @@ class TextreamService: NSObject, ObservableObject {
     private(set) var currentStageIndex: Int = 0
     var activeTargetWPM: Int = ScriptMetrics.defaultWPM
     var activeScriptTitle: String = "Untitled Script"
+    /// Per-script speech locale override for the active library script (`#43`).
+    /// Never mutates `NotchSettings.shared.speechLocale`; ignored for external files, ad-hoc launches, and Director Mode.
+    var activeScriptLocaleIdentifier: String? = nil
+
+    /// Atomically binds (or clears) active library script metadata on `TextreamService`.
+    func applyActiveLibraryScript(_ script: DanteScript?) {
+        if let script {
+            activeScriptID = script.id
+            activeTargetWPM = script.targetWPM
+            activeScriptTitle = script.displayTitle
+            activeScriptLocaleIdentifier = script.localeIdentifier
+        } else {
+            activeScriptID = nil
+            activeScriptLocaleIdentifier = nil
+        }
+    }
+
+    /// Effective speech recognition locale for the current session: uses the active library variant's
+    /// `localeIdentifier` only for library-backed sessions, falling back to `NotchSettings.shared.speechLocale`
+    /// for external `.dante` files, ad-hoc `dante://` / Services launches, and Director Mode (`#43`).
+    var effectiveSpeechLocaleIdentifier: String {
+        let isLibrarySession = activeScriptID != nil
+            && currentFileURL == nil
+            && activeAdHocText == nil
+            && !launchedExternally
+            && !directorIsReading
+        return LocalizedNarrationCoordinator.effectiveLocale(
+            scriptLocaleIdentifier: isLibrarySession ? activeScriptLocaleIdentifier : nil,
+            globalSpeechLocale: NotchSettings.shared.speechLocale
+        )
+    }
     /// Hooked by `ContentView` so `⌘O`, Finder "Open With", and drag-and-drop all share one unified import pipeline.
     var onRequestImportURLs: (([URL]) -> Void)?
     private var activeAdHocText: String? = nil
@@ -373,7 +404,8 @@ class TextreamService: NSObject, ObservableObject {
             obsAnchored: obsAnchored,
             awaitingOBSStart: awaitingOBSStart,
             invokeLocalDismissHandler: true,
-            bypassPreRoll: bypassPreRoll
+            bypassPreRoll: bypassPreRoll,
+            speechLocaleIdentifier: isExternalLaunch ? nil : (currentFileURL == nil && activeAdHocText == nil && effectiveScriptID != nil ? activeScriptLocaleIdentifier : nil)
         )
         return true
     }
@@ -391,6 +423,7 @@ class TextreamService: NSObject, ObservableObject {
         awaitingOBSStart: Bool = false,
         invokeLocalDismissHandler: Bool,
         bypassPreRoll: Bool = false,
+        speechLocaleIdentifier: String? = nil,
         timelineStageIndex: Int? = nil,
         initialMarkerKind: TakeMarkerKind = .chapter,
         hookStageBadge: String? = nil,
@@ -402,6 +435,10 @@ class TextreamService: NSObject, ObservableObject {
         onBeforeRemoteScriptLaunch?()
         isPrompterActive = true
         let isAdHocOrExternal = launchedExternally || activeAdHocText != nil
+        let isNonLibrarySession = isAdHocOrExternal || currentFileURL != nil || directorIsReading
+        let resolvedSessionLocale: String? = isNonLibrarySession
+            ? nil
+            : (speechLocaleIdentifier ?? (scriptID != nil ? activeScriptLocaleIdentifier : nil))
         // Populate or clear page metadata BEFORE show() so overlay chrome matches the launched session.
         updatePageInfo()
         overlayController.show(
@@ -416,6 +453,7 @@ class TextreamService: NSObject, ObservableObject {
             obsAnchored: obsAnchored,
             awaitingOBSStart: awaitingOBSStart,
             bypassPreRoll: bypassPreRoll,
+            speechLocaleIdentifier: resolvedSessionLocale,
             onSessionEnding: { [weak self] persistedTakeID in
                 self?.obsSyncCoordinator.handlePrompterDismissed(persistedTakeID: persistedTakeID)
             },
@@ -955,7 +993,7 @@ class TextreamService: NSObject, ObservableObject {
             let data = try JSONEncoder().encode(pages)
             try data.write(to: url, options: .atomic)
             currentFileURL = url
-            activeScriptID = nil
+            applyActiveLibraryScript(nil)
             hookVariants = []
             activeHookVariantIndex = 0
             filmAllHookVariants = false
@@ -1049,10 +1087,8 @@ class TextreamService: NSObject, ObservableObject {
                     self.currentPageIndex = 0
                     self.readPages.removeAll()
                     self.currentFileURL = nil
-                    self.activeScriptID = created.id
+                    self.applyActiveLibraryScript(created)
                     self.activeAdHocText = nil
-                    self.activeScriptTitle = created.displayTitle
-                    self.activeTargetWPM = created.targetWPM
                     self.rememberDocumentURL(url)
                 }
             } catch {
@@ -1146,7 +1182,7 @@ class TextreamService: NSObject, ObservableObject {
             currentPageIndex = 0
             readPages.removeAll()
             currentFileURL = url
-            activeScriptID = nil
+            applyActiveLibraryScript(nil)
             activeAdHocText = nil
             activeTargetWPM = NotchSettings.shared.effectiveBaselineWPM
             let fileTitle = url.deletingPathExtension().lastPathComponent
@@ -1276,9 +1312,7 @@ class TextreamService: NSObject, ObservableObject {
 
         let switchingScripts = activeScriptID != script.id
         ScriptLibraryStore.shared.selectScript(script)
-        activeScriptID = script.id
-        activeScriptTitle = script.displayTitle
-        activeTargetWPM = script.targetWPM
+        applyActiveLibraryScript(script)
         pages = script.pages
         pageTitles = script.pageTitles
         hookVariants = script.hookVariants
@@ -1314,6 +1348,7 @@ class TextreamService: NSObject, ObservableObject {
                 scriptID: script.id,
                 scriptTitle: script.displayTitle,
                 invokeLocalDismissHandler: false,
+                speechLocaleIdentifier: script.localeIdentifier,
                 timelineStageIndex: firstStage.timelineSlot,
                 initialMarkerKind: firstStage.markerKind,
                 hookStageBadge: firstStage.badgeLabel,
@@ -1339,7 +1374,8 @@ class TextreamService: NSObject, ObservableObject {
                 targetWPM: script.targetWPM,
                 scriptID: script.id,
                 scriptTitle: script.displayTitle,
-                invokeLocalDismissHandler: false
+                invokeLocalDismissHandler: false,
+                speechLocaleIdentifier: script.localeIdentifier
             )
         }
 
@@ -1540,7 +1576,14 @@ class TextreamService: NSObject, ObservableObject {
             )
         }
 
-        if let targetID = activeScriptID ?? ScriptLibraryStore.shared.activeScript?.id {
+        let resolvedLibraryTargetID: UUID? = {
+            if let currentID = activeScriptID,
+               ScriptLibraryStore.shared.scripts.contains(where: { $0.id == currentID && !$0.isDeleted }) {
+                return currentID
+            }
+            return ScriptLibraryStore.shared.activeScript?.id
+        }()
+        if let targetID = resolvedLibraryTargetID {
             let started = startLibraryScript(id: targetID, pageIndex: currentPageIndex)
             return StudioRemoteCommandResult(
                 action: .restartTake,
@@ -1772,6 +1815,7 @@ class TextreamService: NSObject, ObservableObject {
             scriptID: nil,
             scriptTitle: "Director Session",
             bypassPreRoll: true,
+            speechLocaleIdentifier: nil,
             onSessionEnding: { [weak self] persistedTakeID in
                 self?.obsSyncCoordinator.handlePrompterDismissed(persistedTakeID: persistedTakeID)
             },

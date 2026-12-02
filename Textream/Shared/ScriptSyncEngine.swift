@@ -1000,6 +1000,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         record["isPinned"] = NSNumber(value: script.isPinned ? 1 : 0)
         record["folderID"] = script.folderID?.uuidString as CKRecordValue?
         record["localeIdentifier"] = script.localeIdentifier as CKRecordValue?
+        record["linkedVariantGroupID"] = script.linkedVariantGroupID?.uuidString as CKRecordValue?
         if let assignments = script.speakerVoiceAssignments,
            let data = try? JSONEncoder().encode(assignments),
            let json = String(data: data, encoding: .utf8) {
@@ -1066,7 +1067,10 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         let targetWPM = (record["targetWPM"] as? NSNumber)?.intValue ?? ScriptMetrics.defaultWPM
         let isPinned = ((record["isPinned"] as? NSNumber)?.intValue ?? 0) != 0
         let folderID = (record["folderID"] as? String).flatMap(UUID.init(uuidString:))
-        let localeIdentifier = record["localeIdentifier"] as? String
+        let localeIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(record["localeIdentifier"] as? String)
+        let linkedVariantGroupID = ScriptLanguageVariants.validatedGroupID(
+            (record["linkedVariantGroupID"] as? String).flatMap(UUID.init(uuidString:))
+        )
         let speakerAssignments: [String: SpeakerVoiceAssignment]?
         if let json = record["speakerVoiceAssignmentsJSON"] as? String,
            let data = json.data(using: .utf8),
@@ -1119,6 +1123,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             pageTitles: pageTitles,
             localeIdentifier: localeIdentifier,
             speakerVoiceAssignments: speakerAssignments,
+            linkedVariantGroupID: linkedVariantGroupID,
             hookVariants: hookVariants,
             activeHookVariantIndex: activeHookVariantIndex
         )

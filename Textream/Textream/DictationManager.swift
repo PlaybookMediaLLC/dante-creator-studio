@@ -54,9 +54,18 @@ class DictationManager {
         }
     }
 
-    static func offlineSpeechStatus(for settings: NotchSettings) -> DictationOfflineSpeechStatus {
-        let locale = settings.speechLocale
-        let appleSupportsOnDevice = SFSpeechRecognizer(locale: Locale(identifier: locale))?.supportsOnDeviceRecognition ?? false
+    static func offlineSpeechStatus(
+        for settings: NotchSettings,
+        localeIdentifier: String? = nil
+    ) -> DictationOfflineSpeechStatus {
+        let locale = LocalizedNarrationCoordinator.effectiveLocale(
+            scriptLocaleIdentifier: localeIdentifier,
+            globalSpeechLocale: settings.speechLocale
+        )
+        let appleSupportsOnDevice = SpeechLocaleSupport.makeSpeechRecognizer(
+            forSessionLocale: locale,
+            fallbackGlobalLocale: nil
+        )?.recognizer.supportsOnDeviceRecognition ?? false
 
         let selectedFilename = settings.localModelFilename
         let selectedURL = selectedFilename.isEmpty
@@ -94,6 +103,15 @@ class DictationManager {
     var error: String?
     var permissionSettingsURL: URL?
     var isOnDeviceRecognitionUnavailable: Bool = false
+    /// Per-session speech locale override from the active script variant (`#43`).
+    private(set) var activeLocaleIdentifier: String? = nil
+
+    var effectiveSessionLocaleIdentifier: String {
+        LocalizedNarrationCoordinator.effectiveLocale(
+            scriptLocaleIdentifier: activeLocaleIdentifier,
+            globalSpeechLocale: NotchSettings.shared.speechLocale
+        )
+    }
 
     /// Called on the main thread with the full transcript for this recording.
     var onTextUpdate: ((String) -> Void)?
@@ -188,6 +206,7 @@ class DictationManager {
         }
         Self.activeInstances.add(self)
         cleanup()
+        activeLocaleIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier)
         if engine != .local {
             releaseLocalModel()
         }
@@ -245,6 +264,7 @@ class DictationManager {
         error = nil
         permissionSettingsURL = nil
         cleanup()
+        activeLocaleIdentifier = nil
         isFinalizing = false
         if releaseModel {
             releaseLocalModel()
@@ -409,6 +429,7 @@ class DictationManager {
         shouldRecord = false
         isRecording = false
         isStarting = false
+        activeLocaleIdentifier = nil
         error = message
         permissionSettingsURL = settingsURL
         cleanup()
@@ -511,15 +532,20 @@ class DictationManager {
         }
 
         if !usesLocalEngine {
-            let effectiveLocale = localeIdentifierOverride ?? NotchSettings.shared.speechLocale
-            guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: effectiveLocale)) else {
+            let sessionLocale = effectiveSessionLocaleIdentifier
+            guard let resolved = SpeechLocaleSupport.makeSpeechRecognizer(
+                forSessionLocale: sessionLocale,
+                fallbackGlobalLocale: NotchSettings.shared.speechLocale
+            ) else {
                 fail("Speech recognition isn't supported for the selected language.")
                 return
             }
+            let recognizer = resolved.recognizer
             if requireOnDeviceRecognition && !recognizer.supportsOnDeviceRecognition {
                 isOnDeviceRecognitionUnavailable = true
+                let safeLocaleLabel = ScriptLanguageVariants.normalizeLocaleIdentifier(resolved.resolvedLocale) ?? sessionLocale
                 fail(
-                    "On-device Apple Speech isn't downloaded for \"\(effectiveLocale)\". Download a Local Speech Model in Settings → Speech Models or switch to an on-device locale."
+                    "On-device Apple Speech isn't downloaded for \"\(safeLocaleLabel)\". Download a Local Speech Model in Settings → Speech Models or switch to an on-device locale."
                 )
                 return
             }
@@ -708,7 +734,8 @@ class DictationManager {
         let startedSessionID = localEngine.start(
             language: Self.localLanguageHint(
                 for: info,
-                preferredLocale: localeIdentifierOverride ?? NotchSettings.shared.speechLocale
+                preferredLocale: effectiveSessionLocaleIdentifier,
+                explicitLocaleOverride: activeLocaleIdentifier != nil
             ),
             initialPrompt: nil,
             wordTimestamps: !info.supportsStreaming,
@@ -853,41 +880,40 @@ class DictationManager {
         )
     }
 
-    private static func localLanguageHint(
+    internal static func localLanguageHint(
         for info: LocalSpeechEngineInfo,
-        preferredLocale: String
+        preferredLocale: String,
+        explicitLocaleOverride: Bool = false
     ) -> String? {
         guard !info.languages.isEmpty else { return nil }
 
         // Free speech usually has no known source language. Nemotron's short
-        // streaming chunks can misdetect it, so use the selected locale.
-        if info.supportsLanguageDetection && !info.isNemotron35Streaming { return nil }
+        // streaming chunks can misdetect it, and an explicit per-script language
+        // variant override (`#43`) tells Whisper the exact target track language.
+        if info.supportsLanguageDetection && !info.isNemotron35Streaming && !explicitLocaleOverride { return nil }
 
-        let preferred = baseLanguageCode(preferredLocale)
+        let normalizedPreferred = ScriptLanguageVariants.normalizeLocaleIdentifier(preferredLocale)
+            ?? preferredLocale.replacingOccurrences(of: "_", with: "-")
+        let preferred = ScriptLanguageVariants.primaryLanguageCode(normalizedPreferred)
         if !preferred.isEmpty {
             if let exact = info.languages.first(where: {
-                $0.caseInsensitiveCompare(preferredLocale) == .orderedSame
+                $0.replacingOccurrences(of: "_", with: "-")
+                    .caseInsensitiveCompare(normalizedPreferred) == .orderedSame
             }) {
                 return exact
             }
             if let sameLanguage = info.languages.first(where: {
-                baseLanguageCode($0) == preferred
+                ScriptLanguageVariants.primaryLanguageCode($0) == preferred
             }) {
                 return sameLanguage
             }
         }
 
-        if let english = info.languages.first(where: { baseLanguageCode($0) == "en" }) {
+        if info.supportsLanguageDetection && !info.isNemotron35Streaming { return nil }
+        if let english = info.languages.first(where: { ScriptLanguageVariants.primaryLanguageCode($0) == "en" }) {
             return english
         }
         return info.languages.first
-    }
-
-    private static func baseLanguageCode(_ identifier: String) -> String {
-        identifier
-            .split(whereSeparator: { $0 == "-" || $0 == "_" })
-            .first
-            .map { String($0).lowercased() } ?? ""
     }
 
     private func restartAudioCapture() {

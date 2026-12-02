@@ -5,6 +5,8 @@ struct LanguageSuggestionBanner: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let suggestion: SpeechLanguageSuggestion
     let currentLocaleIdentifier: String
+    var actionLabel: String? = nil
+    var actionHint: String? = nil
     let onUse: () -> Void
     let onDismiss: () -> Void
 
@@ -37,11 +39,13 @@ struct LanguageSuggestionBanner: View {
                 }
             }
 
-            Button("Use \(suggestion.languageName)", action: onUse)
+            Button(actionLabel ?? "Use \(suggestion.languageName)", action: onUse)
                 .buttonStyle(.glassProminent)
                 .tint(palette.accent)
                 .controlSize(.small)
-                .accessibilityHint("Changes Word Tracking to \(suggestion.localeName)")
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .accessibilityHint(actionHint ?? "Changes Word Tracking to \(suggestion.localeName)")
         }
         .padding(12)
         .background(palette.elevatedSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

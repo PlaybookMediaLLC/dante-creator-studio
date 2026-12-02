@@ -318,6 +318,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     var pageTitles: [String]
     var localeIdentifier: String?
     var speakerVoiceAssignments: [String: SpeakerVoiceAssignment]?
+    var linkedVariantGroupID: UUID?
     var hookVariants: [String]
     var activeHookVariantIndex: Int
 
@@ -341,6 +342,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         pageTitles: [String] = [],
         localeIdentifier: String? = nil,
         speakerVoiceAssignments: [String: SpeakerVoiceAssignment]? = nil,
+        linkedVariantGroupID: UUID? = nil,
         hookVariants: [String] = [],
         activeHookVariantIndex: Int = 0
     ) {
@@ -356,8 +358,9 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         self.folderID = folderID
         self.tags = Self.normalizedTags(tags)
         self.pageTitles = pageTitles
-        self.localeIdentifier = localeIdentifier
+        self.localeIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier)
         self.speakerVoiceAssignments = speakerVoiceAssignments
+        self.linkedVariantGroupID = ScriptLanguageVariants.validatedGroupID(linkedVariantGroupID)
         self.hookVariants = hookVariants
         self.activeHookVariantIndex = Self.clampedHookVariantIndex(activeHookVariantIndex, count: hookVariants.count)
     }
@@ -367,6 +370,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         case createdAt, updatedAt, deletedAt
         case folderID, tags, pageTitles
         case localeIdentifier, speakerVoiceAssignments
+        case linkedVariantGroupID
         case hookVariants, activeHookVariantIndex
     }
 
@@ -395,6 +399,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         let pageTitles = (try? container.decodeIfPresent([String].self, forKey: .pageTitles)) ?? []
         let localeIdentifier = try? container.decodeIfPresent(String.self, forKey: .localeIdentifier)
         let speakerVoiceAssignments = try? container.decodeIfPresent([String: SpeakerVoiceAssignment].self, forKey: .speakerVoiceAssignments)
+        let linkedVariantGroupID = try? container.decodeIfPresent(UUID.self, forKey: .linkedVariantGroupID)
 
         // Bound BOTH stored strings and total visited JSON elements so malformed/non-string
         // arrays (e.g. `[0, 0, ...]`) cannot cause O(n) CPU amplification during decode.
@@ -435,6 +440,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             pageTitles: pageTitles,
             localeIdentifier: localeIdentifier,
             speakerVoiceAssignments: speakerVoiceAssignments,
+            linkedVariantGroupID: linkedVariantGroupID,
             hookVariants: hookVariants,
             activeHookVariantIndex: activeHookVariantIndex
         )
@@ -473,6 +479,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         let tagBytes = Self.normalizedTags(tags).reduce(0) { $0 + $1.utf8.count }
         let pageTitleBytes = pageTitles.prefix(pages.count).reduce(0) { $0 + $1.utf8.count }
         let localeBytes = localeIdentifier?.utf8.count ?? 0
+        let groupBytes = linkedVariantGroupID == nil ? 0 : 36
         var assignmentsBytes = 0
         if let assignments = speakerVoiceAssignments {
             for (role, assignment) in assignments {
@@ -485,7 +492,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
                 }
             }
         }
-        return titleBytes + pageBytes + hookBytes + tagBytes + pageTitleBytes + localeBytes + assignmentsBytes
+        return titleBytes + pageBytes + hookBytes + tagBytes + pageTitleBytes + localeBytes + groupBytes + assignmentsBytes
     }
 
     nonisolated var hasPlayableContent: Bool {
@@ -580,6 +587,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
               pageTitles == other.pageTitles,
               localeIdentifier == other.localeIdentifier,
               speakerVoiceAssignments == other.speakerVoiceAssignments,
+              linkedVariantGroupID == other.linkedVariantGroupID,
               hookVariants == other.hookVariants,
               clampedActiveHookVariantIndex == other.clampedActiveHookVariantIndex else {
             return false
@@ -609,7 +617,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
 
     /// Canonical tie-breaker and content-digest key ensuring `DanteScript.merge(local: a, remote: b)`
     /// and `SyncedScriptFingerprint` stay strictly deterministic and in parity across all synced fields.
-    /// Preserves exact legacy digest for hookless scripts so upgrades never trigger full-library CloudKit push storms.
+    /// Preserves exact legacy digest for hookless standalone scripts so upgrades never trigger full-library CloudKit push storms.
     nonisolated var canonicalTieBreakerKey: String {
         let joinedPages = pages.joined(separator: "\u{1F}")
         let joinedTags = tags.joined(separator: "\u{1F}")
@@ -625,7 +633,12 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
                 }
             }
             .joined(separator: "\u{1F}")
-        let base = "\(title)\u{1E}\(joinedPages)\u{1E}\(targetWPM)\u{1E}\(isPinned ? "1" : "0")\u{1E}\(presetID?.rawValue ?? "")\u{1E}\(folderID?.uuidString ?? "")\u{1E}\(joinedTags)\u{1E}\(joinedTitles)\u{1E}\(localeIdentifier ?? "")\u{1E}\(assignmentsKey)"
+        var base = "\(title)\u{1E}\(joinedPages)\u{1E}\(targetWPM)\u{1E}\(isPinned ? "1" : "0")\u{1E}\(presetID?.rawValue ?? "")\u{1E}\(folderID?.uuidString ?? "")\u{1E}\(joinedTags)\u{1E}\(joinedTitles)\u{1E}\(localeIdentifier ?? "")\u{1E}\(assignmentsKey)"
+        // Omit linkedVariantGroupID suffix when nil so pre-upgrade SyncedScriptFingerprint
+        // baselines remain byte-for-byte identical for existing standalone scripts (`#43`).
+        if let groupID = linkedVariantGroupID {
+            base += "\u{1E}vg:\(groupID.uuidString)"
+        }
         guard !hookVariants.isEmpty else { return base }
         let joinedHooks = hookVariants.joined(separator: "\u{1F}")
         return "\(base)\u{1E}\(joinedHooks)\u{1E}\(clampedActiveHookVariantIndex)"

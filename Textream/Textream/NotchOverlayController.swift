@@ -377,7 +377,7 @@ class NotchOverlayController: NSObject {
 
     private var resolvedSpeechLocale: String {
         LocalizedNarrationCoordinator.effectiveLocale(
-            scriptLocaleIdentifier: scriptLocaleProvider(activeScriptID),
+            scriptLocaleIdentifier: activeSessionSpeechLocaleIdentifier ?? scriptLocaleProvider(activeScriptID),
             globalSpeechLocale: NotchSettings.shared.speechLocale
         )
     }
@@ -426,6 +426,7 @@ class NotchOverlayController: NSObject {
         )
         speechRecognizer.start(
             with: text,
+            localeIdentifier: activeSessionSpeechLocaleIdentifier,
             speechAliases: aliases,
             contextualTerms: contextualTerms
         )
@@ -453,6 +454,9 @@ class NotchOverlayController: NSObject {
         panel != nil && !isDismissing
     }
 
+    /// Per-session speech locale override from the launched script variant (`#43`).
+    private(set) var activeSessionSpeechLocaleIdentifier: String? = nil
+
     func show(
         text: String,
         pageIndex: Int = 0,
@@ -465,6 +469,7 @@ class NotchOverlayController: NSObject {
         obsAnchored: Bool = false,
         awaitingOBSStart: Bool = false,
         bypassPreRoll: Bool = false,
+        speechLocaleIdentifier: String? = nil,
         onSessionEnding: ((UUID?) -> Void)? = nil,
         onComplete: (() -> Void)? = nil,
         timelineStageIndex: Int? = nil,
@@ -484,6 +489,7 @@ class NotchOverlayController: NSObject {
         forceClose(releaseLocalModel: !keepWarmLocalModel)
 
         sessionGeneration &+= 1
+        self.activeSessionSpeechLocaleIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(speechLocaleIdentifier)
         self.isDismissing = false
         self.hasNotifiedSessionEnding = false
         self.onComplete = onComplete
@@ -1737,6 +1743,7 @@ class NotchOverlayController: NSObject {
         )
 
         // Trigger the shrink animation
+        activeSessionSpeechLocaleIdentifier = nil
         speechRecognizer.shouldDismiss = true
         speechRecognizer.forceStop()
 
@@ -1955,6 +1962,7 @@ class NotchOverlayController: NSObject {
         removeStopButton()
         removeKeyMonitor()
         cancellables.removeAll()
+        activeSessionSpeechLocaleIdentifier = nil
         if releaseLocalModel {
             speechRecognizer.forceStop()
         } else {

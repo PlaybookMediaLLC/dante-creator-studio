@@ -22,6 +22,7 @@ final class ScriptLibraryStore {
     private var snippetsDeferredDueToUnreadableStorage = false
     private(set) var scripts: [DanteScript] = []
     private(set) var folders: [DanteFolder] = []
+    @ObservationIgnored private var variantGroupIndex: [UUID: [DanteScript]] = [:]
     private(set) var snippets: [StudioSnippet] = []
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
     private(set) var lastLANSyncAt: Date?
@@ -136,6 +137,7 @@ final class ScriptLibraryStore {
         let visible = loaded.filter { !$0.isDeleted }
         self.allScripts = loaded
         self.scripts = visible
+        self.variantGroupIndex = ScriptLanguageVariants.buildVariantIndex(from: visible)
         self.selectedScriptID = visible[0].id
         syncActiveScriptToService(visible[0])
 
@@ -186,9 +188,36 @@ final class ScriptLibraryStore {
 
     private func syncActiveScriptToService(_ script: DanteScript) {
         guard notifyService else { return }
-        TextreamService.shared.activeScriptID = script.id
-        TextreamService.shared.activeTargetWPM = script.targetWPM
-        TextreamService.shared.activeScriptTitle = script.displayTitle
+        TextreamService.shared.applyActiveLibraryScript(script)
+    }
+
+    private func refreshDerivedVisibleScripts() {
+        let visible = allScripts.filter { !$0.isDeleted }
+        scripts = visible
+        variantGroupIndex = ScriptLanguageVariants.buildVariantIndex(from: visible)
+    }
+
+    /// O(1) lookup of ordered active linked language variants for `script` (`#43`).
+    func linkedVariants(for script: DanteScript?) -> [DanteScript] {
+        ScriptLanguageVariants.linkedVariants(
+            for: script,
+            in: scripts,
+            prebuiltIndex: variantGroupIndex
+        )
+    }
+
+    /// Single-pass O(N) grouped project-card sections over `matchedScripts` using the cached variant index.
+    func groupedSections(
+        matchedScripts: [DanteScript],
+        fallbackLocale: String = NotchSettings.shared.speechLocale
+    ) -> ScriptLibraryGroupedSections {
+        ScriptLanguageVariants.groupedSections(
+            matchedScripts: matchedScripts,
+            allActiveScripts: scripts,
+            selectedScriptID: selectedScriptID,
+            fallbackLocale: fallbackLocale,
+            prebuiltIndex: variantGroupIndex
+        )
     }
 
     var filteredScripts: [DanteScript] {
@@ -707,15 +736,20 @@ final class ScriptLibraryStore {
         guard nextAll != previousAll else { return false }
 
         allScripts = nextAll
-        scripts = visible
+        refreshDerivedVisibleScripts()
 
-        if let active = visible.first(where: { $0.id == selectedScriptID }) {
+        if let active = scripts.first(where: { $0.id == selectedScriptID }) {
             if notifyService,
                TextreamService.shared.currentFileURL == nil,
                !TextreamService.shared.directorIsReading,
-               !TextreamService.shared.isPrompterActive,
                TextreamService.shared.activeScriptID == active.id {
-                syncActiveScriptToService(active)
+                if !TextreamService.shared.isPrompterActive {
+                    syncActiveScriptToService(active)
+                } else if previousActive?.localeIdentifier != active.localeIdentifier {
+                    // Safe to update stored metadata while prompter is running:
+                    // NotchOverlayController snapshots activeSessionSpeechLocaleIdentifier at show().
+                    TextreamService.shared.activeScriptLocaleIdentifier = active.localeIdentifier
+                }
             }
             if previousActive?.pages != active.pages
                 || previousActive?.pageTitles != active.pageTitles
@@ -726,17 +760,20 @@ final class ScriptLibraryStore {
                 remoteReloadRevision &+= 1
                 onActiveScriptUpdatedRemotely?(active)
             }
-        } else if let first = visible.first {
-            selectedScriptID = first.id
+        } else if let fallback = ScriptLanguageVariants.nextSelectionAfterDeleting(
+            deletedScript: previousActive,
+            remainingVisible: scripts
+        ) {
+            selectedScriptID = fallback.id
             if notifyService,
                TextreamService.shared.currentFileURL == nil,
                !TextreamService.shared.directorIsReading,
                !TextreamService.shared.isPrompterActive,
                TextreamService.shared.activeScriptID == previousSelectedID {
-                syncActiveScriptToService(first)
+                syncActiveScriptToService(fallback)
             }
             remoteReloadRevision &+= 1
-            onActiveScriptUpdatedRemotely?(first)
+            onActiveScriptUpdatedRemotely?(fallback)
         }
 
         flushPendingLibrarySave()
@@ -793,7 +830,7 @@ final class ScriptLibraryStore {
         )
         allScripts.insert(script, at: 0)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        scripts = allScripts.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         selectedScriptID = script.id
         syncActiveScriptToService(script)
         flushPendingLibrarySave()
@@ -963,7 +1000,7 @@ final class ScriptLibraryStore {
         }
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        scripts = allScripts.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         persistScripts(immediateDiskWrite: !notifyService)
         didMutateLocalPages(for: scriptID)
         scheduleSync()
@@ -980,7 +1017,7 @@ final class ScriptLibraryStore {
         allScripts[idx].pages[page] = text
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        scripts = allScripts.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         flushPendingLibrarySave()
         didMutateLocalPages(for: scriptID)
         scheduleSync()
@@ -997,38 +1034,178 @@ final class ScriptLibraryStore {
         tags: [String]? = nil
     ) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
+        var didMutate = false
         if let title {
-            allScripts[idx].title = title
+            if allScripts[idx].title != title {
+                allScripts[idx].title = title
+                didMutate = true
+            }
             if notifyService && TextreamService.shared.activeScriptID == selectedScriptID {
                 TextreamService.shared.activeScriptTitle = allScripts[idx].displayTitle
             }
         }
         if let targetWPM {
             let clamped = ScriptMetrics.clampedWPM(targetWPM)
-            allScripts[idx].targetWPM = clamped
+            if allScripts[idx].targetWPM != clamped {
+                allScripts[idx].targetWPM = clamped
+                didMutate = true
+            }
             if notifyService && TextreamService.shared.activeScriptID == selectedScriptID {
                 TextreamService.shared.activeTargetWPM = clamped
             }
         }
         if let presetID {
-            allScripts[idx].presetID = presetID
+            if allScripts[idx].presetID != presetID {
+                allScripts[idx].presetID = presetID
+                didMutate = true
+            }
         }
         if let localeIdentifier {
-            allScripts[idx].localeIdentifier = localeIdentifier
+            let normalizedLocale: String?
+            var localeInputIsValid = true
+            if let raw = localeIdentifier {
+                if let clean = ScriptLanguageVariants.normalizeLocaleIdentifier(raw) {
+                    normalizedLocale = clean
+                } else {
+                    // Reject invalid non-nil locale strings without wiping an existing valid locale.
+                    normalizedLocale = nil
+                    localeInputIsValid = false
+                }
+            } else {
+                normalizedLocale = nil
+            }
+            if localeInputIsValid {
+                let collidesWithSibling: Bool = {
+                    guard let normalizedLocale,
+                          let key = ScriptLanguageVariants.canonicalDeduplicationKey(for: normalizedLocale),
+                          let groupID = ScriptLanguageVariants.validatedGroupID(allScripts[idx].linkedVariantGroupID) else {
+                        return false
+                    }
+                    return allScripts.contains {
+                        $0.id != selectedScriptID
+                            && !$0.isDeleted
+                            && ScriptLanguageVariants.validatedGroupID($0.linkedVariantGroupID) == groupID
+                            && ScriptLanguageVariants.canonicalDeduplicationKey(for: $0.localeIdentifier) == key
+                    }
+                }()
+                if !collidesWithSibling && allScripts[idx].localeIdentifier != normalizedLocale {
+                    allScripts[idx].localeIdentifier = normalizedLocale
+                    didMutate = true
+                    if notifyService && TextreamService.shared.activeScriptID == selectedScriptID {
+                        TextreamService.shared.activeScriptLocaleIdentifier = normalizedLocale
+                    }
+                }
+            }
         }
         if let folderID {
+            let resolvedFolder: UUID?
             if let target = folderID, validFolderIDs.contains(target) {
-                allScripts[idx].folderID = target
+                resolvedFolder = target
             } else {
-                allScripts[idx].folderID = nil
+                resolvedFolder = nil
+            }
+            if allScripts[idx].folderID != resolvedFolder {
+                allScripts[idx].folderID = resolvedFolder
+                didMutate = true
             }
         }
         if let tags {
-            allScripts[idx].tags = DanteScript.normalizedTags(tags)
+            let normalizedTags = DanteScript.normalizedTags(tags)
+            if allScripts[idx].tags != normalizedTags {
+                allScripts[idx].tags = normalizedTags
+                didMutate = true
+            }
         }
+        guard didMutate else { return }
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        scripts = allScripts.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
+        flushPendingLibrarySave()
+        scheduleSync()
+        scheduleLANBroadcast()
+    }
+
+    // MARK: - Linked Multi-Language Variants (#43)
+
+    /// Creates (or selects an existing deduplicated) linked language variant on `sourceID`
+    /// without altering the user's global `NotchSettings.shared.speechLocale`.
+    @discardableResult
+    func createLanguageVariant(
+        from sourceID: UUID,
+        localeIdentifier: String,
+        fallbackSourceLocale: String = NotchSettings.shared.speechLocale
+    ) -> ScriptVariantCreateOutcome {
+        let outcome = ScriptLanguageVariants.createVariant(
+            in: &allScripts,
+            sourceID: sourceID,
+            localeIdentifier: localeIdentifier,
+            fallbackSourceLocale: fallbackSourceLocale,
+            validFolderIDs: validFolderIDs
+        )
+        switch outcome {
+        case .created(let variant, _):
+            refreshDerivedVisibleScripts()
+            selectedScriptID = variant.id
+            syncActiveScriptToService(variant)
+            flushPendingLibrarySave()
+            scheduleSync()
+            scheduleLANBroadcast()
+        case .existing(let existing):
+            selectedScriptID = existing.id
+            syncActiveScriptToService(existing)
+        case .groupLimitReached, .invalidLocale, .sourceNotFound:
+            break
+        }
+        return outcome
+    }
+
+    /// Updates a script's per-script locale override with BCP-47 normalization and sibling uniqueness.
+    @discardableResult
+    func setLocaleIdentifier(_ localeIdentifier: String?, for id: UUID) -> ScriptLocaleUpdateOutcome {
+        let outcome = ScriptLanguageVariants.setLocale(localeIdentifier, for: id, in: &allScripts)
+        if case .updated(let updated) = outcome {
+            refreshDerivedVisibleScripts()
+            if notifyService && id == selectedScriptID && TextreamService.shared.activeScriptID == id {
+                TextreamService.shared.activeScriptLocaleIdentifier = updated.localeIdentifier
+            }
+            flushPendingLibrarySave()
+            scheduleSync()
+            scheduleLANBroadcast()
+        }
+        return outcome
+    }
+
+    /// Detaches a script from its `linkedVariantGroupID` without mutating siblings.
+    @discardableResult
+    func unlinkLanguageVariant(id: UUID) -> Bool {
+        guard ScriptLanguageVariants.unlinkVariant(id: id, in: &allScripts) else { return false }
+        refreshDerivedVisibleScripts()
+        flushPendingLibrarySave()
+        scheduleSync()
+        scheduleLANBroadcast()
+        return true
+    }
+
+    func togglePinForGroup(representativeID: UUID, targetPinned: Bool) {
+        guard ScriptLanguageVariants.setPinnedForGroup(
+            representativeID: representativeID,
+            isPinned: targetPinned,
+            in: &allScripts
+        ) else { return }
+        refreshDerivedVisibleScripts()
+        flushPendingLibrarySave()
+        scheduleSync()
+        scheduleLANBroadcast()
+    }
+
+    func moveGroupToFolder(representativeID: UUID, toFolderID folderID: UUID?) {
+        guard ScriptLanguageVariants.moveGroupToFolder(
+            representativeID: representativeID,
+            folderID: folderID,
+            validFolderIDs: validFolderIDs,
+            in: &allScripts
+        ) else { return }
+        refreshDerivedVisibleScripts()
         flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
@@ -1041,7 +1218,7 @@ final class ScriptLibraryStore {
         allScripts[idx].folderID = validated
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        scripts = allScripts.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
@@ -1054,7 +1231,7 @@ final class ScriptLibraryStore {
         allScripts[idx].tags = normalized
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        scripts = allScripts.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
@@ -1068,7 +1245,7 @@ final class ScriptLibraryStore {
         }
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        scripts = allScripts.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
@@ -1079,7 +1256,7 @@ final class ScriptLibraryStore {
         allScripts[idx].isPinned.toggle()
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        scripts = allScripts.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
@@ -1088,24 +1265,10 @@ final class ScriptLibraryStore {
     @discardableResult
     func duplicateScript(id: UUID) -> DanteScript? {
         guard let existing = scripts.first(where: { $0.id == id }) else { return nil }
-        let validFolder = existing.folderID.flatMap { validFolderIDs.contains($0) ? $0 : nil }
-        let copy = DanteScript(
-            title: "\(existing.displayTitle) Copy",
-            pages: existing.pages,
-            presetID: existing.presetID,
-            targetWPM: existing.targetWPM,
-            isPinned: false,
-            folderID: validFolder,
-            tags: existing.tags,
-            pageTitles: existing.pageTitles,
-            localeIdentifier: existing.localeIdentifier,
-            speakerVoiceAssignments: existing.speakerVoiceAssignments,
-            hookVariants: existing.hookVariants,
-            activeHookVariantIndex: existing.clampedActiveHookVariantIndex
-        )
+        let copy = ScriptLanguageVariants.makeDuplicate(of: existing, validFolderIDs: validFolderIDs)
         allScripts.insert(copy, at: 0)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        scripts = allScripts.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         selectedScriptID = copy.id
         syncActiveScriptToService(copy)
         flushPendingLibrarySave()
@@ -1118,13 +1281,18 @@ final class ScriptLibraryStore {
     func deleteScript(id: UUID) {
         guard scripts.count > 1 else { return }
         guard let idx = allScripts.firstIndex(where: { $0.id == id }) else { return }
-        let now = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        let deletedSnapshot = allScripts[idx]
+        let now = DanteScript.nextMonotonicTimestamp(after: deletedSnapshot.syncTimestamp)
         allScripts[idx].deletedAt = now
         allScripts[idx].updatedAt = now
-        scripts = allScripts.filter { !$0.isDeleted }
-        if selectedScriptID == id, let first = scripts.first {
-            selectedScriptID = first.id
-            syncActiveScriptToService(first)
+        refreshDerivedVisibleScripts()
+        if selectedScriptID == id,
+           let next = ScriptLanguageVariants.nextSelectionAfterDeleting(
+            deletedScript: deletedSnapshot,
+            remainingVisible: scripts
+           ) {
+            selectedScriptID = next.id
+            syncActiveScriptToService(next)
         }
         flushPendingLibrarySave()
         if localFileSync.isLinked(id) {

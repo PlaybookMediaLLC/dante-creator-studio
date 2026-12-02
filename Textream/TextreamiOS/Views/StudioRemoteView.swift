@@ -1236,27 +1236,85 @@ struct StudioRemoteView: View {
         let isStarting = startingScriptID == item.id
         let preset = item.presetID.map { CreatorPreset.preset(for: $0) }
 
+        let localeName = item.localeIdentifier.map { ScriptLanguageVariants.localizedDisplayName(for: $0) }
+        let titleHeader: AnyView = dynamicTypeSize.isAccessibilitySize
+            ? AnyView(
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        if item.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption2)
+                                .foregroundStyle(palette.accentText)
+                                .accessibilityLabel("Pinned")
+                        }
+                        Text(item.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(2)
+                    }
+                    HStack(spacing: 6) {
+                        if let locale = item.localeIdentifier {
+                            Text(ScriptLanguageVariants.compactBadge(for: locale))
+                                .font(.caption2.monospaced().weight(.semibold))
+                                .foregroundStyle(palette.accentText)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(palette.accentSubtle, in: Capsule())
+                                .accessibilityLabel(localeName ?? locale)
+                        }
+                        if isLiveOnMac {
+                            Text("LIVE")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(palette.statusSuccess)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(palette.statusSuccess.opacity(0.14), in: Capsule())
+                        }
+                    }
+                }
+            )
+            : AnyView(
+                HStack(spacing: 6) {
+                    if item.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(palette.accentText)
+                            .accessibilityLabel("Pinned")
+                    }
+                    Text(item.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    if let locale = item.localeIdentifier {
+                        Text(ScriptLanguageVariants.compactBadge(for: locale))
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .foregroundStyle(palette.accentText)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(palette.accentSubtle, in: Capsule())
+                            .accessibilityLabel(localeName ?? locale)
+                    }
+                    if isLiveOnMac {
+                        Text("LIVE")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(palette.statusSuccess)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(palette.statusSuccess.opacity(0.14), in: Capsule())
+                    }
+                }
+            )
+
         let metadataBlock = VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                if item.isPinned {
-                    Image(systemName: "pin.fill")
-                        .font(.caption2)
-                        .foregroundStyle(palette.accentText)
-                        .accessibilityLabel("Pinned")
-                }
-                Text(item.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                if isLiveOnMac {
-                    Text("LIVE")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(palette.statusSuccess)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(palette.statusSuccess.opacity(0.14), in: Capsule())
-                }
-            }
+            titleHeader
 
             if !item.previewSnippet.isEmpty {
                 Text(item.previewSnippet)
@@ -1321,7 +1379,10 @@ struct StudioRemoteView: View {
         .buttonStyle(.plain)
         .disabled(isStarting)
         .opacity(isStarting ? 0.6 : 1)
-        .accessibilityLabel("\(isLiveOnMac ? "Restart" : "Start") \(item.title) on Mac")
+        .accessibilityLabel(
+            localeName.map { "\(isLiveOnMac ? "Restart" : "Start") \(item.title), \($0), on Mac" }
+                ?? "\(isLiveOnMac ? "Restart" : "Start") \(item.title) on Mac"
+        )
         .accessibilityIdentifier("studioRemoteStartScript_\(item.id.uuidString)")
 
         return Group {

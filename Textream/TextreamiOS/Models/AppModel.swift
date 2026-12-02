@@ -91,6 +91,8 @@ final class AppModel {
     let localFileSync: LocalFileSyncCoordinator
     private(set) var scripts: [DanteScript]
     private(set) var folders: [DanteFolder]
+    @ObservationIgnored private var variantGroupIndex: [UUID: [DanteScript]] = [:]
+    @ObservationIgnored private var pendingSuppressedLanguageForScript: (scriptID: UUID, languageCode: String)?
     private(set) var snippets: [StudioSnippet]
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
     private(set) var lastLANSyncAt: Date?
@@ -470,6 +472,7 @@ final class AppModel {
         }
         self.allScripts = normalizedAll
         self.scripts = visible
+        self.variantGroupIndex = ScriptLanguageVariants.buildVariantIndex(from: visible)
 
         let savedSelection = defaults.string(forKey: Key.selectedScriptID).flatMap(UUID.init(uuidString:))
         let initialSelected = visible.first(where: { $0.id == savedSelection }) ?? visible[0]
@@ -1322,6 +1325,7 @@ final class AppModel {
         hardDeletedIDs: Set<UUID>
     ) -> Bool {
         // Re-merge against live local scripts so edits typed during async I/O are never lost.
+        let previousActive = activeScript
         let previousAll = allScripts
         let incomingByID = Dictionary(uniqueKeysWithValues: incoming.map { ($0.id, $0) })
         let filteredLocal = hardDeletedIDs.isEmpty
@@ -1342,6 +1346,7 @@ final class AppModel {
 
         allScripts = nextAll
         scripts = visible
+        variantGroupIndex = ScriptLanguageVariants.buildVariantIndex(from: visible)
         if let active = visible.first(where: { $0.id == selectedScriptID }) {
             let clamped = max(0, min(selectedPageIndex, max(0, active.pages.count - 1)))
             selectedPageIndex = clamped
@@ -1352,8 +1357,11 @@ final class AppModel {
                 script = nextText
                 isSynchronizingLibrary = false
             }
-        } else if let first = visible.first {
-            selectScript(first)
+        } else if let fallback = ScriptLanguageVariants.nextSelectionAfterDeleting(
+            deletedScript: previousActive,
+            remainingVisible: visible
+        ) {
+            selectScript(fallback)
         }
 
         persistLibrary(triggerSync: false)
@@ -1369,6 +1377,27 @@ final class AppModel {
     private func refreshVisibleScripts() {
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
+        variantGroupIndex = ScriptLanguageVariants.buildVariantIndex(from: scripts)
+    }
+
+    /// O(1) lookup of ordered active linked language variants for `script` (`#43`).
+    func linkedVariants(for script: DanteScript?) -> [DanteScript] {
+        ScriptLanguageVariants.linkedVariants(
+            for: script,
+            in: scripts,
+            prebuiltIndex: variantGroupIndex
+        )
+    }
+
+    /// Single-pass O(N) grouped project-card sections over `matchedScripts` using the cached variant index.
+    func groupedSections(matchedScripts: [DanteScript]) -> ScriptLibraryGroupedSections {
+        ScriptLanguageVariants.groupedSections(
+            matchedScripts: matchedScripts,
+            allActiveScripts: scripts,
+            selectedScriptID: selectedScriptID,
+            fallbackLocale: speechLocaleIdentifier,
+            prebuiltIndex: variantGroupIndex
+        )
     }
 
     private func refreshVisibleFolders() {
@@ -1624,21 +1653,7 @@ final class AppModel {
     @discardableResult
     func duplicateScript(scriptID: UUID) -> DanteScript? {
         guard let existing = scripts.first(where: { $0.id == scriptID }) else { return nil }
-        let validFolder = existing.folderID.flatMap { validFolderIDs.contains($0) ? $0 : nil }
-        let copy = DanteScript(
-            title: "\(existing.displayTitle) Copy",
-            pages: existing.pages,
-            presetID: existing.presetID,
-            targetWPM: existing.targetWPM,
-            isPinned: false,
-            folderID: validFolder,
-            tags: existing.tags,
-            pageTitles: existing.pageTitles,
-            localeIdentifier: existing.localeIdentifier,
-            speakerVoiceAssignments: existing.speakerVoiceAssignments,
-            hookVariants: existing.hookVariants,
-            activeHookVariantIndex: existing.clampedActiveHookVariantIndex
-        )
+        let copy = ScriptLanguageVariants.makeDuplicate(of: existing, validFolderIDs: validFolderIDs)
         allScripts.insert(copy, at: 0)
         refreshVisibleScripts()
         selectScript(copy)
@@ -1649,13 +1664,18 @@ final class AppModel {
     func deleteScript(scriptID: UUID) {
         guard scripts.count > 1 else { return }
         guard let idx = allScripts.firstIndex(where: { $0.id == scriptID }) else { return }
-        let now = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        let deletedSnapshot = allScripts[idx]
+        let now = DanteScript.nextMonotonicTimestamp(after: deletedSnapshot.syncTimestamp)
         allScripts[idx].deletedAt = now
         allScripts[idx].updatedAt = now
         _ = RehearsalSessionStore().deleteSessions(forScriptID: scriptID)
         refreshVisibleScripts()
-        if selectedScriptID == scriptID, let first = scripts.first {
-            selectScript(first)
+        if selectedScriptID == scriptID,
+           let next = ScriptLanguageVariants.nextSelectionAfterDeleting(
+            deletedScript: deletedSnapshot,
+            remainingVisible: scripts
+           ) {
+            selectScript(next)
         }
         persistLibrary()
         if localFileSync.isLinked(scriptID) {
@@ -1663,6 +1683,87 @@ final class AppModel {
                 await self?.localFileSync.unlinkScript(scriptID)
             }
         }
+    }
+
+    // MARK: - Linked Multi-Language Variants (#43)
+
+    /// Creates (or selects an existing deduplicated) linked language variant on `sourceID`
+    /// without altering the creator's global `speechLocaleIdentifier`.
+    @discardableResult
+    func createLanguageVariant(
+        from sourceID: UUID,
+        localeIdentifier: String
+    ) -> ScriptVariantCreateOutcome {
+        let outcome = ScriptLanguageVariants.createVariant(
+            in: &allScripts,
+            sourceID: sourceID,
+            localeIdentifier: localeIdentifier,
+            fallbackSourceLocale: speechLocaleIdentifier,
+            validFolderIDs: validFolderIDs
+        )
+        switch outcome {
+        case .created(let variant, let sourceStampedLocale):
+            let suppressedCode = ScriptLanguageVariants.primaryLanguageCode(sourceStampedLocale)
+            if !suppressedCode.isEmpty {
+                pendingSuppressedLanguageForScript = (variant.id, suppressedCode)
+            }
+            refreshVisibleScripts()
+            selectScript(variant)
+            persistLibrary()
+        case .existing(let existing):
+            selectScript(existing)
+        case .groupLimitReached, .invalidLocale, .sourceNotFound:
+            break
+        }
+        return outcome
+    }
+
+    /// Consumes a one-shot scaffold language suppression seeded when creating a linked variant,
+    /// ensuring `.onChange(of: effectiveSpeechLocaleIdentifier)` does not wipe it immediately (`#43`).
+    func consumePendingSuppressedLanguage(for scriptID: UUID) -> String? {
+        guard let pending = pendingSuppressedLanguageForScript else { return nil }
+        pendingSuppressedLanguageForScript = nil
+        return pending.scriptID == scriptID ? pending.languageCode : nil
+    }
+
+    /// Finds a linked sibling variant matching `detectedLocaleIdentifier` on the active script (`#43`).
+    func matchingSiblingVariant(for detectedLocaleIdentifier: String) -> DanteScript? {
+        guard let active = activeScript else { return nil }
+        return ScriptLanguageVariants.matchingSiblingVariant(
+            for: active,
+            detectedLocaleIdentifier: detectedLocaleIdentifier,
+            in: linkedVariants(for: active)
+        )
+    }
+
+    /// Detaches a script from its `linkedVariantGroupID` without mutating siblings.
+    @discardableResult
+    func unlinkLanguageVariant(scriptID: UUID) -> Bool {
+        guard ScriptLanguageVariants.unlinkVariant(id: scriptID, in: &allScripts) else { return false }
+        refreshVisibleScripts()
+        persistLibrary()
+        return true
+    }
+
+    func togglePinForGroup(representativeID: UUID, targetPinned: Bool) {
+        guard ScriptLanguageVariants.setPinnedForGroup(
+            representativeID: representativeID,
+            isPinned: targetPinned,
+            in: &allScripts
+        ) else { return }
+        refreshVisibleScripts()
+        persistLibrary()
+    }
+
+    func moveGroupToFolder(representativeID: UUID, toFolderID folderID: UUID?) {
+        guard ScriptLanguageVariants.moveGroupToFolder(
+            representativeID: representativeID,
+            folderID: folderID,
+            validFolderIDs: validFolderIDs,
+            in: &allScripts
+        ) else { return }
+        refreshVisibleScripts()
+        persistLibrary()
     }
 
     func setActiveTargetWPM(_ wpm: Int) {
@@ -1815,13 +1916,19 @@ final class AppModel {
         )
     }
 
-    /// Sets the active script's locale without mutating the creator's global default (`#103`).
-    func setActiveLocaleIdentifier(_ localeIdentifier: String?) {
-        guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
-        allScripts[idx].localeIdentifier = localeIdentifier
-        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
-        refreshVisibleScripts()
-        persistLibrary()
+    /// Sets the active script's locale without mutating the creator's global default (`#103`, `#43`).
+    @discardableResult
+    func setActiveLocaleIdentifier(_ localeIdentifier: String?) -> ScriptLocaleUpdateOutcome {
+        let outcome = ScriptLanguageVariants.setLocale(
+            localeIdentifier,
+            for: selectedScriptID,
+            in: &allScripts
+        )
+        if case .updated = outcome {
+            refreshVisibleScripts()
+            persistLibrary()
+        }
+        return outcome
     }
 
     /// Imports `.md`, `.docx`, `.rtf`, `.txt`, `.pptx`, or `.key` off the main actor and stores
@@ -2083,6 +2190,7 @@ final class AppModel {
             cueBrightness: cueBrightness,
             overlayOpacity: overlayOpacity,
             speechLocaleIdentifier: effectiveSpeechLocaleIdentifier,
+            fallbackSpeechLocaleIdentifier: speechLocaleIdentifier,
             targetWPM: activeTargetWPM,
             scriptTitle: activeScript?.displayTitle ?? "Untitled Take",
             pages: pages,
