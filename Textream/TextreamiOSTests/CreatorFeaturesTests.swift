@@ -546,6 +546,80 @@ struct CreatorFeaturesTests {
         await store.hydrateSidecarMetadata(for: assetID)
         #expect(store.sidecarMetadata(for: assetID) == nil)
     }
+
+    @Test @MainActor
+    func appModelPersistsClampsResetsAndPropagatesRoughCutOptionsToStore() async throws {
+        let suiteName = "CreatorFeaturesTests.RoughCutSettings.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let model = AppModel(defaults: defaults, persistence: nil)
+        #expect(model.roughCutOptions.hasDefaultTiming)
+        #expect(model.configuration().roughCutOptions == .default)
+
+        // Custom values persist across reloads and flow into PromptSessionConfiguration
+        model.roughCutMinSilenceSeconds = 0.5
+        model.roughCutPrePadSeconds = 0.04
+        model.roughCutPostPadSeconds = 0.06
+        #expect(!model.roughCutOptions.hasDefaultTiming)
+        #expect(model.configuration().roughCutOptions == model.roughCutOptions)
+
+        let reloaded = AppModel(defaults: defaults, persistence: nil)
+        #expect(abs(reloaded.roughCutMinSilenceSeconds - 0.5) < 0.0001)
+        #expect(abs(reloaded.roughCutPrePadSeconds - 0.04) < 0.0001)
+        #expect(abs(reloaded.roughCutPostPadSeconds - 0.06) < 0.0001)
+
+        // Hostile non-finite / out-of-range inputs clamp cleanly
+        reloaded.roughCutMinSilenceSeconds = .nan
+        reloaded.roughCutPrePadSeconds = -1.0
+        reloaded.roughCutPostPadSeconds = 42.0
+        #expect(abs(reloaded.roughCutMinSilenceSeconds - RoughCutOptions.defaultMinSilenceSeconds) < 0.0001)
+        #expect(abs(reloaded.roughCutPrePadSeconds - RoughCutOptions.padRange.lowerBound) < 0.0001)
+        #expect(abs(reloaded.roughCutPostPadSeconds - RoughCutOptions.padRange.upperBound) < 0.0001)
+
+        reloaded.resetRoughCutDefaults()
+        #expect(reloaded.roughCutOptions.hasDefaultTiming)
+
+        // SavedRecordingsStore invalidates and rehydrates cached SidecarBadgeMetadata when options change
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteiOSRoughCutOpts-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sidecarPersistence = TakeSidecarPersistence(directoryURL: tempDir)
+        let store = SavedRecordingsStore(
+            defaults: defaults,
+            defaultsKey: "ios.savedRecordings.roughCutOpts",
+            sidecarPersistence: sidecarPersistence
+        )
+        let assetID = "ios-asset-opts-\(UUID().uuidString)"
+        store.remember(assetIdentifier: assetID)
+
+        let record = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "iOS Custom Threshold",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_500),
+            durationSeconds: 6.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "First", startSeconds: 0.2, endSeconds: 1.0, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "Second", startSeconds: 1.9, endSeconds: 2.8, passIndex: 0),
+                WordTimingSample(wordIndex: 2, text: "Third", startSeconds: 5.0, endSeconds: 5.8, passIndex: 0),
+            ],
+            markers: []
+        )
+        let tight = RoughCutOptions(minSilenceToCutSeconds: 0.5, prePadSeconds: 0.05, postPadSeconds: 0.05)
+        let relaxed = RoughCutOptions(minSilenceToCutSeconds: 1.5, prePadSeconds: 0.12, postPadSeconds: 0.18)
+
+        store.saveTakeRecord(record, for: assetID, options: tight)
+        let tightSummary = try #require(store.sidecarMetadata(for: assetID, options: tight)?.roughCutSummary)
+        #expect(tightSummary.keptClipCount == 3)
+        #expect(store.sidecarMetadata(for: assetID, options: relaxed) == nil)
+
+        await store.hydrateSidecarMetadata(for: assetID, options: relaxed)
+        let relaxedSummary = try #require(store.sidecarMetadata(for: assetID, options: relaxed)?.roughCutSummary)
+        #expect(relaxedSummary.keptClipCount == 2)
+        #expect(tightSummary.silenceSecondsRemoved > relaxedSummary.silenceSecondsRemoved)
+    }
 }
 
 @MainActor

@@ -123,6 +123,12 @@ final class SettingsModernizationTests: XCTestCase {
         let rambleLLMResults = SettingsSearchIndex.search("ollama ramble local llm")
         XCTAssertTrue(rambleLLMResults.contains(where: { $0.id == "models.rambleLocalLLM" && $0.tab == .models }))
 
+        let roughCutSilenceResults = SettingsSearchIndex.search("rough cut silence dead air")
+        XCTAssertTrue(roughCutSilenceResults.contains(where: { $0.id == "general.roughCutSilence" && $0.tab == .general }))
+
+        let roughCutPaddingResults = SettingsSearchIndex.search("breath pad room tone")
+        XCTAssertTrue(roughCutPaddingResults.contains(where: { $0.id == "general.roughCutPadding" && $0.tab == .general }))
+
         let noResults = SettingsSearchIndex.search("nonexistent-xyz-token-12345")
         XCTAssertTrue(noResults.isEmpty)
         XCTAssertTrue(SettingsSearchIndex.matchingTabs(for: "nonexistent-xyz-token-12345").isEmpty)
