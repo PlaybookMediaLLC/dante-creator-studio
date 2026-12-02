@@ -294,17 +294,21 @@ struct TextreamApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
-                .preferredColorScheme(settings.appAppearance.colorScheme)
-                .onOpenURL { url in
-                    if url.pathExtension.lowercased() == DanteAppLinks.fileExtension {
-                        TextreamService.shared.openFileAtURL(url)
-                    } else if url.isFileURL && ScriptImportFormat.isSupported(url: url) {
-                        TextreamService.shared.requestImport(urls: [url])
-                    } else {
-                        _ = TextreamService.shared.handleURL(url)
+            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+                EmptyView()
+            } else {
+                ContentView()
+                    .preferredColorScheme(settings.appAppearance.colorScheme)
+                    .onOpenURL { url in
+                        if url.pathExtension.lowercased() == DanteAppLinks.fileExtension {
+                            TextreamService.shared.openFileAtURL(url)
+                        } else if url.isFileURL && ScriptImportFormat.isSupported(url: url) {
+                            TextreamService.shared.requestImport(urls: [url])
+                        } else {
+                            _ = TextreamService.shared.handleURL(url)
+                        }
                     }
-                }
+            }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1080, height: 700)
