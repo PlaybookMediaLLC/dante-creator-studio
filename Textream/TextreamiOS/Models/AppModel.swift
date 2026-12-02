@@ -75,6 +75,7 @@ final class AppModel {
     @ObservationIgnored private var lastCloudSyncAttemptAt: Date?
 
     let studioRemoteClient = StudioRemoteClient()
+    let localFileSync: LocalFileSyncCoordinator
     private(set) var scripts: [DanteScript]
     private(set) var folders: [DanteFolder]
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
@@ -260,7 +261,8 @@ final class AppModel {
         defaults: UserDefaults = .standard,
         filePersistence: ScriptLibraryPersistence? = nil,
         syncCoordinator: ScriptSyncCoordinator? = nil,
-        lanSyncBridge: (any LANScriptSyncBridge)? = nil
+        lanSyncBridge: (any LANScriptSyncBridge)? = nil,
+        localFileSync: LocalFileSyncCoordinator? = nil
     ) {
         self.defaults = defaults
         let resolvedPersistence: ScriptLibraryPersistence? =
@@ -269,6 +271,20 @@ final class AppModel {
         let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
         self.syncCoordinator = coordinator
         self.lanSyncBridge = lanSyncBridge ?? self.studioRemoteClient
+        if let localFileSync {
+            self.localFileSync = localFileSync
+        } else if let resolvedPersistence {
+            self.localFileSync = LocalFileSyncCoordinator(
+                persistence: LinkedFilePersistence(alongsideLibraryFileURL: resolvedPersistence.fileURL)
+            )
+        } else {
+            let isolatedURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("dante-ios-test-\(UUID().uuidString)", isDirectory: true)
+                .appendingPathComponent("linked-files.json")
+            self.localFileSync = LocalFileSyncCoordinator(
+                persistence: LinkedFilePersistence(fileURL: isolatedURL)
+            )
+        }
 
         let loadedFolders = Self.loadInitialFolders(
             defaults: defaults,
@@ -422,6 +438,10 @@ final class AppModel {
         studioRemoteClient.onRemoteLibraryChanged = { [weak self] in
             guard let self, self.lanSyncEnabled else { return }
             self.scheduleLANSync(delayMilliseconds: 400)
+        }
+        self.localFileSync.host = self
+        if self.localFileSync.isLinked(initialSelected.id) {
+            self.localFileSync.setActiveScript(initialSelected.id)
         }
     }
 
@@ -745,6 +765,7 @@ final class AppModel {
     }
 
     func handleSceneDidBecomeActive() async {
+        localFileSync.recheckActiveLink()
         if lanSyncEnabled && lanSyncBridge.isLANSyncReady {
             await syncScripts()
             return
@@ -763,6 +784,21 @@ final class AppModel {
         lanSyncTask = nil
         flushPendingDiskSave()
         studioRemoteClient.prepareForBackground()
+        let coordinator = localFileSync
+        var bgTaskID: UIBackgroundTaskIdentifier = .invalid
+        bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "LocalFileSyncFlush") {
+            if bgTaskID != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskID)
+                bgTaskID = .invalid
+            }
+        }
+        Task { @MainActor in
+            await coordinator.handleEnterBackground()
+            if bgTaskID != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskID)
+                bgTaskID = .invalid
+            }
+        }
     }
 
     private func scheduleSync() {
@@ -847,6 +883,12 @@ final class AppModel {
         }
 
         persistLibrary(triggerSync: false)
+        let previousPagesByID = Dictionary(uniqueKeysWithValues: previousAll.map { ($0.id, $0.pages) })
+        let liveIDs = Set(visible.map(\.id))
+        let changedIDs = Set(visible.compactMap { item -> UUID? in
+            previousPagesByID[item.id] != item.pages ? item.id : nil
+        })
+        localFileSync.handleLibraryScriptsMerged(liveScriptIDs: liveIDs, changedScriptIDs: changedIDs)
         return true
     }
 
@@ -1008,6 +1050,9 @@ final class AppModel {
             script = nextText
             isSynchronizingLibrary = false
         }
+        if isDifferentScript {
+            localFileSync.setActiveScript(entry.id)
+        }
     }
 
     func selectPage(at index: Int) {
@@ -1037,12 +1082,14 @@ final class AppModel {
         script = text
         isSynchronizingLibrary = false
         persistLibrary()
+        didMutateLocalPages(for: allScripts[idx].id)
     }
 
     func removePage(at index: Int) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }),
               allScripts[idx].pages.count > 1,
               allScripts[idx].pages.indices.contains(index) else { return }
+        let mutatedID = allScripts[idx].id
         allScripts[idx].pages.remove(at: index)
         if index < allScripts[idx].pageTitles.count {
             allScripts[idx].pageTitles.remove(at: index)
@@ -1057,6 +1104,7 @@ final class AppModel {
         script = nextText
         isSynchronizingLibrary = false
         persistLibrary()
+        didMutateLocalPages(for: mutatedID)
     }
 
     func moveScript(scriptID: UUID, toFolderID folderID: UUID?) {
@@ -1130,6 +1178,11 @@ final class AppModel {
             selectScript(first)
         }
         persistLibrary()
+        if localFileSync.isLinked(scriptID) {
+            Task { @MainActor [weak self] in
+                await self?.localFileSync.unlinkScript(scriptID)
+            }
+        }
     }
 
     func setActiveTargetWPM(_ wpm: Int) {
@@ -1149,6 +1202,7 @@ final class AppModel {
                 allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
                 refreshVisibleScripts()
                 persistLibrary(triggerSync: true, immediateDiskWrite: true)
+                didMutateLocalPages(for: resolvedID)
             }
         }
         if resolvedID == selectedScriptID {
@@ -1216,6 +1270,46 @@ final class AppModel {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         refreshVisibleScripts()
         persistLibrary(triggerSync: true, immediateDiskWrite: false)
+        didMutateLocalPages(for: selectedScriptID)
+    }
+
+    private func didMutateLocalPages(for scriptID: UUID) {
+        localFileSync.notifyLocalEdit(scriptID: scriptID)
+    }
+
+    /// Targeted external linked-file update preserving `presetID`, `targetWPM`, `title`,
+    /// `folderID`, `tags`, `isPinned`, `localeIdentifier`, and `speakerVoiceAssignments` (AC-1).
+    func applyExternalLinkedFileUpdateInternal(
+        scriptID: UUID,
+        pages: [String],
+        pageTitles: [String]?
+    ) {
+        guard let idx = allScripts.firstIndex(where: { $0.id == scriptID && !$0.isDeleted }) else {
+            return
+        }
+        let normalized = pages.isEmpty ? [""] : pages
+        let nextTitles = pageTitles ?? allScripts[idx].pageTitles
+        guard allScripts[idx].pages != normalized || allScripts[idx].pageTitles != nextTitles else {
+            return
+        }
+        allScripts[idx].pages = normalized
+        allScripts[idx].pageTitles = nextTitles
+        allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
+        refreshVisibleScripts()
+
+        if scriptID == selectedScriptID {
+            let clamped = max(0, min(selectedPageIndex, max(0, normalized.count - 1)))
+            selectedPageIndex = clamped
+            defaults.set(clamped, forKey: Key.selectedPageIndex)
+            let nextText = normalized[clamped]
+            if script != nextText {
+                isSynchronizingLibrary = true
+                script = nextText
+                isSynchronizingLibrary = false
+            }
+        }
+
+        persistLibrary(triggerSync: true, immediateDiskWrite: true)
     }
 
     private func persistLibrary(triggerSync: Bool = true, immediateDiskWrite: Bool = true) {

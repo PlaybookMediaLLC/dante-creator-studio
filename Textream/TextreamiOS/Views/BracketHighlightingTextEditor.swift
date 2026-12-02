@@ -33,6 +33,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
     var onConsumeFocusRequest: ((UUID) -> Void)? = nil
     var onAccessibilityFormat: (() -> Void)? = nil
     var onAccessibilityInspect: (() -> Void)? = nil
+    var onMarkedTextStateChanged: ((Bool) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -176,6 +177,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 if textView.markedTextRange != nil {
                     textView.unmarkText()
                 }
+                reportMarkedTextStateIfNeeded(false)
                 lastDocumentIdentity = parent.documentIdentity
                 textView.undoManager?.removeAllActions()
                 fallbackUndoSnapshot = nil
@@ -251,6 +253,16 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             }
         }
 
+        private var lastReportedHasMarkedText = false
+
+        func reportMarkedTextStateIfNeeded(_ hasMarkedText: Bool) {
+            guard lastReportedHasMarkedText != hasMarkedText else { return }
+            lastReportedHasMarkedText = hasMarkedText
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.onMarkedTextStateChanged?(hasMarkedText)
+            }
+        }
+
         func textViewDidChange(_ textView: UITextView) {
             guard !isApplyingHighlighting, !isUpdatingFromSwiftUI else { return }
             fallbackUndoSnapshot = nil
@@ -263,7 +275,11 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             // Attribute mutations during a marked-text composition can break
             // multilingual keyboards. The final delegate callback after the
             // composition is committed applies the cue treatment instead.
-            guard textView.markedTextRange == nil else { return }
+            guard textView.markedTextRange == nil else {
+                reportMarkedTextStateIfNeeded(true)
+                return
+            }
+            reportMarkedTextStateIfNeeded(false)
             let newLength = textView.textStorage.length
             let isLarge = newLength > Self.paragraphScopeThreshold
             let isMultiParagraphPaste = abs(newLength - lastStyledLength) > 80

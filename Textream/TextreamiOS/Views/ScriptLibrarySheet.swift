@@ -36,6 +36,8 @@ struct ScriptLibrarySheet: View {
     @State private var renamingFolder: DanteFolder?
     @State private var renameFolderDraft = ""
     @State private var isShowingImporter = false
+    @State private var isShowingLinkPicker = false
+    @State private var linkTargetScriptID: UUID? = nil
     @State private var importError: String? = nil
 
     private var palette: DantePalette {
@@ -88,6 +90,13 @@ struct ScriptLibrarySheet: View {
                 allowsMultipleSelection: true
             ) { result in
                 handleFileImportResult(result)
+            }
+            .fileImporter(
+                isPresented: $isShowingLinkPicker,
+                allowedContentTypes: LinkedScriptFileFormat.allowedContentTypes,
+                allowsMultipleSelection: false
+            ) { result in
+                handleFileLinkResult(result)
             }
             .alert("Import Error", isPresented: Binding(
                 get: { importError != nil },
@@ -169,10 +178,20 @@ struct ScriptLibrarySheet: View {
             }
             .accessibilityIdentifier("newScriptLibraryButton")
 
-            Button {
-                isShowingImporter = true
+            Menu {
+                Button {
+                    isShowingImporter = true
+                } label: {
+                    Label("Import One-Time Copy…", systemImage: "square.and.arrow.down")
+                }
+                Button {
+                    linkTargetScriptID = nil
+                    isShowingLinkPicker = true
+                } label: {
+                    Label("Link Local .md / .txt File…", systemImage: "link")
+                }
             } label: {
-                Label("Import Document", systemImage: "square.and.arrow.down")
+                Label("Import or Link", systemImage: "square.and.arrow.down")
             }
             .accessibilityIdentifier("importScriptLibraryButton")
         }
@@ -210,6 +229,45 @@ struct ScriptLibrarySheet: View {
                     dismiss()
                 } else if !failures.isEmpty {
                     importError = failures.joined(separator: "\n")
+                }
+            }
+        case .failure(let error):
+            importError = error.localizedDescription
+        }
+    }
+
+    private func handleFileLinkResult(_ result: Result<[URL], Error>) {
+        let existingTargetID = linkTargetScriptID
+        linkTargetScriptID = nil
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let targetFolderID: UUID? = {
+                if case .folder(let id) = model.selectedFolderFilter { return id }
+                return nil
+            }()
+            Task { @MainActor in
+                do {
+                    if let scriptID = existingTargetID {
+                        try await model.linkExistingScript(
+                            scriptID: scriptID,
+                            to: url,
+                            writeBackEnabled: false,
+                            initialMode: .loadFromDisk
+                        )
+                        if let updated = model.scripts.first(where: { $0.id == scriptID }) {
+                            model.selectScript(updated)
+                        }
+                    } else {
+                        _ = try await model.linkNewScript(
+                            from: url,
+                            writeBackEnabled: false,
+                            folderID: targetFolderID
+                        )
+                    }
+                    dismiss()
+                } catch {
+                    importError = error.localizedDescription
                 }
             }
         case .failure(let error):
@@ -672,6 +730,12 @@ struct ScriptLibrarySheet: View {
                             .font(.subheadline.weight(isSelected ? .semibold : .medium))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
+                        if model.localFileSync.linkedScriptIDs.contains(script.id) {
+                            Image(systemName: "link")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.accentText)
+                                .accessibilityHidden(true)
+                        }
                         if script.pages.count > 1 {
                             Text("\(script.pages.count)p")
                                 .font(.caption2.monospacedDigit().weight(.semibold))
@@ -778,6 +842,22 @@ struct ScriptLibrarySheet: View {
                 model.duplicateScript(scriptID: script.id)
             } label: {
                 Label("Duplicate", systemImage: "plus.square.on.square")
+            }
+            if model.localFileSync.linkedScriptIDs.contains(script.id) {
+                Button {
+                    Task { @MainActor in
+                        await model.localFileSync.unlinkScript(script.id)
+                    }
+                } label: {
+                    Label("Unlink Local File", systemImage: "link.badge.minus")
+                }
+            } else {
+                Button {
+                    linkTargetScriptID = script.id
+                    isShowingLinkPicker = true
+                } label: {
+                    Label("Link to Local File…", systemImage: "link")
+                }
             }
             if model.scripts.count > 1 {
                 Button(role: .destructive) {

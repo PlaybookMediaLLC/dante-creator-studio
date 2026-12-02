@@ -40,6 +40,9 @@ struct RootView: View {
     @State private var formatUndoCanUndo = false
     @State private var formatUndoTask: Task<Void, Never>?
     @State private var lastFormattedScript: String?
+    @State private var isComposingMarkedText = false
+    @State private var isRelocatingLinkedFile = false
+    @State private var linkedFileErrorMessage: String? = nil
 
     init(model: AppModel, initialShowSpeakabilitySheet: Bool = false) {
         self.model = model
@@ -379,11 +382,46 @@ struct RootView: View {
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
             }
             .onChange(of: model.isShowingSession) { _, showing in
+                updateLinkedFileDeferralState()
                 if showing {
                     tableRead.stop()
                     isShowingSpeakabilitySheet = false
                     inspectedDiagnostic = nil
                 }
+            }
+            .onChange(of: tableRead.isPlaying) { _, _ in
+                updateLinkedFileDeferralState()
+            }
+            .onChange(of: tableRead.isSynthesizing) { _, _ in
+                updateLinkedFileDeferralState()
+            }
+            .fileImporter(
+                isPresented: $isRelocatingLinkedFile,
+                allowedContentTypes: LinkedScriptFileFormat.allowedContentTypes,
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    let targetID = model.selectedScriptID
+                    Task { @MainActor in
+                        do {
+                            try await model.relocateLinkedFile(for: targetID, to: url)
+                        } catch {
+                            linkedFileErrorMessage = error.localizedDescription
+                        }
+                    }
+                case .failure(let error):
+                    linkedFileErrorMessage = error.localizedDescription
+                }
+            }
+            .alert("Linked File Error", isPresented: Binding(
+                get: { linkedFileErrorMessage != nil },
+                set: { if !$0 { linkedFileErrorMessage = nil } }
+            )) {
+                Button("OK") { linkedFileErrorMessage = nil }
+            } message: {
+                Text(linkedFileErrorMessage ?? "")
             }
             .onChange(of: isShowingExpandedScriptEditor) { _, showing in
                 if showing {
@@ -776,6 +814,19 @@ struct RootView: View {
                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
 
+            if model.localFileSync.linkedScriptIDs.contains(model.selectedScriptID),
+               let linkedState = model.localFileSync.viewState(for: model.selectedScriptID) {
+                LinkedFileEditorChrome(
+                    viewState: linkedState,
+                    compact: true,
+                    maxWidth: nil,
+                    actions: makeLinkedFileActions(for: model.selectedScriptID),
+                    onStatusAnnouncement: { message, _ in
+                        UIAccessibility.post(notification: .announcement, argument: message)
+                    }
+                )
+            }
+
             if breakdown.shouldDisplayBar {
                 SectionRuntimeBudgetBar(
                     breakdown: breakdown,
@@ -838,6 +889,10 @@ struct RootView: View {
                         inspectedDiagnostic = nil
                         isInlineScriptEditorFocused = false
                         isShowingSpeakabilitySheet = true
+                    },
+                    onMarkedTextStateChanged: { composing in
+                        isComposingMarkedText = composing
+                        updateLinkedFileDeferralState()
                     }
                 )
                 .padding(2)
@@ -937,6 +992,55 @@ struct RootView: View {
             }
         }
         return true
+    }
+
+    private func updateLinkedFileDeferralState() {
+        model.localFileSync.isDeferringExternalReloads =
+            model.isShowingSession
+            || tableRead.isPlaying
+            || tableRead.isSynthesizing
+            || isComposingMarkedText
+    }
+
+    private func makeLinkedFileActions(for scriptID: UUID) -> LinkedFileViewActions {
+        LinkedFileViewActions(
+            onToggleWriteBack: { enabled in
+                model.localFileSync.setWriteBackEnabled(enabled, for: scriptID)
+            },
+            onReloadFromDisk: {
+                Task { @MainActor in
+                    await model.localFileSync.reloadFromDiskNow(for: scriptID)
+                }
+            },
+            onWriteToDiskNow: {
+                Task { @MainActor in
+                    await model.localFileSync.writeToDiskNow(for: scriptID)
+                }
+            },
+            onResolveUseExternal: {
+                Task { @MainActor in
+                    await model.localFileSync.resolveConflictUseExternal(for: scriptID)
+                }
+            },
+            onResolveKeepLocal: {
+                Task { @MainActor in
+                    await model.localFileSync.resolveConflictKeepLocal(for: scriptID)
+                }
+            },
+            onRetry: {
+                Task { @MainActor in
+                    await model.localFileSync.retryLink(for: scriptID)
+                }
+            },
+            onRelocate: {
+                isRelocatingLinkedFile = true
+            },
+            onUnlink: {
+                Task { @MainActor in
+                    await model.localFileSync.unlinkScript(scriptID)
+                }
+            }
+        )
     }
 
     private var isTableReadActive: Bool {
@@ -1791,6 +1895,8 @@ private struct ExpandedScriptEditor: View {
     @State private var formatUndoCanUndo = false
     @State private var formatUndoTask: Task<Void, Never>?
     @State private var lastFormattedDraft: String?
+    @State private var isRelocatingLinkedFile = false
+    @State private var linkedFileErrorMessage: String? = nil
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -2017,6 +2123,63 @@ private struct ExpandedScriptEditor: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 }
 
+                if model.localFileSync.linkedScriptIDs.contains(model.selectedScriptID),
+                   let linkedState = model.localFileSync.viewState(for: model.selectedScriptID) {
+                    LinkedFileEditorChrome(
+                        viewState: linkedState,
+                        compact: true,
+                        maxWidth: nil,
+                        actions: LinkedFileViewActions(
+                            onToggleWriteBack: { enabled in
+                                model.localFileSync.setWriteBackEnabled(enabled, for: model.selectedScriptID)
+                            },
+                            onReloadFromDisk: {
+                                Task { @MainActor in
+                                    await model.localFileSync.reloadFromDiskNow(for: model.selectedScriptID)
+                                    draft = model.script
+                                    hasLocalEdits = false
+                                }
+                            },
+                            onWriteToDiskNow: {
+                                commitDraft()
+                                Task { @MainActor in
+                                    await model.localFileSync.writeToDiskNow(for: model.selectedScriptID)
+                                }
+                            },
+                            onResolveUseExternal: {
+                                Task { @MainActor in
+                                    await model.localFileSync.resolveConflictUseExternal(for: model.selectedScriptID)
+                                    draft = model.script
+                                    hasLocalEdits = false
+                                }
+                            },
+                            onResolveKeepLocal: {
+                                commitDraft()
+                                Task { @MainActor in
+                                    await model.localFileSync.resolveConflictKeepLocal(for: model.selectedScriptID)
+                                }
+                            },
+                            onRetry: {
+                                Task { @MainActor in
+                                    await model.localFileSync.retryLink(for: model.selectedScriptID)
+                                }
+                            },
+                            onRelocate: {
+                                isRelocatingLinkedFile = true
+                            },
+                            onUnlink: {
+                                Task { @MainActor in
+                                    await model.localFileSync.unlinkScript(model.selectedScriptID)
+                                }
+                            }
+                        ),
+                        onStatusAnnouncement: { message, _ in
+                            UIAccessibility.post(notification: .announcement, argument: message)
+                        }
+                    )
+                    .padding(.horizontal, 14)
+                }
+
                 if breakdown.shouldDisplayBar {
                     SectionRuntimeBudgetBar(
                         breakdown: breakdown,
@@ -2167,6 +2330,46 @@ private struct ExpandedScriptEditor: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .onChange(of: model.script) { _, updated in
+                if !hasLocalEdits && draft != updated {
+                    draft = updated
+                    initialScriptSnapshot = updated
+                }
+            }
+            .onChange(of: hasLocalEdits) { _, edited in
+                model.localFileSync.isDeferringExternalReloads = edited
+            }
+            .onDisappear {
+                model.localFileSync.isDeferringExternalReloads = false
+            }
+            .fileImporter(
+                isPresented: $isRelocatingLinkedFile,
+                allowedContentTypes: LinkedScriptFileFormat.allowedContentTypes,
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    let targetID = model.selectedScriptID
+                    Task { @MainActor in
+                        do {
+                            try await model.relocateLinkedFile(for: targetID, to: url)
+                        } catch {
+                            linkedFileErrorMessage = error.localizedDescription
+                        }
+                    }
+                case .failure(let error):
+                    linkedFileErrorMessage = error.localizedDescription
+                }
+            }
+            .alert("Linked File Error", isPresented: Binding(
+                get: { linkedFileErrorMessage != nil },
+                set: { if !$0 { linkedFileErrorMessage = nil } }
+            )) {
+                Button("OK") { linkedFileErrorMessage = nil }
+            } message: {
+                Text(linkedFileErrorMessage ?? "")
             }
         }
         .preferredColorScheme(model.appAppearance.colorScheme)
