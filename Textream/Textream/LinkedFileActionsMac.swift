@@ -233,6 +233,9 @@ enum LinkedFileActionsMac {
             onToggleWriteBack: { enabled in
                 library.localFileSync.setWriteBackEnabled(enabled, for: scriptID)
             },
+            onToggleSplitOnHeadings: { enabled in
+                library.localFileSync.setSplitOnHeadings(enabled, for: scriptID)
+            },
             onReloadFromDisk: {
                 Task { @MainActor in
                     await library.localFileSync.reloadFromDiskNow(for: scriptID)
@@ -252,6 +255,9 @@ enum LinkedFileActionsMac {
                 Task { @MainActor in
                     await library.localFileSync.resolveConflictKeepLocal(for: scriptID)
                 }
+            },
+            onLoadConflictDiff: {
+                await library.localFileSync.loadConflictDiffSnapshot(for: scriptID)
             },
             onRetry: {
                 Task { @MainActor in

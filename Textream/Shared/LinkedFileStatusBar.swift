@@ -16,10 +16,12 @@ import SwiftUI
 
 struct LinkedFileViewActions {
     let onToggleWriteBack: (Bool) -> Void
+    let onToggleSplitOnHeadings: ((Bool) -> Void)?
     let onReloadFromDisk: () -> Void
     let onWriteToDiskNow: () -> Void
     let onResolveUseExternal: () -> Void
     let onResolveKeepLocal: () -> Void
+    let onLoadConflictDiff: (() async -> LinkedFileConflictDiffSnapshot?)?
     let onRetry: () -> Void
     let onRelocate: () -> Void
     let onUnlink: () -> Void
@@ -27,20 +29,24 @@ struct LinkedFileViewActions {
 
     init(
         onToggleWriteBack: @escaping (Bool) -> Void,
+        onToggleSplitOnHeadings: ((Bool) -> Void)? = nil,
         onReloadFromDisk: @escaping () -> Void,
         onWriteToDiskNow: @escaping () -> Void,
         onResolveUseExternal: @escaping () -> Void,
         onResolveKeepLocal: @escaping () -> Void,
+        onLoadConflictDiff: (() async -> LinkedFileConflictDiffSnapshot?)? = nil,
         onRetry: @escaping () -> Void,
         onRelocate: @escaping () -> Void,
         onUnlink: @escaping () -> Void,
         onRevealInFinder: (() -> Void)? = nil
     ) {
         self.onToggleWriteBack = onToggleWriteBack
+        self.onToggleSplitOnHeadings = onToggleSplitOnHeadings
         self.onReloadFromDisk = onReloadFromDisk
         self.onWriteToDiskNow = onWriteToDiskNow
         self.onResolveUseExternal = onResolveUseExternal
         self.onResolveKeepLocal = onResolveKeepLocal
+        self.onLoadConflictDiff = onLoadConflictDiff
         self.onRetry = onRetry
         self.onRelocate = onRelocate
         self.onUnlink = onUnlink
@@ -62,18 +68,24 @@ struct LinkedFileEditorChrome: View {
     var onStatusAnnouncement: ((String, Bool) -> Void)? = nil
 
     @State private var isShowingInspector = false
+    @State private var isShowingConflictDiff = false
     @State private var lastAnnouncedReloadAt: Date = .distantPast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let presentation = viewState.presentation
+        let openConflictDiff: (() -> Void)? = actions.onLoadConflictDiff != nil
+            ? { isShowingConflictDiff = true }
+            : nil
+
         VStack(spacing: 0) {
             LinkedFileSubBar(
                 state: presentation,
                 compact: compact,
                 isInspectorPresented: $isShowingInspector,
                 actions: actions,
-                onPopoverOpened: onPopoverOpened
+                onPopoverOpened: onPopoverOpened,
+                onOpenConflictDiff: openConflictDiff
             )
             .equatable()
             .frame(maxWidth: maxWidth ?? .infinity, alignment: .leading)
@@ -84,7 +96,8 @@ struct LinkedFileEditorChrome: View {
                 LinkedFileAlertBanner(
                     state: presentation,
                     compact: compact,
-                    actions: actions
+                    actions: actions,
+                    onOpenConflictDiff: openConflictDiff
                 )
                 .equatable()
                 .frame(maxWidth: maxWidth ?? .infinity, alignment: .leading)
@@ -94,7 +107,37 @@ struct LinkedFileEditorChrome: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: presentation.status)
+        .sheet(isPresented: $isShowingConflictDiff) {
+            if let loadDiff = actions.onLoadConflictDiff {
+                let sheet = LinkedFileConflictDiffSheet(
+                    displayFileName: presentation.displayFileName,
+                    compact: compact,
+                    loadSnapshot: loadDiff,
+                    onUseDisk: {
+                        isShowingConflictDiff = false
+                        actions.onResolveUseExternal()
+                    },
+                    onKeepLocal: {
+                        isShowingConflictDiff = false
+                        actions.onResolveKeepLocal()
+                    },
+                    onDismiss: {
+                        isShowingConflictDiff = false
+                    }
+                )
+                if compact {
+                    sheet
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
+                } else {
+                    sheet
+                }
+            }
+        }
         .onChange(of: viewState.status) { oldStatus, newStatus in
+            if !newStatus.isConflict && isShowingConflictDiff {
+                isShowingConflictDiff = false
+            }
             switch newStatus {
             case .conflict:
                 onStatusAnnouncement?(
@@ -133,14 +176,17 @@ struct LinkedFileSubBar: View, Equatable {
     @Binding var isInspectorPresented: Bool
     let actions: LinkedFileViewActions
     var onPopoverOpened: (() -> Void)? = nil
+    var onOpenConflictDiff: (() -> Void)? = nil
 
     static func == (lhs: LinkedFileSubBar, rhs: LinkedFileSubBar) -> Bool {
         lhs.state == rhs.state
             && lhs.compact == rhs.compact
             && lhs.isInspectorPresented == rhs.isInspectorPresented
+            && (lhs.onOpenConflictDiff == nil) == (rhs.onOpenConflictDiff == nil)
     }
 
     @State private var pendingRelocateAfterDismiss = false
+    @State private var pendingConflictDiffAfterDismiss = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -240,8 +286,8 @@ struct LinkedFileSubBar: View, Equatable {
             .accessibilityHint("Opens linked file sync options")
 
             if compact {
-                // Use native `.sheet(onDismiss:)` on compact iOS so Relocate File… never
-                // collides with a dismissing modal popover (UI-3).
+                // Use native `.sheet(onDismiss:)` on compact iOS so Relocate File… or
+                // Compare Changes… never collides with a dismissing modal sheet (UI-3).
                 pillButton
                     .sheet(
                         isPresented: $isInspectorPresented,
@@ -249,6 +295,9 @@ struct LinkedFileSubBar: View, Equatable {
                             if pendingRelocateAfterDismiss {
                                 pendingRelocateAfterDismiss = false
                                 actions.onRelocate()
+                            } else if pendingConflictDiffAfterDismiss {
+                                pendingConflictDiffAfterDismiss = false
+                                onOpenConflictDiff?()
                             }
                         }
                     ) {
@@ -260,7 +309,11 @@ struct LinkedFileSubBar: View, Equatable {
                             onRequestRelocate: {
                                 pendingRelocateAfterDismiss = true
                                 isInspectorPresented = false
-                            }
+                            },
+                            onRequestCompareDiff: onOpenConflictDiff != nil ? {
+                                pendingConflictDiffAfterDismiss = true
+                                isInspectorPresented = false
+                            } : nil
                         )
                         .presentationDetents([.medium, .large])
                         .presentationDragIndicator(.visible)
@@ -276,7 +329,11 @@ struct LinkedFileSubBar: View, Equatable {
                             onRequestRelocate: {
                                 isInspectorPresented = false
                                 actions.onRelocate()
-                            }
+                            },
+                            onRequestCompareDiff: onOpenConflictDiff != nil ? {
+                                isInspectorPresented = false
+                                onOpenConflictDiff?()
+                            } : nil
                         )
                     }
             }
@@ -314,6 +371,7 @@ struct LinkedFileInspectorPopover: View {
     let actions: LinkedFileViewActions
     let onDismiss: () -> Void
     let onRequestRelocate: () -> Void
+    var onRequestCompareDiff: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -396,6 +454,40 @@ struct LinkedFileInspectorPopover: View {
                     .font(.caption)
                     .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let onToggleSplitOnHeadings = actions.onToggleSplitOnHeadings {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(
+                            "Split # Headings into Pages",
+                            isOn: Binding(
+                                get: { state.splitOnHeadings },
+                                set: { onToggleSplitOnHeadings($0) }
+                            )
+                        )
+                        .font(compact ? .subheadline.weight(.medium) : .footnote.weight(.medium))
+                        .accessibilityHint("Splits level-1 Markdown headings into separate Dante pages while preserving lossless file sync.")
+
+                        Text(
+                            state.splitOnHeadings
+                                ? "Level-1 # headings split \(state.displayFileName) into separate Dante pages and sync cleanly both ways."
+                                : "Keeps \(state.displayFileName) as a single page. Enable to split at # headings."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if state.status.isConflict, let onRequestCompareDiff {
+                    Button {
+                        onRequestCompareDiff()
+                    } label: {
+                        Label("Compare Changes…", systemImage: "arrow.left.arrow.right")
+                            .frame(maxWidth: .infinity, minHeight: compact ? 44 : nil, alignment: .leading)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityLabel("Compare changes between Dante and \(state.displayFileName)")
                 }
 
                 if case .localChangesPending = state.status {
@@ -490,9 +582,12 @@ struct LinkedFileAlertBanner: View, Equatable {
     let state: LinkedFilePresentationState
     let compact: Bool
     let actions: LinkedFileViewActions
+    var onOpenConflictDiff: (() -> Void)? = nil
 
     static func == (lhs: LinkedFileAlertBanner, rhs: LinkedFileAlertBanner) -> Bool {
-        lhs.state == rhs.state && lhs.compact == rhs.compact
+        lhs.state == rhs.state
+            && lhs.compact == rhs.compact
+            && (lhs.onOpenConflictDiff == nil) == (rhs.onOpenConflictDiff == nil)
     }
 
     @Environment(\.colorScheme) private var colorScheme
@@ -544,6 +639,18 @@ struct LinkedFileAlertBanner: View, Equatable {
         }
 
         let buttons = adaptiveButtonGroup {
+            if let onOpenConflictDiff {
+                Button {
+                    onOpenConflictDiff()
+                } label: {
+                    Label("Compare Changes…", systemImage: "arrow.left.arrow.right")
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
+                        .frame(minHeight: compact ? 44 : nil)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Compare changes between Dante and \(state.displayFileName)")
+            }
+
             Button {
                 actions.onResolveUseExternal()
             } label: {
@@ -753,5 +860,690 @@ private struct LinkedFileStatusVisual {
         let hours = mins / 60
         if hours < 24 { return "\(hours)h ago" }
         return "\(hours / 24)d ago"
+    }
+}
+
+// MARK: - Adaptive Side-by-Side Conflict Diff Sheet (Follow-Up #3)
+
+enum LinkedFileDiffCompactMode: String, CaseIterable, Identifiable {
+    case unified = "Unified"
+    case sideBySide = "Split"
+    case localOnly = "Dante"
+    case diskOnly = "Disk"
+
+    var id: String { rawValue }
+}
+
+struct LinkedFileConflictDiffSheet: View {
+    let displayFileName: String
+    let compact: Bool
+    let loadSnapshot: () async -> LinkedFileConflictDiffSnapshot?
+    let onUseDisk: () -> Void
+    let onKeepLocal: () -> Void
+    let onDismiss: () -> Void
+    var preloadedSnapshot: LinkedFileConflictDiffSnapshot? = nil
+
+    @State private var snapshot: LinkedFileConflictDiffSnapshot?
+    @State private var isLoading: Bool
+    @State private var loadFailed = false
+    @State private var reloadToken = 0
+    @State private var showChangesOnly = false
+    @State private var compactMode: LinkedFileDiffCompactMode = .unified
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(
+        displayFileName: String,
+        compact: Bool,
+        loadSnapshot: @escaping () async -> LinkedFileConflictDiffSnapshot?,
+        onUseDisk: @escaping () -> Void,
+        onKeepLocal: @escaping () -> Void,
+        onDismiss: @escaping () -> Void,
+        preloadedSnapshot: LinkedFileConflictDiffSnapshot? = nil
+    ) {
+        self.displayFileName = displayFileName
+        self.compact = compact
+        self.loadSnapshot = loadSnapshot
+        self.onUseDisk = onUseDisk
+        self.onKeepLocal = onKeepLocal
+        self.onDismiss = onDismiss
+        self.preloadedSnapshot = preloadedSnapshot
+        _snapshot = State(initialValue: preloadedSnapshot)
+        _isLoading = State(initialValue: preloadedSnapshot == nil)
+    }
+
+    private var palette: DantePalette {
+        DantePalette(colorScheme: colorScheme)
+    }
+
+    private var visibleRows: [LinkedFileDiffRow] {
+        guard let snapshot else { return [] }
+        if showChangesOnly {
+            return snapshot.rows.filter { $0.kind != .unchanged }
+        }
+        return snapshot.rows
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerSection
+
+            Divider()
+
+            diffBodySection
+
+            Divider()
+
+            footerSection
+        }
+        .background(palette.canvasBackground)
+        .frame(
+            minWidth: compact ? nil : 720,
+            idealWidth: compact ? nil : 900,
+            maxWidth: compact ? .infinity : 1080,
+            minHeight: compact ? nil : 480,
+            idealHeight: compact ? nil : 640,
+            maxHeight: compact ? .infinity : 780
+        )
+        .task(id: reloadToken) {
+            if reloadToken == 0, preloadedSnapshot != nil {
+                isLoading = false
+                loadFailed = false
+                return
+            }
+            isLoading = true
+            loadFailed = false
+            let loaded = await loadSnapshot()
+            guard !Task.isCancelled else { return }
+            snapshot = loaded
+            isLoading = false
+            loadFailed = (loaded == nil)
+        }
+    }
+
+    private var headerSection: some View {
+        VStack(alignment: .leading, spacing: compact ? 10 : 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(compact ? .title3 : .headline)
+                    .foregroundStyle(palette.statusWarningText)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Compare Changes")
+                        .font(compact ? .headline : .title3.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text(displayFileName)
+                        .font(compact ? .caption : .footnote)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    reloadToken += 1
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: compact ? 44 : 28, minHeight: compact ? 44 : 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.bordered)
+                .disabled(isLoading)
+                .accessibilityLabel("Refresh comparison from disk")
+
+                Button {
+                    onDismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .frame(minWidth: compact ? 44 : 28, minHeight: compact ? 44 : 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Close comparison")
+            }
+
+            if let snapshot {
+                summaryControlsBar(snapshot: snapshot)
+
+                if snapshot.wasTruncated {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(palette.statusWarningText)
+                            .accessibilityHidden(true)
+                        Text(
+                            "Showing the first \(LinkedScriptDiffEngine.maxLinesPerSide) lines per side "
+                                + "(+\(snapshot.omittedLocalLines) Dante / +\(snapshot.omittedDiskLines) disk lines omitted). "
+                                + "Resolving still applies the complete file."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(palette.statusWarningText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.statusWarning.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+            }
+
+            if compact {
+                Picker("View Mode", selection: $compactMode) {
+                    ForEach(LinkedFileDiffCompactMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityLabel("Conflict comparison layout")
+            }
+        }
+        .padding(.horizontal, compact ? 16 : 20)
+        .padding(.vertical, compact ? 14 : 14)
+        .background(palette.surface)
+    }
+
+    @ViewBuilder
+    private func summaryControlsBar(snapshot: LinkedFileConflictDiffSnapshot) -> some View {
+        let statsPills = HStack(spacing: 6) {
+            diffStatPill(
+                symbol: "~",
+                label: "\(snapshot.modifiedCount) changed",
+                tint: palette.statusWarningText,
+                bg: palette.statusWarning.opacity(0.14)
+            )
+            diffStatPill(
+                symbol: "−",
+                label: "\(snapshot.localOnlyCount) Dante",
+                tint: palette.accentText,
+                bg: palette.accentSubtle
+            )
+            diffStatPill(
+                symbol: "+",
+                label: "\(snapshot.diskOnlyCount) Disk",
+                tint: palette.statusSuccess,
+                bg: palette.statusSuccess.opacity(0.14)
+            )
+        }
+
+        let wordSummary: String = {
+            let localW = "\(snapshot.localWordCount) \(snapshot.localWordCount == 1 ? "word" : "words")"
+            let diskW = "\(snapshot.diskWordCount) \(snapshot.diskWordCount == 1 ? "word" : "words")"
+            if let mod = snapshot.diskModifiedAt {
+                return "Dante: \(localW) · Disk: \(diskW) (\(LinkedFileStatusVisual.relativeTime(mod)))"
+            }
+            return "Dante: \(localW) · Disk: \(diskW)"
+        }()
+
+        let changesToggle = Toggle("Changes Only", isOn: $showChangesOnly)
+            .toggleStyle(.switch)
+            .controlSize(compact ? .small : .mini)
+            .font(.caption.weight(.medium))
+            .fixedSize()
+
+        if compact || dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(wordSummary)
+                    .font(.caption)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    statsPills
+                    Spacer(minLength: 4)
+                    changesToggle
+                }
+            }
+        } else {
+            HStack(spacing: 10) {
+                statsPills
+                Text(wordSummary)
+                    .font(.caption)
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                changesToggle
+            }
+        }
+    }
+
+    private func diffStatPill(symbol: String, label: String, tint: Color, bg: Color) -> some View {
+        Text("\(symbol) \(label)")
+            .font(.caption2.monospacedDigit().weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(bg, in: Capsule())
+            .fixedSize()
+    }
+
+    @ViewBuilder
+    private var diffBodySection: some View {
+        if isLoading {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("Comparing Dante and \(displayFileName)…")
+                    .font(.footnote)
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(32)
+        } else if loadFailed || snapshot == nil {
+            VStack(spacing: 12) {
+                Image(systemName: "doc.questionmark")
+                    .font(.largeTitle)
+                    .foregroundStyle(palette.statusWarningText)
+                    .accessibilityHidden(true)
+                Text("Could not read \(displayFileName) from disk")
+                    .font(.headline)
+                    .foregroundStyle(palette.textPrimary)
+                Text("The file may be moved, offline, or temporarily locked. Retry reading or keep your Dante version.")
+                    .font(.footnote)
+                    .foregroundStyle(palette.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+                Button("Retry Reading File") {
+                    reloadToken += 1
+                }
+                .buttonStyle(.bordered)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(32)
+        } else if visibleRows.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: "checkmark.circle")
+                    .font(.title)
+                    .foregroundStyle(palette.statusSuccess)
+                    .accessibilityHidden(true)
+                Text(showChangesOnly ? "No line differences detected." : "Both versions are empty.")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.textPrimary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(32)
+        } else {
+            VStack(spacing: 0) {
+                if !compact || compactMode == .sideBySide {
+                    sideBySideColumnHeaders
+                    Divider()
+                }
+                ScrollView {
+                    LinkedFileConflictDiffRowsView(
+                        rows: visibleRows,
+                        compact: compact,
+                        compactMode: compactMode
+                    )
+                    .padding(.vertical, 6)
+                }
+            }
+        }
+    }
+
+    private var sideBySideColumnHeaders: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "laptopcomputer")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.accentText)
+                    .accessibilityHidden(true)
+                Text("Dante (Local)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Rectangle()
+                .fill(palette.borderSubtle)
+                .frame(width: 1)
+
+            HStack(spacing: 6) {
+                Image(systemName: "doc.text")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.statusSuccess)
+                    .accessibilityHidden(true)
+                Text("Disk (\(displayFileName))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(palette.sectionHeaderBackground)
+    }
+
+    private var footerSection: some View {
+        Group {
+            if compact || dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) {
+                    Button {
+                        onKeepLocal()
+                    } label: {
+                        Text("Keep Dante & Overwrite Disk")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityLabel("Keep Dante version and overwrite \(displayFileName)")
+
+                    Button {
+                        onUseDisk()
+                    } label: {
+                        Text("Use Disk Version")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(loadFailed)
+                    .accessibilityLabel("Use disk version from \(displayFileName)")
+
+                    Button("Cancel", role: .cancel) {
+                        onDismiss()
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Button("Cancel", role: .cancel) {
+                        onDismiss()
+                    }
+                    .keyboardShortcut(.cancelAction)
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        onUseDisk()
+                    } label: {
+                        Text("Use Disk Version")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(loadFailed)
+                    .accessibilityLabel("Use disk version from \(displayFileName)")
+
+                    Button {
+                        onKeepLocal()
+                    } label: {
+                        Text("Keep Dante & Overwrite Disk")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityLabel("Keep Dante version and overwrite \(displayFileName)")
+                }
+            }
+        }
+        .padding(.horizontal, compact ? 16 : 20)
+        .padding(.vertical, compact ? 12 : 12)
+        .background(palette.surface)
+    }
+}
+
+/// Pure non-scrolling diff row renderer shared by `LinkedFileConflictDiffSheet`
+/// inside `ScrollView { ... }` and direct preview/snapshot rendering.
+struct LinkedFileConflictDiffRowsView: View {
+    let rows: [LinkedFileDiffRow]
+    let compact: Bool
+    let compactMode: LinkedFileDiffCompactMode
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    private var palette: DantePalette {
+        DantePalette(colorScheme: colorScheme)
+    }
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { row in
+                if !compact || compactMode == .sideBySide {
+                    sideBySideRow(row)
+                } else {
+                    switch compactMode {
+                    case .unified:
+                        unifiedRow(row)
+                    case .localOnly:
+                        if row.localLineNumber != nil {
+                            singleSideRow(
+                                lineNumber: row.localLineNumber,
+                                symbol: row.kind == .unchanged ? " " : (row.kind == .modified ? "~" : "−"),
+                                text: row.localText,
+                                tint: row.kind == .unchanged ? palette.textTertiary : (row.kind == .modified ? palette.statusWarningText : palette.accentText),
+                                background: rowBackground(for: row.kind, isLocalSide: true),
+                                accessibilityPrefix: row.kind == .unchanged ? "Unchanged" : "Dante"
+                            )
+                        }
+                    case .diskOnly:
+                        if row.diskLineNumber != nil {
+                            singleSideRow(
+                                lineNumber: row.diskLineNumber,
+                                symbol: row.kind == .unchanged ? " " : (row.kind == .modified ? "~" : "+"),
+                                text: row.diskText,
+                                tint: row.kind == .unchanged ? palette.textTertiary : (row.kind == .modified ? palette.statusWarningText : palette.statusSuccess),
+                                background: rowBackground(for: row.kind, isLocalSide: false),
+                                accessibilityPrefix: row.kind == .unchanged ? "Unchanged" : "Disk"
+                            )
+                        }
+                    case .sideBySide:
+                        sideBySideRow(row)
+                    }
+                }
+            }
+        }
+    }
+
+    private func sideBySideRow(_ row: LinkedFileDiffRow) -> some View {
+        let dividerColor = colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle
+        return HStack(alignment: .top, spacing: 0) {
+            diffCell(
+                lineNumber: row.localLineNumber,
+                marker: localMarker(for: row.kind),
+                markerTint: localTint(for: row.kind),
+                text: row.localLineNumber != nil ? row.localText : nil,
+                background: rowBackground(for: row.kind, isLocalSide: true),
+                sideLabel: "Dante"
+            )
+
+            Rectangle()
+                .fill(dividerColor)
+                .frame(width: 1)
+
+            diffCell(
+                lineNumber: row.diskLineNumber,
+                marker: diskMarker(for: row.kind),
+                markerTint: diskTint(for: row.kind),
+                text: row.diskLineNumber != nil ? row.diskText : nil,
+                background: rowBackground(for: row.kind, isLocalSide: false),
+                sideLabel: "Disk"
+            )
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.borderSubtle.opacity(0.6))
+                .frame(height: 0.5)
+        }
+    }
+
+    private func diffCell(
+        lineNumber: Int?,
+        marker: String,
+        markerTint: Color,
+        text: String?,
+        background: Color,
+        sideLabel: String
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(lineNumber.map { "\($0)" } ?? "")
+                .font(.system(size: compact ? 10 : 11, design: .monospaced).monospacedDigit())
+                .foregroundStyle(palette.textTertiary)
+                .frame(width: compact ? 26 : 34, alignment: .trailing)
+                .accessibilityHidden(true)
+
+            Text(marker)
+                .font(.system(size: compact ? 10.5 : 11.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(markerTint)
+                .frame(width: 12, alignment: .center)
+                .accessibilityHidden(true)
+
+            Text(text ?? "")
+                .font(.system(size: compact ? 11.5 : 12, design: .monospaced))
+                .foregroundStyle(text == nil ? palette.textTertiary : palette.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, compact ? 6 : 10)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(background)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(
+            text.map { "\(sideLabel) line \(lineNumber ?? 0): \($0)" }
+                ?? "\(sideLabel): no matching line"
+        )
+    }
+
+    @ViewBuilder
+    private func unifiedRow(_ row: LinkedFileDiffRow) -> some View {
+        switch row.kind {
+        case .unchanged:
+            singleSideRow(
+                lineNumber: row.localLineNumber ?? row.diskLineNumber,
+                symbol: " ",
+                text: row.localText,
+                tint: palette.textTertiary,
+                background: Color.clear,
+                accessibilityPrefix: "Unchanged"
+            )
+        case .localOnly:
+            singleSideRow(
+                lineNumber: row.localLineNumber,
+                symbol: "−",
+                text: row.localText,
+                tint: palette.accentText,
+                background: palette.accentSubtle,
+                accessibilityPrefix: "Dante only"
+            )
+        case .diskOnly:
+            singleSideRow(
+                lineNumber: row.diskLineNumber,
+                symbol: "+",
+                text: row.diskText,
+                tint: palette.statusSuccess,
+                background: palette.statusSuccess.opacity(0.14),
+                accessibilityPrefix: "Disk only"
+            )
+        case .modified:
+            VStack(alignment: .leading, spacing: 0) {
+                singleSideRow(
+                    lineNumber: row.localLineNumber,
+                    symbol: "−",
+                    text: row.localText,
+                    tint: palette.accentText,
+                    background: palette.accentSubtle,
+                    accessibilityPrefix: "Dante version"
+                )
+                singleSideRow(
+                    lineNumber: row.diskLineNumber,
+                    symbol: "+",
+                    text: row.diskText,
+                    tint: palette.statusSuccess,
+                    background: palette.statusSuccess.opacity(0.14),
+                    accessibilityPrefix: "Disk version"
+                )
+            }
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(palette.statusWarningText)
+                    .frame(width: 3)
+            }
+        }
+    }
+
+    private func singleSideRow(
+        lineNumber: Int?,
+        symbol: String,
+        text: String,
+        tint: Color,
+        background: Color,
+        accessibilityPrefix: String
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(lineNumber.map { "\($0)" } ?? "")
+                .font(.caption2.monospaced().monospacedDigit())
+                .foregroundStyle(palette.textTertiary)
+                .frame(width: 28, alignment: .trailing)
+                .accessibilityHidden(true)
+
+            Text(symbol)
+                .font(.caption.monospaced().weight(.bold))
+                .foregroundStyle(tint)
+                .frame(width: 12, alignment: .center)
+                .accessibilityHidden(true)
+
+            Text(text)
+                .font(.footnote.monospaced())
+                .foregroundStyle(palette.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(background)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.borderSubtle.opacity(0.5))
+                .frame(height: 0.5)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(accessibilityPrefix), line \(lineNumber ?? 0): \(text)")
+    }
+
+    private func localMarker(for kind: LinkedFileDiffRowKind) -> String {
+        switch kind {
+        case .unchanged: return " "
+        case .modified: return "~"
+        case .localOnly: return "−"
+        case .diskOnly: return " "
+        }
+    }
+
+    private func diskMarker(for kind: LinkedFileDiffRowKind) -> String {
+        switch kind {
+        case .unchanged: return " "
+        case .modified: return "~"
+        case .localOnly: return " "
+        case .diskOnly: return "+"
+        }
+    }
+
+    private func localTint(for kind: LinkedFileDiffRowKind) -> Color {
+        switch kind {
+        case .unchanged, .diskOnly: return palette.textTertiary
+        case .modified: return palette.statusWarningText
+        case .localOnly: return palette.accentText
+        }
+    }
+
+    private func diskTint(for kind: LinkedFileDiffRowKind) -> Color {
+        switch kind {
+        case .unchanged, .localOnly: return palette.textTertiary
+        case .modified: return palette.statusWarningText
+        case .diskOnly: return palette.statusSuccess
+        }
+    }
+
+    private func rowBackground(for kind: LinkedFileDiffRowKind, isLocalSide: Bool) -> Color {
+        let strength: Double = colorSchemeContrast == .increased ? 0.22 : 0.12
+        switch kind {
+        case .unchanged:
+            return Color.clear
+        case .modified:
+            return palette.statusWarning.opacity(strength)
+        case .localOnly:
+            return isLocalSide ? palette.accent.opacity(strength) : palette.surface.opacity(0.55)
+        case .diskOnly:
+            return isLocalSide ? palette.surface.opacity(0.55) : palette.statusSuccess.opacity(strength)
+        }
     }
 }

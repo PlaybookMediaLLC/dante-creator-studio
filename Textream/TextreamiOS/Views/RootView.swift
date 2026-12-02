@@ -1170,6 +1170,9 @@ struct RootView: View {
             onToggleWriteBack: { enabled in
                 model.localFileSync.setWriteBackEnabled(enabled, for: scriptID)
             },
+            onToggleSplitOnHeadings: { enabled in
+                model.localFileSync.setSplitOnHeadings(enabled, for: scriptID)
+            },
             onReloadFromDisk: {
                 Task { @MainActor in
                     await model.localFileSync.reloadFromDiskNow(for: scriptID)
@@ -1189,6 +1192,9 @@ struct RootView: View {
                 Task { @MainActor in
                     await model.localFileSync.resolveConflictKeepLocal(for: scriptID)
                 }
+            },
+            onLoadConflictDiff: {
+                await model.localFileSync.loadConflictDiffSnapshot(for: scriptID)
             },
             onRetry: {
                 Task { @MainActor in
@@ -2460,6 +2466,17 @@ private struct ExpandedScriptEditor: View {
                             onToggleWriteBack: { enabled in
                                 model.localFileSync.setWriteBackEnabled(enabled, for: model.selectedScriptID)
                             },
+                            onToggleSplitOnHeadings: { enabled in
+                                if hasLocalEdits {
+                                    commitDraft()
+                                    initialScriptSnapshot = draft
+                                    hasLocalEdits = false
+                                }
+                                model.localFileSync.setSplitOnHeadings(enabled, for: model.selectedScriptID)
+                                initialScriptSnapshot = model.script
+                                draft = model.script
+                                hasLocalEdits = false
+                            },
                             onReloadFromDisk: {
                                 let targetID = model.selectedScriptID
                                 Task { @MainActor in
@@ -2499,6 +2516,16 @@ private struct ExpandedScriptEditor: View {
                                 Task { @MainActor in
                                     await model.localFileSync.resolveConflictKeepLocal(for: targetID)
                                 }
+                            },
+                            onLoadConflictDiff: {
+                                var combinedPages = model.activePages
+                                if hasLocalEdits && combinedPages.indices.contains(model.selectedPageIndex) {
+                                    combinedPages[model.selectedPageIndex] = draft
+                                }
+                                return await model.localFileSync.loadConflictDiffSnapshot(
+                                    for: model.selectedScriptID,
+                                    localPagesOverride: hasLocalEdits ? combinedPages : nil
+                                )
                             },
                             onRetry: {
                                 Task { @MainActor in
