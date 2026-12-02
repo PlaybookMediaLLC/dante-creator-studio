@@ -1006,14 +1006,20 @@ nonisolated enum NLEMarkerExporter {
         var eventIndex = 0
 
         for marker in sortedMarkers {
-            let inFrame = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
-            guard emittedFrames.insert(inFrame).inserted else { continue }
+            var targetFrame = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
+            if marker.kind == .sponsorRead {
+                while !emittedFrames.insert(targetFrame).inserted {
+                    targetFrame += 1
+                }
+            } else {
+                guard emittedFrames.insert(targetFrame).inserted else { continue }
+            }
             eventIndex += 1
             if eventIndex > 999 { break }
 
             let eventNum = String(format: "%03d", eventIndex)
-            let tcIn = formatSMPTE(frameNumber: inFrame, timebase: timebase)
-            let tcOut = formatSMPTE(frameNumber: inFrame + 1, timebase: timebase)
+            let tcIn = formatSMPTE(frameNumber: targetFrame, timebase: timebase)
+            let tcOut = formatSMPTE(frameNumber: targetFrame + 1, timebase: timebase)
             let color: String
             switch marker.kind {
             case .retake:        color = "ResolveColorRed"
@@ -1021,6 +1027,7 @@ nonisolated enum NLEMarkerExporter {
             case .chapter:       color = "ResolveColorBlue"
             case .pageBreak:     color = "ResolveColorBlue"
             case .stageCue:      color = "ResolveColorYellow"
+            case .sponsorRead:   color = "ResolveColorSand"
             case .manual:        color = "ResolveColorCyan"
             }
             let safeLabel = sanitizeEDLField(marker.label, maxLength: 120)
@@ -1121,7 +1128,11 @@ nonisolated enum NLEMarkerExporter {
             .replacingOccurrences(of: "\u{2029}", with: " ")
         let cleaned = normalized.unicodeScalars.filter { scalar in
             let v = scalar.value
-            return v >= 0x20 && v != 0x7F && !(0x80...0x9F).contains(v)
+            if v < 0x20 || v == 0x7F || (0x80...0x9F).contains(v) { return false }
+            if v == 0xFEFF || v == 0x061C { return false }
+            if (0x200B...0x200F).contains(v) { return false }
+            if (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v) { return false }
+            return true
         }
         return String(String.UnicodeScalarView(cleaned))
     }

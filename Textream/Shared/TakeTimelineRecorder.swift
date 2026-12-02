@@ -15,6 +15,7 @@ nonisolated enum TakeMarkerKind: String, Codable, Equatable, Hashable, Sendable 
     case chapter
     case pageBreak
     case stageCue
+    case sponsorRead
     case manual
 
     init(from decoder: Decoder) throws {
@@ -30,6 +31,7 @@ nonisolated enum TakeMarkerKind: String, Codable, Equatable, Hashable, Sendable 
         case .chapter:       return "Chapter"
         case .pageBreak:     return "Page Break"
         case .stageCue:      return "Stage Cue"
+        case .sponsorRead:   return "Sponsor Read"
         case .manual:        return "Marker"
         }
     }
@@ -166,8 +168,8 @@ nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Hasha
         }
     }
 
-    /// Synthesizes an estimated-timestamp chapter record directly from a `DanteScript`
-    /// (covering both split `pageTitles` and inline `# Heading` lines) using `script.targetWPM`.
+    /// Synthesizes an estimated-timestamp chapter and sponsor-read record directly from a `DanteScript`
+    /// (covering split `pageTitles`, inline `# Heading` lines, and `[LOCKED: ...]` blocks) using `script.targetWPM`.
     static func estimatedRecord(from script: DanteScript) -> TakeTranscriptRecord {
         let safeWPM = Double(ScriptMetrics.clampedWPM(script.targetWPM))
         let secondsPerWord = 60.0 / safeWPM
@@ -181,6 +183,16 @@ nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Hasha
             let ts = lastTimestamp < 0 ? raw : max(raw, lastTimestamp + (1.0 / 30.0))
             lastTimestamp = ts
             return ts
+        }
+
+        enum InlineEventKind {
+            case chapter(title: String)
+            case sponsorRead
+        }
+        struct InlineEvent {
+            let lowerBound: Int
+            let sortRank: Int // 0 = chapter, 1 = sponsorRead
+            let kind: InlineEventKind
         }
 
         for (pageIndex, pageText) in script.pages.enumerated() {
@@ -207,19 +219,52 @@ nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Hasha
 
             let spokenWords = prompt.words.filter { !$0.isAnnotation }
             var emittedHeadingStarts = Set<Int>()
-            var spokenCursor = 0
+            var events: [InlineEvent] = []
+            events.reserveCapacity(prompt.chapterHeadings.count + prompt.lockedBlocks.count)
 
             for heading in prompt.chapterHeadings {
+                if emittedHeadingStarts.insert(heading.characterRange.lowerBound).inserted {
+                    events.append(InlineEvent(
+                        lowerBound: heading.characterRange.lowerBound,
+                        sortRank: 0,
+                        kind: .chapter(title: heading.title)
+                    ))
+                }
+            }
+            for block in prompt.lockedBlocks where !block.characterRange.isEmpty {
+                events.append(InlineEvent(
+                    lowerBound: block.characterRange.lowerBound,
+                    sortRank: 1,
+                    kind: .sponsorRead
+                ))
+            }
+            events.sort { lhs, rhs in
+                if lhs.lowerBound != rhs.lowerBound {
+                    return lhs.lowerBound < rhs.lowerBound
+                }
+                return lhs.sortRank < rhs.sortRank
+            }
+
+            var spokenCursor = 0
+            for event in events {
                 while spokenCursor < spokenWords.count
-                    && spokenWords[spokenCursor].characterRange.upperBound <= heading.characterRange.lowerBound {
+                    && spokenWords[spokenCursor].characterRange.upperBound <= event.lowerBound {
                     spokenCursor += 1
                 }
-                if emittedHeadingStarts.insert(heading.characterRange.lowerBound).inserted {
-                    let ts = nextMonotonicTimestamp(forWordCount: cumulativeWords + spokenCursor)
+                let ts = nextMonotonicTimestamp(forWordCount: cumulativeWords + spokenCursor)
+                switch event.kind {
+                case .chapter(let title):
                     markers.append(TakeMarker(
                         kind: .chapter,
                         timestampSeconds: ts,
-                        label: heading.title,
+                        label: title,
+                        wordIndex: cumulativeWords + spokenCursor
+                    ))
+                case .sponsorRead:
+                    markers.append(TakeMarker(
+                        kind: .sponsorRead,
+                        timestampSeconds: ts,
+                        label: TakeMarkerKind.sponsorRead.displayLabel,
                         wordIndex: cumulativeWords + spokenCursor
                     ))
                 }
@@ -278,6 +323,9 @@ nonisolated struct TakeTimelineRecorder: Sendable {
     private var currentPassIndex: Int = 0
     private var emittedInlineChapterOffsets: Set<Int> = []
     private var inlineChapterOffsetByMarkerID: [UUID: Int] = [:]
+    private var emitLockedBlockMarkers: Bool
+    private var emittedLockedBlockIndices: Set<Int> = []
+    private var lockedBlockIndexByMarkerID: [UUID: Int] = [:]
     private var pendingInitialChapterTitle: String? = nil
     private var initialChapterMarkerID: UUID? = nil
     private var recordedTimings: [WordTimingSample] = []
@@ -290,7 +338,12 @@ nonisolated struct TakeTimelineRecorder: Sendable {
         return trimmed
     }
 
-    init(script: PromptScript, initialPageIndex: Int = 0, initialChapterTitle: String? = nil) {
+    init(
+        script: PromptScript,
+        initialPageIndex: Int = 0,
+        initialChapterTitle: String? = nil,
+        emitLockedBlockMarkers: Bool = true
+    ) {
         let spoken = script.words.filter { !$0.isAnnotation }
         let safePage = max(0, initialPageIndex)
         self.script = script
@@ -298,6 +351,7 @@ nonisolated struct TakeTimelineRecorder: Sendable {
         self.currentPageIndex = safePage
         self.baseOffsetByPage = [safePage: 0]
         self.nextPageWordOffset = spoken.count
+        self.emitLockedBlockMarkers = emitLockedBlockMarkers
         self.pendingInitialChapterTitle = Self.normalizedChapterTitle(initialChapterTitle)
     }
 
@@ -319,7 +373,7 @@ nonisolated struct TakeTimelineRecorder: Sendable {
     }
 
     /// True only when at least one word timing or meaningful marker (manual/retake/pageBreak/stageCue/
-    /// non-initial chapter) was recorded, preventing empty 0-word aborted launches from cluttering Takes History.
+    /// sponsorRead/non-initial chapter) was recorded, preventing empty 0-word aborted launches from cluttering Takes History.
     var hasMeaningfulContent: Bool {
         !recordedTimings.isEmpty || recordedMarkers.contains(where: { marker in
             if marker.kind == .goodTakeStart { return false }
@@ -350,6 +404,8 @@ nonisolated struct TakeTimelineRecorder: Sendable {
         currentPassIndex = 0
         emittedInlineChapterOffsets.removeAll(keepingCapacity: true)
         inlineChapterOffsetByMarkerID.removeAll(keepingCapacity: true)
+        emittedLockedBlockIndices.removeAll(keepingCapacity: true)
+        lockedBlockIndexByMarkerID.removeAll(keepingCapacity: true)
         pendingInitialChapterTitle = Self.normalizedChapterTitle(initialChapterTitle)
         initialChapterMarkerID = nil
         isOBSAnchored = false
@@ -476,6 +532,9 @@ nonisolated struct TakeTimelineRecorder: Sendable {
                 if let offset = inlineChapterOffsetByMarkerID.removeValue(forKey: droppedID) {
                     emittedInlineChapterOffsets.remove(offset)
                 }
+                if let blockIdx = lockedBlockIndexByMarkerID.removeValue(forKey: droppedID) {
+                    emittedLockedBlockIndices.remove(blockIdx)
+                }
             }
         }
 
@@ -504,6 +563,8 @@ nonisolated struct TakeTimelineRecorder: Sendable {
         self.spokenWords = spoken
         self.emittedInlineChapterOffsets.removeAll(keepingCapacity: true)
         self.inlineChapterOffsetByMarkerID.removeAll(keepingCapacity: true)
+        self.emittedLockedBlockIndices.removeAll(keepingCapacity: true)
+        self.lockedBlockIndexByMarkerID.removeAll(keepingCapacity: true)
 
         let cleanTitle = Self.normalizedChapterTitle(chapterTitle)
         if startedAt == nil {
@@ -573,6 +634,10 @@ nonisolated struct TakeTimelineRecorder: Sendable {
         self.script = script
         self.spokenWords = spoken
         lastSpokenWordCursor = min(lastSpokenWordCursor, spoken.count)
+        let cursorCharOffset = lastSpokenWordCursor < spoken.count
+            ? spoken[lastSpokenWordCursor].characterRange.lowerBound
+            : script.characterCount
+        reconcileEmittedLockedBlocks(for: script, cursorCharOffset: cursorCharOffset)
         if baseOffsetByPage.count <= 1 {
             nextPageWordOffset = max(nextPageWordOffset, currentPageWordOffset + spoken.count)
         }
@@ -599,6 +664,22 @@ nonisolated struct TakeTimelineRecorder: Sendable {
         recordedTimings.removeAll { sample in
             sample.wordIndex >= purgeLower && sample.wordIndex < nextPageBase
         }
+        var purgedMarkerIDs: [UUID] = []
+        recordedMarkers.removeAll { marker in
+            if marker.kind == .sponsorRead,
+               marker.wordIndex >= purgeLower,
+               marker.wordIndex < nextPageBase {
+                purgedMarkerIDs.append(marker.id)
+                return true
+            }
+            return false
+        }
+        for markerID in purgedMarkerIDs {
+            if let blockIdx = lockedBlockIndexByMarkerID.removeValue(forKey: markerID) {
+                emittedLockedBlockIndices.remove(blockIdx)
+            }
+        }
+        reconcileEmittedLockedBlocks(for: script, cursorCharOffset: clampedOffset)
 
         if newCursor < lastSpokenWordCursor {
             currentPassIndex += 1
@@ -609,6 +690,21 @@ nonisolated struct TakeTimelineRecorder: Sendable {
         }
         if let timestamp, startedAt != nil {
             lastEventAt = max(lastEventAt ?? timestamp, timestamp)
+        }
+    }
+
+    private mutating func reconcileEmittedLockedBlocks(for script: PromptScript, cursorCharOffset: Int) {
+        let validCount = script.lockedBlocks.count
+        let staleIndices = emittedLockedBlockIndices.filter { idx in
+            guard idx >= 0 && idx < validCount else { return true }
+            return script.lockedBlocks[idx].characterRange.lowerBound >= cursorCharOffset
+        }
+        for idx in staleIndices {
+            emittedLockedBlockIndices.remove(idx)
+        }
+        if !staleIndices.isEmpty {
+            let staleSet = Set(staleIndices)
+            lockedBlockIndexByMarkerID = lockedBlockIndexByMarkerID.filter { !staleSet.contains($0.value) }
         }
     }
 
@@ -695,6 +791,18 @@ nonisolated struct TakeTimelineRecorder: Sendable {
                     passIndex: currentPassIndex
                 )
             )
+            if emitLockedBlockMarkers,
+               let lockedBlockIndex = word.lockedBlockIndex,
+               emittedLockedBlockIndices.insert(lockedBlockIndex).inserted {
+                let marker = TakeMarker(
+                    kind: .sponsorRead,
+                    timestampSeconds: wStart,
+                    label: TakeMarkerKind.sponsorRead.displayLabel,
+                    wordIndex: pageOffset + localIdx
+                )
+                lockedBlockIndexByMarkerID[marker.id] = lockedBlockIndex
+                recordedMarkers.append(marker)
+            }
         }
 
         lastSpokenWordCursor = newCursor
