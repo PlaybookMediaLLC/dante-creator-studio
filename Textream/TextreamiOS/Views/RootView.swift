@@ -29,6 +29,8 @@ struct RootView: View {
     @State private var speakabilityFormatRequest: SpeakabilityFormatCommand?
     @State private var speakabilityUndoRequestID: UUID?
     @State private var speakabilityFocusRequest: SpeakabilityFocusRequest?
+    @State private var sectionBreakdownCache = SectionBreakdownCacheBox()
+    @State private var lastSelectedSectionID: String?
     @State private var inspectedDiagnostic: SpeakabilityDiagnostic?
     @State private var editorHasSelection = false
     @State private var capturedSelectionRange: NSRange?
@@ -358,16 +360,20 @@ struct RootView: View {
                 speakabilityFormatRequest = nil
                 speakabilityUndoRequestID = nil
                 speakabilityFocusRequest = nil
+                lastSelectedSectionID = nil
                 editorHasSelection = false
                 capturedSelectionRange = nil
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
             }
-            .onChange(of: model.selectedPageIndex) { _, _ in
+            .onChange(of: model.selectedPageIndex) { _, newIndex in
                 inspectedDiagnostic = nil
                 dismissFormatUndoBanner()
                 speakabilityFormatRequest = nil
                 speakabilityUndoRequestID = nil
-                speakabilityFocusRequest = nil
+                if speakabilityFocusRequest?.targetPageIndex != newIndex {
+                    speakabilityFocusRequest = nil
+                    lastSelectedSectionID = nil
+                }
                 editorHasSelection = false
                 capturedSelectionRange = nil
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
@@ -599,8 +605,44 @@ struct RootView: View {
         .accessibilityIdentifier("settingsButton")
     }
 
+    private func jumpToSection(_ segment: SectionDurationSegment) {
+        guard model.activePages.indices.contains(segment.pageIndex) else { return }
+        if segment.pageIndex != model.selectedPageIndex, model.activeScript == nil {
+            return
+        }
+        tableRead.stop()
+        lastSelectedSectionID = segment.id
+        let targetDocIdentity = "\(model.selectedScriptID.uuidString)#\(segment.pageIndex)"
+        speakabilityFocusRequest = SpeakabilityFocusRequest(
+            utf16Range: segment.utf16Range,
+            diagnosticHeadline: segment.title,
+            selectRange: false,
+            targetPageIndex: segment.pageIndex,
+            documentIdentity: targetDocIdentity
+        )
+        if model.selectedPageIndex != segment.pageIndex {
+            model.selectPage(at: segment.pageIndex)
+        }
+        let pageClause = model.activePages.count > 1 ? ", page \(segment.pageIndex + 1)" : ""
+        let announcement = "Jumped to \(segment.title)\(pageClause), \(segment.spokenAccessibilityDuration)"
+        UIAccessibility.post(notification: .announcement, argument: announcement)
+    }
+
     private var editorPanel: some View {
-        let metrics = model.scriptMetrics
+        let breakdown = sectionBreakdownCache.breakdown(
+            pages: model.activePages,
+            pageTitles: model.activePageTitles,
+            wordsPerMinute: model.activeTargetWPM,
+            targetDurationSeconds: model.activePreset?.targetDurationSeconds
+        )
+        let metrics = breakdown.aggregateMetrics
+        let activeSegID: String? = {
+            if let lastID = lastSelectedSectionID,
+               breakdown.segments.contains(where: { $0.id == lastID && $0.pageIndex == model.selectedPageIndex }) {
+                return lastID
+            }
+            return breakdown.activeSegmentID(pageIndex: model.selectedPageIndex, caretUTF16Offset: nil)
+        }()
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Button {
@@ -732,6 +774,19 @@ struct RootView: View {
                     onDismiss: { languageSuggestions.dismiss(suggestion) }
                 )
                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+
+            if breakdown.shouldDisplayBar {
+                SectionRuntimeBudgetBar(
+                    breakdown: breakdown,
+                    activeSegmentID: activeSegID,
+                    showOverBudgetBadge: false,
+                    compact: true,
+                    onSelectSegment: { segment in
+                        jumpToSection(segment)
+                    }
+                )
+                .equatable()
             }
 
             ZStack(alignment: .bottom) {
@@ -1726,6 +1781,8 @@ private struct ExpandedScriptEditor: View {
     @State private var speakabilityFormatRequest: SpeakabilityFormatCommand?
     @State private var speakabilityUndoRequestID: UUID?
     @State private var speakabilityFocusRequest: SpeakabilityFocusRequest?
+    @State private var sectionBreakdownCache = SectionBreakdownCacheBox()
+    @State private var lastSelectedSectionID: String?
     @State private var inspectedDiagnostic: SpeakabilityDiagnostic?
     @State private var editorHasSelection = false
     @State private var capturedSelectionRange: NSRange?
@@ -1831,28 +1888,92 @@ private struct ExpandedScriptEditor: View {
         .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
     }
 
+    private func jumpToSection(_ segment: SectionDurationSegment) {
+        lastSelectedSectionID = segment.id
+        speakabilityFocusRequest = SpeakabilityFocusRequest(
+            utf16Range: segment.utf16Range,
+            diagnosticHeadline: segment.title,
+            selectRange: false,
+            targetPageIndex: model.selectedPageIndex,
+            documentIdentity: editorDocumentIdentity
+        )
+        let announcement = "Jumped to \(segment.title), \(segment.spokenAccessibilityDuration)"
+        UIAccessibility.post(notification: .announcement, argument: announcement)
+    }
+
     var body: some View {
-        let metrics = ScriptMetrics.measure(text: draft, wordsPerMinute: model.activeTargetWPM)
+        let activePageTitle = model.titleForActivePage(at: model.selectedPageIndex).map { [$0] } ?? []
+        let breakdown = sectionBreakdownCache.breakdown(
+            pages: [draft],
+            pageTitles: activePageTitle,
+            wordsPerMinute: model.activeTargetWPM,
+            targetDurationSeconds: model.activePreset?.targetDurationSeconds
+        )
+        let metrics = breakdown.aggregateMetrics
+        let multiPageOverrunLabel: String? = {
+            guard model.activePages.count > 1,
+                  let target = model.activePreset?.targetDurationSeconds,
+                  target > 0 else {
+                return nil
+            }
+            var combinedPages = model.activePages
+            if combinedPages.indices.contains(model.selectedPageIndex) {
+                combinedPages[model.selectedPageIndex] = draft
+            }
+            let totalMetrics = ScriptMetrics.measure(pages: combinedPages, wordsPerMinute: model.activeTargetWPM)
+            guard totalMetrics.estimatedSeconds > target else { return nil }
+            let over = totalMetrics.estimatedSeconds - target
+            return "All pages: +\(over)s over \(ScriptMetrics.formattedDuration(seconds: target))"
+        }()
+        let headerSummaryText: String = {
+            if model.activePages.count > 1 {
+                let pageNum = min(model.selectedPageIndex + 1, model.activePages.count)
+                return "P\(pageNum)/\(model.activePages.count) · \(metrics.summaryLabel)"
+            }
+            return metrics.summaryLabel
+        }()
+        let activeSegID: String? = {
+            if let lastID = lastSelectedSectionID,
+               breakdown.segments.contains(where: { $0.id == lastID }) {
+                return lastID
+            }
+            return breakdown.segments.first?.id
+        }()
         NavigationStack {
             VStack(spacing: 8) {
                 Group {
                     if dynamicTypeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(metrics.summaryLabel)
+                            Text(headerSummaryText)
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(palette.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
+                            if let multiPageOverrunLabel {
+                                Text(multiPageOverrunLabel)
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(palette.statusDanger)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             expandedUtilityButtons
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 8) {
-                                Text(metrics.summaryLabel)
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(palette.textSecondary)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(headerSummaryText)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    if let multiPageOverrunLabel {
+                                        Text(multiPageOverrunLabel)
+                                            .font(.caption2.monospacedDigit().weight(.semibold))
+                                            .foregroundStyle(palette.statusDanger)
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                    }
+                                }
 
                                 Spacer(minLength: 4)
 
@@ -1860,10 +1981,16 @@ private struct ExpandedScriptEditor: View {
                             }
 
                             VStack(alignment: .leading, spacing: 8) {
-                                Text(metrics.summaryLabel)
+                                Text(headerSummaryText)
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(palette.textSecondary)
                                     .lineLimit(1)
+                                if let multiPageOverrunLabel {
+                                    Text(multiPageOverrunLabel)
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(palette.statusDanger)
+                                        .lineLimit(1)
+                                }
                                 HStack(spacing: 8) {
                                     expandedUtilityButtons
                                     Spacer(minLength: 0)
@@ -1888,6 +2015,20 @@ private struct ExpandedScriptEditor: View {
                     )
                     .padding(.horizontal, 12)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                }
+
+                if breakdown.shouldDisplayBar {
+                    SectionRuntimeBudgetBar(
+                        breakdown: breakdown,
+                        activeSegmentID: activeSegID,
+                        showOverBudgetBadge: true,
+                        compact: true,
+                        onSelectSegment: { segment in
+                            jumpToSection(segment)
+                        }
+                    )
+                    .equatable()
+                    .padding(.horizontal, 14)
                 }
 
                 ZStack(alignment: .bottom) {

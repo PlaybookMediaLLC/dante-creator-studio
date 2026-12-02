@@ -116,6 +116,8 @@ struct ContentView: View {
     @State private var speakabilityAnalysisTask: Task<Void, Never>?
     @State private var speakabilityFormatRequest: SpeakabilityFormatCommand? = nil
     @State private var speakabilityFocusRequest: SpeakabilityFocusRequest? = nil
+    @State private var sectionBreakdownCache = SectionBreakdownCacheBox()
+    @State private var externalFileTargetWPM: Int = ScriptMetrics.defaultWPM
     @State private var editorHasSelection = false
     @State private var formatFeedbackBanner: String? = nil
     @State private var formatFeedbackTask: Task<Void, Never>? = nil
@@ -209,13 +211,32 @@ struct ContentView: View {
         library.activeScript
     }
 
-    private var activeMetrics: ScriptMetrics {
-        let wpm = activeScript?.targetWPM ?? ScriptMetrics.defaultWPM
-        return ScriptMetrics.measure(pages: service.pages, wordsPerMinute: wpm)
+    private var activeTargetWPM: Int {
+        if service.currentFileURL != nil {
+            return ScriptMetrics.clampedWPM(externalFileTargetWPM)
+        }
+        return ScriptMetrics.clampedWPM(activeScript?.targetWPM ?? ScriptMetrics.defaultWPM)
     }
 
     private var activePreset: CreatorPreset? {
         activeScript?.presetID.map { CreatorPreset.preset(for: $0) }
+    }
+
+    private var activeTargetDurationSeconds: Int? {
+        service.currentFileURL == nil ? activePreset?.targetDurationSeconds : nil
+    }
+
+    private var activeSectionBreakdown: SectionDurationBreakdown {
+        sectionBreakdownCache.breakdown(
+            pages: service.pages,
+            pageTitles: service.pageTitles,
+            wordsPerMinute: activeTargetWPM,
+            targetDurationSeconds: activeTargetDurationSeconds
+        )
+    }
+
+    private var activeMetrics: ScriptMetrics {
+        activeSectionBreakdown.aggregateMetrics
     }
 
     private var setupChecklist: CreatorSetupChecklistState {
@@ -813,12 +834,14 @@ struct ContentView: View {
                 scheduleLanguageDetection(for: text)
                 scheduleSpeakabilityAnalysis(for: text, immediate: false)
             }
-            .onChange(of: service.currentPageIndex) { _, _ in
+            .onChange(of: service.currentPageIndex) { _, newIndex in
                 if isRecording {
                     stopRecording()
                 }
                 speakabilityFormatRequest = nil
-                speakabilityFocusRequest = nil
+                if speakabilityFocusRequest?.targetPageIndex != newIndex {
+                    speakabilityFocusRequest = nil
+                }
                 dismissFormatFeedbackBanner()
                 ignoredLanguageIdentifier = nil
                 scheduleLanguageDetection(for: service.currentPageText)
@@ -2323,8 +2346,53 @@ struct ContentView: View {
 
     // MARK: - Studio Editor Canvas
 
+    private func jumpToSection(_ segment: SectionDurationSegment) {
+        guard service.pages.indices.contains(segment.pageIndex) else { return }
+        tableRead.stop()
+        let expectedBase = service.activeScriptID?.uuidString ?? service.currentFileURL?.absoluteString ?? "adhoc"
+        let performJump = {
+            let currentBase = service.activeScriptID?.uuidString ?? service.currentFileURL?.absoluteString ?? "adhoc"
+            guard currentBase == expectedBase else { return }
+            let targetSegment = activeSectionBreakdown.segments.first { $0.id == segment.id } ?? segment
+            guard service.pages.indices.contains(targetSegment.pageIndex) else { return }
+            dictationCaretPosition = nil
+            dictationHighlightRange = nil
+            let targetDocIdentity = "\(currentBase):\(targetSegment.pageIndex)"
+            speakabilityFocusRequest = SpeakabilityFocusRequest(
+                utf16Range: targetSegment.utf16Range,
+                diagnosticHeadline: targetSegment.title,
+                selectRange: false,
+                targetPageIndex: targetSegment.pageIndex,
+                documentIdentity: targetDocIdentity
+            )
+            if service.currentPageIndex != targetSegment.pageIndex {
+                service.currentPageIndex = targetSegment.pageIndex
+            }
+            if let element: Any = NSApp?.mainWindow ?? NSApp {
+                let pageClause = service.pages.count > 1 ? ", page \(targetSegment.pageIndex + 1)" : ""
+                let announcement = "Jumped to \(targetSegment.title)\(pageClause), \(targetSegment.spokenAccessibilityDuration)"
+                NSAccessibility.post(
+                    element: element,
+                    notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: announcement,
+                        .priority: NSAccessibilityPriorityLevel.medium.rawValue
+                    ]
+                )
+            }
+        }
+        if isRecording {
+            stopRecording(followFinalText: false) {
+                performJump()
+            }
+        } else {
+            performJump()
+        }
+    }
+
     private var editorCanvas: some View {
-        VStack(spacing: 0) {
+        let breakdown = activeSectionBreakdown
+        return VStack(spacing: 0) {
             editorHeaderBar
 
             Rectangle()
@@ -2334,6 +2402,34 @@ struct ContentView: View {
             if let languageSuggestion {
                 languageSuggestionBanner(languageSuggestion)
                     .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            if breakdown.shouldDisplayBar {
+                HStack {
+                    Spacer(minLength: 0)
+                    SectionRuntimeBudgetBar(
+                        breakdown: breakdown,
+                        activeSegmentID: breakdown.activeSegmentID(
+                            pageIndex: service.currentPageIndex,
+                            caretUTF16Offset: editorCaretPosition
+                        ),
+                        showOverBudgetBadge: false,
+                        compact: false,
+                        onSelectSegment: { segment in
+                            jumpToSection(segment)
+                        }
+                    )
+                    .equatable()
+                    .frame(maxWidth: 820)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 6)
+                    Spacer(minLength: 0)
+                }
+                .background(palette.canvasBackground)
+
+                Rectangle()
+                    .fill(palette.borderSubtle)
+                    .frame(height: 1)
             }
 
             ZStack {
@@ -2688,7 +2784,7 @@ struct ContentView: View {
             .help("Apply a Creator Format Preset")
 
             // Target duration pill (e.g., 60s Shorts target)
-            if let targetSeconds = activePreset?.targetDurationSeconds,
+            if let targetSeconds = activeTargetDurationSeconds,
                activeMetrics.spokenWordCount > 0 {
                 let isWithinTarget = activeMetrics.estimatedSeconds <= targetSeconds
                 let tint = isWithinTarget ? palette.statusSuccess : palette.statusWarningText
@@ -2847,7 +2943,15 @@ struct ContentView: View {
                     Slider(
                         value: Binding(
                             get: { Double(activeMetrics.targetWPM) },
-                            set: { library.updateActiveMetadata(targetWPM: Int($0.rounded())) }
+                            set: { newValue in
+                                let clamped = ScriptMetrics.clampedWPM(Int(newValue.rounded()))
+                                if service.currentFileURL != nil {
+                                    externalFileTargetWPM = clamped
+                                    service.activeTargetWPM = clamped
+                                } else {
+                                    library.updateActiveMetadata(targetWPM: clamped)
+                                }
+                            }
                         ),
                         in: Double(ScriptMetrics.minWPM)...Double(ScriptMetrics.maxWPM),
                         step: 5

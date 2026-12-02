@@ -323,11 +323,31 @@ nonisolated struct SpeakabilityFocusRequest: Equatable, Sendable {
     let id: UUID
     let utf16Range: NSRange
     let diagnosticHeadline: String
+    /// When `true` (default), selects `utf16Range` (Speakability diagnostics).
+    /// When `false`, scrolls `utf16Range` into view and places a zero-length caret at its start
+    /// so section jumps never leave a `# Heading` selected for accidental overwrite.
+    let selectRange: Bool
+    /// Optional page index targeted by this jump so cross-page `.onChange(of: pageIndex)`
+    /// handlers preserve the request when arriving on the destination page.
+    let targetPageIndex: Int?
+    /// Optional editor `documentIdentity` guard preventing stale async focus execution
+    /// after a concurrent script or page switch.
+    let documentIdentity: String?
 
-    init(id: UUID = UUID(), utf16Range: NSRange, diagnosticHeadline: String = "") {
+    nonisolated init(
+        id: UUID = UUID(),
+        utf16Range: NSRange,
+        diagnosticHeadline: String = "",
+        selectRange: Bool = true,
+        targetPageIndex: Int? = nil,
+        documentIdentity: String? = nil
+    ) {
         self.id = id
         self.utf16Range = utf16Range
         self.diagnosticHeadline = diagnosticHeadline
+        self.selectRange = selectRange
+        self.targetPageIndex = targetPageIndex
+        self.documentIdentity = documentIdentity
     }
 }
 
