@@ -137,14 +137,14 @@ nonisolated struct SyncedPaceCalibration: Codable, Equatable, Sendable {
     }
 }
 
-nonisolated extension PaceCalibrationPolicy {
+extension PaceCalibrationPolicy {
     /// Stable fallback timestamp used when upgrading a device that persisted a calibrated
     /// baseline before `updatedAt` tracking was added, so any fresh calibration wins via LWW.
-    static let legacyBaselineTimestamp = Date(timeIntervalSince1970: 1)
+    nonisolated static let legacyBaselineTimestamp = Date(timeIntervalSince1970: 1)
 
     /// Loads the creator's persisted calibration preference (`baselineWPM` + `updatedAt`)
     /// from `UserDefaults`, rejecting corrupt/non-finite/out-of-range timestamps cleanly.
-    static func loadPreference(
+    nonisolated static func loadPreference(
         from defaults: UserDefaults,
         valueKey: String,
         updatedAtKey: String
@@ -163,7 +163,7 @@ nonisolated extension PaceCalibrationPolicy {
 
     /// Persists both the calibrated baseline WPM (or clears on `nil`) and its monotonic
     /// LWW timestamp so saves and explicit resets propagate cleanly across devices.
-    static func storePreference(
+    nonisolated static func storePreference(
         _ preference: SyncedPaceCalibration?,
         in defaults: UserDefaults,
         valueKey: String,
@@ -182,7 +182,7 @@ nonisolated extension PaceCalibrationPolicy {
         }
     }
 
-    private static func decodeStoredTimestamp(from defaults: UserDefaults, key: String) -> Date? {
+    nonisolated private static func decodeStoredTimestamp(from defaults: UserDefaults, key: String) -> Date? {
         guard let rawObject = defaults.object(forKey: key) as? NSNumber else { return nil }
         if CFGetTypeID(rawObject) == CFBooleanGetTypeID() {
             return nil

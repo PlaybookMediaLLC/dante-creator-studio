@@ -76,6 +76,129 @@ enum AppUpdatePolicy {
         return true
     }
 
+    private static let allowedReleaseNotesGitHubPrefixes = [
+        "/PlaybookMediaLLC/dante-creator-studio/releases/",
+        "/PlaybookMediaLLC/textream/releases/",
+    ]
+
+    /// Allows only HTTPS changelog / release-notes links on official Dante or repository release paths,
+    /// rejecting path traversal (`..`, `.`), percent-encoded slashes/dots, backslashes, userinfo, and custom ports.
+    static func isAllowedReleaseNotesURL(_ url: URL?) -> Bool {
+        guard let url,
+              url.scheme?.lowercased() == "https",
+              url.user == nil,
+              url.password == nil,
+              url.port == nil || url.port == 443,
+              let host = url.host?.lowercased(),
+              !host.isEmpty,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
+            return false
+        }
+
+        let rawEncodedPath = components.percentEncodedPath
+        let loweredEncoded = rawEncodedPath.lowercased()
+        if loweredEncoded.contains("%2e")
+            || loweredEncoded.contains("%2f")
+            || loweredEncoded.contains("%5c")
+            || rawEncodedPath.contains("\\") {
+            return false
+        }
+        let rawSegments = rawEncodedPath.split(separator: "/", omittingEmptySubsequences: true)
+        if rawSegments.contains(where: { $0 == "." || $0 == ".." }) {
+            return false
+        }
+        if url.pathComponents.contains(".") || url.pathComponents.contains("..") {
+            return false
+        }
+
+        let normalizedPath = url.standardized.path
+        if host == "creators.usedante.app" {
+            return normalizedPath == "/changelog" || normalizedPath == "/changelog/"
+        }
+        if host == "github.com" {
+            return allowedReleaseNotesGitHubPrefixes.contains(where: { normalizedPath.hasPrefix($0) })
+        }
+        return false
+    }
+
+    /// Returns a validated HTTPS changelog URL, preferring a version-anchored link
+    /// when an appcast provides the bare `/changelog` URL or an untrusted/missing link.
+    static func sanitizedReleaseNotesURL(_ candidate: URL?, version: String) -> URL {
+        guard let candidate, isAllowedReleaseNotesURL(candidate) else {
+            return DanteAppLinks.changelogURL(forVersion: version)
+        }
+        if candidate.host?.lowercased() == "creators.usedante.app",
+           candidate.standardized.path == "/changelog" || candidate.standardized.path == "/changelog/",
+           (candidate.fragment ?? "").isEmpty {
+            return DanteAppLinks.changelogURL(forVersion: version)
+        }
+        return candidate
+    }
+
+    /// Pure status transition when Sparkle finishes a user driver update session
+    /// (e.g., user clicks "Remind Me Later", "Skip This Version", or cancels download/install).
+    static func statusAfterUserSessionFinished(
+        currentStatus: AppUpdateStatus,
+        stagedUpdateVersion: String?
+    ) -> AppUpdateStatus {
+        guard stagedUpdateVersion == nil else {
+            return currentStatus
+        }
+        switch currentStatus {
+        case .updateAvailable, .downloading, .checking:
+            return .idle
+        default:
+            return currentStatus
+        }
+    }
+
+    /// Pure status transition when Sparkle aborts with an ignored cancellation/authorization-later error.
+    static func statusAfterIgnoredUserCancellation(
+        currentStatus: AppUpdateStatus,
+        stagedUpdateVersion: String?,
+        availableUpdateVersion: String?
+    ) -> AppUpdateStatus {
+        guard stagedUpdateVersion == nil else {
+            return currentStatus
+        }
+        switch currentStatus {
+        case .downloading, .checking:
+            if let available = availableUpdateVersion, !available.isEmpty {
+                return .updateAvailable(version: available)
+            }
+            return .idle
+        default:
+            return currentStatus
+        }
+    }
+
+    /// Pure status transition when a Sparkle update cycle finishes cleanly without staging an update.
+    static func statusAfterCycleCompleted(
+        currentStatus: AppUpdateStatus,
+        stagedUpdateVersion: String?,
+        availableUpdateVersion: String?,
+        hadError: Bool,
+        wasUserSessionDismissed: Bool,
+        now: Date = Date()
+    ) -> AppUpdateStatus {
+        guard stagedUpdateVersion == nil else {
+            return currentStatus
+        }
+        if hadError {
+            if case .downloading = currentStatus {
+                return availableUpdateVersion.map { .updateAvailable(version: $0) } ?? .idle
+            }
+            return currentStatus
+        }
+        if case .checking = currentStatus {
+            return wasUserSessionDismissed ? .idle : .upToDate(checkedAt: now)
+        }
+        if case .downloading = currentStatus {
+            return availableUpdateVersion.map { .updateAvailable(version: $0) } ?? .idle
+        }
+        return currentStatus
+    }
+
     static func canStartAutomaticUpdater(
         isAppStoreBuild: Bool,
         isRunningTests: Bool,
@@ -139,6 +262,728 @@ enum AppUpdatePolicy {
     }
 }
 
+// MARK: - Release Notes & Changelog Models (100% Pure & Unit-Testable)
+
+struct AppUpdateChangelogSection: Equatable, Sendable, Identifiable {
+    let title: String?
+    let items: [String]
+
+    var id: String {
+        "\(title ?? "Changes"):\(items.joined(separator: "|"))"
+    }
+}
+
+struct AppUpdateReleaseNotes: Equatable, Sendable {
+    let version: String
+    let buildNumber: String?
+    let publishedAt: Date?
+    let sections: [AppUpdateChangelogSection]
+    let releaseNotesURL: URL
+
+    var totalChangeCount: Int {
+        sections.reduce(0) { $0 + $1.items.count }
+    }
+
+    var isEmpty: Bool {
+        totalChangeCount == 0
+    }
+}
+
+/// Pure, strictly linear-time parser turning Sparkle appcast `<description>` HTML or
+/// plain Markdown release notes into sanitized, categorized changelog bullets.
+enum AppUpdateReleaseNotesParser {
+    static let maxInputBytes = 65_536
+    static let maxItems = 40
+    static let maxItemCharacterCount = 280
+    static let maxItemScalarCount = 512
+    static let maxVersionLength = 32
+
+    static func sanitizeVersionString(_ raw: String) -> String {
+        let cleaned = collapseWhitespaceAndStripBidi(raw)
+        return String(cleaned.prefix(maxVersionLength))
+    }
+
+    static func parse(
+        rawDescription: String?,
+        version: String,
+        buildNumber: String? = nil,
+        publishedAt: Date? = nil,
+        releaseNotesURL: URL? = nil
+    ) -> AppUpdateReleaseNotes {
+        let safeVersion = sanitizeVersionString(version)
+        let safeBuild = buildNumber.map { sanitizeVersionString($0) }
+        let safeURL = AppUpdatePolicy.sanitizedReleaseNotesURL(releaseNotesURL, version: safeVersion)
+        guard let rawDescription, !rawDescription.isEmpty else {
+            return AppUpdateReleaseNotes(
+                version: safeVersion,
+                buildNumber: safeBuild,
+                publishedAt: publishedAt,
+                sections: [],
+                releaseNotesURL: safeURL
+            )
+        }
+
+        // Bound strictly by UTF-8 bytes so multi-byte / combining-mark payloads cannot bypass maxInputBytes.
+        let bounded: String
+        if rawDescription.utf8.count > maxInputBytes {
+            bounded = String(decoding: rawDescription.utf8.prefix(maxInputBytes), as: UTF8.self)
+        } else {
+            bounded = rawDescription
+        }
+
+        let scrubbed = stripBlockedTagBlocks(from: stripHTMLComments(from: bounded))
+        let sections: [AppUpdateChangelogSection]
+        if looksLikeHTML(scrubbed) {
+            sections = parseHTMLSections(scrubbed, version: safeVersion)
+        } else {
+            sections = parseMarkdownSections(scrubbed, version: safeVersion)
+        }
+
+        return AppUpdateReleaseNotes(
+            version: safeVersion,
+            buildNumber: safeBuild,
+            publishedAt: publishedAt,
+            sections: sections,
+            releaseNotesURL: safeURL
+        )
+    }
+
+    private static func looksLikeHTML(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let markers = ["<li", "<ul", "<ol", "<h2", "<h3", "<h4", "<p>", "<p ", "<br", "<div"]
+        return markers.contains(where: { lower.contains($0) })
+    }
+
+    /// Removes `<!-- ... -->` HTML comments in strictly O(N) time; discards unclosed comment tails safely.
+    private static func stripHTMLComments(from input: String) -> String {
+        guard input.contains("<!--") else { return input }
+        var out = ""
+        out.reserveCapacity(input.count)
+        var cursor = input.startIndex
+        while cursor < input.endIndex {
+            guard let open = input.range(of: "<!--", range: cursor..<input.endIndex) else {
+                out.append(contentsOf: input[cursor...])
+                break
+            }
+            out.append(contentsOf: input[cursor..<open.lowerBound])
+            if let close = input.range(of: "-->", range: open.upperBound..<input.endIndex) {
+                cursor = close.upperBound
+            } else {
+                break
+            }
+        }
+        return out
+    }
+
+    /// Removes `<script>...</script>` and `<style>...</style>` blocks in O(N) time,
+    /// iterating to a bounded fixed point so nested reconstructions (`<scr<script></script>ipt>`) cannot survive.
+    private static func stripBlockedTagBlocks(from input: String) -> String {
+        var current = input
+        for _ in 0..<4 {
+            var next = current
+            for tag in ["script", "style"] {
+                next = removeTagBlock(named: tag, from: next)
+            }
+            if next == current {
+                break
+            }
+            current = next
+        }
+        return current
+    }
+
+    private static func removeTagBlock(named tag: String, from input: String) -> String {
+        let openNeedle = "<\(tag)"
+        let closeNeedle = "</\(tag)"
+        var out = ""
+        var cursor = input.startIndex
+
+        while cursor < input.endIndex {
+            guard let openRange = input.range(of: openNeedle, options: .caseInsensitive, range: cursor..<input.endIndex) else {
+                out.append(contentsOf: input[cursor...])
+                break
+            }
+            // Verify word boundary after `<script` / `<style` (must be whitespace, `>`, or `/`)
+            let afterTag = openRange.upperBound
+            if afterTag < input.endIndex {
+                let nextChar = input[afterTag]
+                if nextChar != ">" && nextChar != "/" && !nextChar.isWhitespace {
+                    out.append(contentsOf: input[cursor..<afterTag])
+                    cursor = afterTag
+                    continue
+                }
+            }
+            out.append(contentsOf: input[cursor..<openRange.lowerBound])
+
+            // Find a genuine closing `</tag>` with word boundary check (rejecting `</script_fake>`).
+            var searchStart = afterTag
+            var closed = false
+            while searchStart < input.endIndex {
+                guard let closeRange = input.range(of: closeNeedle, options: .caseInsensitive, range: searchStart..<input.endIndex) else {
+                    break
+                }
+                let afterCloseTag = closeRange.upperBound
+                let isBoundary = afterCloseTag == input.endIndex
+                    || input[afterCloseTag] == ">"
+                    || input[afterCloseTag] == "/"
+                    || input[afterCloseTag].isWhitespace
+                if isBoundary, let closeEnd = input[afterCloseTag...].firstIndex(of: ">") {
+                    cursor = input.index(after: closeEnd)
+                    closed = true
+                    break
+                }
+                searchStart = afterCloseTag
+            }
+            if !closed {
+                break
+            }
+        }
+        return out
+    }
+
+    private static func parseHTMLSections(_ html: String, version: String) -> [AppUpdateChangelogSection] {
+        var listSections: [(title: String?, items: [String])] = []
+        var listSeen: Set<String> = []
+        var listCount = 0
+
+        var paragraphSections: [(title: String?, items: [String])] = []
+        var paragraphSeen: Set<String> = []
+        var paragraphCount = 0
+
+        var currentTitle: String? = nil
+        var exhaustedCloseTags: Set<String> = []
+
+        func appendItem(
+            _ rawText: String,
+            into sections: inout [(title: String?, items: [String])],
+            seen: inout Set<String>,
+            count: inout Int
+        ) {
+            guard count < maxItems else { return }
+            let cleaned = sanitizeBulletText(decodeHTMLEntities(stripAllTags(rawText)))
+            guard !cleaned.isEmpty, !seen.contains(cleaned) else { return }
+            seen.insert(cleaned)
+            count += 1
+            if let lastIndex = sections.indices.last, sections[lastIndex].title == currentTitle {
+                sections[lastIndex].items.append(cleaned)
+            } else {
+                sections.append((title: currentTitle, items: [cleaned]))
+            }
+        }
+
+        var cursor = html.startIndex
+
+        while cursor < html.endIndex && (listCount < maxItems || paragraphCount < maxItems) {
+            guard let lt = html[cursor...].firstIndex(of: "<") else { break }
+            guard let gt = html[lt...].firstIndex(of: ">") else { break }
+
+            let rawTag = html[html.index(after: lt)..<gt]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let tagName = rawTag.split(whereSeparator: { $0.isWhitespace || $0 == "/" }).first.map(String.init) ?? ""
+            let contentStart = html.index(after: gt)
+
+            if tagName == "h2" || tagName == "h3" || tagName == "h4" {
+                let closeMarker = "</\(tagName)>"
+                if !exhaustedCloseTags.contains(closeMarker) {
+                    if let closeRange = html.range(of: closeMarker, options: .caseInsensitive, range: contentStart..<html.endIndex) {
+                        let heading = sanitizeHeadingText(decodeHTMLEntities(stripAllTags(String(html[contentStart..<closeRange.lowerBound]))))
+                        if !heading.isEmpty && !isRedundantReleaseTitle(heading, version: version) {
+                            currentTitle = heading
+                        }
+                        cursor = closeRange.upperBound
+                        continue
+                    } else {
+                        exhaustedCloseTags.insert(closeMarker)
+                    }
+                }
+            } else if tagName == "li" {
+                if !exhaustedCloseTags.contains("</li>") {
+                    if let closeRange = html.range(of: "</li>", options: .caseInsensitive, range: contentStart..<html.endIndex) {
+                        appendItem(String(html[contentStart..<closeRange.lowerBound]), into: &listSections, seen: &listSeen, count: &listCount)
+                        cursor = closeRange.upperBound
+                        continue
+                    } else {
+                        exhaustedCloseTags.insert("</li>")
+                    }
+                }
+            } else if tagName == "p" {
+                if !exhaustedCloseTags.contains("</p>") {
+                    if let closeRange = html.range(of: "</p>", options: .caseInsensitive, range: contentStart..<html.endIndex) {
+                        appendItem(String(html[contentStart..<closeRange.lowerBound]), into: &paragraphSections, seen: &paragraphSeen, count: &paragraphCount)
+                        cursor = closeRange.upperBound
+                        continue
+                    } else {
+                        exhaustedCloseTags.insert("</p>")
+                    }
+                }
+            }
+
+            cursor = contentStart
+        }
+
+        if listCount > 0 {
+            return listSections
+                .filter { !$0.items.isEmpty }
+                .map { AppUpdateChangelogSection(title: $0.title, items: $0.items) }
+        }
+        if paragraphCount > 0 {
+            return paragraphSections
+                .filter { !$0.items.isEmpty }
+                .map { AppUpdateChangelogSection(title: $0.title, items: $0.items) }
+        }
+
+        // Final fallback for `<br>` / `<div>`-formatted HTML descriptions with neither `<li>` nor `<p>`.
+        let lineBroken = replaceLineBreakTagsWithNewlines(html)
+        let plainText = decodeHTMLEntities(stripAllTags(lineBroken))
+        return parseMarkdownSections(plainText, version: version)
+    }
+
+    private static func replaceLineBreakTagsWithNewlines(_ html: String) -> String {
+        var out = ""
+        out.reserveCapacity(html.count)
+        var cursor = html.startIndex
+        while cursor < html.endIndex {
+            guard let lt = html[cursor...].firstIndex(of: "<"),
+                  let gt = html[lt...].firstIndex(of: ">") else {
+                out.append(contentsOf: html[cursor...])
+                break
+            }
+            out.append(contentsOf: html[cursor..<lt])
+            let rawTag = html[html.index(after: lt)..<gt]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let cleanName = rawTag
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .split(whereSeparator: { $0.isWhitespace || $0 == "/" })
+                .first
+                .map(String.init) ?? ""
+            if cleanName == "br" || cleanName == "div" || cleanName == "p" || cleanName == "li" {
+                out.append("\n")
+            } else {
+                out.append(" ")
+            }
+            cursor = html.index(after: gt)
+        }
+        return out
+    }
+
+    private static func isThematicBreak(_ trimmed: String) -> Bool {
+        guard trimmed.count >= 3 else { return false }
+        let nonSpace = trimmed.filter { !$0.isWhitespace }
+        guard nonSpace.count >= 3, let first = nonSpace.first, first == "-" || first == "*" || first == "_" else {
+            return false
+        }
+        return nonSpace.allSatisfy { $0 == first }
+    }
+
+    private static func stripBulletPrefix(_ trimmed: String) -> String {
+        if trimmed.hasPrefix("•") {
+            return String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        if (trimmed.hasPrefix("-") || trimmed.hasPrefix("*")), trimmed.count >= 2 {
+            let secondIndex = trimmed.index(after: trimmed.startIndex)
+            if trimmed[secondIndex].isWhitespace {
+                return String(trimmed[secondIndex...]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return trimmed
+    }
+
+    private static func parseMarkdownSections(_ markdown: String, version: String) -> [AppUpdateChangelogSection] {
+        var sections: [(title: String?, items: [String])] = []
+        var currentTitle: String? = nil
+        var seenItems: Set<String> = []
+        var totalItems = 0
+
+        for rawLine in markdown.split(whereSeparator: \.isNewline) {
+            guard totalItems < maxItems else { break }
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !isThematicBreak(trimmed) else { continue }
+
+            if trimmed.hasPrefix("#") {
+                let heading = sanitizeHeadingText(String(trimmed.drop(while: { $0 == "#" || $0 == " " })))
+                if !heading.isEmpty && !isRedundantReleaseTitle(heading, version: version) {
+                    currentTitle = heading
+                }
+                continue
+            }
+
+            let candidate = stripBulletPrefix(trimmed)
+            let cleaned = sanitizeBulletText(cleanMarkdownFormatting(candidate))
+            guard !cleaned.isEmpty, !seenItems.contains(cleaned) else { continue }
+            seenItems.insert(cleaned)
+            totalItems += 1
+
+            if let lastIndex = sections.indices.last, sections[lastIndex].title == currentTitle {
+                sections[lastIndex].items.append(cleaned)
+            } else {
+                sections.append((title: currentTitle, items: [cleaned]))
+            }
+        }
+
+        return sections
+            .filter { !$0.items.isEmpty }
+            .map { AppUpdateChangelogSection(title: $0.title, items: $0.items) }
+    }
+
+    private static func stripAllTags(_ input: String) -> String {
+        var out = ""
+        out.reserveCapacity(input.count)
+        var insideTag = false
+        for ch in input {
+            if ch == "<" {
+                insideTag = true
+                out.append(" ")
+            } else if ch == ">" {
+                insideTag = false
+            } else if !insideTag {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
+    private static func decodeHTMLEntities(_ input: String) -> String {
+        guard input.contains("&") else { return input }
+        var out = ""
+        out.reserveCapacity(input.count)
+        var i = input.startIndex
+        while i < input.endIndex {
+            if input[i] == "&" {
+                // Bound search strictly to <= 11 characters ahead for guaranteed O(N) time.
+                let searchLimit = input.index(i, offsetBy: 11, limitedBy: input.endIndex) ?? input.endIndex
+                if let semi = input[i..<searchLimit].firstIndex(of: ";") {
+                    let entity = String(input[input.index(after: i)..<semi])
+                    if let decoded = decodeSingleEntity(entity) {
+                        out.append(decoded)
+                        i = input.index(after: semi)
+                        continue
+                    }
+                }
+            }
+            out.append(input[i])
+            i = input.index(after: i)
+        }
+        return out
+    }
+
+    private static func decodeSingleEntity(_ entity: String) -> String? {
+        switch entity {
+        case "amp": return "&"
+        case "lt": return "<"
+        case "gt": return ">"
+        case "quot": return "\""
+        case "apos": return "'"
+        case "nbsp": return " "
+        case "ndash": return "–"
+        case "mdash": return "—"
+        case "hellip": return "…"
+        case "lsquo": return "‘"
+        case "rsquo": return "’"
+        case "ldquo": return "“"
+        case "rdquo": return "”"
+        default:
+            if entity.hasPrefix("#x") || entity.hasPrefix("#X") {
+                if let value = UInt32(entity.dropFirst(2), radix: 16),
+                   let scalar = UnicodeScalar(value),
+                   value >= 0x20 {
+                    return String(scalar)
+                }
+            } else if entity.hasPrefix("#") {
+                if let value = UInt32(entity.dropFirst(1), radix: 10),
+                   let scalar = UnicodeScalar(value),
+                   value >= 0x20 {
+                    return String(scalar)
+                }
+            }
+            return nil
+        }
+    }
+
+    /// Strips inline markdown links `[label](url)`, trailing commit/issue ref links `([abc1234](...))`,
+    /// and bold markers (`**scope:**`) in guaranteed O(N) time via bounded lookahead windows.
+    private static func cleanMarkdownFormatting(_ input: String) -> String {
+        var result = ""
+        result.reserveCapacity(input.count)
+        var i = input.startIndex
+        var hasCloseBracket = input.contains("]")
+        var hasCloseParen = input.contains(")")
+        let maxLookahead = 512
+
+        while i < input.endIndex {
+            // Drop trailing parenthesized markdown link like `([abc1234](https://...))` or `([#41](https://...))`
+            if hasCloseBracket && hasCloseParen && input[i] == "(",
+               let next = input.index(i, offsetBy: 1, limitedBy: input.endIndex),
+               next < input.endIndex,
+               input[next] == "[" {
+                let bracketLimit = input.index(next, offsetBy: maxLookahead, limitedBy: input.endIndex) ?? input.endIndex
+                if let closeBracket = input[next..<bracketLimit].firstIndex(of: "]") {
+                    let afterBracket = input.index(after: closeBracket)
+                    if afterBracket < input.endIndex, input[afterBracket] == "(" {
+                        let urlLimit = input.index(afterBracket, offsetBy: maxLookahead, limitedBy: input.endIndex) ?? input.endIndex
+                        if let closeURL = input[afterBracket..<urlLimit].firstIndex(of: ")") {
+                            let afterURL = input.index(after: closeURL)
+                            if afterURL < input.endIndex, input[afterURL] == ")" {
+                                i = input.index(after: afterURL)
+                                continue
+                            }
+                        } else if urlLimit == input.endIndex {
+                            hasCloseParen = false
+                        }
+                    }
+                } else if bracketLimit == input.endIndex {
+                    hasCloseBracket = false
+                }
+            }
+
+            // Unwrap standard markdown link `[label](url)` -> `label`
+            if hasCloseBracket && hasCloseParen && input[i] == "[" {
+                let bracketLimit = input.index(i, offsetBy: maxLookahead, limitedBy: input.endIndex) ?? input.endIndex
+                if let closeBracket = input[i..<bracketLimit].firstIndex(of: "]") {
+                    let afterBracket = input.index(after: closeBracket)
+                    if afterBracket < input.endIndex, input[afterBracket] == "(" {
+                        let parenLimit = input.index(afterBracket, offsetBy: maxLookahead, limitedBy: input.endIndex) ?? input.endIndex
+                        if let closeParen = input[afterBracket..<parenLimit].firstIndex(of: ")") {
+                            let label = input[input.index(after: i)..<closeBracket]
+                            result.append(contentsOf: label)
+                            i = input.index(after: closeParen)
+                            continue
+                        } else if parenLimit == input.endIndex {
+                            hasCloseParen = false
+                        }
+                    }
+                } else if bracketLimit == input.endIndex {
+                    hasCloseBracket = false
+                }
+            }
+
+            // Strip `**` bold wrappers cleanly
+            if input[i] == "*" {
+                let next = input.index(after: i)
+                if next < input.endIndex, input[next] == "*" {
+                    i = input.index(after: next)
+                    continue
+                }
+            }
+
+            result.append(input[i])
+            i = input.index(after: i)
+        }
+
+        // Drop trailing `, closes #123` clause if present
+        if let closesRange = result.range(of: ", closes #", options: [.caseInsensitive, .backwards]) {
+            result = String(result[..<closesRange.lowerBound])
+        } else if let closesRange = result.range(of: " closes #", options: [.caseInsensitive, .backwards]) {
+            result = String(result[..<closesRange.lowerBound])
+        }
+        return result
+    }
+
+    private static func isRedundantReleaseTitle(_ heading: String, version: String) -> Bool {
+        let lower = heading.lowercased()
+        let vLower = version.lowercased()
+        if lower.contains("dante for creators") { return true }
+        if lower == vLower || lower == "v\(vLower)" || lower == "version \(vLower)" { return true }
+        if lower.hasPrefix("\(vLower) (") || lower.hasPrefix("v\(vLower) (") || lower.hasPrefix("[\(vLower)]") {
+            return true
+        }
+        return false
+    }
+
+    private static func sanitizeHeadingText(_ raw: String) -> String {
+        let cleaned = collapseWhitespaceAndStripBidi(cleanMarkdownFormatting(raw))
+        return String(cleaned.prefix(64))
+    }
+
+    private static func sanitizeBulletText(_ raw: String) -> String {
+        let cleaned = collapseWhitespaceAndStripBidi(raw)
+        guard !cleaned.isEmpty else { return "" }
+        let scalarBounded: String
+        if cleaned.unicodeScalars.count > maxItemScalarCount {
+            scalarBounded = String(cleaned.unicodeScalars.prefix(maxItemScalarCount))
+        } else {
+            scalarBounded = cleaned
+        }
+        if scalarBounded.count > maxItemCharacterCount {
+            return String(scalarBounded.prefix(maxItemCharacterCount - 1)).trimmingCharacters(in: .whitespaces) + "…"
+        }
+        return scalarBounded
+    }
+
+    private static func collapseWhitespaceAndStripBidi(_ raw: String) -> String {
+        var out = ""
+        out.reserveCapacity(min(raw.count, maxItemScalarCount))
+        var lastWasSpace = true
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            // Strip Bidi override/isolate characters & C0/C1 control characters
+            if (v >= 0x202A && v <= 0x202E)
+                || (v >= 0x2066 && v <= 0x2069)
+                || v == 0x200E || v == 0x200F || v == 0x061C
+                || (v < 0x20 && v != 0x09 && v != 0x0A && v != 0x0D)
+                || (v >= 0x7F && v <= 0x9F) {
+                continue
+            }
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                if !lastWasSpace {
+                    out.append(" ")
+                    lastWasSpace = true
+                }
+            } else {
+                out.unicodeScalars.append(scalar)
+                lastWasSpace = false
+            }
+        }
+        return out.trimmingCharacters(in: .whitespaces)
+    }
+}
+
+// MARK: - Bottom-Right Floating Update Card Model
+
+enum AppUpdateCardPhase: Equatable, Sendable {
+    case readyToInstall(version: String)
+    case updateAvailable(version: String)
+    case downloading(version: String)
+
+    var version: String {
+        switch self {
+        case .readyToInstall(let version),
+             .updateAvailable(let version),
+             .downloading(let version):
+            return version
+        }
+    }
+
+    var primaryButtonTitle: String {
+        switch self {
+        case .readyToInstall:
+            return "Restart to Update"
+        case .updateAvailable(let version):
+            return "Update to v\(version)"
+        case .downloading(let version):
+            return "Downloading v\(version)…"
+        }
+    }
+
+    var showsTrailingArrow: Bool {
+        switch self {
+        case .readyToInstall, .updateAvailable:
+            return true
+        case .downloading:
+            return false
+        }
+    }
+
+    var isDownloading: Bool {
+        if case .downloading = self { return true }
+        return false
+    }
+
+    var dropdownTitle: String {
+        "What's New in v\(version)"
+    }
+
+    var statusBadgeLabel: String {
+        switch self {
+        case .readyToInstall:
+            return "Verified"
+        case .updateAvailable:
+            return "Available"
+        case .downloading:
+            return "Downloading"
+        }
+    }
+
+    var dismissActionTitle: String {
+        switch self {
+        case .readyToInstall:
+            return "Install on Quit"
+        case .updateAvailable, .downloading:
+            return "Dismiss"
+        }
+    }
+
+    var emptyNotesSummary: String {
+        switch self {
+        case .readyToInstall(let version):
+            return "Dante for Creators v\(version) is downloaded, verified, and ready to install on restart or quit."
+        case .updateAvailable(let version):
+            return "Dante for Creators v\(version) is available to download and install."
+        case .downloading(let version):
+            return "Downloading and verifying Dante for Creators v\(version) in the background."
+        }
+    }
+}
+
+struct AppUpdateCardModel: Equatable, Sendable {
+    let phase: AppUpdateCardPhase
+    let currentVersion: String?
+    let releaseNotes: AppUpdateReleaseNotes
+    let deferralNotice: String?
+
+    var version: String { phase.version }
+
+    var isPrimaryActionDisabled: Bool {
+        phase.isDownloading
+    }
+
+    static func make(
+        status: AppUpdateStatus,
+        stagedUpdateVersion: String?,
+        availableUpdateVersion: String?,
+        releaseNotes: AppUpdateReleaseNotes?,
+        deferralNotice: String?,
+        isBannerDismissed: Bool,
+        dismissedCardVersion: String?,
+        currentVersion: String?,
+        isPrompterActive: Bool
+    ) -> AppUpdateCardModel? {
+        guard !isPrompterActive else { return nil }
+
+        let phase: AppUpdateCardPhase
+        if let staged = stagedUpdateVersion.map(AppUpdateReleaseNotesParser.sanitizeVersionString), !staged.isEmpty {
+            phase = .readyToInstall(version: staged)
+        } else if case .downloading(let version) = status {
+            let safe = AppUpdateReleaseNotesParser.sanitizeVersionString(version)
+            guard !safe.isEmpty else { return nil }
+            phase = .downloading(version: safe)
+        } else if let available = availableUpdateVersion.map(AppUpdateReleaseNotesParser.sanitizeVersionString), !available.isEmpty {
+            phase = .updateAvailable(version: available)
+        } else if case .updateAvailable(let version) = status {
+            let safe = AppUpdateReleaseNotesParser.sanitizeVersionString(version)
+            guard !safe.isEmpty else { return nil }
+            phase = .updateAvailable(version: safe)
+        } else {
+            return nil
+        }
+
+        if isBannerDismissed && (dismissedCardVersion == nil || dismissedCardVersion == phase.version) {
+            return nil
+        }
+
+        let resolvedNotes: AppUpdateReleaseNotes
+        if let releaseNotes, releaseNotes.version == phase.version {
+            resolvedNotes = releaseNotes
+        } else {
+            resolvedNotes = AppUpdateReleaseNotes(
+                version: phase.version,
+                buildNumber: nil,
+                publishedAt: nil,
+                sections: [],
+                releaseNotesURL: DanteAppLinks.changelogURL(forVersion: phase.version)
+            )
+        }
+
+        return AppUpdateCardModel(
+            phase: phase,
+            currentVersion: currentVersion.map(AppUpdateReleaseNotesParser.sanitizeVersionString),
+            releaseNotes: resolvedNotes,
+            deferralNotice: deferralNotice
+        )
+    }
+}
+
 // MARK: - Observable Update Status
 
 enum AppUpdateStatus: Equatable, Sendable {
@@ -198,12 +1043,15 @@ final class AppUpdateController: NSObject {
     private(set) var canCheckForUpdates: Bool = false
     private(set) var lastUpdateCheckDate: Date?
     private(set) var isReadyToInstallBannerDismissed: Bool = false
+    private(set) var dismissedCardVersion: String?
 
     /// Retained independently of `status` so transient busy notices never erase a
     /// downloaded, EdDSA-verified update or strand Sparkle's install handler.
     private(set) var stagedUpdateVersion: String?
     /// Tracks a gentle reminder surfaced when a scheduled prompt was deferred.
     private(set) var availableUpdateVersion: String?
+    /// Parsed release notes & validated changelog link for the active update.
+    private(set) var releaseNotes: AppUpdateReleaseNotes?
     /// Transient, non-destructive notice shown if a restart/check was deferred while busy.
     private(set) var deferralNotice: String?
 
@@ -244,6 +1092,31 @@ final class AppUpdateController: NSObject {
         stagedUpdateVersion
     }
 
+    var activeCardVersion: String? {
+        if let staged = stagedUpdateVersion, !staged.isEmpty { return staged }
+        if case .downloading(let version) = status, !version.isEmpty { return version }
+        if let available = availableUpdateVersion, !available.isEmpty { return available }
+        if case .updateAvailable(let version) = status, !version.isEmpty { return version }
+        return nil
+    }
+
+    func cardModel(
+        currentVersion: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+        isPrompterActive: Bool = false
+    ) -> AppUpdateCardModel? {
+        AppUpdateCardModel.make(
+            status: status,
+            stagedUpdateVersion: stagedUpdateVersion,
+            availableUpdateVersion: availableUpdateVersion,
+            releaseNotes: releaseNotes,
+            deferralNotice: deferralNotice,
+            isBannerDismissed: isReadyToInstallBannerDismissed,
+            dismissedCardVersion: dismissedCardVersion,
+            currentVersion: currentVersion,
+            isPrompterActive: isPrompterActive
+        )
+    }
+
     /// True whenever the user can manually trigger an update check (including
     /// lazily starting Sparkle before the 2s deferred startup or after reopening
     /// from an external `dante://` launch).
@@ -275,6 +1148,7 @@ final class AppUpdateController: NSObject {
     @ObservationIgnored private var hasScheduledStartup = false
     @ObservationIgnored private var hasStartedUpdater = false
     @ObservationIgnored private var isSyncingFromUpdater = false
+    @ObservationIgnored private var userSessionDismissedInCurrentCycle = false
     @ObservationIgnored private var pendingAutoCheckOverride: Bool?
     @ObservationIgnored private var pendingAutoDownloadOverride: Bool?
     #endif
@@ -368,8 +1242,14 @@ final class AppUpdateController: NSObject {
             return
         }
 
-        status = .checking
+        userSessionDismissedInCurrentCycle = false
+        // Preserve `.updateAvailable` when resurfacing an already-discovered gentle reminder
+        // so dismissing Sparkle's dialog later never misreports `.upToDate`.
+        if availableUpdateVersion == nil {
+            status = .checking
+        }
         isReadyToInstallBannerDismissed = false
+        dismissedCardVersion = nil
         controller.checkForUpdates(nil)
         #endif
     }
@@ -393,16 +1273,31 @@ final class AppUpdateController: NSObject {
             }
         }
 
-        if let handler = deferredInstallHandler {
-            handler()
-        } else if let controller = standardController, controller.updater.canCheckForUpdates {
+        if !consumeAndInvokeDeferredInstallHandler(),
+           let controller = standardController,
+           controller.updater.canCheckForUpdates {
             controller.checkForUpdates(nil)
         }
         #endif
     }
 
+    /// Consumes Sparkle's one-shot installation block atomically so rapid double-clicks
+    /// can never invoke the installation handler more than once.
+    @discardableResult
+    func consumeAndInvokeDeferredInstallHandler() -> Bool {
+        #if !APP_STORE
+        guard let handler = deferredInstallHandler else { return false }
+        deferredInstallHandler = nil
+        handler()
+        return true
+        #else
+        return false
+        #endif
+    }
+
     func dismissReadyBanner() {
         isReadyToInstallBannerDismissed = true
+        dismissedCardVersion = activeCardVersion
     }
 
     /// Restores automatic update toggles back to their recommended defaults.
@@ -412,6 +1307,18 @@ final class AppUpdateController: NSObject {
         automaticallyDownloadsUpdates = true
         #endif
     }
+
+    #if !APP_STORE
+    func setDeferredInstallHandlerForTesting(_ handler: (() -> Void)?) {
+        deferredInstallHandler = handler
+    }
+
+    func resetBannerDismissalForTesting() {
+        isReadyToInstallBannerDismissed = false
+        dismissedCardVersion = nil
+        deferralNotice = nil
+    }
+    #endif
 
     // MARK: - Live Activity Helper
 
@@ -429,9 +1336,38 @@ final class AppUpdateController: NSObject {
         )
     }
 
+    fileprivate func storeParsedReleaseNotes(_ parsed: AppUpdateReleaseNotes) {
+        if let existing = releaseNotes,
+           existing.version == parsed.version,
+           !existing.isEmpty,
+           parsed.isEmpty {
+            return
+        }
+        releaseNotes = parsed
+    }
+
+    fileprivate func resetDismissalIfVersionChanged(to version: String) {
+        if dismissedCardVersion != version {
+            isReadyToInstallBannerDismissed = false
+            dismissedCardVersion = nil
+        }
+    }
+
     // MARK: - Sparkle Wiring
 
     #if !APP_STORE
+    fileprivate func storeParsedReleaseNotesIfNeeded(for item: SUAppcastItem) {
+        let version = AppUpdateReleaseNotesParser.sanitizeVersionString(item.displayVersionString)
+        let build = AppUpdateReleaseNotesParser.sanitizeVersionString(item.versionString)
+        if let existing = releaseNotes,
+           existing.version == version,
+           existing.buildNumber == build,
+           !existing.isEmpty {
+            return
+        }
+        storeParsedReleaseNotes(AppUpdateReleaseNotesParser.parse(item: item))
+    }
+
     private func startUpdaterIfNeeded() {
         guard !hasStartedUpdater else { return }
         hasStartedUpdater = true
@@ -480,6 +1416,18 @@ final class AppUpdateController: NSObject {
 // MARK: - Sparkle Delegates (Direct Builds Only)
 
 #if !APP_STORE
+private extension AppUpdateReleaseNotesParser {
+    static func parse(item: SUAppcastItem) -> AppUpdateReleaseNotes {
+        parse(
+            rawDescription: item.itemDescription,
+            version: item.displayVersionString,
+            buildNumber: item.versionString,
+            publishedAt: item.date,
+            releaseNotesURL: item.releaseNotesURL
+        )
+    }
+}
+
 extension AppUpdateController: SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
         let isUserInitiated = (updateCheck == .updates)
@@ -497,12 +1445,13 @@ extension AppUpdateController: SPUUpdaterDelegate {
     }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
-        let version = item.displayVersionString
+        let version = AppUpdateReleaseNotesParser.sanitizeVersionString(item.displayVersionString)
         deferralNotice = nil
+        userSessionDismissedInCurrentCycle = false
+        storeParsedReleaseNotesIfNeeded(for: item)
+        resetDismissalIfVersionChanged(to: version)
         Self.logger.info("Found signed update v\(version, privacy: .public) (build \(item.versionString, privacy: .public)).")
-        if updater.automaticallyDownloadsUpdates {
-            status = .downloading(version: version)
-        } else {
+        if stagedUpdateVersion == nil {
             availableUpdateVersion = version
             status = .updateAvailable(version: version)
         }
@@ -513,16 +1462,22 @@ extension AppUpdateController: SPUUpdaterDelegate {
         lastUpdateCheckDate = updater.lastUpdateCheckDate ?? now
         availableUpdateVersion = nil
         if stagedUpdateVersion == nil {
+            releaseNotes = nil
             status = .upToDate(checkedAt: now)
         }
     }
 
     func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
+        let version = AppUpdateReleaseNotesParser.sanitizeVersionString(item.displayVersionString)
         deferralNotice = nil
-        status = .downloading(version: item.displayVersionString)
+        storeParsedReleaseNotesIfNeeded(for: item)
+        if stagedUpdateVersion == nil {
+            status = .downloading(version: version)
+        }
     }
 
     func updater(_ updater: SPUUpdater, didDownloadUpdate item: SUAppcastItem) {
+        storeParsedReleaseNotesIfNeeded(for: item)
         Self.logger.info("Downloaded and verified update v\(item.displayVersionString, privacy: .public).")
     }
 
@@ -538,13 +1493,15 @@ extension AppUpdateController: SPUUpdaterDelegate {
         willInstallUpdateOnQuit item: SUAppcastItem,
         immediateInstallationBlock immediateInstallHandler: @escaping () -> Void
     ) -> Bool {
-        let version = item.displayVersionString
+        let version = AppUpdateReleaseNotesParser.sanitizeVersionString(item.displayVersionString)
         deferredInstallHandler = immediateInstallHandler
         stagedUpdateVersion = version
         availableUpdateVersion = nil
         deferralNotice = nil
+        storeParsedReleaseNotesIfNeeded(for: item)
         status = .readyToInstall(version: version)
         isReadyToInstallBannerDismissed = false
+        dismissedCardVersion = nil
         Self.logger.info("Verified update v\(version, privacy: .public) staged for silent install on quit or user relaunch.")
         return true
     }
@@ -558,12 +1515,14 @@ extension AppUpdateController: SPUUpdaterDelegate {
         guard AppUpdatePolicy.shouldPostponeRelaunch(activity: snapshot) else {
             return false
         }
-        let version = item.displayVersionString
+        let version = AppUpdateReleaseNotesParser.sanitizeVersionString(item.displayVersionString)
         deferredInstallHandler = installHandler
         stagedUpdateVersion = version
         availableUpdateVersion = nil
+        storeParsedReleaseNotesIfNeeded(for: item)
         status = .readyToInstall(version: version)
         isReadyToInstallBannerDismissed = false
+        dismissedCardVersion = nil
         Self.logger.info("Postponed relaunch for v\(version, privacy: .public) until studio session finishes.")
         return true
     }
@@ -581,6 +1540,11 @@ extension AppUpdateController: SPUUpdaterDelegate {
                 Int(SUError.installationAuthorizeLaterError.rawValue),
             ]
             if ignoredCodes.contains(nsError.code) {
+                status = AppUpdatePolicy.statusAfterIgnoredUserCancellation(
+                    currentStatus: status,
+                    stagedUpdateVersion: stagedUpdateVersion,
+                    availableUpdateVersion: availableUpdateVersion
+                )
                 return
             }
         }
@@ -596,11 +1560,14 @@ extension AppUpdateController: SPUUpdaterDelegate {
            nsError.domain == Self.deferralErrorDomain && nsError.code == Self.deferralErrorCode {
             return
         }
-        if error == nil, stagedUpdateVersion == nil {
-            if case .checking = status {
-                status = .upToDate(checkedAt: Date())
-            }
-        }
+        status = AppUpdatePolicy.statusAfterCycleCompleted(
+            currentStatus: status,
+            stagedUpdateVersion: stagedUpdateVersion,
+            availableUpdateVersion: availableUpdateVersion,
+            hadError: error != nil,
+            wasUserSessionDismissed: userSessionDismissedInCurrentCycle
+        )
+        userSessionDismissedInCurrentCycle = false
     }
 }
 
@@ -625,12 +1592,26 @@ extension AppUpdateController: SPUStandardUserDriverDelegate {
         state: SPUUserUpdateState
     ) {
         let version = update.displayVersionString
+        let buildNumber = update.versionString
+        let rawDescription = update.itemDescription
+        let publishedAt = update.date
+        let releaseNotesURL = update.releaseNotesURL
         guard !handleShowingUpdate else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let safeVersion = AppUpdateReleaseNotesParser.sanitizeVersionString(version)
+            let parsedNotes = AppUpdateReleaseNotesParser.parse(
+                rawDescription: rawDescription,
+                version: safeVersion,
+                buildNumber: buildNumber,
+                publishedAt: publishedAt,
+                releaseNotesURL: releaseNotesURL
+            )
+            self.storeParsedReleaseNotes(parsedNotes)
             if self.stagedUpdateVersion == nil {
-                self.availableUpdateVersion = version
-                self.status = .updateAvailable(version: version)
+                self.availableUpdateVersion = safeVersion
+                self.resetDismissalIfVersionChanged(to: safeVersion)
+                self.status = .updateAvailable(version: safeVersion)
             }
         }
     }
@@ -638,9 +1619,15 @@ extension AppUpdateController: SPUStandardUserDriverDelegate {
     nonisolated func standardUserDriverWillFinishUpdateSession() {
         Task { @MainActor [weak self] in
             guard let self else { return }
+            self.userSessionDismissedInCurrentCycle = true
             self.availableUpdateVersion = nil
-            if case .updateAvailable = self.status {
-                self.status = .idle
+            let nextStatus = AppUpdatePolicy.statusAfterUserSessionFinished(
+                currentStatus: self.status,
+                stagedUpdateVersion: self.stagedUpdateVersion
+            )
+            self.status = nextStatus
+            if self.stagedUpdateVersion == nil && nextStatus == .idle {
+                self.releaseNotes = nil
             }
         }
     }
