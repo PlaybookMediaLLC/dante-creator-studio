@@ -227,7 +227,7 @@ struct CreatorOnboardingSheet: View {
                             .foregroundStyle(palette.textPrimary)
                         Text(
                             model.hasCalibratedPace
-                                ? "Personal baseline saved at \(model.effectiveBaselineWPM) WPM. Script durations and Pacing Coach targets match your voice."
+                                ? "Personal baseline saved at \(model.effectiveBaselineWPM) WPM. Script durations, Pacing Coach targets, and Classic auto-scroll speed match your voice."
                                 : "Read a balanced 80-word passage for 30 seconds so Dante measures your natural WPM instead of assuming 150 WPM."
                         )
                         .font(.caption)
