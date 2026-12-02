@@ -440,9 +440,8 @@ final class AppModel {
             self.scheduleLANSync(delayMilliseconds: 400)
         }
         self.localFileSync.host = self
-        if self.localFileSync.isLinked(initialSelected.id) {
-            self.localFileSync.setActiveScript(initialSelected.id)
-        }
+        // Unconditionally register the initial script so linking it immediately attaches a watcher (RC-2 / SCC-1).
+        self.localFileSync.setActiveScript(initialSelected.id)
     }
 
     var allScriptsSnapshot: [DanteScript] {
@@ -1067,6 +1066,7 @@ final class AppModel {
 
     func addPage(text: String = "") {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
+        let mutatedID = allScripts[idx].id
         allScripts[idx].pages.append(text)
         if !allScripts[idx].pageTitles.isEmpty {
             while allScripts[idx].pageTitles.count < allScripts[idx].pages.count {
@@ -1082,7 +1082,7 @@ final class AppModel {
         script = text
         isSynchronizingLibrary = false
         persistLibrary()
-        didMutateLocalPages(for: allScripts[idx].id)
+        didMutateLocalPages(for: mutatedID)
     }
 
     func removePage(at index: Int) {

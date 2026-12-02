@@ -42,12 +42,19 @@ extension AppModel: LinkedScriptLibraryHost {
             presetID: activePreset?.id,
             folderID: folderID
         )
-        _ = try await localFileSync.linkScript(
-            created.id,
-            to: url,
-            writeBackEnabled: writeBackEnabled,
-            initialMode: .loadFromDisk
-        )
+        do {
+            _ = try await localFileSync.linkScript(
+                created.id,
+                to: url,
+                writeBackEnabled: writeBackEnabled,
+                initialMode: .loadFromDisk,
+                preInspected: inspection
+            )
+        } catch {
+            // Roll back orphan script if linking fails (PR-8 / RC-9).
+            deleteScript(scriptID: created.id)
+            throw error
+        }
         return scripts.first(where: { $0.id == created.id }) ?? created
     }
 
@@ -55,13 +62,15 @@ extension AppModel: LinkedScriptLibraryHost {
         scriptID: UUID,
         to url: URL,
         writeBackEnabled: Bool = false,
-        initialMode: LinkedFileInitialMode = .loadFromDisk
+        initialMode: LinkedFileInitialMode = .loadFromDisk,
+        preInspected: LinkedFileCandidateInspection? = nil
     ) async throws {
         _ = try await localFileSync.linkScript(
             scriptID,
             to: url,
             writeBackEnabled: writeBackEnabled,
-            initialMode: initialMode
+            initialMode: initialMode,
+            preInspected: preInspected
         )
     }
 

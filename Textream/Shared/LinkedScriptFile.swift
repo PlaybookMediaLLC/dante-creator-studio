@@ -505,7 +505,7 @@ nonisolated enum LinkedMarkdownCodec {
             return (.utf8BOM, text)
         }
 
-        // UTF-16LE BOM: FF FE (reject UTF-32LE FF FE 00 00)
+        // UTF-16LE BOM: FF FE (reject UTF-32LE FF FE 00 00, NUL, and unpaired surrogates)
         if data.count >= 2,
            data[data.startIndex] == 0xFF,
            data[data.startIndex + 1] == 0xFE {
@@ -513,22 +513,20 @@ nonisolated enum LinkedMarkdownCodec {
                 throw LinkedFileError.invalidTextEncoding
             }
             let payload = data.dropFirst(2)
-            guard payload.count % 2 == 0,
-                  let text = String(data: payload, encoding: .utf16LittleEndian),
-                  !text.unicodeScalars.contains(where: { $0.value == 0 }) else {
+            guard isValidUTF16Payload(payload, littleEndian: true),
+                  let text = String(data: payload, encoding: .utf16LittleEndian) else {
                 throw LinkedFileError.invalidTextEncoding
             }
             return (.utf16LE, text)
         }
 
-        // UTF-16BE BOM: FE FF
+        // UTF-16BE BOM: FE FF (reject NUL and unpaired surrogates)
         if data.count >= 2,
            data[data.startIndex] == 0xFE,
            data[data.startIndex + 1] == 0xFF {
             let payload = data.dropFirst(2)
-            guard payload.count % 2 == 0,
-                  let text = String(data: payload, encoding: .utf16BigEndian),
-                  !text.unicodeScalars.contains(where: { $0.value == 0 }) else {
+            guard isValidUTF16Payload(payload, littleEndian: false),
+                  let text = String(data: payload, encoding: .utf16BigEndian) else {
                 throw LinkedFileError.invalidTextEncoding
             }
             return (.utf16BE, text)
@@ -544,6 +542,35 @@ nonisolated enum LinkedMarkdownCodec {
         return (.utf8, text)
     }
 
+    /// Strictly validates UTF-16 code units: even byte length, zero NUL code units,
+    /// and zero unpaired high (`0xD800...0xDBFF`) or low (`0xDC00...0xDFFF`) surrogates.
+    private nonisolated static func isValidUTF16Payload(_ payload: Data.SubSequence, littleEndian: Bool) -> Bool {
+        guard payload.count % 2 == 0 else { return false }
+        var idx = payload.startIndex
+        let end = payload.endIndex
+        while idx < end {
+            let next = payload.index(after: idx)
+            let b0 = UInt16(payload[idx])
+            let b1 = UInt16(payload[next])
+            let unit: UInt16 = littleEndian ? (b0 | (b1 << 8)) : ((b0 << 8) | b1)
+            idx = payload.index(after: next)
+
+            if unit == 0x0000 { return false }
+            if unit >= 0xD800 && unit <= 0xDBFF {
+                guard idx < end else { return false }
+                let lowNext = payload.index(after: idx)
+                let lb0 = UInt16(payload[idx])
+                let lb1 = UInt16(payload[lowNext])
+                let lowUnit: UInt16 = littleEndian ? (lb0 | (lb1 << 8)) : ((lb0 << 8) | lb1)
+                idx = payload.index(after: lowNext)
+                guard lowUnit >= 0xDC00 && lowUnit <= 0xDFFF else { return false }
+            } else if unit >= 0xDC00 && unit <= 0xDFFF {
+                return false
+            }
+        }
+        return true
+    }
+
     // MARK: Lossless Encoding (Preserves Frontmatter, BOM, Encoding, CRLF, Trailing Newlines)
 
     nonisolated static func encode(
@@ -555,8 +582,19 @@ nonisolated enum LinkedMarkdownCodec {
         let neededExtra = max(0, envelope.trailingNewlineCount - existingTrailing)
 
         var combined = ""
-        combined.reserveCapacity(envelope.frontmatterPrefix.utf8.count + rawBody.utf8.count + neededExtra)
+        let needsFrontmatterNewline = !envelope.frontmatterPrefix.isEmpty
+            && !rawBody.isEmpty
+            && !envelope.frontmatterPrefix.hasSuffix("\n")
+        combined.reserveCapacity(
+            envelope.frontmatterPrefix.utf8.count
+                + (needsFrontmatterNewline ? 1 : 0)
+                + rawBody.utf8.count
+                + neededExtra
+        )
         combined.append(envelope.frontmatterPrefix)
+        if needsFrontmatterNewline {
+            combined.append("\n")
+        }
         combined.append(rawBody)
         if neededExtra > 0 {
             combined.append(String(repeating: "\n", count: neededExtra))
@@ -795,7 +833,11 @@ nonisolated enum LinkedMarkdownCodec {
 
     nonisolated static func abbreviatedParentDisplay(for url: URL) -> String {
         let parent = url.standardizedFileURL.deletingLastPathComponent().path
+        #if os(macOS)
         let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        #else
+        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.path
+        #endif
         let abbreviated: String
         if !home.isEmpty && parent == home {
             abbreviated = "~"

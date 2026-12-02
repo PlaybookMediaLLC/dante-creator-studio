@@ -11,6 +11,7 @@
 
 import Darwin
 import Foundation
+import os
 import XCTest
 @testable import Textream
 
@@ -138,6 +139,16 @@ final class LocalFileSyncTests: XCTestCase {
         XCTAssertThrowsError(try LinkedMarkdownCodec.decode(data: binaryWithNul)) { err in
             XCTAssertEqual(err as? LinkedFileError, .invalidTextEncoding)
         }
+
+        // Unpaired UTF-16 surrogate must fail closed (P2-3 / SEC-6)
+        let unpairedSurrogateLE = Data([0xFF, 0xFE, 0x00, 0xD8])
+        XCTAssertThrowsError(try LinkedMarkdownCodec.decode(data: unpairedSurrogateLE)) { err in
+            XCTAssertEqual(err as? LinkedFileError, .invalidTextEncoding)
+        }
+        let unpairedSurrogateBE = Data([0xFE, 0xFF, 0xD8, 0x00])
+        XCTAssertThrowsError(try LinkedMarkdownCodec.decode(data: unpairedSurrogateBE)) { err in
+            XCTAssertEqual(err as? LinkedFileError, .invalidTextEncoding)
+        }
     }
 
     func testCodecHandlesEmptyFilesMultipleTrailingNewlinesAndBiDiSanitization() throws {
@@ -156,6 +167,19 @@ final class LocalFileSyncTests: XCTestCase {
         let decodedFMOnly = try LinkedMarkdownCodec.decode(data: frontmatterOnly)
         XCTAssertEqual(decodedFMOnly.body, "")
         XCTAssertEqual(try LinkedMarkdownCodec.encode(pages: [""], envelope: decodedFMOnly.envelope), frontmatterOnly)
+
+        // Frontmatter-only at EOF without trailing newline must still separate body on write-back (P1-10)
+        let fmNoNewline = Data("---\ntitle: EOF\n---".utf8)
+        let decodedFMNoNL = try LinkedMarkdownCodec.decode(data: fmNoNewline)
+        XCTAssertEqual(decodedFMNoNL.body, "")
+        XCTAssertEqual(
+            try LinkedMarkdownCodec.encode(pages: [""], envelope: decodedFMNoNL.envelope),
+            fmNoNewline
+        )
+        XCTAssertEqual(
+            try LinkedMarkdownCodec.encode(pages: ["Body"], envelope: decodedFMNoNL.envelope),
+            Data("---\ntitle: EOF\n---\nBody".utf8)
+        )
 
         let spoofed = "script\u{202E}dm.exe\u{0007}.md"
         let sanitized = LinkedMarkdownCodec.sanitizeDisplayFileName(spoofed)
@@ -348,7 +372,7 @@ final class LocalFileSyncTests: XCTestCase {
         let mdURL = dir.appendingPathComponent("conflict.md")
         try Data("---\nowner: creator\n---\n\nBase text.\n".utf8).write(to: mdURL)
 
-        let script = store.createScript(title: "Conflict Test", pages: [""], presetID: .podcast, targetWPM: 145)
+        let script = store.createScript(title: "Conflict Test", pages: [""], presetID: .podcastInterview, targetWPM: 145)
         _ = try await store.localFileSync.linkScript(script.id, to: mdURL, writeBackEnabled: false)
 
         // Diverge locally (read-only) AND externally on disk
@@ -382,19 +406,19 @@ final class LocalFileSyncTests: XCTestCase {
 
         await store.localFileSync.resolveConflictUseExternal(for: script.id)
         XCTAssertEqual(store.activeScript?.pages, ["Fresh disk revision."])
-        XCTAssertEqual(store.activeScript?.presetID, .podcast)
+        XCTAssertEqual(store.activeScript?.presetID, .podcastInterview)
         XCTAssertEqual(store.activeScript?.targetWPM, 145)
     }
 
-    func testAC2RemoteCloudKitLANMergeNeverAutoWritesBackAndFlushSavesBeforeQuit() async throws {
+    func testAC2RemoteCloudKitLANMergeNeverAutoWritesBack() async throws {
         let dir = try makeTempDirectory()
-        // Long write-back debounce (10s) to prove quit flush saves immediately
+        // Short 40ms debounce proves remote merge truly suppresses write-back (not just waiting out debounce!)
         let store = makeIsolatedStore(
             in: dir,
             timing: LocalFileSyncTiming(
                 watchDebounce: .milliseconds(30),
                 watchMaxWait: .milliseconds(120),
-                writeBackDebounce: .seconds(10),
+                writeBackDebounce: .milliseconds(40),
                 pathRetryDelaysMs: [15, 35, 75]
             )
         )
@@ -410,19 +434,93 @@ final class LocalFileSyncTests: XCTestCase {
         remoteCopy.updatedAt = DanteScript.nextMonotonicTimestamp(after: remoteCopy.syncTimestamp)
         _ = store.mergeFromLAN(remoteScripts: [remoteCopy])
 
-        try? await Task.sleep(for: .milliseconds(150))
+        // Wait far past the 40ms debounce AND run foreground reconcile (P0-1 regression check)
+        try? await Task.sleep(for: .milliseconds(220))
+        await store.localFileSync.recheckActiveLinkAndWait()
+        try? await Task.sleep(for: .milliseconds(120))
+
         // Security S-6: Remote CloudKit/LAN merge MUST NEVER automatically write back to local disk!
+        XCTAssertEqual(store.localFileSync.completedWriteBackCount, 0)
         XCTAssertEqual(
             try String(contentsOf: mdURL, encoding: .utf8),
             "Original synced text.\n",
             "Remote LAN/CloudKit merge must never auto-overwrite local disk"
         )
         XCTAssertEqual(store.localFileSync.status(for: script.id), .localChangesPending)
+    }
 
-        // Explicit local edit + synchronous termination flush writes immediately despite 10s debounce
+    func testAC2TerminationFlushSavesDirtyEditsBeforeQuit() async throws {
+        let dir = try makeTempDirectory()
+        // Long write-back debounce (10s) to prove quit flush saves immediately
+        let store = makeIsolatedStore(
+            in: dir,
+            timing: LocalFileSyncTiming(
+                watchDebounce: .milliseconds(30),
+                watchMaxWait: .milliseconds(120),
+                writeBackDebounce: .seconds(10),
+                pathRetryDelaysMs: [15, 35, 75]
+            )
+        )
+        let mdURL = dir.appendingPathComponent("quit-flush.md")
+        try Data("Original synced text.\n".utf8).write(to: mdURL)
+
+        let script = store.createScript(title: "Quit Flush", pages: [""])
+        _ = try await store.localFileSync.linkScript(script.id, to: mdURL, writeBackEnabled: true)
+
+        // Explicit local edit + bounded termination flush writes immediately despite 10s debounce
         store.updateActivePages(["Local edit right before quit."])
         store.flushLinkedFilesForTermination()
         XCTAssertEqual(try String(contentsOf: mdURL, encoding: .utf8), "Local edit right before quit.\n")
+    }
+
+    func testP0InitialWelcomeScriptLinkAttachesWatcherImmediately() async throws {
+        let dir = try makeTempDirectory()
+        let store = makeIsolatedStore(in: dir)
+        let mdURL = dir.appendingPathComponent("welcome-link.md")
+        try Data("Initial linked welcome text.\n".utf8).write(to: mdURL)
+
+        // Link the initially selected welcome script immediately without calling selectScript/createScript first
+        let initialID = store.selectedScriptID
+        _ = try await store.localFileSync.linkScript(initialID, to: mdURL, writeBackEnabled: false)
+        XCTAssertEqual(store.localFileSync.activeWatcherCount, 1)
+
+        try Data("Live edit on initial script.\n".utf8).write(to: mdURL, options: .atomic)
+        let reloaded = await waitUntil(timeout: 2.0) {
+            store.activeScript?.pages == ["Live edit on initial script."]
+        }
+        XCTAssertTrue(reloaded)
+    }
+
+    func testP1ExternalUndoRevertBackToEarlierVersionReloadsCleanly() async throws {
+        let dir = try makeTempDirectory()
+        let store = makeIsolatedStore(in: dir)
+        let mdURL = dir.appendingPathComponent("undo-revert.md")
+        try Data("Version 1.\n".utf8).write(to: mdURL)
+
+        let script = store.createScript(title: "Undo Test", pages: [""])
+        _ = try await store.localFileSync.linkScript(script.id, to: mdURL, writeBackEnabled: true)
+
+        // Dante writes Version 1 -> Version 2
+        store.updateActivePages(["Version 2 from Dante."])
+        let wroteV2 = await waitUntil(timeout: 3.0) {
+            store.localFileSync.completedWriteBackCount >= 1
+        }
+        XCTAssertTrue(wroteV2)
+        XCTAssertEqual(try String(contentsOf: mdURL, encoding: .utf8), "Version 2 from Dante.\n")
+
+        // External editor presses Cmd+Z (reverts disk back to Version 1, then edits to Version 3, then back to Version 2)
+        try Data("Version 1.\n".utf8).write(to: mdURL, options: .atomic)
+        let revertedToV1 = await waitUntil(timeout: 3.0) {
+            store.activeScript?.pages == ["Version 1."]
+        }
+        XCTAssertTrue(revertedToV1, "External revert to V1 must reload cleanly")
+
+        // Now external editor presses Shift+Cmd+Z (redo back to V2, whose hash matched an older in-flight Dante write!)
+        try Data("Version 2 from Dante.\n".utf8).write(to: mdURL, options: .atomic)
+        let redoneToV2 = await waitUntil(timeout: 3.0) {
+            store.activeScript?.pages == ["Version 2 from Dante."]
+        }
+        XCTAssertTrue(redoneToV2, "External redo to V2 must not be swallowed by a stale in-flight write hash")
     }
 
     // MARK: - AC-3: Moved, Trashed, Deleted, Offline & Relocate Recovery
@@ -653,5 +751,210 @@ final class LocalFileSyncTests: XCTestCase {
         XCTAssertTrue(unlinkedOnDelete)
         XCTAssertTrue(FileManager.default.fileExists(atPath: mdURL.path))
         XCTAssertEqual(try String(contentsOf: mdURL, encoding: .utf8), "Version 2 while closed.\n")
+    }
+
+    func testModePreservationSymlinkBookmarkRejectionRecheckNoChurnAndVolumeUnmount() async throws {
+        let dir = try makeTempDirectory()
+        let io = LinkedFileIO()
+
+        // 1. Atomic write-back preserves restrictive 0o600 permissions (P1-9)
+        let secretURL = dir.appendingPathComponent("private-script.md")
+        try Data("Confidential draft.\n".utf8).write(to: secretURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: secretURL.path)
+        let initialRead = try io.readFile(at: secretURL, previouslyNonEmpty: false)
+        _ = try io.writeFile(
+            at: secretURL,
+            pages: ["Updated confidential draft."],
+            expectedDiskHash: initialRead.document.diskHash,
+            forceOverwrite: false
+        )
+        let modeAfter = ((try FileManager.default.attributesOfItem(atPath: secretURL.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o777
+        XCTAssertEqual(modeAfter, 0o600, "Atomic write-back must preserve 0o600 permissions")
+
+        // 2. createBookmark rejects symlinks (SEC-2)
+        let symlinkURL = dir.appendingPathComponent("symlink-bookmark.md")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: secretURL)
+        XCTAssertThrowsError(try LinkedFileBookmarkHelper.createBookmark(for: symlinkURL)) { err in
+            XCTAssertEqual(err as? LinkedFileError, .nonRegularOrUnsafeFile)
+        }
+
+        // 3. Case-insensitive App Support guard (SEC-5)
+        if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            let mixedCase = appSupport.appendingPathComponent("Textream", isDirectory: true).appendingPathComponent("scripts.md")
+            let upperCase = URL(fileURLWithPath: mixedCase.path.uppercased())
+            XCTAssertTrue(LinkedFileBookmarkHelper.isInsideInternalAppSupport(mixedCase))
+            XCTAssertTrue(LinkedFileBookmarkHelper.isInsideInternalAppSupport(upperCase))
+        }
+
+        // 4. Recheck on unchanged file does NOT churn/recreate watcher; volume unmount detaches watcher cleanly (P2-7)
+        let scriptsURL = dir.appendingPathComponent("churn-scripts.json")
+        let sidecarURL = dir.appendingPathComponent("churn-linked.json")
+        let watcherCreateCounter = OSAllocatedUnfairLock(initialState: 0)
+        let coordinator = LocalFileSyncCoordinator(
+            persistence: LinkedFilePersistence(fileURL: sidecarURL),
+            fileIO: io,
+            watcherFactory: { url, debounce, maxWait, onEvent in
+                watcherCreateCounter.withLock { $0 += 1 }
+                return await LocalFileWatchHandle.makeDefaultWatcher(
+                    url: url,
+                    debounce: debounce,
+                    maxWait: maxWait,
+                    onEvent: onEvent
+                )
+            },
+            timing: LocalFileSyncTiming(
+                watchDebounce: .milliseconds(30),
+                watchMaxWait: .milliseconds(120),
+                writeBackDebounce: .milliseconds(60),
+                pathRetryDelaysMs: [15, 35, 75]
+            )
+        )
+        let store = ScriptLibraryStore(
+            persistence: ScriptLibraryPersistence(fileURL: scriptsURL),
+            syncCoordinator: ScriptSyncCoordinator(transport: InMemoryScriptSyncTransport()),
+            notifyService: false,
+            localFileSync: coordinator
+        )
+        addTeardownBlock {
+            await coordinator.stopAllWatchers()
+        }
+
+        let script = store.createScript(title: "No Churn", pages: [""])
+        _ = try await coordinator.linkScript(script.id, to: secretURL, writeBackEnabled: false)
+        let countAfterLink = watcherCreateCounter.withLock { $0 }
+        XCTAssertEqual(coordinator.activeWatcherCount, 1)
+
+        await coordinator.recheckActiveLinkAndWait()
+        await coordinator.recheckActiveLinkAndWait()
+        XCTAssertEqual(watcherCreateCounter.withLock { $0 }, countAfterLink, "Foreground recheck must not churn healthy watcher")
+
+        // Unmounting the volume containing the linked file detaches the watcher without losing script content
+        let volumeURL = (try? secretURL.resourceValues(forKeys: [.volumeURLKey]).volume) ?? URL(fileURLWithPath: "/")
+        await coordinator.handleVolumeWillUnmount(volumeURL: volumeURL)
+        XCTAssertEqual(coordinator.activeWatcherCount, 0)
+        XCTAssertEqual(store.activeScript?.pages, ["Updated confidential draft."])
+    }
+
+    func testCloudOfflinePlaceholderAndConcurrentToggleUnlinkRaceSafety() async throws {
+        let dir = try makeTempDirectory()
+        let mdURL = dir.appendingPathComponent("cloud-and-race.md")
+        try Data("Initial cloud text.\n".utf8).write(to: mdURL)
+
+        let mockIO = MockControllableLinkedFileIO()
+        let store = makeIsolatedStore(in: dir, fileIO: mockIO)
+        let script = store.createScript(title: "Cloud & Race", pages: [""])
+        _ = try await store.localFileSync.linkScript(script.id, to: mdURL, writeBackEnabled: false)
+
+        // 1. Offline iCloud stub surfaces .unavailable(.offline) and retryLink triggers download request (P2-1)
+        mockIO.simulateOfflineOnNextProbe = true
+        await store.localFileSync.recheckActiveLinkAndWait()
+        XCTAssertEqual(store.localFileSync.status(for: script.id), .unavailable(.offline))
+        XCTAssertEqual(mockIO.downloadRequestCount, 0)
+
+        await store.localFileSync.retryLink(for: script.id)
+        XCTAssertGreaterThanOrEqual(mockIO.downloadRequestCount, 1)
+
+        mockIO.simulateOfflineOnNextProbe = false
+        await store.localFileSync.retryLink(for: script.id)
+        if case .synced = store.localFileSync.status(for: script.id) {
+            // Expected
+        } else {
+            XCTFail("Expected .synced after retryLink, got \(String(describing: store.localFileSync.status(for: script.id)))")
+        }
+
+        // 2. Toggle writeBackEnabled while a slow read is in flight -> toggle MUST survive (P1-2)
+        mockIO.readDelayMs = 150
+        try Data("Slow external edit.\n".utf8).write(to: mdURL, options: .atomic)
+        let recheckTask = Task { @MainActor in
+            await store.localFileSync.recheckActiveLinkAndWait()
+        }
+        try? await Task.sleep(for: .milliseconds(35))
+        store.localFileSync.setWriteBackEnabled(true, for: script.id)
+        await recheckTask.value
+        XCTAssertEqual(
+            store.localFileSync.record(for: script.id)?.writeBackEnabled,
+            true,
+            "writeBackEnabled toggled during in-flight I/O must never be clobbered"
+        )
+
+        // 3. Unlink while a slow read is in flight -> record MUST NOT resurrect (P1-2)
+        mockIO.readDelayMs = 150
+        let slowRecheck = Task { @MainActor in
+            await store.localFileSync.recheckActiveLinkAndWait()
+        }
+        try? await Task.sleep(for: .milliseconds(35))
+        await store.localFileSync.unlinkScript(script.id)
+        await slowRecheck.value
+        XCTAssertFalse(store.localFileSync.isLinked(script.id), "Unlink during slow I/O must never resurrect record")
+        XCTAssertEqual(store.localFileSync.activeWatcherCount, 0)
+    }
+}
+
+private struct MockControllableLinkedFileIO: LinkedFileIOServicing, Sendable {
+    private struct MutableState: Sendable {
+        var simulateOffline = false
+        var readDelayMs = 0
+        var downloadRequests = 0
+    }
+
+    private let base = LinkedFileIO()
+    private let state = OSAllocatedUnfairLock(initialState: MutableState())
+
+    var simulateOfflineOnNextProbe: Bool {
+        get { state.withLock { $0.simulateOffline } }
+        nonmutating set { state.withLock { $0.simulateOffline = newValue } }
+    }
+
+    var readDelayMs: Int {
+        get { state.withLock { $0.readDelayMs } }
+        nonmutating set { state.withLock { $0.readDelayMs = newValue } }
+    }
+
+    var downloadRequestCount: Int {
+        state.withLock { $0.downloadRequests }
+    }
+
+    func createBookmark(for url: URL) throws -> Data {
+        try base.createBookmark(for: url)
+    }
+
+    func resolveBookmark(_ data: Data) throws -> LinkedFileResolvedBookmark {
+        try base.resolveBookmark(data)
+    }
+
+    func probeFile(at url: URL) throws -> LinkedFileMetadataProbe {
+        let probe = try base.probeFile(at: url)
+        if simulateOfflineOnNextProbe {
+            return LinkedFileMetadataProbe(stat: probe.stat, isOfflineInCloud: true)
+        }
+        return probe
+    }
+
+    func readFile(at url: URL, previouslyNonEmpty: Bool) throws -> LinkedFileReadResult {
+        if simulateOfflineOnNextProbe {
+            throw LinkedFileError.fileOfflineInCloud
+        }
+        let delay = readDelayMs
+        if delay > 0 {
+            Thread.sleep(forTimeInterval: Double(delay) / 1000.0)
+        }
+        return try base.readFile(at: url, previouslyNonEmpty: previouslyNonEmpty)
+    }
+
+    func writeFile(
+        at url: URL,
+        pages: [String],
+        expectedDiskHash: String?,
+        forceOverwrite: Bool
+    ) throws -> LinkedFileWriteResult {
+        try base.writeFile(at: url, pages: pages, expectedDiskHash: expectedDiskHash, forceOverwrite: forceOverwrite)
+    }
+
+    func isInTrash(_ url: URL) -> Bool {
+        base.isInTrash(url)
+    }
+
+    func requestCloudDownload(at url: URL) {
+        state.withLock { $0.downloadRequests += 1 }
     }
 }

@@ -638,6 +638,9 @@ struct ContentView: View {
                                 folderID: targetFolderID,
                                 in: library,
                                 onOpenScript: { linked in
+                                    if linked.id != library.selectedScriptID {
+                                        library.selectScript(linked)
+                                    }
                                     loadScriptIntoEditor(linked)
                                     workspaceView = .editor
                                 },
@@ -786,6 +789,9 @@ struct ContentView: View {
                     presetID: activePreset?.id,
                     folderID: activeFolderFilterID,
                     onOpenScript: { linked in
+                        if linked.id != library.selectedScriptID {
+                            library.selectScript(linked)
+                        }
                         loadScriptIntoEditor(linked)
                         workspaceView = .editor
                     },
@@ -918,12 +924,10 @@ struct ContentView: View {
     }
 
     private func updateLinkedFileDeferralState() {
-        library.localFileSync.isDeferringExternalReloads =
-            service.isPrompterActive
-            || isRecording
-            || tableRead.isPlaying
-            || tableRead.isSynthesizing
-            || isComposingMarkedText
+        library.localFileSync.setDeferralReason(.prompterSession, active: service.isPrompterActive)
+        library.localFileSync.setDeferralReason(.dictation, active: isRecording)
+        library.localFileSync.setDeferralReason(.tableRead, active: tableRead.isPlaying || tableRead.isSynthesizing)
+        library.localFileSync.setDeferralReason(.imeComposition, active: isComposingMarkedText)
     }
 
     private func applyRemoteReloadIfNeeded() {
@@ -1383,6 +1387,11 @@ struct ContentView: View {
                             }
                             .buttonStyle(.plain)
                             .padding(.horizontal, 8)
+                            .accessibilityValue(
+                                library.localFileSync.linkedScriptIDs.contains(script.id)
+                                    ? "Linked to local file"
+                                    : ""
+                            )
                             .draggable(script.id.uuidString)
                             .contextMenu { scriptContextMenu(for: script) }
                         }
@@ -2505,6 +2514,7 @@ struct ContentView: View {
                             LinkedFileActionsMac.postVoiceOverAnnouncement(message, highPriority: highPriority)
                         }
                     )
+                    .id(activeID)
                     Spacer(minLength: 0)
                 }
                 .background(palette.canvasBackground)
@@ -3868,7 +3878,7 @@ struct ContentView: View {
                     await library.localFileSync.unlinkScript(script.id)
                 }
             } label: {
-                Label("Unlink Local File", systemImage: "link.badge.minus")
+                Label("Unlink Local File", systemImage: "minus.circle")
             }
         } else {
             Button {
@@ -4816,7 +4826,7 @@ private struct ScriptImportOptionsSheet: View {
                     Text(linkLiveToFile ? "Link \(request.format.displayName)" : "Import \(request.format.displayName)")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
-                    Text("\(request.url.lastPathComponent) · \(request.detectedHeadingCount) heading\(request.detectedHeadingCount == 1 ? "" : "s") detected")
+                    Text("\(LinkedMarkdownCodec.sanitizeDisplayFileName(request.url.lastPathComponent)) · \(request.detectedHeadingCount) heading\(request.detectedHeadingCount == 1 ? "" : "s") detected")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)

@@ -88,12 +88,19 @@ enum LinkedFileActionsMac {
                 presetID: presetID,
                 folderID: folderID
             )
-            _ = try await library.localFileSync.linkScript(
-                created.id,
-                to: url,
-                writeBackEnabled: writeBackEnabled,
-                initialMode: .loadFromDisk
-            )
+            do {
+                _ = try await library.localFileSync.linkScript(
+                    created.id,
+                    to: url,
+                    writeBackEnabled: writeBackEnabled,
+                    initialMode: .loadFromDisk,
+                    preInspected: inspection
+                )
+            } catch {
+                // Roll back orphan script if linking fails (PR-8 / RC-9 / SCC-12).
+                library.deleteScript(id: created.id)
+                throw error
+            }
             TextreamService.shared.rememberDocumentURL(url)
             if let refreshed = library.scripts.first(where: { $0.id == created.id }) {
                 onOpenScript(refreshed)
@@ -154,7 +161,8 @@ enum LinkedFileActionsMac {
                     script.id,
                     to: url,
                     writeBackEnabled: initialMode == .keepLocalAndWriteToDisk,
-                    initialMode: initialMode
+                    initialMode: initialMode,
+                    preInspected: inspection
                 )
                 TextreamService.shared.rememberDocumentURL(url)
                 if let refreshed = library.scripts.first(where: { $0.id == script.id }) {

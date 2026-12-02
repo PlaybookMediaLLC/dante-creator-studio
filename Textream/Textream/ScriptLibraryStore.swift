@@ -72,9 +72,8 @@ final class ScriptLibraryStore {
             self?.syncStatus = status
         }
         self.localFileSync.host = self
-        if self.localFileSync.isLinked(visible[0].id) {
-            self.localFileSync.setActiveScript(visible[0].id)
-        }
+        // Unconditionally register the initially selected script so linking it immediately attaches a watcher (RC-2 / SCC-1).
+        self.localFileSync.setActiveScript(visible[0].id)
     }
 
     var validFolderIDs: Set<UUID> {
@@ -416,7 +415,7 @@ final class ScriptLibraryStore {
             onActiveScriptUpdatedRemotely?(first)
         }
 
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         let previousPagesByID = Dictionary(uniqueKeysWithValues: previousAll.map { ($0.id, $0.pages) })
         let liveIDs = Set(visible.map(\.id))
         let changedIDs = Set(visible.compactMap { script -> UUID? in
@@ -566,7 +565,7 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -579,7 +578,7 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -592,7 +591,7 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -606,7 +605,7 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -617,7 +616,7 @@ final class ScriptLibraryStore {
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
-        persistence.save(allScripts)
+        flushPendingLibrarySave()
         scheduleSync()
         scheduleLANBroadcast()
     }

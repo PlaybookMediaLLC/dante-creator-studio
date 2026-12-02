@@ -310,6 +310,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !isApplyingHighlighting, !isUpdatingFromSwiftUI else { return }
+            reportMarkedTextStateIfNeeded(textView.markedTextRange != nil)
             if textView.markedTextRange == nil {
                 let font = UIFont.preferredFont(
                     forTextStyle: .body,
@@ -354,6 +355,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
+            reportMarkedTextStateIfNeeded(false)
             if parent.isFocused {
                 parent.isFocused = false
             }

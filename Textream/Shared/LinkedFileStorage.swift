@@ -37,6 +37,27 @@ nonisolated struct LinkedFileStatIdentity: Equatable, Hashable, Sendable {
     let inode: UInt64
     let fileSize: Int64
     let modifiedAt: Date?
+    let posixMode: UInt16
+    let mtimeSec: Int64
+    let mtimeNsec: Int64
+
+    nonisolated init(
+        deviceID: Int64,
+        inode: UInt64,
+        fileSize: Int64,
+        modifiedAt: Date?,
+        posixMode: UInt16 = 0o644,
+        mtimeSec: Int64 = 0,
+        mtimeNsec: Int64 = 0
+    ) {
+        self.deviceID = deviceID
+        self.inode = inode
+        self.fileSize = fileSize
+        self.modifiedAt = modifiedAt
+        self.posixMode = posixMode
+        self.mtimeSec = mtimeSec
+        self.mtimeNsec = mtimeNsec
+    }
 
     nonisolated var canonicalID: String {
         "\(deviceID):\(inode)"
@@ -115,40 +136,66 @@ nonisolated enum LinkedFileBookmarkHelper {
             throw LinkedFileError.unsupportedFileType
         }
         return try withSecurityScopedAccess(url) {
+            // Guard against symlink-to-bookmark escalation (SEC-3): verify target is a real regular file
+            // both before and after calling URL.bookmarkData.
+            let preStat = try lstatRegularFileIdentity(at: url)
+            let created: Data
             #if os(macOS)
             if hasAppScopeBookmarkEntitlement {
                 do {
-                    return try url.bookmarkData(
+                    created = try url.bookmarkData(
                         options: [.withSecurityScope],
                         includingResourceValuesForKeys: nil,
                         relativeTo: nil
                     )
                 } catch {
-                    // Never silently downgrade inside App Sandbox.
-                    if isProcessSandboxed {
-                        throw LinkedFileError.bookmarkCreationFailed
+                    // Read-only files (e.g. 0o444 or read-only volumes) reject read-write scoped
+                    // bookmarks with EACCES; fall back to read-only security scope so watch mode works.
+                    do {
+                        created = try url.bookmarkData(
+                            options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                            includingResourceValuesForKeys: nil,
+                            relativeTo: nil
+                        )
+                    } catch {
+                        if isProcessSandboxed {
+                            throw LinkedFileError.bookmarkCreationFailed
+                        }
+                        do {
+                            created = try url.bookmarkData(
+                                options: [],
+                                includingResourceValuesForKeys: nil,
+                                relativeTo: nil
+                            )
+                        } catch {
+                            throw LinkedFileError.bookmarkCreationFailed
+                        }
                     }
                 }
-            }
-            do {
-                return try url.bookmarkData(
-                    options: [],
-                    includingResourceValuesForKeys: nil,
-                    relativeTo: nil
-                )
-            } catch {
+            } else if isProcessSandboxed {
+                // Fail closed in App Sandbox if app-scope bookmark entitlement is missing (SEC-7).
                 throw LinkedFileError.bookmarkCreationFailed
+            } else {
+                do {
+                    created = try url.bookmarkData(
+                        options: [],
+                        includingResourceValuesForKeys: nil,
+                        relativeTo: nil
+                    )
+                } catch {
+                    throw LinkedFileError.bookmarkCreationFailed
+                }
             }
             #else
             do {
-                return try url.bookmarkData(
+                created = try url.bookmarkData(
                     options: [.minimalBookmark],
                     includingResourceValuesForKeys: nil,
                     relativeTo: nil
                 )
             } catch {
                 do {
-                    return try url.bookmarkData(
+                    created = try url.bookmarkData(
                         options: [],
                         includingResourceValuesForKeys: nil,
                         relativeTo: nil
@@ -158,7 +205,27 @@ nonisolated enum LinkedFileBookmarkHelper {
                 }
             }
             #endif
+            let postStat = try lstatRegularFileIdentity(at: url)
+            guard preStat.deviceID == postStat.deviceID && preStat.inode == postStat.inode else {
+                throw LinkedFileError.nonRegularOrUnsafeFile
+            }
+            return created
         }
+    }
+
+    private nonisolated static func lstatRegularFileIdentity(at url: URL) throws -> (deviceID: Int64, inode: UInt64) {
+        var st = stat()
+        let rc = url.withUnsafeFileSystemRepresentation { cPath -> Int32 in
+            guard let cPath else { return -1 }
+            return Darwin.lstat(cPath, &st)
+        }
+        guard rc == 0 else {
+            throw LinkedFileError.fileMissing
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw LinkedFileError.nonRegularOrUnsafeFile
+        }
+        return (Int64(st.st_dev), UInt64(st.st_ino))
     }
 
     nonisolated static func resolveBookmark(_ data: Data) throws -> LinkedFileResolvedBookmark {
@@ -205,21 +272,41 @@ nonisolated enum LinkedFileBookmarkHelper {
         }
         #endif
 
-        if isInTrash(resolvedURL) {
-            throw LinkedFileError.fileMovedToTrash
-        }
+        // Validate Trash, internal storage, and file extension INSIDE security-scoped access
+        // BEFORE refreshing any stale bookmark (SEC-3).
+        return try withSecurityScopedAccess(resolvedURL) {
+            if isInTrash(resolvedURL) {
+                throw LinkedFileError.fileMovedToTrash
+            }
+            if isInsideInternalAppSupport(resolvedURL) {
+                throw LinkedFileError.selfLinkForbidden
+            }
+            let logicalExt = logicalExtensionForValidation(url: resolvedURL)
+            guard LinkedScriptFileFormat.isSupported(pathExtension: logicalExt) else {
+                throw LinkedFileError.unsupportedFileType
+            }
 
-        var refreshedData: Data?
-        if isStale {
-            refreshedData = try? createBookmark(for: resolvedURL)
-        }
+            var refreshedData: Data?
+            if isStale {
+                refreshedData = try? createBookmark(for: resolvedURL)
+            }
 
-        return LinkedFileResolvedBookmark(
-            url: resolvedURL,
-            refreshedBookmarkData: refreshedData,
-            displayFileName: LinkedMarkdownCodec.sanitizeDisplayFileName(resolvedURL.lastPathComponent),
-            parentDisplay: LinkedMarkdownCodec.abbreviatedParentDisplay(for: resolvedURL)
-        )
+            return LinkedFileResolvedBookmark(
+                url: resolvedURL,
+                refreshedBookmarkData: refreshedData,
+                displayFileName: LinkedMarkdownCodec.sanitizeDisplayFileName(resolvedURL.lastPathComponent),
+                parentDisplay: LinkedMarkdownCodec.abbreviatedParentDisplay(for: resolvedURL)
+            )
+        }
+    }
+
+    nonisolated static func logicalExtensionForValidation(url: URL) -> String {
+        let name = url.lastPathComponent
+        if name.hasPrefix(".") && name.hasSuffix(".icloud") && name.count > 8 {
+            let inner = String(name.dropFirst().dropLast(".icloud".count))
+            return URL(fileURLWithPath: inner).pathExtension
+        }
+        return url.pathExtension
     }
 
     /// Detects files moved into the user's Trash or an external volume's `.Trashes`
@@ -244,17 +331,25 @@ nonisolated enum LinkedFileBookmarkHelper {
     }
 
     /// Prevents users from linking files inside Dante's own Application Support
-    /// library directory (e.g., `scripts.json` or `linked-files.json`).
+    /// library directory (e.g., `scripts.json` or `linked-files.json`), immune to
+    /// APFS case-insensitivity (SEC-5).
     nonisolated static func isInsideInternalAppSupport(_ url: URL) -> Bool {
         guard url.isFileURL else { return false }
-        let targetPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalTargetURL = url.resolvingSymlinksInPath().standardizedFileURL
+        let targetLower = canonicalTargetURL.path.lowercased()
         guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return false
         }
-        let canonicalAppSupport = appSupport.resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalAppSupportURL = appSupport.resolvingSymlinksInPath().standardizedFileURL
         for folder in ["Dante for Creators", "Textream", "Dante"] {
-            let prefix = canonicalAppSupport + "/" + folder
-            if targetPath == prefix || targetPath.hasPrefix(prefix + "/") {
+            let folderURL = canonicalAppSupportURL.appendingPathComponent(folder, isDirectory: true)
+            var rel: FileManager.URLRelationship = .other
+            if (try? FileManager.default.getRelationship(&rel, ofDirectoryAt: folderURL, toItemAt: canonicalTargetURL)) != nil,
+               rel == .contains || rel == .same {
+                return true
+            }
+            let prefixLower = folderURL.path.lowercased()
+            if targetLower == prefixLower || targetLower.hasPrefix(prefixLower + "/") {
                 return true
             }
         }
@@ -336,7 +431,7 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
     // MARK: Validation & Cloud Pre-Check
 
     private nonisolated func validateTargetURL(_ url: URL) throws {
-        guard LinkedScriptFileFormat.isSupported(url: url) else {
+        guard url.isFileURL else {
             throw LinkedFileError.unsupportedFileType
         }
         if LinkedFileBookmarkHelper.isInsideInternalAppSupport(url) {
@@ -345,6 +440,10 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
         if LinkedFileBookmarkHelper.isInTrash(url) {
             throw LinkedFileError.fileMovedToTrash
         }
+        let logicalExt = LinkedFileBookmarkHelper.logicalExtensionForValidation(url: url)
+        guard LinkedScriptFileFormat.isSupported(pathExtension: logicalExt) else {
+            throw LinkedFileError.unsupportedFileType
+        }
     }
 
     private nonisolated func isUbiquitousItemNotDownloaded(_ url: URL) -> Bool {
@@ -352,8 +451,10 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
         if name.hasPrefix(".") && name.hasSuffix(".icloud") {
             return true
         }
+        var freshURL = url
+        freshURL.removeAllCachedResourceValues()
         let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
-        guard let values = try? url.resourceValues(forKeys: keys),
+        guard let values = try? freshURL.resourceValues(forKeys: keys),
               values.isUbiquitousItem == true else {
             return false
         }
@@ -392,9 +493,27 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
         }
     }
 
+    private nonisolated func assertRegularFileNoFollowBeforeCoordination(at url: URL, isWrite: Bool) throws {
+        var st = stat()
+        let rc = url.withUnsafeFileSystemRepresentation { cPath -> Int32 in
+            guard let cPath else { return -1 }
+            return Darwin.lstat(cPath, &st)
+        }
+        guard rc == 0 else {
+            throw mapErrno(errno, isWrite: isWrite)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw LinkedFileError.nonRegularOrUnsafeFile
+        }
+    }
+
     private nonisolated func coordinatedReadRawBytes(
         at url: URL
     ) throws -> (data: Data, stat: LinkedFileStatIdentity, unstable: Bool) {
+        // Non-blocking lstat pre-check BEFORE NSFileCoordinator so named pipes (FIFOs),
+        // sockets, directories, and symlinks fail immediately without filecoordinationd blocking.
+        try assertRegularFileNoFollowBeforeCoordination(at: url, isWrite: false)
+
         var coordError: NSError?
         var outcome: Result<(Data, LinkedFileStatIdentity, Bool), Error>?
         let coordinator = NSFileCoordinator(filePresenter: nil)
@@ -439,12 +558,15 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
 
         let chunkSize = 65_536
         var buffer = [UInt8](repeating: 0, count: chunkSize)
+        var eagainRetries = 0
+        let maxEagainRetries = 50
         while true {
             let bytesRead = buffer.withUnsafeMutableBytes { rawBuf -> Int in
                 guard let base = rawBuf.baseAddress else { return 0 }
                 return Darwin.read(fd, base, chunkSize)
             }
             if bytesRead > 0 {
+                eagainRetries = 0
                 if result.count + bytesRead > maxAllowed {
                     throw LinkedFileError.fileTooLarge(maxBytes: maxAllowed)
                 }
@@ -454,7 +576,8 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
             } else {
                 let err = errno
                 if err == EINTR { continue }
-                if err == EAGAIN {
+                if err == EAGAIN && eagainRetries < maxEagainRetries {
+                    eagainRetries += 1
                     usleep(10_000)
                     continue
                 }
@@ -494,14 +617,18 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
     }
 
     private nonisolated func makeStatIdentity(from st: stat) -> LinkedFileStatIdentity {
-        let sec = Double(st.st_mtimespec.tv_sec)
-        let nsec = Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
-        let modDate = sec > 0 ? Date(timeIntervalSince1970: sec + nsec) : nil
+        let sec = Int64(st.st_mtimespec.tv_sec)
+        let nsec = Int64(st.st_mtimespec.tv_nsec)
+        let modDate = sec > 0 ? Date(timeIntervalSince1970: Double(sec) + Double(nsec) / 1_000_000_000.0) : nil
+        let mode = UInt16(st.st_mode & 0o777)
         return LinkedFileStatIdentity(
             deviceID: Int64(st.st_dev),
             inode: UInt64(st.st_ino),
             fileSize: Int64(st.st_size),
-            modifiedAt: modDate
+            modifiedAt: modDate,
+            posixMode: mode == 0 ? 0o600 : mode,
+            mtimeSec: sec,
+            mtimeNsec: nsec
         )
     }
 
@@ -513,6 +640,8 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
         expectedDiskHash: String?,
         forceOverwrite: Bool
     ) throws -> LinkedFileWriteResult {
+        try assertRegularFileNoFollowBeforeCoordination(at: url, isWrite: true)
+
         var coordError: NSError?
         var outcome: Result<LinkedFileWriteResult, Error>?
         let coordinator = NSFileCoordinator(filePresenter: nil)
@@ -541,9 +670,18 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
         expectedDiskHash: String?,
         forceOverwrite: Bool
     ) throws -> LinkedFileWriteResult {
-        // Step 1: Symlink-safe pre-write read to verify S_IFREG, capture (dev, ino),
-        // validate optimistic lock hash, and extract the latest lossless formatting envelope.
-        let (existingBytes, preStat, _) = try readRegularFilePOSIX(at: url)
+        // Step 1: Symlink-safe pre-write read with stability retry to verify S_IFREG, capture
+        // (dev, ino, size, mtime, mode), validate optimistic lock hash, and extract latest envelope.
+        var existingBytes = Data()
+        var preStat = LinkedFileStatIdentity(deviceID: 0, inode: 0, fileSize: 0, modifiedAt: nil)
+        for attempt in 0..<3 {
+            let (bytes, st, unstable) = try readRegularFilePOSIX(at: url)
+            existingBytes = bytes
+            preStat = st
+            if !unstable || attempt == 2 { break }
+            usleep(100_000)
+        }
+
         let currentDiskHash = LinkedMarkdownCodec.sha256Hex(existingBytes)
 
         if !forceOverwrite, let expectedDiskHash, !expectedDiskHash.isEmpty, currentDiskHash != expectedDiskHash {
@@ -554,7 +692,6 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
         do {
             envelope = try LinkedMarkdownCodec.decode(data: existingBytes).envelope
         } catch {
-            // Never overwrite a file whose encoding failed strict validation unless user explicitly forced overwrite.
             guard forceOverwrite else { throw error }
             envelope = .defaultUTF8
         }
@@ -563,7 +700,6 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
         let encodedData = try LinkedMarkdownCodec.encode(pages: pages, envelope: envelope)
         let newDiskHash = LinkedMarkdownCodec.sha256Hex(encodedData)
 
-        // Short-circuit if bytes on disk are already identical.
         if newDiskHash == currentDiskHash {
             return LinkedFileWriteResult(
                 newDiskHash: newDiskHash,
@@ -572,34 +708,35 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
             )
         }
 
-        // Step 3: Check writeability / free space before touching disk.
-        try verifyWritableAndFreeSpace(at: url, requiredBytes: encodedData.count)
+        // Step 3: Verify writeability (symlink-safe via lstat/faccessat) and free space.
+        try verifyWritableAndFreeSpace(at: url, preStat: preStat, requiredBytes: encodedData.count)
 
-        // Step 4: Prefer atomic replacement when parent directory allows temp creation.
-        do {
-            try encodedData.write(to: url, options: .atomic)
-            let postStat = (try? statRegularFileNoFollow(at: url)) ?? preStat
+        // Step 4: Prefer mode-preserving atomic replacement (sibling temp file created with
+        // preStat.posixMode so 0o600 private files are NEVER downgraded to 0o644) with pre-rename
+        // TOCTOU verification (SEC-2). Falls back to Step 5 on parent-dir EPERM/EACCES.
+        switch try attemptModePreservingAtomicWrite(
+            at: url,
+            data: encodedData,
+            preStat: preStat,
+            forceOverwrite: forceOverwrite
+        ) {
+        case .succeeded(let postStat):
             return LinkedFileWriteResult(
                 newDiskHash: newDiskHash,
                 stat: postStat,
                 didReplaceInode: postStat.inode != preStat.inode
             )
-        } catch let nsError as NSError {
-            let isSandboxOrDirPermissionError =
-                (nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileWriteNoPermissionError)
-                || (nsError.domain == NSPOSIXErrorDomain && (nsError.code == Int(EPERM) || nsError.code == Int(EACCES)))
-            guard isSandboxOrDirPermissionError else {
-                throw mapCocoaOrPOSIXError(nsError, isWrite: true)
-            }
+        case .fallbackToInPlace:
+            break
         }
 
         // Step 5: Sandbox single-file fallback — NEVER open with O_TRUNC!
-        // Open O_RDWR | O_NOFOLLOW, verify identical (st_dev, st_ino), write from 0, fsync, then ftruncate.
+        // Open O_RDWR | O_NOFOLLOW, verify identical (dev, ino, size, mtime), write from 0, fsync, then ftruncate.
         let postStat = try writeInPlaceNoTruncFallback(
             at: url,
             data: encodedData,
-            expectedDeviceID: preStat.deviceID,
-            expectedInode: preStat.inode
+            preStat: preStat,
+            forceOverwrite: forceOverwrite
         )
         return LinkedFileWriteResult(
             newDiskHash: newDiskHash,
@@ -608,11 +745,103 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
         )
     }
 
-    private nonisolated func verifyWritableAndFreeSpace(at url: URL, requiredBytes: Int) throws {
-        // Explicit read-only / immutable check on target file.
+    private nonisolated enum AtomicWriteAttempt {
+        case succeeded(LinkedFileStatIdentity)
+        case fallbackToInPlace
+    }
+
+    private nonisolated func attemptModePreservingAtomicWrite(
+        at url: URL,
+        data: Data,
+        preStat: LinkedFileStatIdentity,
+        forceOverwrite: Bool
+    ) throws -> AtomicWriteAttempt {
+        let dir = url.deletingLastPathComponent()
+        let tempURL = dir.appendingPathComponent(".\(url.lastPathComponent).dante-\(UUID().uuidString).tmp")
+        let fd = tempURL.withUnsafeFileSystemRepresentation { cPath -> Int32 in
+            guard let cPath else { return -1 }
+            return Darwin.open(cPath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode_t(preStat.posixMode))
+        }
+        guard fd >= 0 else {
+            let err = errno
+            if err == EPERM || err == EACCES || err == EROFS {
+                return .fallbackToInPlace
+            }
+            throw mapErrno(err, isWrite: true)
+        }
+
+        var cleanupTemp = true
+        defer {
+            if cleanupTemp {
+                try? FileManager.default.removeItem(at: tempURL)
+            }
+        }
+
+        do {
+            // Preserve exact original mode even when process umask is stricter/looser.
+            _ = Darwin.fchmod(fd, mode_t(preStat.posixMode))
+            try writeAllBytes(data, to: fd)
+            if Darwin.fsync(fd) != 0 {
+                let err = errno
+                Darwin.close(fd)
+                throw mapErrno(err, isWrite: true)
+            }
+            Darwin.close(fd)
+        } catch {
+            Darwin.close(fd)
+            throw error
+        }
+
+        // Re-verify target immediately before rename to catch concurrent edits or symlink swaps (SEC-2).
+        var liveSt = stat()
+        let lstatRC = url.withUnsafeFileSystemRepresentation { cPath -> Int32 in
+            guard let cPath else { return -1 }
+            return Darwin.lstat(cPath, &liveSt)
+        }
+        guard lstatRC == 0 else {
+            throw mapErrno(errno, isWrite: true)
+        }
+        guard (liveSt.st_mode & S_IFMT) == S_IFREG else {
+            throw LinkedFileError.nonRegularOrUnsafeFile
+        }
+        if !forceOverwrite {
+            let identityChanged = Int64(liveSt.st_dev) != preStat.deviceID
+                || UInt64(liveSt.st_ino) != preStat.inode
+                || Int64(liveSt.st_size) != preStat.fileSize
+                || Int64(liveSt.st_mtimespec.tv_sec) != preStat.mtimeSec
+                || Int64(liveSt.st_mtimespec.tv_nsec) != preStat.mtimeNsec
+            if identityChanged {
+                throw LinkedFileError.conflictDetected
+            }
+        }
+
+        let renameRC = tempURL.withUnsafeFileSystemRepresentation { src -> Int32 in
+            url.withUnsafeFileSystemRepresentation { dst -> Int32 in
+                guard let src, let dst else { return -1 }
+                return Darwin.rename(src, dst)
+            }
+        }
+        if renameRC != 0 {
+            let err = errno
+            if err == EPERM || err == EACCES {
+                return .fallbackToInPlace
+            }
+            throw mapErrno(err, isWrite: true)
+        }
+        cleanupTemp = false
+        let postStat = (try? statRegularFileNoFollow(at: url)) ?? preStat
+        return .succeeded(postStat)
+    }
+
+    private nonisolated func verifyWritableAndFreeSpace(
+        at url: URL,
+        preStat: LinkedFileStatIdentity,
+        requiredBytes: Int
+    ) throws {
+        // Symlink-safe writability check using faccessat(..., AT_SYMLINK_NOFOLLOW) — never follows symlinks.
         let accessResult = url.withUnsafeFileSystemRepresentation { cPath -> Int32 in
             guard let cPath else { return -1 }
-            return Darwin.access(cPath, W_OK)
+            return Darwin.faccessat(AT_FDCWD, cPath, W_OK, AT_SYMLINK_NOFOLLOW)
         }
         if accessResult != 0 {
             let err = errno
@@ -631,8 +860,8 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
     private nonisolated func writeInPlaceNoTruncFallback(
         at url: URL,
         data: Data,
-        expectedDeviceID: Int64,
-        expectedInode: UInt64
+        preStat: LinkedFileStatIdentity,
+        forceOverwrite: Bool
     ) throws -> LinkedFileStatIdentity {
         let fd = url.withUnsafeFileSystemRepresentation { cPath -> Int32 in
             guard let cPath else { return -1 }
@@ -650,9 +879,17 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw LinkedFileError.nonRegularOrUnsafeFile
         }
-        // Guard against TOCTOU swap between pre-write read and fallback write.
-        guard Int64(st.st_dev) == expectedDeviceID && UInt64(st.st_ino) == expectedInode else {
+        // Guard against both symlink swap and concurrent in-place edit (SEC-2).
+        guard Int64(st.st_dev) == preStat.deviceID && UInt64(st.st_ino) == preStat.inode else {
             throw LinkedFileError.conflictDetected
+        }
+        if !forceOverwrite {
+            let modifiedInPlace = Int64(st.st_size) != preStat.fileSize
+                || Int64(st.st_mtimespec.tv_sec) != preStat.mtimeSec
+                || Int64(st.st_mtimespec.tv_nsec) != preStat.mtimeNsec
+            if modifiedInPlace {
+                throw LinkedFileError.conflictDetected
+            }
         }
         if (st.st_flags & (UInt32(UF_IMMUTABLE) | UInt32(SF_IMMUTABLE))) != 0 {
             throw LinkedFileError.readOnlyFile
@@ -686,14 +923,18 @@ nonisolated struct LinkedFileIO: LinkedFileIOServicing {
             guard let base = rawBuffer.baseAddress else { return }
             var written = 0
             let total = rawBuffer.count
+            var eagainRetries = 0
+            let maxEagainRetries = 50
             while written < total {
                 let n = Darwin.write(fd, base.advanced(by: written), total - written)
                 if n > 0 {
+                    eagainRetries = 0
                     written += n
                 } else if n < 0 {
                     let err = errno
                     if err == EINTR { continue }
-                    if err == EAGAIN {
+                    if err == EAGAIN && eagainRetries < maxEagainRetries {
+                        eagainRetries += 1
                         usleep(10_000)
                         continue
                     }
@@ -777,14 +1018,50 @@ nonisolated struct LinkedFilePersistence: Sendable {
     }
 
     nonisolated func load() -> [LinkedScriptFileRecord] {
-        guard let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
-              values.isRegularFile == true,
-              (values.fileSize ?? 0) <= Self.maxSidecarBytes else {
+        // Symlink-safe bounded read of linked-files.json (SEC-7).
+        let fd = fileURL.withUnsafeFileSystemRepresentation { cPath -> Int32 in
+            guard let cPath else { return -1 }
+            return Darwin.open(cPath, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        }
+        guard fd >= 0 else { return [] }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 0,
+              st.st_size <= Int64(Self.maxSidecarBytes) else {
             return []
         }
-        guard let data = try? Data(contentsOf: fileURL),
-              data.count <= Self.maxSidecarBytes,
-              let decoded = ScriptLibraryJSONCodec.decodeLossyArray(LinkedScriptFileRecord.self, from: data) else {
+
+        var data = Data()
+        data.reserveCapacity(min(Self.maxSidecarBytes, Int(st.st_size)))
+        var chunk = [UInt8](repeating: 0, count: 65_536)
+        var eagainRetries = 0
+        while true {
+            let n = chunk.withUnsafeMutableBytes { rawBuf -> Int in
+                guard let base = rawBuf.baseAddress else { return 0 }
+                return Darwin.read(fd, base, 65_536)
+            }
+            if n > 0 {
+                eagainRetries = 0
+                if data.count + n > Self.maxSidecarBytes { return [] }
+                data.append(contentsOf: chunk[0..<n])
+            } else if n == 0 {
+                break
+            } else {
+                let err = errno
+                if err == EINTR { continue }
+                if err == EAGAIN && eagainRetries < 50 {
+                    eagainRetries += 1
+                    usleep(10_000)
+                    continue
+                }
+                return []
+            }
+        }
+
+        guard let decoded = ScriptLibraryJSONCodec.decodeLossyArray(LinkedScriptFileRecord.self, from: data) else {
             return []
         }
         var seen = Set<UUID>()
@@ -801,7 +1078,14 @@ nonisolated struct LinkedFilePersistence: Sendable {
 
     @discardableResult
     nonisolated func save(_ records: [LinkedScriptFileRecord]) -> Bool {
-        let capped = Array(records.prefix(Self.maxRecordCount))
+        // Deterministic ordering before capping at maxRecordCount (PR-10).
+        let sorted = records.sorted { lhs, rhs in
+            if lhs.linkedAt != rhs.linkedAt {
+                return lhs.linkedAt < rhs.linkedAt
+            }
+            return lhs.scriptID.uuidString < rhs.scriptID.uuidString
+        }
+        let capped = Array(sorted.prefix(Self.maxRecordCount))
         guard let data = try? ScriptLibraryJSONCodec.encode(capped),
               data.count <= Self.maxSidecarBytes else {
             return false
@@ -863,6 +1147,13 @@ nonisolated struct LinkedFilePersistence: Sendable {
             ofItemAtPath: tempURL.path
         )
         #endif
+
+        // Exclude temp file from iCloud / Time Machine backups BEFORE rename so linked-files.json
+        // is excluded from the instant it becomes visible (SEC-7).
+        var mutableTempURL = tempURL
+        var tempResourceValues = URLResourceValues()
+        tempResourceValues.isExcludedFromBackup = true
+        try? mutableTempURL.setResourceValues(tempResourceValues)
 
         let renamed = tempURL.withUnsafeFileSystemRepresentation { src -> Bool in
             fileURL.withUnsafeFileSystemRepresentation { dst -> Bool in

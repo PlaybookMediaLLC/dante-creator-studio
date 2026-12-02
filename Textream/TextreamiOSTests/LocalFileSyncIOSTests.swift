@@ -94,12 +94,6 @@ struct LocalFileSyncIOSTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let model = makeIsolatedModel(in: dir)
-        defer {
-            Task { @MainActor in
-                await model.localFileSync.stopAllWatchers()
-            }
-        }
-
         let mdURL = dir.appendingPathComponent("ios-script.md")
         try Data("---\nproject: reels\n---\n\n# Hook\nInitial mobile line.\n".utf8).write(to: mdURL)
 
@@ -140,7 +134,11 @@ struct LocalFileSyncIOSTests {
         #expect(model.localFileSync.externalReloadCount == reloadsBefore)
         #expect(try String(contentsOf: mdURL, encoding: .utf8) == "---\nproject: reels\n---\n\n# Hook\nEdited in iOS editor.\n")
 
-        // updatePages, addPage, removePage also propagate cleanly
+        // Create another script so `created` is NOT at index 0, then re-select `created` (RC-5 regression!)
+        _ = model.createNewScript(title: "Newer Script", text: "Top of list")
+        if let target = model.scripts.first(where: { $0.id == created.id }) {
+            model.selectScript(target)
+        }
         model.addPage(text: "Second page line.")
         let wrotePage2 = await waitUntil {
             model.localFileSync.completedWriteBackCount >= 2
@@ -149,13 +147,69 @@ struct LocalFileSyncIOSTests {
         let joinedDisk = try String(contentsOf: mdURL, encoding: .utf8)
         #expect(joinedDisk.contains("Second page line."))
 
+        // updatePages & removePage also propagate cleanly
+        model.updatePages(["Page one edited.", "Page two edited."])
+        let wroteUpdatedPages = await waitUntil {
+            model.localFileSync.completedWriteBackCount >= 3
+        }
+        #expect(wroteUpdatedPages)
+        #expect(try String(contentsOf: mdURL, encoding: .utf8).contains("Page two edited."))
+
+        model.removePage(at: 1)
+        let wroteRemovedPage = await waitUntil {
+            model.localFileSync.completedWriteBackCount >= 4
+        }
+        #expect(wroteRemovedPage)
+        #expect(!(try String(contentsOf: mdURL, encoding: .utf8).contains("Page two edited.")))
+
         // External reload collapsing back to single page clamps selectedPageIndex safely
         model.localFileSync.setWriteBackEnabled(false, for: created.id)
+        model.addPage(text: "Temp page")
         try Data("---\nproject: reels\n---\n\nBack to single page.\n".utf8).write(to: mdURL, options: .atomic)
         let clamped = await waitUntil {
             model.script == "Back to single page." && model.selectedPageIndex == 0
         }
         #expect(clamped)
+
+        await model.localFileSync.stopAllWatchers()
+    }
+
+    @Test("P0-2, Conflict Resolution & Inactive Script Reload on iOS")
+    @MainActor
+    func initialScriptLinkConflictResolutionAndInactiveReload() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let model = makeIsolatedModel(in: dir)
+        let mdURL = dir.appendingPathComponent("ios-initial.md")
+        try Data("Initial iOS linked line.\n".utf8).write(to: mdURL)
+
+        // P0-2: Link initially selected welcome script right after init -> watcher attaches immediately
+        let initialID = model.selectedScriptID
+        try await model.linkExistingScript(scriptID: initialID, to: mdURL, writeBackEnabled: false)
+        #expect(model.localFileSync.activeWatcherCount == 1)
+
+        // Diverge locally and on disk -> .conflict -> resolve Use Disk
+        model.script = "Local iOS unsaved draft."
+        try Data("External desktop edit.\n".utf8).write(to: mdURL, options: .atomic)
+        let hitConflict = await waitUntil {
+            model.localFileSync.status(for: initialID)?.isConflict == true
+        }
+        #expect(hitConflict)
+        await model.localFileSync.resolveConflictUseExternal(for: initialID)
+        #expect(model.script == "External desktop edit.")
+
+        // Switch to another script, edit disk while inactive, switch back -> reloads cleanly
+        let other = model.createNewScript(title: "Other", text: "Other script")
+        #expect(model.selectedScriptID == other.id)
+        try Data("Edited while inactive on iOS.\n".utf8).write(to: mdURL, options: .atomic)
+        if let first = model.scripts.first(where: { $0.id == initialID }) {
+            model.selectScript(first)
+        }
+        await model.localFileSync.recheckActiveLinkAndWait()
+        #expect(model.script == "Edited while inactive on iOS.")
+
+        await model.localFileSync.stopAllWatchers()
     }
 
     @Test("AC-3: Missing file preserves local copy, background teardown closes watcher, and delete leaves disk intact")
@@ -194,5 +248,7 @@ struct LocalFileSyncIOSTests {
         let cleaned = await waitUntil { !model.localFileSync.isLinked(second.id) }
         #expect(cleaned)
         #expect(FileManager.default.fileExists(atPath: mdURL.path))
+
+        await model.localFileSync.stopAllWatchers()
     }
 }

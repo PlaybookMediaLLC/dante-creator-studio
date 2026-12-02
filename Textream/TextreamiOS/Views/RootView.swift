@@ -825,6 +825,7 @@ struct RootView: View {
                         UIAccessibility.post(notification: .announcement, argument: message)
                     }
                 )
+                .id(model.selectedScriptID)
             }
 
             if breakdown.shouldDisplayBar {
@@ -995,11 +996,9 @@ struct RootView: View {
     }
 
     private func updateLinkedFileDeferralState() {
-        model.localFileSync.isDeferringExternalReloads =
-            model.isShowingSession
-            || tableRead.isPlaying
-            || tableRead.isSynthesizing
-            || isComposingMarkedText
+        model.localFileSync.setDeferralReason(.prompterSession, active: model.isShowingSession)
+        model.localFileSync.setDeferralReason(.tableRead, active: tableRead.isPlaying || tableRead.isSynthesizing)
+        model.localFileSync.setDeferralReason(.imeComposition, active: isComposingMarkedText)
     }
 
     private func makeLinkedFileActions(for scriptID: UUID) -> LinkedFileViewActions {
@@ -2134,29 +2133,43 @@ private struct ExpandedScriptEditor: View {
                                 model.localFileSync.setWriteBackEnabled(enabled, for: model.selectedScriptID)
                             },
                             onReloadFromDisk: {
+                                let targetID = model.selectedScriptID
                                 Task { @MainActor in
-                                    await model.localFileSync.reloadFromDiskNow(for: model.selectedScriptID)
-                                    draft = model.script
-                                    hasLocalEdits = false
+                                    await model.localFileSync.reloadFromDiskNow(for: targetID)
+                                    if case .synced = model.localFileSync.status(for: targetID) {
+                                        initialScriptSnapshot = model.script
+                                        draft = model.script
+                                        hasLocalEdits = false
+                                    }
                                 }
                             },
                             onWriteToDiskNow: {
                                 commitDraft()
+                                initialScriptSnapshot = draft
+                                hasLocalEdits = false
+                                let targetID = model.selectedScriptID
                                 Task { @MainActor in
-                                    await model.localFileSync.writeToDiskNow(for: model.selectedScriptID)
+                                    await model.localFileSync.writeToDiskNow(for: targetID)
                                 }
                             },
                             onResolveUseExternal: {
+                                let targetID = model.selectedScriptID
                                 Task { @MainActor in
-                                    await model.localFileSync.resolveConflictUseExternal(for: model.selectedScriptID)
-                                    draft = model.script
-                                    hasLocalEdits = false
+                                    await model.localFileSync.resolveConflictUseExternal(for: targetID)
+                                    if case .synced = model.localFileSync.status(for: targetID) {
+                                        initialScriptSnapshot = model.script
+                                        draft = model.script
+                                        hasLocalEdits = false
+                                    }
                                 }
                             },
                             onResolveKeepLocal: {
                                 commitDraft()
+                                initialScriptSnapshot = draft
+                                hasLocalEdits = false
+                                let targetID = model.selectedScriptID
                                 Task { @MainActor in
-                                    await model.localFileSync.resolveConflictKeepLocal(for: model.selectedScriptID)
+                                    await model.localFileSync.resolveConflictKeepLocal(for: targetID)
                                 }
                             },
                             onRetry: {
@@ -2177,6 +2190,7 @@ private struct ExpandedScriptEditor: View {
                             UIAccessibility.post(notification: .announcement, argument: message)
                         }
                     )
+                    .id(model.selectedScriptID)
                     .padding(.horizontal, 14)
                 }
 
@@ -2210,6 +2224,9 @@ private struct ExpandedScriptEditor: View {
                         onSelectionHasTextChanged: { hasSelection, range in
                             editorHasSelection = hasSelection
                             capturedSelectionRange = range
+                        },
+                        onMarkedTextStateChanged: { composing in
+                            model.localFileSync.setDeferralReason(.imeComposition, active: composing)
                         },
                         onTapDiagnostic: { diagnostic in
                             inspectedDiagnostic = diagnostic
@@ -2331,17 +2348,8 @@ private struct ExpandedScriptEditor: View {
                 .presentationDragIndicator(.visible)
                 .preferredColorScheme(model.appAppearance.colorScheme)
             }
-            .onChange(of: model.script) { _, updated in
-                if !hasLocalEdits && draft != updated {
-                    draft = updated
-                    initialScriptSnapshot = updated
-                }
-            }
             .onChange(of: hasLocalEdits) { _, edited in
-                model.localFileSync.isDeferringExternalReloads = edited
-            }
-            .onDisappear {
-                model.localFileSync.isDeferringExternalReloads = false
+                model.localFileSync.setDeferralReason(.expandedDraft, active: edited)
             }
             .fileImporter(
                 isPresented: $isRelocatingLinkedFile,
@@ -2411,6 +2419,8 @@ private struct ExpandedScriptEditor: View {
             speakabilityAnalysisTask?.cancel()
             formatUndoTask?.cancel()
             commitDraft()
+            model.localFileSync.setDeferralReason(.expandedDraft, active: false)
+            model.localFileSync.setDeferralReason(.imeComposition, active: false)
         }
     }
 

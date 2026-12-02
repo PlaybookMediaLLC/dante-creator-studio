@@ -52,7 +52,7 @@ struct LinkedFileViewActions {
 
 /// Leaf observer view placed in macOS `editorCanvas` or iOS `editorPanel` /
 /// `ExpandedScriptEditor`. Reading `viewState` here isolates SwiftUI invalidation
-/// from parent editor canvases.
+/// from parent editor canvases. Callers should attach `.id(viewState.scriptID)`.
 struct LinkedFileEditorChrome: View {
     let viewState: LinkedScriptFileViewState
     let compact: Bool
@@ -63,12 +63,7 @@ struct LinkedFileEditorChrome: View {
 
     @State private var isShowingInspector = false
     @State private var lastAnnouncedReloadAt: Date = .distantPast
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var palette: DantePalette {
-        DantePalette(colorScheme: colorScheme)
-    }
 
     var body: some View {
         let presentation = viewState.presentation
@@ -145,6 +140,7 @@ struct LinkedFileSubBar: View, Equatable {
             && lhs.isInspectorPresented == rhs.isInspectorPresented
     }
 
+    @State private var pendingRelocateAfterDismiss = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -162,41 +158,75 @@ struct LinkedFileSubBar: View, Equatable {
         let strokeColor: Color = colorSchemeContrast == .increased
             ? visual.tint.opacity(0.85)
             : palette.borderSubtle
+        let pillBackground: Color = compact ? palette.canvasBackground : palette.surface
 
         HStack(spacing: 8) {
-            Button {
+            let pillButton = Button {
                 onPopoverOpened?()
                 isInspectorPresented.toggle()
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: visual.symbolName)
-                        .font(compact ? .caption.weight(.semibold) : .system(size: 11, weight: .semibold))
-                        .foregroundStyle(visual.tint)
-                        .accessibilityHidden(true)
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        // Two-row reflow so displayFileName is never crushed to 0pt at AX1–AX5 (UI-5).
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Image(systemName: visual.symbolName)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(visual.tint)
+                                    .accessibilityHidden(true)
 
-                    Text(state.displayFileName)
-                        .font(compact ? .caption.weight(.semibold) : .system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                                Text(state.displayFileName)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
 
-                    Text(visual.badgeText)
-                        .font(compact ? .caption2.weight(.semibold) : .system(size: 10, weight: .semibold))
-                        .foregroundStyle(visual.tint)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(visual.tint.opacity(0.14), in: Capsule())
-                        .fixedSize()
+                                Spacer(minLength: 4)
 
-                    Image(systemName: "chevron.down")
-                        .font(compact ? .caption2.weight(.bold) : .system(size: 8.5, weight: .bold))
-                        .foregroundStyle(palette.textTertiary)
-                        .accessibilityHidden(true)
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(palette.textTertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(visual.badgeText)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(visual.tint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(visual.tint.opacity(0.14), in: Capsule())
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            Image(systemName: visual.symbolName)
+                                .font(compact ? .caption.weight(.semibold) : .system(size: 11, weight: .semibold))
+                                .foregroundStyle(visual.tint)
+                                .accessibilityHidden(true)
+
+                            Text(state.displayFileName)
+                                .font(compact ? .caption.weight(.semibold) : .system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+
+                            Text(visual.badgeText)
+                                .font(compact ? .caption2.weight(.semibold) : .system(size: 10, weight: .semibold))
+                                .foregroundStyle(visual.tint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(visual.tint.opacity(0.14), in: Capsule())
+                                .fixedSize()
+
+                            Image(systemName: "chevron.down")
+                                .font(compact ? .caption2.weight(.bold) : .system(size: 8.5, weight: .bold))
+                                .foregroundStyle(palette.textTertiary)
+                                .accessibilityHidden(true)
+                        }
+                    }
                 }
                 .padding(.horizontal, compact ? 10 : 8)
                 .padding(.vertical, compact ? 8 : 4)
                 .frame(minHeight: compact ? 44 : 24)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(pillBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(strokeColor, lineWidth: colorSchemeContrast == .increased ? 1.5 : 1)
@@ -206,14 +236,49 @@ struct LinkedFileSubBar: View, Equatable {
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Linked file \(state.displayFileName)")
-            .accessibilityValue(visual.accessibilitySummary(writeBackEnabled: state.writeBackEnabled))
+            .accessibilityValue(visual.accessibilitySummary(state: state))
             .accessibilityHint("Opens linked file sync options")
-            .popover(isPresented: $isInspectorPresented, arrowEdge: .bottom) {
-                LinkedFileInspectorPopover(
-                    state: state,
-                    actions: actions,
-                    onDismiss: { isInspectorPresented = false }
-                )
+
+            if compact {
+                // Use native `.sheet(onDismiss:)` on compact iOS so Relocate File… never
+                // collides with a dismissing modal popover (UI-3).
+                pillButton
+                    .sheet(
+                        isPresented: $isInspectorPresented,
+                        onDismiss: {
+                            if pendingRelocateAfterDismiss {
+                                pendingRelocateAfterDismiss = false
+                                actions.onRelocate()
+                            }
+                        }
+                    ) {
+                        LinkedFileInspectorPopover(
+                            state: state,
+                            compact: true,
+                            actions: actions,
+                            onDismiss: { isInspectorPresented = false },
+                            onRequestRelocate: {
+                                pendingRelocateAfterDismiss = true
+                                isInspectorPresented = false
+                            }
+                        )
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                    }
+            } else {
+                pillButton
+                    .popover(isPresented: $isInspectorPresented, arrowEdge: .bottom) {
+                        LinkedFileInspectorPopover(
+                            state: state,
+                            compact: false,
+                            actions: actions,
+                            onDismiss: { isInspectorPresented = false },
+                            onRequestRelocate: {
+                                isInspectorPresented = false
+                                actions.onRelocate()
+                            }
+                        )
+                    }
             }
 
             if !compact && !dynamicTypeSize.isAccessibilitySize {
@@ -241,12 +306,14 @@ struct LinkedFileSubBar: View, Equatable {
     }
 }
 
-// MARK: - Linked File Inspector Popover
+// MARK: - Linked File Inspector Popover / Sheet
 
 struct LinkedFileInspectorPopover: View {
     let state: LinkedFilePresentationState
+    let compact: Bool
     let actions: LinkedFileViewActions
     let onDismiss: () -> Void
+    let onRequestRelocate: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -260,8 +327,8 @@ struct LinkedFileInspectorPopover: View {
 
     var body: some View {
         let visual = statusVisual
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+        let content = ScrollView {
+            VStack(alignment: .leading, spacing: compact ? 14 : 12) {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: visual.symbolName)
                         .font(.subheadline.weight(.semibold))
@@ -271,7 +338,7 @@ struct LinkedFileInspectorPopover: View {
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(state.displayFileName)
-                            .font(.subheadline.weight(.semibold))
+                            .font(compact ? .headline : .subheadline.weight(.semibold))
                             .foregroundStyle(palette.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                         if !state.parentDisplay.isEmpty {
@@ -281,11 +348,31 @@ struct LinkedFileInspectorPopover: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Text(visual.detailLine)
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundStyle(visual.tint)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
+
+                    if compact {
+                        Button("Done") {
+                            onDismiss()
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                    }
+                }
+
+                if state.isDeferredDuringSession {
+                    Label("External edit queued until editing or prompter stops.", systemImage: "clock.badge.exclamationmark")
+                        .font(.caption)
+                        .foregroundStyle(palette.statusWarningText)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let notice = state.lastReloadNotice {
+                    Label(notice, systemImage: "arrow.down.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(palette.statusSuccess)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Divider()
@@ -298,7 +385,7 @@ struct LinkedFileInspectorPopover: View {
                             set: { actions.onToggleWriteBack($0) }
                         )
                     )
-                    .font(.footnote.weight(.medium))
+                    .font(compact ? .subheadline.weight(.medium) : .footnote.weight(.medium))
 
                     Text(
                         state.writeBackEnabled
@@ -329,20 +416,21 @@ struct LinkedFileInspectorPopover: View {
                         actions.onWriteToDiskNow()
                     } label: {
                         Label("Write to File Now", systemImage: "square.and.arrow.up")
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: compact ? 44 : nil, alignment: .leading)
                     }
                     .buttonStyle(.borderedProminent)
                 }
 
                 Divider()
 
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: compact ? 2 : 6) {
                     Button {
                         onDismiss()
                         actions.onReloadFromDisk()
                     } label: {
                         Label("Reload from File", systemImage: "arrow.clockwise")
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: compact ? 44 : nil, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Reload script from \(state.displayFileName)")
@@ -353,17 +441,18 @@ struct LinkedFileInspectorPopover: View {
                             onReveal()
                         } label: {
                             Label("Reveal in Finder", systemImage: "folder")
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(maxWidth: .infinity, minHeight: compact ? 44 : nil, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
                     }
 
                     Button {
-                        onDismiss()
-                        actions.onRelocate()
+                        onRequestRelocate()
                     } label: {
                         Label("Relocate File…", systemImage: "doc.badge.gearshape")
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: compact ? 44 : nil, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
 
@@ -373,17 +462,24 @@ struct LinkedFileInspectorPopover: View {
                         onDismiss()
                         actions.onUnlink()
                     } label: {
-                        Label("Unlink (Keep Local Copy)", systemImage: "link.badge.minus")
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Label("Unlink (Keep Local Copy)", systemImage: "minus.circle")
+                            .frame(maxWidth: .infinity, minHeight: compact ? 44 : nil, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                 }
-                .font(.footnote)
+                .font(compact ? .subheadline : .footnote)
             }
-            .padding(14)
+            .padding(compact ? 18 : 14)
         }
-        .frame(minWidth: 270, idealWidth: 300, maxWidth: 340)
-        .frame(maxHeight: 420)
+
+        if compact {
+            content
+        } else {
+            content
+                .frame(minWidth: 270, idealWidth: 300, maxWidth: 340)
+                .frame(maxHeight: 420)
+        }
     }
 }
 
@@ -425,7 +521,7 @@ struct LinkedFileAlertBanner: View, Equatable {
             let diskWords = "\(conflict.diskWordCount) \(conflict.diskWordCount == 1 ? "word" : "words")"
             let localWords = "\(conflict.localWordCount) \(conflict.localWordCount == 1 ? "word" : "words")"
             if let mod = conflict.diskModifiedAt {
-                return "Disk: \(diskWords) (\(Self.relativeTime(mod))) · Dante: \(localWords)"
+                return "Disk: \(diskWords) (\(LinkedFileStatusVisual.relativeTime(mod))) · Dante: \(localWords)"
             }
             return "Disk: \(diskWords) · Dante: \(localWords)"
         }()
@@ -452,7 +548,7 @@ struct LinkedFileAlertBanner: View, Equatable {
             } label: {
                 Text("Use Disk Version")
                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
-                    .frame(minHeight: compact ? 36 : nil)
+                    .frame(minHeight: compact ? 44 : nil)
             }
             .buttonStyle(.bordered)
             .accessibilityLabel("Use disk version from \(state.displayFileName)")
@@ -462,7 +558,7 @@ struct LinkedFileAlertBanner: View, Equatable {
             } label: {
                 Text("Keep Dante & Overwrite Disk")
                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
-                    .frame(minHeight: compact ? 36 : nil)
+                    .frame(minHeight: compact ? 44 : nil)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityLabel("Keep Dante version and overwrite \(state.displayFileName)")
@@ -498,7 +594,7 @@ struct LinkedFileAlertBanner: View, Equatable {
             } label: {
                 Text("Retry")
                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
-                    .frame(minHeight: compact ? 36 : nil)
+                    .frame(minHeight: compact ? 44 : nil)
             }
             .buttonStyle(.bordered)
             .accessibilityLabel("Retry accessing \(state.displayFileName)")
@@ -508,7 +604,7 @@ struct LinkedFileAlertBanner: View, Equatable {
             } label: {
                 Text("Relocate…")
                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
-                    .frame(minHeight: compact ? 36 : nil)
+                    .frame(minHeight: compact ? 44 : nil)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityLabel("Relocate \(state.displayFileName)")
@@ -518,7 +614,7 @@ struct LinkedFileAlertBanner: View, Equatable {
             } label: {
                 Text("Unlink")
                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
-                    .frame(minHeight: compact ? 36 : nil)
+                    .frame(minHeight: compact ? 44 : nil)
             }
             .buttonStyle(.bordered)
             .accessibilityLabel("Unlink \(state.displayFileName) and keep local copy")
@@ -529,16 +625,22 @@ struct LinkedFileAlertBanner: View, Equatable {
 
     @ViewBuilder
     private func adaptiveButtonGroup<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        // ViewThatFits guarantees 375pt iPhone conflict buttons never overflow horizontally (UI-5).
         if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 content()
             }
-            .controlSize(.small)
+            .controlSize(compact ? .regular : .small)
         } else {
-            HStack(spacing: 6) {
-                content()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    content()
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    content()
+                }
             }
-            .controlSize(.small)
+            .controlSize(compact ? .regular : .small)
         }
     }
 
@@ -577,17 +679,6 @@ struct LinkedFileAlertBanner: View, Equatable {
                 .strokeBorder(borderColor, lineWidth: colorSchemeContrast == .increased ? 1.5 : 1)
         )
     }
-
-    private static func relativeTime(_ date: Date) -> String {
-        let elapsed = max(0, Int(Date().timeIntervalSince(date)))
-        if elapsed < 5 { return "just now" }
-        if elapsed < 60 { return "\(elapsed)s ago" }
-        let mins = elapsed / 60
-        if mins < 60 { return "\(mins)m ago" }
-        let hours = mins / 60
-        if hours < 24 { return "\(hours)h ago" }
-        return "\(hours / 24)d ago"
-    }
 }
 
 // MARK: - Semantic Visual Mapping (WCAG 1.4.1 & AA Contrast)
@@ -598,15 +689,18 @@ private struct LinkedFileStatusVisual {
     let detailLine: String
     let tint: Color
 
-    func accessibilitySummary(writeBackEnabled: Bool) -> String {
-        let mode = writeBackEnabled ? "Two-way sync" : "Read-only watch"
+    func accessibilitySummary(state: LinkedFilePresentationState) -> String {
+        let mode = state.writeBackEnabled ? "Two-way sync" : "Read-only watch"
+        if case .synced = state.status {
+            return "\(mode), synced"
+        }
         return "\(mode), \(badgeText)"
     }
 
     static func resolve(state: LinkedFilePresentationState, palette: DantePalette) -> LinkedFileStatusVisual {
         switch state.status {
         case .synced(let lastSynced):
-            let rel = formattedLastSynced(lastSynced)
+            let rel = relativeTime(lastSynced)
             if state.writeBackEnabled {
                 return LinkedFileStatusVisual(
                     symbolName: "arrow.triangle.2.circlepath.circle.fill",
@@ -649,7 +743,7 @@ private struct LinkedFileStatusVisual {
         }
     }
 
-    private static func formattedLastSynced(_ date: Date) -> String {
+    static func relativeTime(_ date: Date) -> String {
         let elapsed = max(0, Int(Date().timeIntervalSince(date)))
         if elapsed < 5 { return "just now" }
         if elapsed < 60 { return "\(elapsed)s ago" }
