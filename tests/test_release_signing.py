@@ -241,6 +241,11 @@ class ReleaseSigningTests(unittest.TestCase):
             self.assertNotIn("--deep", signed_events[idx])
         self.assertIn("--preserve-metadata=entitlements", signed_events[idx_downloader])
 
+        archive_events = [e for e in events if e[:2] == ["xcodebuild", "archive"]]
+        self.assertEqual(len(archive_events), 2)
+        for archive_cmd in archive_events:
+            self.assertNotIn("BUILD_LIBRARY_FOR_DISTRIBUTION=YES", archive_cmd)
+
     def test_expected_version_mismatch_fails_before_signing(self):
         result, events = self.run_build(
             REQUIRE_NOTARIZATION="1",

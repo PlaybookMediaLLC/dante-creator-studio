@@ -85,7 +85,7 @@ final class RecordingCueScheduler {
 
     @ObservationIgnored private let routingCoordinator: AudioRoutingCoordinator
     @ObservationIgnored private let appleSpeechEngine: AppleSpeechEngine
-    @ObservationIgnored private let audioEngine = AVAudioEngine()
+    @ObservationIgnored private var audioEngine: AVAudioEngine?
     @ObservationIgnored private let playerNode = AVAudioPlayerNode()
     @ObservationIgnored private let canonicalFormat: AVAudioFormat
     @ObservationIgnored private var isGraphPrepared = false
@@ -118,9 +118,11 @@ final class RecordingCueScheduler {
     /// Connects `playerNode -> mainMixerNode` once at fixed 48 kHz mono Float32 before capture starts.
     func prepareFixedFormatGraphIfNeeded() {
         guard !isGraphPrepared else { return }
-        audioEngine.attach(playerNode)
-        audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: canonicalFormat)
-        audioEngine.prepare()
+        let engine = audioEngine ?? AVAudioEngine()
+        audioEngine = engine
+        engine.attach(playerNode)
+        engine.connect(playerNode, to: engine.mainMixerNode, format: canonicalFormat)
+        engine.prepare()
         isGraphPrepared = true
     }
 
@@ -149,10 +151,10 @@ final class RecordingCueScheduler {
         activeDynamicTask?.cancel()
         activeDynamicTask = nil
         pendingQueue.removeAll()
-        if playerNode.isPlaying {
+        if isGraphPrepared, playerNode.isPlaying {
             playerNode.stop()
         }
-        if audioEngine.isRunning {
+        if let audioEngine, audioEngine.isRunning {
             audioEngine.pause()
         }
         isPlayingCue = false
@@ -308,7 +310,7 @@ final class RecordingCueScheduler {
               !uid.isEmpty,
               let deviceID = AudioRoutePolicy.macOSAudioDeviceID(forUID: uid),
               deviceID != AudioRoutePolicy.macOSDefaultOutputDeviceID(),
-              let outputUnit = audioEngine.outputNode.audioUnit
+              let outputUnit = audioEngine?.outputNode.audioUnit
         else {
             return false
         }
@@ -359,7 +361,7 @@ final class RecordingCueScheduler {
         }
 
         do {
-            if !audioEngine.isRunning {
+            if let audioEngine, !audioEngine.isRunning {
                 try audioEngine.start()
             }
         } catch {
