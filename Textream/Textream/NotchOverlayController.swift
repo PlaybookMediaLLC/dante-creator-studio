@@ -1980,10 +1980,46 @@ struct StudioTakeSummaryView: View {
     let palette: DantePalette
     var isSavedToHistory: Bool = false
     var onRequestExport: ((TakeExportFormat, TakeTranscriptRecord) -> Void)? = nil
+    var roughCutSummary: RoughCutSummary? = nil
+    var compact: Bool = false
+    var interactive: Bool = true
     @State private var didCopy = false
+    @State private var computedRoughCut: RoughCutSummary?
+
+    init(
+        summary: TakeSummary,
+        takeRecord: TakeTranscriptRecord? = nil,
+        palette: DantePalette,
+        isSavedToHistory: Bool = false,
+        onRequestExport: ((TakeExportFormat, TakeTranscriptRecord) -> Void)? = nil,
+        roughCutSummary: RoughCutSummary? = nil,
+        compact: Bool = false,
+        interactive: Bool = true
+    ) {
+        self.summary = summary
+        self.takeRecord = takeRecord
+        self.palette = palette
+        self.isSavedToHistory = isSavedToHistory
+        self.onRequestExport = onRequestExport
+        self.roughCutSummary = roughCutSummary
+        self.compact = compact
+        self.interactive = interactive
+        if roughCutSummary == nil, let record = takeRecord, !record.wordTimings.isEmpty {
+            let built = RoughCutBuilder.build(from: record).summary
+            _computedRoughCut = State(initialValue: built.isAvailable ? built : nil)
+        } else {
+            _computedRoughCut = State(initialValue: nil)
+        }
+    }
+
+    private var activeRoughCutSummary: RoughCutSummary? {
+        if let roughCutSummary { return roughCutSummary.isAvailable ? roughCutSummary : nil }
+        if let computedRoughCut { return computedRoughCut.isAvailable ? computedRoughCut : nil }
+        return nil
+    }
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: compact ? 4 : 6) {
             HStack(spacing: 8) {
                 Text("\(summary.formattedDuration) · \(summary.averageWPM) WPM")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -1995,48 +2031,107 @@ struct StudioTakeSummaryView: View {
                 }
             }
 
-            HStack(spacing: 6) {
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(summary.formattedSummaryText, forType: .string)
-                    didCopy = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                        didCopy = false
-                    }
-                } label: {
-                    summaryChip(didCopy ? "Copied" : "Copy", accent: didCopy)
+            if let roughCut = activeRoughCutSummary {
+                HStack(spacing: 5) {
+                    Image(systemName: roughCut.hasCuts ? "scissors" : "checkmark.circle")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(roughCut.hasCuts ? palette.statusSuccess : palette.accentText)
+                    Text(compact ? roughCut.compactBadgeText : roughCut.badgeText)
+                        .font(.system(size: compact ? 10 : 10.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(compact ? 1 : 2)
+                        .multilineTextAlignment(.center)
+                        .truncationMode(.tail)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Copy take summary")
-                .accessibilityValue(didCopy ? "Copied" : "")
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(palette.surface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(roughCut.accessibilityDescription)
+                .help(roughCut.badgeText)
+            }
 
-                if let record = takeRecord {
-                    if !record.wordTimings.isEmpty {
-                        Button {
-                            if let onRequestExport {
-                                onRequestExport(.srt, record)
-                            } else {
-                                TextreamService.shared.exportLastTake(format: .srt, record: record)
-                            }
-                        } label: {
-                            summaryChip(".SRT", accent: false)
+            if interactive {
+                HStack(spacing: 6) {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(summary.formattedSummaryText, forType: .string)
+                        didCopy = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                            didCopy = false
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Export SubRip Captions (.srt)")
+                    } label: {
+                        summaryChip(didCopy ? "Copied" : "Copy", accent: didCopy)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Copy take summary")
+                    .accessibilityValue(didCopy ? "Copied" : "")
 
-                    if !record.wordTimings.isEmpty || !record.markers.isEmpty {
-                        Button {
-                            if let onRequestExport {
-                                onRequestExport(.fcpxml, record)
-                            } else {
-                                TextreamService.shared.exportLastTake(format: .fcpxml, record: record)
+                    if let record = takeRecord {
+                        if !record.wordTimings.isEmpty {
+                            Button {
+                                triggerExport(.srt, record: record)
+                            } label: {
+                                summaryChip(".SRT", accent: false)
                             }
-                        } label: {
-                            summaryChip("FCPXML", accent: false)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Export SubRip Captions (.srt)")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Export Final Cut Pro Markers (.fcpxml)")
+
+                        if !record.wordTimings.isEmpty || !record.markers.isEmpty {
+                            Button {
+                                triggerExport(.fcpxml, record: record)
+                            } label: {
+                                summaryChip("FCPXML", accent: false)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Export Final Cut Pro Markers (.fcpxml)")
+                            .help("Export Markers Only (.fcpxml)")
+                        }
+
+                        if !record.wordTimings.isEmpty {
+                            Menu {
+                                ForEach(TakeExportFormat.roughCutFormats) { format in
+                                    Button(format.label) {
+                                        triggerExport(format, record: record)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "scissors")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundStyle(palette.accentText)
+                                    Text("Rough Cut")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(palette.accentText)
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 7.5, weight: .bold))
+                                        .foregroundStyle(palette.textTertiary)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(palette.surface)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                                )
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                            .accessibilityLabel("Export Rough Cut timeline")
+                            .accessibilityHint("Choose Final Cut Pro XML, Final Cut Pro XML with disabled retakes, or CMX 3600 EDL")
+                            .help("Export pre-cut Rough Cut timeline (.fcpxml or .edl)")
+                        }
                     }
                 }
             }
@@ -2046,6 +2141,30 @@ struct StudioTakeSummaryView: View {
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(palette.textTertiary)
             }
+        }
+        .onAppear {
+            resolveRoughCutIfNeeded()
+        }
+        .onChange(of: takeRecord?.id) { _, _ in
+            resolveRoughCutIfNeeded()
+        }
+    }
+
+    private func resolveRoughCutIfNeeded() {
+        guard roughCutSummary == nil else { return }
+        if let record = takeRecord, !record.wordTimings.isEmpty {
+            let built = RoughCutBuilder.build(from: record).summary
+            computedRoughCut = built.isAvailable ? built : nil
+        } else {
+            computedRoughCut = nil
+        }
+    }
+
+    private func triggerExport(_ format: TakeExportFormat, record: TakeTranscriptRecord) {
+        if let onRequestExport {
+            onRequestExport(format, record)
+        } else {
+            TextreamService.shared.exportLastTake(format: format, record: record)
         }
     }
 
@@ -2728,7 +2847,8 @@ struct NotchOverlayView: View {
     }
 
     private var effectiveTextAreaHeight: CGFloat {
-        max(NotchSettings.shared.textAreaHeight, content.isInlineEditing ? 190 : 0)
+        let floorHeight: CGFloat = content.isInlineEditing ? 190 : (isDone ? 144 : 0)
+        return max(NotchSettings.shared.textAreaHeight, floorHeight)
     }
 
     // Interpolated values based on expansion
@@ -3012,10 +3132,17 @@ struct NotchOverlayView: View {
 
     private func scheduleAutoDismiss() {
         cancelAutoDismiss()
+        // Never auto-dismiss while VoiceOver is active so keyboard/screen-reader users can inspect and export.
+        guard !NSWorkspace.shared.isVoiceOverEnabled else { return }
         let restartRev = content.takeRestartRevision
+        let hasRoughCutActions = takeSession.finalizedSnapshot?.roughCutSummary?.isAvailable == true
+        let initialDwellMs = hasRoughCutActions ? 4_500 : 1_500
         autoDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1500))
-            while !Task.isCancelled && isHoveringDoneSummary {
+            try? await Task.sleep(for: .milliseconds(initialDwellMs))
+            while !Task.isCancelled
+                    && (isHoveringDoneSummary
+                        || NSWorkspace.shared.isVoiceOverEnabled
+                        || NSApp.windows.contains(where: { $0.level == .popUpMenu && $0.isVisible })) {
                 try? await Task.sleep(for: .milliseconds(150))
             }
             guard !Task.isCancelled,
@@ -3824,7 +3951,9 @@ struct NotchOverlayView: View {
                             onRequestExport: { format, record in
                                 requestDismiss()
                                 TextreamService.shared.exportLastTake(format: format, record: record)
-                            }
+                            },
+                            roughCutSummary: snapshot.roughCutSummary,
+                            compact: true
                         )
                     }
                 }
@@ -4288,10 +4417,16 @@ struct FloatingOverlayView: View {
 
     private func scheduleAutoDismiss() {
         cancelAutoDismiss()
+        guard !NSWorkspace.shared.isVoiceOverEnabled else { return }
         let restartRev = content.takeRestartRevision
+        let hasRoughCutActions = !followingCursor && takeSession.finalizedSnapshot?.roughCutSummary?.isAvailable == true
+        let initialDwellMs = hasRoughCutActions ? 4_500 : 1_500
         autoDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1500))
-            while !Task.isCancelled && isHoveringDoneSummary {
+            try? await Task.sleep(for: .milliseconds(initialDwellMs))
+            while !Task.isCancelled
+                    && (isHoveringDoneSummary
+                        || NSWorkspace.shared.isVoiceOverEnabled
+                        || NSApp.windows.contains(where: { $0.level == .popUpMenu && $0.isVisible })) {
                 try? await Task.sleep(for: .milliseconds(150))
             }
             guard !Task.isCancelled,
@@ -5064,7 +5199,10 @@ struct FloatingOverlayView: View {
                             onRequestExport: { format, record in
                                 requestDismiss()
                                 TextreamService.shared.exportLastTake(format: format, record: record)
-                            }
+                            },
+                            roughCutSummary: snapshot.roughCutSummary,
+                            compact: true,
+                            interactive: !followingCursor
                         )
                     }
                 }

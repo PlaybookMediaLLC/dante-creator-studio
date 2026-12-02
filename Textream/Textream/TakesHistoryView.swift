@@ -365,7 +365,7 @@ struct TakesHistoryView: View {
 
                 Spacer(minLength: 4)
 
-                ForEach(TakeExportFormat.allCases) { format in
+                ForEach(TakeExportFormat.markerAndCaptionFormats) { format in
                     let formatDisabled = isFormatDisabled(format, for: entry, isMissingSidecar: isMissingSidecar)
                     let hint = helpText(for: format, entry: entry, isMissingSidecar: isMissingSidecar)
                     Button {
@@ -399,6 +399,14 @@ struct TakesHistoryView: View {
                     .accessibilityHint(hint)
                     .help(hint)
                 }
+            }
+
+            if entry.hasCaptions && !isMissingSidecar {
+                roughCutRow(
+                    for: entry,
+                    takeNumber: takeNumber,
+                    exportBaseTitle: exportBaseTitle
+                )
             }
 
             if isMissingSidecar {
@@ -570,18 +578,86 @@ struct TakesHistoryView: View {
         return palette.statusSuccess
     }
 
+    private func roughCutRow(
+        for entry: PersistedTakeEntry,
+        takeNumber: Int,
+        exportBaseTitle: String
+    ) -> some View {
+        let roughCut = store.roughCutSummary(for: entry.id)
+        let compactLabel = roughCut?.compactBadgeText ?? "Rough Cut ready"
+        let fullTooltip = roughCut?.badgeText ?? "Export auto-cut rough-cut timeline (.fcpxml or .edl)"
+        let spokenSummary = roughCut?.accessibilityDescription ?? "Rough cut ready for export."
+
+        return HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: roughCut?.hasCuts == false ? "checkmark.circle" : "scissors")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(roughCut?.hasCuts == true ? palette.statusSuccess : palette.accentText)
+                Text(compactLabel)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spokenSummary)
+            .help(fullTooltip)
+
+            Spacer(minLength: 4)
+
+            Menu {
+                ForEach(TakeExportFormat.roughCutFormats) { format in
+                    Button(format.label) {
+                        if let record = store.loadRecord(for: entry.id) {
+                            onRequestExport(
+                                record,
+                                format,
+                                settings.takeExportFrameRate,
+                                exportBaseTitle,
+                                takeNumber
+                            )
+                        } else {
+                            store.refreshSidecarAvailability()
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "scissors")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text("Rough Cut")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 7.5, weight: .bold))
+                }
+                .foregroundStyle(palette.accentText)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3.5)
+                .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .accessibilityLabel("Export Take \(takeNumber) Rough Cut")
+            .accessibilityHint("Choose Final Cut Pro XML, Final Cut Pro XML with disabled retakes, or CMX 3600 EDL")
+            .help("Export pre-cut Rough Cut timeline (.fcpxml or .edl) at \(settings.takeExportFrameRate) fps")
+        }
+        .padding(.top, 2)
+        .task(id: entry.id) {
+            store.hydrateRoughCutSummaryIfNeeded(for: entry)
+        }
+    }
+
     private func isFormatDisabled(
         _ format: TakeExportFormat,
         for entry: PersistedTakeEntry,
         isMissingSidecar: Bool
     ) -> Bool {
         if isMissingSidecar { return true }
-        switch format {
-        case .srt, .vtt:
-            return !entry.hasCaptions
-        case .fcpxml, .edl, .premiereCSV:
-            return !entry.hasMarkers
-        }
+        return !format.isEnabled(hasCaptions: entry.hasCaptions, hasMarkers: entry.hasMarkers)
     }
 
     private func helpText(
@@ -592,13 +668,7 @@ struct TakesHistoryView: View {
         if isMissingSidecar {
             return "Sidecar file missing"
         }
-        if (format == .srt || format == .vtt) && !entry.hasCaptions {
-            return "No spoken word timings recorded for this take"
-        }
-        if (format == .fcpxml || format == .edl || format == .premiereCSV) && !entry.hasMarkers {
-            return "No timeline markers recorded for this take"
-        }
-        return "Export as \(format.label)"
+        return format.disabledHelpText(hasCaptions: entry.hasCaptions, hasMarkers: entry.hasMarkers)
     }
 
     private func formattedTimestamp(_ date: Date) -> String {

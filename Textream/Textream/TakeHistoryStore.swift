@@ -40,6 +40,8 @@ final class TakeHistoryStore {
     private(set) var loadResult: TakeHistoryLoadResult = .missing
     private(set) var latestExportableEntry: PersistedTakeEntry? = nil
     private(set) var missingSidecarIDs: Set<UUID> = []
+    private(set) var roughCutSummariesByID: [UUID: RoughCutSummary] = [:]
+    @ObservationIgnored private var roughCutHydrationInFlight: Set<UUID> = []
 
     init(
         persistence: TakeHistoryPersistence? = nil,
@@ -154,13 +156,60 @@ final class TakeHistoryStore {
         entries = merged.entries
         loadResult = .loaded(entries)
         missingSidecarIDs.remove(merged.entry.id)
+        if !merged.effectiveRecord.wordTimings.isEmpty {
+            let computed = RoughCutBuilder.build(from: merged.effectiveRecord).summary
+            if computed.isAvailable {
+                roughCutSummariesByID[merged.entry.id] = computed
+            } else {
+                roughCutSummariesByID.removeValue(forKey: merged.entry.id)
+            }
+        } else {
+            roughCutSummariesByID.removeValue(forKey: merged.entry.id)
+        }
         for prunedID in merged.prunedIDs {
             missingSidecarIDs.remove(prunedID)
+            roughCutSummariesByID.removeValue(forKey: prunedID)
+            roughCutHydrationInFlight.remove(prunedID)
             persistence.deleteSidecar(for: prunedID)
         }
         rebuildCaches()
         refreshLatestExportableEntry()
         return merged.entry
+    }
+
+    func roughCutSummary(for id: UUID) -> RoughCutSummary? {
+        roughCutSummariesByID[id]
+    }
+
+    /// Lazily hydrates a persisted take's rough-cut summary off `@MainActor` so `TakesHistoryView`
+    /// never blocks the UI thread with synchronous sidecar disk reads.
+    func hydrateRoughCutSummaryIfNeeded(for entry: PersistedTakeEntry) {
+        let id = entry.id
+        guard entry.hasCaptions,
+              !missingSidecarIDs.contains(id),
+              roughCutSummariesByID[id] == nil,
+              roughCutHydrationInFlight.insert(id).inserted else {
+            return
+        }
+        let sidecarPersistence = persistence.sidecarPersistence
+        let key = PersistedTakeEntry.canonicalSidecarKey(for: id)
+        backgroundIOQueue.async {
+            let computed: RoughCutSummary?
+            if let record = sidecarPersistence.load(for: key), !record.wordTimings.isEmpty {
+                let summary = RoughCutBuilder.build(from: record).summary
+                computed = summary.isAvailable ? summary : nil
+            } else {
+                computed = nil
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.roughCutHydrationInFlight.remove(id)
+                guard self.entries.contains(where: { $0.id == id }) else { return }
+                if let computed {
+                    self.roughCutSummariesByID[id] = computed
+                }
+            }
+        }
     }
 
     func attachOBSOutputFilename(_ rawFilename: String, to takeID: UUID) {
@@ -198,6 +247,8 @@ final class TakeHistoryStore {
 
         entries = nextEntries
         missingSidecarIDs.remove(id)
+        roughCutSummariesByID.removeValue(forKey: id)
+        roughCutHydrationInFlight.remove(id)
         persistence.deleteSidecar(for: id)
         rebuildCaches()
         refreshLatestExportableEntry()
@@ -215,6 +266,8 @@ final class TakeHistoryStore {
         entries = nextEntries
         for id in removedIDs {
             missingSidecarIDs.remove(id)
+            roughCutSummariesByID.removeValue(forKey: id)
+            roughCutHydrationInFlight.remove(id)
             persistence.deleteSidecar(for: id)
         }
         rebuildCaches()
@@ -236,6 +289,7 @@ final class TakeHistoryStore {
             let expectedFilename = "\(PersistedTakeEntry.canonicalSidecarKey(for: entry.id)).json"
             if !existingFilenames.contains(expectedFilename) {
                 missing.insert(entry.id)
+                roughCutSummariesByID.removeValue(forKey: entry.id)
             }
         }
         missingSidecarIDs = missing
@@ -245,6 +299,8 @@ final class TakeHistoryStore {
     func reloadFromDisk() {
         let result = persistence.loadIndexResult()
         loadResult = result
+        roughCutSummariesByID.removeAll()
+        roughCutHydrationInFlight.removeAll()
         switch result {
         case .loaded(let loaded):
             entries = loaded
