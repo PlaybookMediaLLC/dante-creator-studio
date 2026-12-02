@@ -17,7 +17,7 @@ import Foundation
 /// and off-script speech (ad-libs, fillers, a TV in the room) rarely clears the
 /// commit threshold because common function words carry little weight.
 /// Measured by `benchmarks/speech-tracking` (see its PLAN.md).
-enum PromptMatchEvent: Equatable, Sendable {
+nonisolated enum PromptMatchEvent: Equatable, Sendable {
     case unchanged
     case advanced(from: Int, to: Int)
     case retake(from: Int, to: Int)
@@ -29,11 +29,13 @@ enum PromptMatchEvent: Equatable, Sendable {
     }
 }
 
-struct PromptMatcher {
+nonisolated struct PromptMatcher: Sendable {
     private(set) var source: PromptScript
     private(set) var recognizedCharacterCount: Int
     private(set) var matchStartOffset: Int
     var smartRetakeEnabled: Bool
+    private let speechAliases: [String: [String]]
+    private let compiledAliases: CompiledSpeechAliases
 
     /// Readable script tokens in reading order. A contraction in the script
     /// ("don't") becomes two tokens that point at the same word.
@@ -58,18 +60,19 @@ struct PromptMatcher {
     /// Newest spoken words from before the current transcript began. Recognizers restart
     /// sessions, and on-device recognition also drops its transcript mid-session after a
     /// pause; prepending these keeps alignment context instead of re-acquiring from nothing.
+    /// Stored in raw canonical tokens so `startsOver` and cross-restart multi-token aliases stay exact.
     private var carriedTail: [String] = []
     private var lastTail: [String] = []
     private var lastHeard: [String] = []
 
-    private struct Token { let word: Int }
-    private struct MergedPair { let text: String; let count: Int; let first: Character?; let weight: Double }
-    private struct PairKey: Hashable { let prevID: Int; let currID: Int }
-    private enum CachedMergedRow {
+    private struct Token: Sendable { let word: Int }
+    private struct MergedPair: Sendable { let text: String; let count: Int; let first: Character?; let weight: Double }
+    private struct PairKey: Hashable, Sendable { let prevID: Int; let currID: Int }
+    private enum CachedMergedRow: Sendable {
         case noMatch
         case scores([Double])
     }
-    private struct DPCell {
+    private struct DPCell: Sendable {
         var score: Double = 0
         var matches: Int = 0
         var gain: Double = 0
@@ -79,7 +82,357 @@ struct PromptMatcher {
     /// actually moved, as opposed to re-confirming what was already read.
     /// `runnerUp` is the best score ending somewhere else in the script; a far jump
     /// needs a clear margin over it, so a repeated sentence can't teleport the reader.
-    private struct Candidate { let position: Int; let score: Double; let gain: Double; let matches: Int; var runnerUp = 0.0 }
+    private struct Candidate: Sendable { let position: Int; let score: Double; let gain: Double; let matches: Int; var runnerUp = 0.0 }
+
+    private struct AliasSequenceRule: Sendable {
+        let aliasTokens: [String]
+        let targetTokens: [String]
+    }
+
+    private struct CompiledSpeechAliases: Sendable {
+        static let empty = CompiledSpeechAliases(
+            singleTokenToVocabIDs: [:],
+            singleTokenAliasList: [],
+            singleTokenToPairIDs: [:],
+            sequenceRulesByFirstToken: [:],
+            maxAliasLength: 1
+        )
+
+        let singleTokenToVocabIDs: [String: [Int]]
+        let singleTokenAliasList: [(alias: String, vocabIDs: [Int])]
+        let singleTokenToPairIDs: [String: [Int]]
+        let sequenceRulesByFirstToken: [String: [AliasSequenceRule]]
+        let maxAliasLength: Int
+
+        var hasSequenceRules: Bool { !sequenceRulesByFirstToken.isEmpty }
+
+        /// Single-pass greedy longest-match rewrite over a bounded tail slice of raw canonical tokens.
+        /// Never re-scans emitted tokens, eliminating any possibility of cyclic or cascading expansion.
+        func normalize(_ rawTokens: [String], suffixLimit: Int) -> [String] {
+            guard !sequenceRulesByFirstToken.isEmpty, !rawTokens.isEmpty else {
+                return Array(rawTokens.suffix(suffixLimit))
+            }
+            let rawWindowCount = suffixLimit + maxAliasLength * 2
+            let window = Array(rawTokens.suffix(rawWindowCount))
+            var rewritten: [String] = []
+            rewritten.reserveCapacity(window.count)
+            var index = 0
+            while index < window.count {
+                if let rules = sequenceRulesByFirstToken[window[index]] {
+                    var matchedRule: AliasSequenceRule?
+                    for rule in rules {
+                        let len = rule.aliasTokens.count
+                        guard index + len <= window.count else { continue }
+                        var equals = true
+                        for offset in 1..<len {
+                            if window[index + offset] != rule.aliasTokens[offset] {
+                                equals = false
+                                break
+                            }
+                        }
+                        if equals {
+                            matchedRule = rule
+                            break
+                        }
+                    }
+                    if let matchedRule {
+                        rewritten.append(contentsOf: matchedRule.targetTokens)
+                        index += matchedRule.aliasTokens.count
+                        continue
+                    }
+                }
+                rewritten.append(window[index])
+                index += 1
+            }
+            return Array(rewritten.suffix(suffixLimit))
+        }
+
+        private static let possessiveTrimSet = CharacterSet.alphanumerics
+            .union(CharacterSet(charactersIn: "'"))
+            .inverted
+
+        /// Compiles script-filtered alias rules in $O(A + N)$ using existing vocabulary & pair maps
+        /// plus at most one linear pass over `tokenVocabularyIDs` for 3+-token terms & literal alias collision checks.
+        static func compile(
+            speechAliases: [String: [String]],
+            vocabulary: [String],
+            vocabularyIDs: [String: Int],
+            tokenVocabularyIDs: [Int],
+            pairIDsByKey: [PairKey: Int],
+            sourceWords: [PromptWord]
+        ) -> CompiledSpeechAliases {
+            guard !speechAliases.isEmpty, !tokenVocabularyIDs.isEmpty else { return .empty }
+
+            // Map base singular stem -> possessive vocabulary IDs present in script (e.g. "NVIDIA's" -> "nvidias").
+            // Fast-skip non-apostrophe words (~99.5% of script) to avoid main-thread allocations on 10k-word scripts.
+            let possessiveTrimSet = Self.possessiveTrimSet
+            var possessiveVocabIDsByStem: [String: [Int]] = [:]
+            for word in sourceWords where !word.isAnnotation {
+                guard word.text.contains("'") || word.text.contains("’") else { continue }
+                let lowered = word.text.lowercased().replacingOccurrences(of: "’", with: "'")
+                let trimmed = lowered.trimmingCharacters(in: possessiveTrimSet)
+                guard trimmed.hasSuffix("'s"), trimmed.count > 2 else { continue }
+                let stemTokens = PromptMatcher.canonicalTokens(String(trimmed.dropLast(2)))
+                let fullTokens = PromptMatcher.canonicalTokens(trimmed)
+                if stemTokens.count == 1, fullTokens.count == 1,
+                   let fullID = vocabularyIDs[fullTokens[0]],
+                   fullTokens[0] != stemTokens[0] {
+                    if !(possessiveVocabIDsByStem[stemTokens[0]]?.contains(fullID) ?? false) {
+                        possessiveVocabIDsByStem[stemTokens[0], default: []].append(fullID)
+                    }
+                }
+            }
+
+            struct ParsedTermEntry {
+                let termTokens: [String]
+                let termVocabIDs: [Int]
+                let singleWordTargetVocabIDs: [Int]
+                let pairIDs: [Int]
+                let aliases: [[String]]
+            }
+
+            var parsedEntries: [ParsedTermEntry] = []
+            var sequencesToVerifyInScript: Set<[Int]> = []
+
+            for term in speechAliases.keys.sorted() {
+                guard let rawAliases = speechAliases[term], !rawAliases.isEmpty else { continue }
+                let termTokens = PromptMatcher.canonicalTokens(term)
+                guard !termTokens.isEmpty, termTokens.count <= PronunciationEntryLimits.maxSplitTermTokens else { continue }
+
+                var parsedAliases: [[String]] = []
+                for rawAlias in rawAliases.prefix(PronunciationEntryLimits.maxAliasesPerEntry) {
+                    let aliasTokens = PromptMatcher.canonicalTokens(rawAlias)
+                    guard !aliasTokens.isEmpty,
+                          aliasTokens.count <= PronunciationEntryLimits.maxAliasTokens,
+                          aliasTokens != termTokens else { continue }
+                    parsedAliases.append(aliasTokens)
+                }
+                guard !parsedAliases.isEmpty else { continue }
+
+                if termTokens.count == 1 {
+                    var targetIDs: [Int] = []
+                    if let exactID = vocabularyIDs[termTokens[0]] {
+                        targetIDs.append(exactID)
+                    }
+                    if let possessiveIDs = possessiveVocabIDsByStem[termTokens[0]] {
+                        for pid in possessiveIDs where !targetIDs.contains(pid) {
+                            targetIDs.append(pid)
+                        }
+                    }
+                    guard !targetIDs.isEmpty else { continue }
+                    for aliasTokens in parsedAliases where aliasTokens.count >= 2 {
+                        let ids = aliasTokens.compactMap { vocabularyIDs[$0] }
+                        if ids.count == aliasTokens.count {
+                            sequencesToVerifyInScript.insert(ids)
+                        }
+                    }
+                    parsedEntries.append(
+                        ParsedTermEntry(
+                            termTokens: termTokens,
+                            termVocabIDs: targetIDs.prefix(1).map { $0 },
+                            singleWordTargetVocabIDs: targetIDs,
+                            pairIDs: [],
+                            aliases: parsedAliases
+                        )
+                    )
+                } else if termTokens.count == 2 {
+                    guard let id0 = vocabularyIDs[termTokens[0]] else { continue }
+                    var matchedPairIDs: [Int] = []
+                    if let id1 = vocabularyIDs[termTokens[1]],
+                       let exactPairID = pairIDsByKey[PairKey(prevID: id0, currID: id1)] {
+                        matchedPairIDs.append(exactPairID)
+                    }
+                    if let poss1IDs = possessiveVocabIDsByStem[termTokens[1]] {
+                        for pid1 in poss1IDs {
+                            if let possPairID = pairIDsByKey[PairKey(prevID: id0, currID: pid1)],
+                               !matchedPairIDs.contains(possPairID) {
+                                matchedPairIDs.append(possPairID)
+                            }
+                        }
+                    }
+                    guard !matchedPairIDs.isEmpty else { continue }
+                    for aliasTokens in parsedAliases where aliasTokens.count >= 2 {
+                        let ids = aliasTokens.compactMap { vocabularyIDs[$0] }
+                        if ids.count == aliasTokens.count {
+                            sequencesToVerifyInScript.insert(ids)
+                        }
+                    }
+                    let id1Rep = vocabularyIDs[termTokens[1]] ?? possessiveVocabIDsByStem[termTokens[1]]?.first ?? id0
+                    parsedEntries.append(
+                        ParsedTermEntry(
+                            termTokens: termTokens,
+                            termVocabIDs: [id0, id1Rep],
+                            singleWordTargetVocabIDs: [],
+                            pairIDs: matchedPairIDs,
+                            aliases: parsedAliases
+                        )
+                    )
+                } else {
+                    let ids = termTokens.compactMap { vocabularyIDs[$0] }
+                    guard ids.count == termTokens.count else { continue }
+                    sequencesToVerifyInScript.insert(ids)
+                    for aliasTokens in parsedAliases where aliasTokens.count >= 2 {
+                        let aliasIDs = aliasTokens.compactMap { vocabularyIDs[$0] }
+                        if aliasIDs.count == aliasTokens.count {
+                            sequencesToVerifyInScript.insert(aliasIDs)
+                        }
+                    }
+                    parsedEntries.append(
+                        ParsedTermEntry(
+                            termTokens: termTokens,
+                            termVocabIDs: ids,
+                            singleWordTargetVocabIDs: [],
+                            pairIDs: [],
+                            aliases: parsedAliases
+                        )
+                    )
+                }
+            }
+
+            guard !parsedEntries.isEmpty else { return .empty }
+
+            // Single O(N) pass to verify 3+-token term presence & literal multi-token alias collisions.
+            var presentSequences: Set<[Int]> = []
+            if !sequencesToVerifyInScript.isEmpty {
+                var byFirstID: [Int: [[Int]]] = [:]
+                for seq in sequencesToVerifyInScript {
+                    guard let first = seq.first else { continue }
+                    byFirstID[first, default: []].append(seq)
+                }
+                let n = tokenVocabularyIDs.count
+                for i in 0..<n {
+                    guard let candidates = byFirstID[tokenVocabularyIDs[i]] else { continue }
+                    for seq in candidates where !presentSequences.contains(seq) {
+                        let len = seq.count
+                        guard i + len <= n else { continue }
+                        var match = true
+                        for k in 1..<len {
+                            if tokenVocabularyIDs[i + k] != seq[k] {
+                                match = false
+                                break
+                            }
+                        }
+                        if match {
+                            presentSequences.insert(seq)
+                        }
+                    }
+                }
+            }
+
+            var singleToVocab: [String: [Int]] = [:]
+            var singleToPair: [String: [Int]] = [:]
+            var sequenceByFirst: [String: [AliasSequenceRule]] = [:]
+            var seenSequenceAliasTarget: [[String]: [String]] = [:]
+            var syntheticTokenCounter = 0
+            var maxAliasLen = 1
+
+            func appendUnique(_ id: Int, into map: inout [String: [Int]], key: String) {
+                if var list = map[key] {
+                    if !list.contains(id) {
+                        list.append(id)
+                        map[key] = list
+                    }
+                } else {
+                    map[key] = [id]
+                }
+            }
+
+            for entry in parsedEntries {
+                if entry.termTokens.count >= 3 && !presentSequences.contains(entry.termVocabIDs) {
+                    continue
+                }
+                for aliasTokens in entry.aliases {
+                    if aliasTokens.count == 1 {
+                        let aliasWord = aliasTokens[0]
+                        if entry.termTokens.count == 1 {
+                            for id in entry.singleWordTargetVocabIDs {
+                                appendUnique(id, into: &singleToVocab, key: aliasWord)
+                            }
+                        } else if entry.termTokens.count == 2 {
+                            for pairID in entry.pairIDs {
+                                appendUnique(pairID, into: &singleToPair, key: aliasWord)
+                            }
+                        } else if entry.termTokens.count >= 3, vocabularyIDs[aliasWord] == nil {
+                            if seenSequenceAliasTarget[aliasTokens] == nil {
+                                seenSequenceAliasTarget[aliasTokens] = entry.termTokens
+                                sequenceByFirst[aliasWord, default: []].append(
+                                    AliasSequenceRule(aliasTokens: aliasTokens, targetTokens: entry.termTokens)
+                                )
+                            }
+                        }
+                    } else {
+                        // Multi-token alias: skip destructive rewrite if alias sequence literally occurs in script.
+                        let aliasIDs = aliasTokens.compactMap { vocabularyIDs[$0] }
+                        if aliasIDs.count == aliasTokens.count && presentSequences.contains(aliasIDs) {
+                            continue
+                        }
+                        if entry.termTokens.count <= 2 {
+                            // Map multi-token aliases for 1- and 2-token script terms to a synthetic non-vocabulary
+                            // token (`\u{1F}a:<id>`). This avoids literal-word bleed when two active terms share an
+                            // alias AND links both base & possessive script forms (e.g. "API" + "API's") in O(1).
+                            let syntheticKey: String
+                            if let existingTarget = seenSequenceAliasTarget[aliasTokens],
+                               existingTarget.count == 1,
+                               existingTarget[0].first == "\u{1F}" {
+                                syntheticKey = existingTarget[0]
+                            } else if seenSequenceAliasTarget[aliasTokens] == nil {
+                                syntheticKey = "\u{1F}a:\(syntheticTokenCounter)"
+                                syntheticTokenCounter += 1
+                                seenSequenceAliasTarget[aliasTokens] = [syntheticKey]
+                                sequenceByFirst[aliasTokens[0], default: []].append(
+                                    AliasSequenceRule(aliasTokens: aliasTokens, targetTokens: [syntheticKey])
+                                )
+                                maxAliasLen = max(maxAliasLen, aliasTokens.count)
+                            } else {
+                                continue
+                            }
+                            if entry.termTokens.count == 1 {
+                                for id in entry.singleWordTargetVocabIDs {
+                                    appendUnique(id, into: &singleToVocab, key: syntheticKey)
+                                }
+                            } else {
+                                for pairID in entry.pairIDs {
+                                    appendUnique(pairID, into: &singleToPair, key: syntheticKey)
+                                }
+                            }
+                        } else if seenSequenceAliasTarget[aliasTokens] == nil {
+                            seenSequenceAliasTarget[aliasTokens] = entry.termTokens
+                            sequenceByFirst[aliasTokens[0], default: []].append(
+                                AliasSequenceRule(aliasTokens: aliasTokens, targetTokens: entry.termTokens)
+                            )
+                            maxAliasLen = max(maxAliasLen, aliasTokens.count)
+                        }
+                    }
+                }
+            }
+
+            for key in sequenceByFirst.keys {
+                sequenceByFirst[key]?.sort { lhs, rhs in
+                    if lhs.aliasTokens.count != rhs.aliasTokens.count {
+                        return lhs.aliasTokens.count > rhs.aliasTokens.count
+                    }
+                    return lhs.targetTokens.count > rhs.targetTokens.count
+                }
+            }
+
+            let aliasList = singleToVocab
+                .keys
+                .filter { $0.first != "\u{1F}" }
+                .sorted()
+                .compactMap { alias -> (alias: String, vocabIDs: [Int])? in
+                    guard let ids = singleToVocab[alias], !ids.isEmpty else { return nil }
+                    return (alias, ids)
+                }
+
+            return CompiledSpeechAliases(
+                singleTokenToVocabIDs: singleToVocab,
+                singleTokenAliasList: aliasList,
+                singleTokenToPairIDs: singleToPair,
+                sequenceRulesByFirstToken: sequenceByFirst,
+                maxAliasLength: maxAliasLen
+            )
+        }
+    }
 
     // Tuning. Change these only with a benchmark run before and after.
     private static let tailLength = 12
@@ -101,9 +454,15 @@ struct PromptMatcher {
     private static let retakeMatches = 2
     private static let retakeUniqueness = 0.75
 
-    init(source: PromptScript, startingAt offset: Int = 0, smartRetakeEnabled: Bool = false) {
+    init(
+        source: PromptScript,
+        startingAt offset: Int = 0,
+        smartRetakeEnabled: Bool = false,
+        speechAliases: [String: [String]] = [:]
+    ) {
         self.source = source
         self.smartRetakeEnabled = smartRetakeEnabled
+        self.speechAliases = speechAliases
         var vocabularyIDs: [String: Int] = [:]
         var vocabulary: [String] = []
         var tokens: [Token] = []
@@ -155,6 +514,16 @@ struct PromptMatcher {
         }
         pairVocabulary = builtPairVocabulary
         pairVocabularyIDs = builtPairVocabularyIDs
+        compiledAliases = speechAliases.isEmpty
+            ? .empty
+            : CompiledSpeechAliases.compile(
+                speechAliases: speechAliases,
+                vocabulary: vocabulary,
+                vocabularyIDs: vocabularyIDs,
+                tokenVocabularyIDs: tokenVocabularyIDs,
+                pairIDsByKey: pairIDsByKey,
+                sourceWords: source.words
+            )
         dpPrevious = [DPCell](repeating: DPCell(), count: tokens.count + 1)
         dpCurrent = [DPCell](repeating: DPCell(), count: tokens.count + 1)
 
@@ -170,7 +539,13 @@ struct PromptMatcher {
 
     mutating func reset(source: PromptScript, startingAt offset: Int = 0) {
         let keepRetakeSetting = smartRetakeEnabled
-        self = PromptMatcher(source: source, startingAt: offset, smartRetakeEnabled: keepRetakeSetting)
+        let keepAliases = speechAliases
+        self = PromptMatcher(
+            source: source,
+            startingAt: offset,
+            smartRetakeEnabled: keepRetakeSetting,
+            speechAliases: keepAliases
+        )
     }
 
     /// Call when the recognizer starts a new session (fresh, empty transcript).
@@ -218,19 +593,25 @@ struct PromptMatcher {
 
     @discardableResult
     mutating func matchWithEvent(transcript: String) -> PromptMatchEvent {
-        let heard = Self.canonicalTokens(transcript)
-        guard !heard.isEmpty else { return .unchanged }
+        let rawHeard = Self.canonicalTokens(transcript)
+        guard !rawHeard.isEmpty else { return .unchanged }
         let previousOffset = recognizedCharacterCount
         // A partial that starts over is a new utterance: carry the words heard just
         // before it, not the context from when the session began.
-        if Self.startsOver(heard, after: lastHeard) {
+        // Always evaluate `startsOver` on raw canonical tokens so completing a
+        // multi-token alias never shrinks `heard.count` and triggers a false reset.
+        if Self.startsOver(rawHeard, after: lastHeard) {
             carriedTail = lastTail
         }
-        lastHeard = heard
-        let spoken = Array((carriedTail + heard).suffix(Self.tailLength))
-        lastTail = spoken
+        lastHeard = rawHeard
+        let rawTailCap = compiledAliases.hasSequenceRules
+            ? (Self.tailLength + compiledAliases.maxAliasLength * 2)
+            : Self.tailLength
+        let rawSpokenWindow = Array((carriedTail + rawHeard).suffix(rawTailCap))
+        lastTail = rawSpokenWindow
+        let spoken = compiledAliases.normalize(rawSpokenWindow, suffixLimit: Self.tailLength)
         guard !tokens.isEmpty,
-              let best = bestCandidate(for: Array(spoken.suffix(Self.tailLength))) else {
+              let best = bestCandidate(for: spoken) else {
             return .unchanged
         }
 
@@ -248,7 +629,7 @@ struct PromptMatcher {
         }
 
         if smartRetakeEnabled,
-           let retakeEvent = detectSmartRetake(heard: heard, previousOffset: previousOffset) {
+           let retakeEvent = detectSmartRetake(rawHeard: rawHeard, previousOffset: previousOffset) {
             return retakeEvent
         }
 
@@ -259,7 +640,7 @@ struct PromptMatcher {
         let evidence = distance > 0 ? best.gain : best.score
         guard evidence >= Self.farScore, best.matches >= Self.farMatches,
               best.score - best.runnerUp >= Self.farUniqueness,
-              recentSpeechAgrees(with: best.position, heard: heard) else {
+              recentSpeechAgrees(with: best.position, rawHeard: rawHeard) else {
             pendingJump = nil
             return .unchanged
         }
@@ -284,11 +665,12 @@ struct PromptMatcher {
     /// Evaluates the freshest spoken words on their own (without old pre-stumble `carriedTail`)
     /// so restarting the current or previous sentence triggers a responsive rewind.
     private mutating func detectSmartRetake(
-        heard: [String],
+        rawHeard: [String],
         previousOffset: Int
     ) -> PromptMatchEvent? {
-        guard heard.count >= Self.retakeMatches,
-              let recent = bestCandidate(for: Array(heard.suffix(Self.recentLength))) else {
+        let recentTokens = compiledAliases.normalize(rawHeard, suffixLimit: Self.recentLength)
+        guard recentTokens.count >= Self.retakeMatches,
+              let recent = bestCandidate(for: recentTokens) else {
             return nil
         }
         let recentDistance = recent.position - position
@@ -322,12 +704,13 @@ struct PromptMatcher {
     /// same place, and nowhere else.
     private mutating func recentSpeechAgrees(
         with target: Int,
-        heard: [String],
+        rawHeard: [String],
         minMatches: Int = farMatches,
         minUniqueness: Double = farUniqueness
     ) -> Bool {
-        guard heard.count >= minMatches,
-              let recent = bestCandidate(for: Array(heard.suffix(Self.recentLength))) else { return false }
+        let recentTokens = compiledAliases.normalize(rawHeard, suffixLimit: Self.recentLength)
+        guard recentTokens.count >= minMatches || rawHeard.count >= minMatches,
+              let recent = bestCandidate(for: recentTokens) else { return false }
         return abs(recent.position - target) <= 2 && recent.score - recent.runnerUp >= minUniqueness
     }
 
@@ -553,11 +936,12 @@ struct PromptMatcher {
     }
 
     /// Cached similarity of one spoken word against every deduplicated adjacent token pair.
-    /// Returns `nil` when `word.count < 4` or no pair matches, allowing the DP loop to skip
-    /// merged-pair lookups completely.
+    /// Returns `nil` when `word.count < 4` (and no configured 1→2 alias matches) or no pair
+    /// matches, allowing the DP loop to skip merged-pair lookups completely.
     private mutating func mergedSimilarities(for word: String) -> [Double]? {
         let wordCount = word.count
-        guard wordCount >= 4, pairVocabulary.count > 1 else { return nil }
+        let aliasPairIDs = compiledAliases.singleTokenToPairIDs[word]
+        guard (wordCount >= 4 || aliasPairIDs != nil), pairVocabulary.count > 1 else { return nil }
         if let cached = pairSimilarityCache[word] {
             switch cached {
             case .noMatch:
@@ -566,18 +950,28 @@ struct PromptMatcher {
                 return row
             }
         }
-        let wordFirst = word.first
         var row: [Double] = []
-        for pairID in 1..<pairVocabulary.count {
-            let pair = pairVocabulary[pairID]
-            if abs(pair.count - wordCount) <= max(1, pair.count / 4), pair.first == wordFirst {
-                let sim = Self.similarity(word, pair.text)
-                if sim > 0 {
-                    if row.isEmpty {
-                        row = [Double](repeating: 0, count: pairVocabulary.count)
+        if wordCount >= 4 {
+            let wordFirst = word.first
+            for pairID in 1..<pairVocabulary.count {
+                let pair = pairVocabulary[pairID]
+                if abs(pair.count - wordCount) <= max(1, pair.count / 4), pair.first == wordFirst {
+                    let sim = Self.similarity(word, pair.text)
+                    if sim > 0 {
+                        if row.isEmpty {
+                            row = [Double](repeating: 0, count: pairVocabulary.count)
+                        }
+                        row[pairID] = sim * pair.weight
                     }
-                    row[pairID] = sim * pair.weight
                 }
+            }
+        }
+        if let aliasPairIDs {
+            if row.isEmpty {
+                row = [Double](repeating: 0, count: pairVocabulary.count)
+            }
+            for pairID in aliasPairIDs where pairID > 0 && pairID < pairVocabulary.count {
+                row[pairID] = max(row[pairID], pairVocabulary[pairID].weight)
             }
         }
         if pairSimilarityCache.count > 1024 { pairSimilarityCache.removeAll(keepingCapacity: true) }
@@ -592,18 +986,35 @@ struct PromptMatcher {
 
     /// Similarity of one spoken word to every script vocabulary entry (0 = no match).
     private mutating func similarities(for word: String, allowPrefix: Bool) -> [Double] {
+        let isSyntheticAlias = word.first == "\u{1F}"
         var row: [Double]
         if let cached = similarityCache[word] {
             row = cached
         } else {
-            row = vocabulary.indices.map { Self.similarity(word, vocabulary[$0]) * vocabularyWeights[$0] }
+            if isSyntheticAlias {
+                row = [Double](repeating: 0, count: vocabulary.count)
+            } else {
+                row = vocabulary.indices.map { Self.similarity(word, vocabulary[$0]) * vocabularyWeights[$0] }
+            }
+            if let aliasVocabIDs = compiledAliases.singleTokenToVocabIDs[word] {
+                for id in aliasVocabIDs where id >= 0 && id < row.count {
+                    row[id] = max(row[id], vocabularyWeights[id])
+                }
+            }
             if similarityCache.count > 4096 { similarityCache.removeAll(keepingCapacity: true) }
             similarityCache[word] = row
         }
         // The newest word may still be in progress ("presen…").
-        if allowPrefix, word.count >= 3 {
+        if allowPrefix, !isSyntheticAlias, word.count >= 3 {
             for index in vocabulary.indices where row[index] == 0 && vocabulary[index].hasPrefix(word) {
                 row[index] = 0.5 * vocabularyWeights[index]
+            }
+            if !compiledAliases.singleTokenAliasList.isEmpty {
+                for entry in compiledAliases.singleTokenAliasList where entry.alias.hasPrefix(word) {
+                    for id in entry.vocabIDs where id >= 0 && id < row.count && row[id] == 0 {
+                        row[id] = 0.5 * vocabularyWeights[id]
+                    }
+                }
             }
         }
         return row
@@ -613,7 +1024,7 @@ struct PromptMatcher {
         if spoken == script { return 1 }
         let shorter = min(spoken.count, script.count)
         let longer = max(spoken.count, script.count)
-        guard shorter >= 4, longer - shorter <= max(1, longer / 4) else { return 0 }
+        guard shorter >= 4, longer <= 64, longer - shorter <= max(1, longer / 4) else { return 0 }
         return editDistance(spoken, script) <= max(1, longer / 4) ? 0.7 : 0
     }
 

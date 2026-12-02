@@ -118,6 +118,24 @@ final class PreRollCountdownCoordinator {
         onTick: @escaping @MainActor (Int) -> Void,
         onComplete: @escaping @MainActor (_ didCountDown: Bool) -> Void
     ) {
+        start(
+            seconds: duration.seconds,
+            initialRevealDelay: initialRevealDelay,
+            onStateChange: onStateChange,
+            onTick: onTick,
+            onComplete: onComplete
+        )
+    }
+
+    /// Starts a countdown for an explicit integer number of seconds (used by both
+    /// pre-roll countdowns and the 2-second inter-hook reset cue).
+    func start(
+        seconds total: Int,
+        initialRevealDelay: Duration = .zero,
+        onStateChange: @escaping @MainActor (PreRollState) -> Void,
+        onTick: @escaping @MainActor (Int) -> Void,
+        onComplete: @escaping @MainActor (_ didCountDown: Bool) -> Void
+    ) {
         generation &+= 1
         let expectedGeneration = generation
         countdownTask?.cancel()
@@ -125,7 +143,7 @@ final class PreRollCountdownCoordinator {
         pendingCompletion = nil
         onStateChangeHandler = onStateChange
 
-        guard duration.isEnabled else {
+        guard total > 0 else {
             state = .idle
             onStateChange(.idle)
             onStateChangeHandler = nil
@@ -134,7 +152,6 @@ final class PreRollCountdownCoordinator {
             return
         }
 
-        let total = duration.seconds
         pendingCompletion = onComplete
         state = .counting(remaining: total, total: total)
         onStateChange(state)

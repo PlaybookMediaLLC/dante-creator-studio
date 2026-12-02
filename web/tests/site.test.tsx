@@ -205,7 +205,6 @@ describe('Site configuration, navigation & release metadata', () => {
     for (const claim of [
       /handoff pack/i,
       /stream deck/i,
-      /markdown/i,
       /icloud/i,
       /app sandbox/i,
       /\/compare\//i,

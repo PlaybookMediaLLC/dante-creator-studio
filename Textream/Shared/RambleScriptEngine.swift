@@ -29,11 +29,13 @@ nonisolated struct RambleTargetFormat: Equatable, Hashable, Sendable {
     init(
         presetID: CreatorPresetID = .shortsReels,
         targetWPM: Int? = nil,
-        targetDurationSeconds: Int? = nil
+        targetDurationSeconds: Int? = nil,
+        baselineWPM: Int? = nil
     ) {
         let preset = CreatorPreset.preset(for: presetID)
         self.presetID = presetID
-        self.targetWPM = ScriptMetrics.clampedWPM(targetWPM ?? preset.targetWPM)
+        let defaultWPM = preset.targetWPM(forBaseline: baselineWPM)
+        self.targetWPM = ScriptMetrics.clampedWPM(targetWPM ?? defaultWPM)
         let defaultDuration = preset.targetDurationSeconds ?? Self.defaultDurationSeconds(for: presetID)
         self.targetDurationSeconds = Self.clampedDuration(targetDurationSeconds ?? defaultDuration)
     }
@@ -724,8 +726,8 @@ nonisolated struct RambleDraftSession: Equatable, Sendable {
     }
 
     /// Side-effect-free preset switch (updates format WPM & default duration, never overwrites `editableText`).
-    mutating func selectPreset(_ presetID: CreatorPresetID) {
-        format = RambleTargetFormat(presetID: presetID)
+    mutating func selectPreset(_ presetID: CreatorPresetID, baselineWPM: Int? = nil) {
+        format = RambleTargetFormat(presetID: presetID, baselineWPM: baselineWPM)
     }
 
     /// Updates cleanup options, checkpointing any uncommitted manual edits into Undo first.

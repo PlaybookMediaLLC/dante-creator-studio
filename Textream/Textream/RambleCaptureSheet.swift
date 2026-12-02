@@ -62,7 +62,10 @@ struct RambleCaptureSheet: View {
         self.onOpenSpeechModelsSettings = onOpenSpeechModelsSettings
         self.onDismiss = onDismiss
 
-        let initialFormat = RambleTargetFormat(presetID: initialPresetID)
+        let initialFormat = RambleTargetFormat(
+            presetID: initialPresetID,
+            baselineWPM: settings.calibratedBaselineWPM
+        )
         let initialOptions = RambleCleanupOptions(localeIdentifier: settings.speechLocale)
         let seeded = previewTranscript ?? ""
         _liveRawTranscript = State(initialValue: seeded)
@@ -271,12 +274,13 @@ struct RambleCaptureSheet: View {
             Menu {
                 ForEach(CreatorPreset.all) { preset in
                     Button {
-                        session.selectPreset(preset.id)
+                        session.selectPreset(preset.id, baselineWPM: settings.calibratedBaselineWPM)
                     } label: {
                         let defaultDur = RambleTargetFormat.formattedTargetLabel(
                             seconds: preset.targetDurationSeconds ?? RambleTargetFormat.defaultDurationSeconds(for: preset.id)
                         )
-                        Label("\(preset.name) · \(defaultDur) @ \(preset.targetWPM) WPM", systemImage: preset.systemImage)
+                        let effectiveWPM = settings.effectiveTargetWPM(for: preset)
+                        Label("\(preset.name) · \(defaultDur) @ \(effectiveWPM) WPM", systemImage: preset.systemImage)
                     }
                 }
             } label: {

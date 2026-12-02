@@ -17,8 +17,13 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
     case fcpxml
     case edl
     case premiereCSV
+    case roughCutFCPXML
+    case roughCutFCPXMLKeepRetakes
+    case roughCutEDL
 
     static let supportedFrameRates: [Int] = [24, 25, 30, 60]
+    static let markerAndCaptionFormats: [TakeExportFormat] = [.srt, .vtt, .fcpxml, .edl, .premiereCSV]
+    static let roughCutFormats: [TakeExportFormat] = [.roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL]
 
     static func normalizedFrameRate(_ frameRate: Int) -> Int {
         supportedFrameRates.contains(frameRate) ? frameRate : 30
@@ -26,37 +31,76 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
 
     var id: String { rawValue }
 
+    var isRoughCutFormat: Bool {
+        switch self {
+        case .roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL:
+            return true
+        case .srt, .vtt, .fcpxml, .edl, .premiereCSV:
+            return false
+        }
+    }
+
+    var requiresWordTimings: Bool {
+        switch self {
+        case .srt, .vtt, .roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL:
+            return true
+        case .fcpxml, .edl, .premiereCSV:
+            return false
+        }
+    }
+
     var label: String {
         switch self {
-        case .srt:         return "SubRip Captions (.srt)"
-        case .vtt:         return "WebVTT Captions (.vtt)"
-        case .fcpxml:      return "Final Cut Pro Markers (.fcpxml)"
-        case .edl:         return "DaVinci Resolve Markers (.edl)"
-        case .premiereCSV: return "Premiere Pro Markers (.csv)"
+        case .srt:                       return "SubRip Captions (.srt)"
+        case .vtt:                       return "WebVTT Captions (.vtt)"
+        case .fcpxml:                    return "Final Cut Pro Markers (.fcpxml)"
+        case .edl:                       return "DaVinci Resolve Markers (.edl)"
+        case .premiereCSV:               return "Premiere Pro Markers (.csv)"
+        case .roughCutFCPXML:            return "Rough Cut Timeline (.fcpxml)"
+        case .roughCutFCPXMLKeepRetakes: return "Rough Cut + Disabled Retakes (.fcpxml)"
+        case .roughCutEDL:               return "Rough Cut Timeline (.edl)"
         }
     }
 
     var shortLabel: String {
         switch self {
-        case .srt:         return ".SRT"
-        case .vtt:         return ".VTT"
-        case .fcpxml:      return "FCPXML"
-        case .edl:         return "EDL"
-        case .premiereCSV: return "CSV"
+        case .srt:                       return ".SRT"
+        case .vtt:                       return ".VTT"
+        case .fcpxml:                    return "FCPXML"
+        case .edl:                       return "EDL"
+        case .premiereCSV:               return "CSV"
+        case .roughCutFCPXML:            return "Cut XML"
+        case .roughCutFCPXMLKeepRetakes: return "Cut XML +R"
+        case .roughCutEDL:               return "Cut EDL"
         }
     }
 
     var fileExtension: String {
         switch self {
-        case .srt:         return "srt"
-        case .vtt:         return "vtt"
-        case .fcpxml:      return "fcpxml"
-        case .edl:         return "edl"
-        case .premiereCSV: return "csv"
+        case .srt:                                      return "srt"
+        case .vtt:                                      return "vtt"
+        case .fcpxml, .roughCutFCPXML, .roughCutFCPXMLKeepRetakes:
+            return "fcpxml"
+        case .edl, .roughCutEDL:                        return "edl"
+        case .premiereCSV:                              return "csv"
         }
     }
 
-    func suggestedFilename(baseTitle: String, takeNumber: Int? = nil) -> String {
+    func isEnabled(hasCaptions: Bool, hasMarkers: Bool) -> Bool {
+        requiresWordTimings ? hasCaptions : hasMarkers
+    }
+
+    func disabledHelpText(hasCaptions: Bool, hasMarkers: Bool) -> String {
+        if requiresWordTimings && !hasCaptions {
+            return "No spoken word timings recorded for this take"
+        }
+        if !requiresWordTimings && !hasMarkers {
+            return "No timeline markers recorded for this take"
+        }
+        return "Export as \(label)"
+    }
+
+    static func sanitizedFilenameStem(from baseTitle: String) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ "))
         let filtered = baseTitle.unicodeScalars
             .map { allowed.contains($0) ? Character($0) : "-" }
@@ -78,17 +122,34 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
             }
         }
         let trimmed = collapsed.trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
-        let stem = trimmed.isEmpty ? "dante-take" : String(trimmed.prefix(48))
-        let suffix: String
-        if let takeNumber, takeNumber > 0 {
-            suffix = "-Take-\(takeNumber)"
-        } else {
-            suffix = ""
-        }
-        return "\(stem)\(suffix).\(fileExtension)"
+        return trimmed.isEmpty ? "dante-take" : String(trimmed.prefix(48))
     }
 
-    func render(record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
+    func suggestedFilename(baseTitle: String, takeNumber: Int? = nil) -> String {
+        let stem = Self.sanitizedFilenameStem(from: baseTitle)
+        let takeSuffix: String
+        if let takeNumber, takeNumber > 0 {
+            takeSuffix = "-Take-\(takeNumber)"
+        } else {
+            takeSuffix = ""
+        }
+        let variantSuffix: String
+        switch self {
+        case .roughCutFCPXML, .roughCutEDL:
+            variantSuffix = "-RoughCut"
+        case .roughCutFCPXMLKeepRetakes:
+            variantSuffix = "-RoughCut-WithRetakes"
+        case .srt, .vtt, .fcpxml, .edl, .premiereCSV:
+            variantSuffix = ""
+        }
+        return "\(stem)\(takeSuffix)\(variantSuffix).\(fileExtension)"
+    }
+
+    func render(
+        record: TakeTranscriptRecord,
+        frameRate: Int = 30,
+        roughCutOptions: RoughCutOptions? = nil
+    ) -> String {
         let safeFPS = Self.normalizedFrameRate(frameRate)
         switch self {
         case .srt:
@@ -101,6 +162,27 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
             return NLEMarkerExporter.exportDaVinciEDL(from: record, frameRate: safeFPS)
         case .premiereCSV:
             return NLEMarkerExporter.exportPremiereCSV(from: record, frameRate: safeFPS)
+        case .roughCutFCPXML:
+            let base = roughCutOptions ?? .default
+            let resolved = RoughCutOptions(
+                minSilenceToCutSeconds: base.minSilenceToCutSeconds,
+                prePadSeconds: base.prePadSeconds,
+                postPadSeconds: base.postPadSeconds,
+                keepRetakesAsDisabledClips: roughCutOptions?.keepRetakesAsDisabledClips ?? false
+            )
+            return RoughCutBuilder.exportFCPXML(from: record, options: resolved, frameRate: safeFPS)
+        case .roughCutFCPXMLKeepRetakes:
+            let base = roughCutOptions ?? .default
+            let resolved = RoughCutOptions(
+                minSilenceToCutSeconds: base.minSilenceToCutSeconds,
+                prePadSeconds: base.prePadSeconds,
+                postPadSeconds: base.postPadSeconds,
+                keepRetakesAsDisabledClips: true
+            )
+            return RoughCutBuilder.exportFCPXML(from: record, options: resolved, frameRate: safeFPS)
+        case .roughCutEDL:
+            let resolved = roughCutOptions ?? .default
+            return RoughCutBuilder.exportEDL(from: record, options: resolved, frameRate: safeFPS)
         }
     }
 }
@@ -640,7 +722,17 @@ nonisolated enum VideoTimebase: String, CaseIterable, Identifiable, Codable, Sen
         }
     }
 
-    private static let maxExportSeconds: Double = 86_400.0 * 365.0
+    static let maxExportSeconds: Double = 86_400.0 * 365.0
+
+    static func forIntegerFPS(_ frameRate: Int) -> VideoTimebase {
+        switch frameRate {
+        case 24: return .fps24
+        case 25: return .fps25
+        case 50: return .fps50
+        case 60: return .fps60
+        default: return .fps30
+        }
+    }
 
     func snappedFrameCount(seconds: Double) -> Int64 {
         guard seconds.isFinite else { return 0 }
@@ -762,40 +854,53 @@ nonisolated enum NLEMarkerExporter {
         return max(0, Int((clamped * Double(max(1, fps))).rounded()))
     }
 
-    private static func chapterPriority(for kind: TakeMarkerKind) -> Int {
+    static func chapterPriority(for kind: TakeMarkerKind) -> Int {
         switch kind {
-        case .chapter:       return 3
-        case .pageBreak:     return 2
-        case .goodTakeStart: return 1
-        default:             return 0
+        case .hookVariant, .mainBodyStart: return 4
+        case .chapter:                     return 3
+        case .pageBreak:                   return 2
+        case .goodTakeStart:               return 1
+        default:                           return 0
         }
     }
 
     /// Legacy integer-FPS FCPXML overload preserving exact `TakeExportTests` compatibility.
     static func exportFCPXML(from record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
         let fps = TakeExportFormat.normalizedFrameRate(frameRate)
-        let sortedMarkers = record.markers.sorted { lhs, rhs in
-            if lhs.timestampSeconds != rhs.timestampSeconds {
-                return lhs.timestampSeconds < rhs.timestampSeconds
+        let prepared = record.markers.enumerated()
+            .filter { $0.element.timestampSeconds.isFinite }
+            .map { idx, marker in
+                (
+                    marker: marker,
+                    startFrames: safeFrameIndex(marker.timestampSeconds, fps: fps),
+                    priority: chapterPriority(for: marker.kind),
+                    order: idx
+                )
             }
-            return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
-        }
+            .sorted { lhs, rhs in
+                if lhs.marker.timestampSeconds != rhs.marker.timestampSeconds {
+                    return lhs.marker.timestampSeconds < rhs.marker.timestampSeconds
+                }
+                if lhs.priority != rhs.priority {
+                    return lhs.priority > rhs.priority
+                }
+                return lhs.order < rhs.order
+            }
 
         // Determine the single winning chapter-marker per quantized start frame
-        // (priority: .chapter > .pageBreak > .goodTakeStart) so FCP never receives duplicate chapter-markers at 0s.
+        // (priority: .hookVariant/.mainBodyStart > .chapter > .pageBreak > .goodTakeStart)
+        // so FCP never receives duplicate chapter-markers at 0s.
         var winningChapterIDByFrame: [Int: UUID] = [:]
         var winningPriorityByFrame: [Int: Int] = [:]
         var maxMarkerEndFrames = 0
 
-        for marker in sortedMarkers {
-            let startFrames = safeFrameIndex(marker.timestampSeconds, fps: fps)
-            maxMarkerEndFrames = max(maxMarkerEndFrames, startFrames + 1)
-            let prio = chapterPriority(for: marker.kind)
-            if prio > 0 {
-                let existingPrio = winningPriorityByFrame[startFrames] ?? 0
-                if prio > existingPrio {
-                    winningPriorityByFrame[startFrames] = prio
-                    winningChapterIDByFrame[startFrames] = marker.id
+        for item in prepared {
+            maxMarkerEndFrames = max(maxMarkerEndFrames, item.startFrames + 1)
+            if item.priority > 0 {
+                let existingPrio = winningPriorityByFrame[item.startFrames] ?? 0
+                if item.priority > existingPrio {
+                    winningPriorityByFrame[item.startFrames] = item.priority
+                    winningChapterIDByFrame[item.startFrames] = item.marker.id
                 }
             }
         }
@@ -805,18 +910,18 @@ nonisolated enum NLEMarkerExporter {
         let titleEscaped = xmlEscape(record.scriptTitle)
 
         var markerLines: [String] = []
-        for marker in sortedMarkers {
-            let startFrames = safeFrameIndex(marker.timestampSeconds, fps: fps)
-            let valueEscaped = xmlEscape(marker.label)
-            let noteEscaped = xmlEscape(marker.kind.displayLabel)
-            let isWinningChapter = winningChapterIDByFrame[startFrames] == marker.id
+        markerLines.reserveCapacity(prepared.count)
+        for item in prepared {
+            let valueEscaped = xmlEscape(item.marker.label)
+            let noteEscaped = xmlEscape(item.marker.kind.displayLabel)
+            let isWinningChapter = winningChapterIDByFrame[item.startFrames] == item.marker.id
             if isWinningChapter {
                 markerLines.append(
-                    "                    <chapter-marker start=\"\(startFrames)/\(fps)s\" duration=\"1/\(fps)s\" value=\"\(valueEscaped)\" posterOffset=\"0s\" note=\"\(noteEscaped)\"/>"
+                    "                    <chapter-marker start=\"\(item.startFrames)/\(fps)s\" duration=\"1/\(fps)s\" value=\"\(valueEscaped)\" posterOffset=\"0s\" note=\"\(noteEscaped)\"/>"
                 )
             } else {
                 markerLines.append(
-                    "                    <marker start=\"\(startFrames)/\(fps)s\" duration=\"1/\(fps)s\" value=\"\(valueEscaped)\" note=\"\(noteEscaped)\"/>"
+                    "                    <marker start=\"\(item.startFrames)/\(fps)s\" duration=\"1/\(fps)s\" value=\"\(valueEscaped)\" note=\"\(noteEscaped)\"/>"
                 )
             }
         }
@@ -886,36 +991,48 @@ nonisolated enum NLEMarkerExporter {
             )
         }
 
-        let sortedMarkers = record.markers.sorted { lhs, rhs in
-            if lhs.timestampSeconds != rhs.timestampSeconds {
-                return lhs.timestampSeconds < rhs.timestampSeconds
+        let maxStartFrame = max(0, totalFrames - 1)
+        let prepared = record.markers.enumerated()
+            .filter { $0.element.timestampSeconds.isFinite }
+            .map { idx, marker in
+                (
+                    marker: marker,
+                    clampedStart: min(maxStartFrame, timebase.snappedFrameCount(seconds: marker.timestampSeconds)),
+                    priority: chapterPriority(for: marker.kind),
+                    order: idx
+                )
             }
-            return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
-        }
+            .sorted { lhs, rhs in
+                if lhs.marker.timestampSeconds != rhs.marker.timestampSeconds {
+                    return lhs.marker.timestampSeconds < rhs.marker.timestampSeconds
+                }
+                if lhs.priority != rhs.priority {
+                    return lhs.priority > rhs.priority
+                }
+                return lhs.order < rhs.order
+            }
 
-        // Single winning chapter-marker per quantized start frame (.chapter > .pageBreak > .goodTakeStart)
+        // Single winning chapter-marker per quantized start frame (.hookVariant/.mainBodyStart > .chapter > .pageBreak > .goodTakeStart)
         var winningChapterIDByFrame: [Int64: UUID] = [:]
         var winningPriorityByFrame: [Int64: Int] = [:]
-        for marker in sortedMarkers {
-            let clampedStart = min(max(0, totalFrames - 1), timebase.snappedFrameCount(seconds: marker.timestampSeconds))
-            let prio = chapterPriority(for: marker.kind)
-            if prio > 0 {
-                let existingPrio = winningPriorityByFrame[clampedStart] ?? 0
-                if prio > existingPrio {
-                    winningPriorityByFrame[clampedStart] = prio
-                    winningChapterIDByFrame[clampedStart] = marker.id
+        for item in prepared {
+            if item.priority > 0 {
+                let existingPrio = winningPriorityByFrame[item.clampedStart] ?? 0
+                if item.priority > existingPrio {
+                    winningPriorityByFrame[item.clampedStart] = item.priority
+                    winningChapterIDByFrame[item.clampedStart] = item.marker.id
                 }
             }
         }
 
         var markerLines: [String] = []
+        markerLines.reserveCapacity(prepared.count + shotMarkers.count)
         let oneFrameStr = timebase.fcpxmlTime(forFrameCount: 1)
-        for marker in sortedMarkers {
-            let clampedStart = min(max(0, totalFrames - 1), timebase.snappedFrameCount(seconds: marker.timestampSeconds))
-            let startStr = timebase.fcpxmlTime(forFrameCount: clampedStart)
-            let valueEscaped = xmlEscape(marker.label)
-            let noteEscaped = xmlEscape(marker.kind.displayLabel)
-            if winningChapterIDByFrame[clampedStart] == marker.id {
+        for item in prepared {
+            let startStr = timebase.fcpxmlTime(forFrameCount: item.clampedStart)
+            let valueEscaped = xmlEscape(item.marker.label)
+            let noteEscaped = xmlEscape(item.marker.kind.displayLabel)
+            if winningChapterIDByFrame[item.clampedStart] == item.marker.id {
                 markerLines.append(
                     "                    <chapter-marker start=\"\(startStr)\" duration=\"\(oneFrameStr)\" value=\"\(valueEscaped)\" posterOffset=\"0s\" note=\"\(noteEscaped)\"/>"
                 )
@@ -987,33 +1104,78 @@ nonisolated enum NLEMarkerExporter {
             "FCM: \(fcm)",
             ""
         ]
+        lines.reserveCapacity(3 + min(record.markers.count, 999) * 3)
 
-        // Sort chronologically and deduplicate colliding markers at the same quantized frame (highest priority wins)
-        let sortedMarkers = record.markers.sorted { lhs, rhs in
-            let lhsFrame = Int(timebase.snappedFrameCount(seconds: lhs.timestampSeconds))
-            let rhsFrame = Int(timebase.snappedFrameCount(seconds: rhs.timestampSeconds))
-            if lhsFrame != rhsFrame {
-                return lhsFrame < rhsFrame
+        // Two-pass frame allocation:
+        // 1. Reserve primary frames for non-sponsor markers first (highest priority wins per frame,
+        //    and filmed `.hookVariant` / `.mainBodyStart` markers bump rather than silently dropping)
+        //    so a bumped `.sponsorRead` marker can never evict an adjacent `.chapter` or `.retake`.
+        // 2. Place `.sponsorRead` markers on their snapped frame or the next unoccupied frame,
+        //    then sort all placed events chronologically before emitting (up to CMX 999 limit).
+        let preparedNonSponsor = record.markers.enumerated()
+            .filter { $0.element.kind != .sponsorRead && $0.element.timestampSeconds.isFinite }
+            .map { idx, marker in
+                (
+                    marker: marker,
+                    frame: Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds)),
+                    priority: chapterPriority(for: marker.kind),
+                    order: idx
+                )
             }
-            let lhsPriority = chapterPriority(for: lhs.kind)
-            let rhsPriority = chapterPriority(for: rhs.kind)
-            if lhsPriority != rhsPriority {
-                return lhsPriority > rhsPriority
+            .sorted { lhs, rhs in
+                if lhs.frame != rhs.frame { return lhs.frame < rhs.frame }
+                if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+                if lhs.marker.timestampSeconds != rhs.marker.timestampSeconds {
+                    return lhs.marker.timestampSeconds < rhs.marker.timestampSeconds
+                }
+                return lhs.order < rhs.order
             }
-            return lhs.timestampSeconds < rhs.timestampSeconds
-        }
+        let sortedSponsor = record.markers
+            .filter { $0.kind == .sponsorRead && $0.timestampSeconds.isFinite }
+            .sorted { lhs, rhs in
+                if lhs.timestampSeconds != rhs.timestampSeconds {
+                    return lhs.timestampSeconds < rhs.timestampSeconds
+                }
+                return lhs.wordIndex < rhs.wordIndex
+            }
+
         var emittedFrames = Set<Int>()
-        var eventIndex = 0
+        var placedEvents: [(frame: Int, marker: TakeMarker)] = []
+        placedEvents.reserveCapacity(record.markers.count)
 
-        for marker in sortedMarkers {
-            let inFrame = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
-            guard emittedFrames.insert(inFrame).inserted else { continue }
+        for item in preparedNonSponsor {
+            let marker = item.marker
+            var targetFrame = item.frame
+            if marker.kind == .hookVariant || marker.kind == .mainBodyStart {
+                // Never silently drop a filmed hook or Main Body marker when two transitions
+                // quantize to the same frame (e.g., instant manual skip or 24fps rounding).
+                while !emittedFrames.insert(targetFrame).inserted {
+                    targetFrame += 1
+                }
+            } else {
+                guard emittedFrames.insert(targetFrame).inserted else { continue }
+            }
+            placedEvents.append((frame: targetFrame, marker: marker))
+        }
+        for marker in sortedSponsor {
+            var targetFrame = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
+            while !emittedFrames.insert(targetFrame).inserted {
+                targetFrame += 1
+            }
+            placedEvents.append((frame: targetFrame, marker: marker))
+        }
+        placedEvents.sort { $0.frame < $1.frame }
+
+        var eventIndex = 0
+        for placed in placedEvents {
+            if eventIndex >= 999 { break }
+            let targetFrame = placed.frame
+            let marker = placed.marker
             eventIndex += 1
-            if eventIndex > 999 { break }
 
             let eventNum = String(format: "%03d", eventIndex)
-            let tcIn = formatSMPTE(frameNumber: inFrame, timebase: timebase)
-            let tcOut = formatSMPTE(frameNumber: inFrame + 1, timebase: timebase)
+            let tcIn = formatSMPTE(frameNumber: targetFrame, timebase: timebase)
+            let tcOut = formatSMPTE(frameNumber: targetFrame + 1, timebase: timebase)
             let color: String
             switch marker.kind {
             case .retake:        color = "ResolveColorRed"
@@ -1021,9 +1183,13 @@ nonisolated enum NLEMarkerExporter {
             case .chapter:       color = "ResolveColorBlue"
             case .pageBreak:     color = "ResolveColorBlue"
             case .stageCue:      color = "ResolveColorYellow"
+            case .sponsorRead:   color = "ResolveColorSand"
             case .manual:        color = "ResolveColorCyan"
+            case .hookVariant:   color = "ResolveColorPurple"
+            case .mainBodyStart: color = "ResolveColorGreen"
             }
-            let safeLabel = sanitizeEDLField(marker.label, maxLength: 120)
+            let sanitized = sanitizeEDLField(marker.label, maxLength: 120)
+            let safeLabel = sanitized.isEmpty ? marker.kind.displayLabel : sanitized
             lines.append("\(eventNum)  001      V     C        \(tcIn) \(tcOut) \(tcIn) \(tcOut)")
             lines.append(" |C:\(color) |M:\(safeLabel) |D:1")
             lines.append("")
@@ -1037,26 +1203,36 @@ nonisolated enum NLEMarkerExporter {
 
     static func exportPremiereCSV(from record: TakeTranscriptRecord, timebase: VideoTimebase) -> String {
         var lines: [String] = ["Marker Name,Description,In,Out,Duration,Marker Type"]
+        lines.reserveCapacity(1 + record.markers.count)
         let zeroTC = timebase.isDropFrame ? "00:00:00;00" : "00:00:00:00"
-        for marker in record.markers.sorted(by: { $0.timestampSeconds < $1.timestampSeconds }) {
+        let sorted = record.markers.enumerated().sorted { lhs, rhs in
+            if lhs.element.timestampSeconds != rhs.element.timestampSeconds {
+                return lhs.element.timestampSeconds < rhs.element.timestampSeconds
+            }
+            let lhsPrio = chapterPriority(for: lhs.element.kind)
+            let rhsPrio = chapterPriority(for: rhs.element.kind)
+            if lhsPrio != rhsPrio {
+                return lhsPrio > rhsPrio
+            }
+            return lhs.offset < rhs.offset
+        }
+        for (_, marker) in sorted {
             let frameNum = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
             let tc = formatSMPTE(frameNumber: frameNum, timebase: timebase)
             let name = csvEscape(marker.label)
             let desc = csvEscape(marker.kind.displayLabel)
-            let markerType = (marker.kind == .chapter || marker.kind == .pageBreak) ? "Chapter" : "Comment"
+            let isChapterLike = marker.kind == .chapter
+                || marker.kind == .pageBreak
+                || marker.kind == .hookVariant
+                || marker.kind == .mainBodyStart
+            let markerType = isChapterLike ? "Chapter" : "Comment"
             lines.append("\(name),\(desc),\(tc),\(tc),\(zeroTC),\(markerType)")
         }
         return lines.joined(separator: "\n") + "\n"
     }
 
     private static func timebase(forIntegerFPS frameRate: Int) -> VideoTimebase {
-        switch frameRate {
-        case 24: return .fps24
-        case 25: return .fps25
-        case 50: return .fps50
-        case 60: return .fps60
-        default: return .fps30
-        }
+        VideoTimebase.forIntegerFPS(frameRate)
     }
 
     static func formatSMPTE(_ seconds: Double, fps: Int) -> String {
@@ -1110,6 +1286,13 @@ nonisolated enum NLEMarkerExporter {
         return String(format: "%02d:%02d:%02d;%02d", hours, minutes, secs, frames)
     }
 
+    private static func isBidiOrNonCharacter(_ v: UInt32) -> Bool {
+        if v == 0xFFFE || v == 0xFFFF { return true }
+        if v == 0x061C || v == 0x200E || v == 0x200F { return true }
+        if (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v) { return true }
+        return false
+    }
+
     private static func flattenLineBreaksAndStripControls(_ text: String) -> String {
         let normalized = text
             .replacingOccurrences(of: "\r\n", with: " ")
@@ -1121,20 +1304,24 @@ nonisolated enum NLEMarkerExporter {
             .replacingOccurrences(of: "\u{2029}", with: " ")
         let cleaned = normalized.unicodeScalars.filter { scalar in
             let v = scalar.value
-            return v >= 0x20 && v != 0x7F && !(0x80...0x9F).contains(v)
+            if v < 0x20 || v == 0x7F || (0x80...0x9F).contains(v) { return false }
+            if v == 0xFEFF || v == 0x061C { return false }
+            if (0x200B...0x200F).contains(v) { return false }
+            if (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v) { return false }
+            return true
         }
         return String(String.UnicodeScalarView(cleaned))
     }
 
-    /// Strips XML 1.0 illegal control characters (`0x00-0x08`, `0x0B`, `0x0C`, `0x0E-0x1F`, `U+FFFE`, `U+FFFF`)
-    /// and escapes all 5 XML entities (`&`, `"`, `'`, `<`, `>`).
+    /// Strips XML 1.0 illegal control characters (`0x00-0x08`, `0x0B`, `0x0C`, `0x0E-0x1F`, `U+FFFE`, `U+FFFF`),
+    /// strips Unicode bidi override/isolate controls, and escapes all 5 XML entities (`&`, `"`, `'`, `<`, `>`).
     static func xmlEscape(_ text: String) -> String {
         let flattened = flattenLineBreaksAndStripControls(text)
         var cleaned = ""
         cleaned.reserveCapacity(flattened.count)
         for scalar in flattened.unicodeScalars {
             let v = scalar.value
-            if v == 0xFFFE || v == 0xFFFF { continue }
+            if isBidiOrNonCharacter(v) { continue }
             switch scalar {
             case "&": cleaned += "&amp;"
             case "\"": cleaned += "&quot;"
@@ -1147,8 +1334,11 @@ nonisolated enum NLEMarkerExporter {
         return cleaned
     }
 
-    private static func sanitizeEDLField(_ text: String, maxLength: Int = 120) -> String {
-        let compact = flattenLineBreaksAndStripControls(text)
+    static func sanitizeEDLField(_ text: String, maxLength: Int = 120) -> String {
+        let filtered = flattenLineBreaksAndStripControls(text).unicodeScalars.filter {
+            !isBidiOrNonCharacter($0.value)
+        }
+        let compact = String(String.UnicodeScalarView(filtered))
             .replacingOccurrences(of: "|", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if compact.count > maxLength {
@@ -1200,6 +1390,7 @@ nonisolated enum NLEMarkerExporter {
 // MARK: - Sidecar Persistence (Shared by iOS SavedRecordingsStore, macOS TakeHistoryPersistence & Tests)
 
 nonisolated struct TakeSidecarPersistence: Sendable {
+    static let maxSidecarBytes = 16 * 1024 * 1024
     let directoryURL: URL
 
     init(directoryURL: URL? = nil) {
@@ -1248,9 +1439,16 @@ nonisolated struct TakeSidecarPersistence: Sendable {
 
     func exists(for key: String) -> Bool {
         guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        var isDir: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: fileURL(for: key).path, isDirectory: &isDir)
-        return exists && !isDir.boolValue
+        let url = fileURL(for: key)
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true,
+              let size = values.fileSize,
+              size >= 0,
+              size <= Self.maxSidecarBytes else {
+            return false
+        }
+        return true
     }
 
     @discardableResult
@@ -1262,12 +1460,17 @@ nonisolated struct TakeSidecarPersistence: Sendable {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directoryURL.path)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(record)
             let destination = fileURL(for: key)
+            #if os(iOS)
+            try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
             try data.write(to: destination, options: .atomic)
+            #endif
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
             return true
         } catch {
@@ -1276,8 +1479,19 @@ nonisolated struct TakeSidecarPersistence: Sendable {
     }
 
     func load(for key: String) -> TakeTranscriptRecord? {
-        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let data = try? Data(contentsOf: fileURL(for: key)) else { return nil }
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let url = fileURL(for: key)
+        // Fail closed: require a regular non-symlink file within maxSidecarBytes before reading into memory.
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true,
+              let size = values.fileSize,
+              size >= 0,
+              size <= Self.maxSidecarBytes else {
+            return nil
+        }
+        guard let data = try? Data(contentsOf: url),
+              data.count <= Self.maxSidecarBytes else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(TakeTranscriptRecord.self, from: data)
@@ -1292,20 +1506,27 @@ nonisolated struct TakeSidecarPersistence: Sendable {
     func writeTemporaryExport(
         record: TakeTranscriptRecord,
         format: TakeExportFormat,
-        frameRate: Int = 30
+        frameRate: Int = 30,
+        roughCutOptions: RoughCutOptions? = nil,
+        rootDirectory: URL? = nil
     ) -> URL? {
         let filename = format.suggestedFilename(baseTitle: record.scriptTitle)
-        let exportDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DanteTakeExports", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let rootDir = rootDirectory ?? Self.temporaryExportsRootDirectory
+        let exportDir = rootDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
+            try FileManager.default.createDirectory(
+                at: rootDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rootDir.path)
             try FileManager.default.createDirectory(
                 at: exportDir,
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
             let destination = exportDir.appendingPathComponent(filename)
-            let content = format.render(record: record, frameRate: frameRate)
+            let content = format.render(record: record, frameRate: frameRate, roughCutOptions: roughCutOptions)
             let data = Data(content.utf8)
             #if os(iOS)
             try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -1315,7 +1536,35 @@ nonisolated struct TakeSidecarPersistence: Sendable {
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
             return destination
         } catch {
+            try? FileManager.default.removeItem(at: exportDir)
             return nil
+        }
+    }
+
+    static var temporaryExportsRootDirectory: URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteTakeExports", isDirectory: true)
+    }
+
+    /// Prunes stale temporary export directories older than `maxAge` seconds so abandoned shares never accumulate.
+    static func pruneStaleTemporaryExports(
+        olderThan maxAge: TimeInterval = 3_600,
+        now: Date = Date(),
+        in root: URL? = nil
+    ) {
+        let targetRoot = root ?? temporaryExportsRootDirectory
+        guard let children = try? FileManager.default.contentsOfDirectory(
+            at: targetRoot,
+            includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let cutoff = now.addingTimeInterval(-max(0, maxAge))
+        for child in children {
+            let values = try? child.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+            let modified = values?.contentModificationDate ?? values?.creationDate ?? .distantPast
+            if modified < cutoff {
+                try? FileManager.default.removeItem(at: child)
+            }
         }
     }
 

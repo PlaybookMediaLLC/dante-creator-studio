@@ -416,108 +416,129 @@ nonisolated enum SpeakabilityAnalyzer {
 
     // MARK: Shared O(N) Bracket Cue Scanner (Replaces O(N^2) NSRegularExpression in macOS & iOS Editors)
 
-    /// Returns all non-empty balanced `[...]` UTF-16 ranges in strictly `O(N)` time,
-    /// matching the visual cue behavior of both macOS and iOS editors without regex backtracking.
+    /// Returns all non-empty balanced `[...]` stage-cue UTF-16 ranges in strictly `O(N)` time,
+    /// unwrapping `[LOCKED: ...]` blocks via the canonical `StageCueParser` scanner.
     static func nonEmptyBracketCueRanges(in text: String) -> [NSRange] {
-        var contiguous = text
-        contiguous.makeContiguousUTF8()
-        return contiguous.utf8.withContiguousStorageIfAvailable { buf in
-            scanBracketRanges(in: buf, includeEmpty: false)
-        } ?? scanBracketRangesFallback(in: text, includeEmpty: false)
+        StageCueParser.cueUTF16Ranges(in: text)
     }
 
-    /// Returns all balanced `[...]` UTF-16 ranges (including empty `[]`) in strictly `O(N)` time,
-    /// aligned with `SpeechTextAlignment.annotationRanges(in:)`.
+    /// Returns all balanced `[...]` stage-cue UTF-16 ranges (including empty `[]`) in strictly `O(N)` time,
+    /// unwrapping `[LOCKED: ...]` blocks and aligned with `StageCueParser.scanBracketStructure(in:)`.
     static func balancedBracketCueRanges(in text: String) -> [NSRange] {
-        var contiguous = text
-        contiguous.makeContiguousUTF8()
-        return contiguous.utf8.withContiguousStorageIfAvailable { buf in
-            scanBracketRanges(in: buf, includeEmpty: true)
-        } ?? scanBracketRangesFallback(in: text, includeEmpty: true)
+        guard text.contains("[") && text.contains("]") else { return [] }
+        let scan = StageCueParser.scanBracketStructure(in: text)
+        if scan.emptyCueUTF16Ranges.isEmpty {
+            return scan.stageCueUTF16Ranges
+        }
+        if scan.stageCueUTF16Ranges.isEmpty {
+            return scan.emptyCueUTF16Ranges
+        }
+        var merged = scan.stageCueUTF16Ranges
+        merged.append(contentsOf: scan.emptyCueUTF16Ranges)
+        merged.sort { $0.location < $1.location }
+        return merged
     }
 
     /// Returns the UTF-16 offset of an unclosed `[` that has no matching `]` before EOF, if any.
     static func firstUnclosedOpeningBracketUTF16Offset(in text: String) -> Int? {
-        var contiguous = text
-        contiguous.makeContiguousUTF8()
-        return contiguous.utf8.withContiguousStorageIfAvailable { buf in
-            var openUTF16: Int?
-            var i = 0
-            var utf16 = 0
-            let count = buf.count
-            while i < count {
-                let b = buf[i]
-                if b == 0x5B { // '['
-                    if openUTF16 == nil { openUTF16 = utf16 }
-                    i += 1
-                    utf16 += 1
-                } else if b == 0x5D { // ']'
-                    if openUTF16 != nil { openUTF16 = nil }
-                    i += 1
-                    utf16 += 1
-                } else {
-                    let (step, u16) = utf8LeadStep(b)
-                    i += min(step, count - i)
-                    utf16 += u16
-                }
-            }
-            return openUTF16
-        } ?? nil
+        guard text.contains("[") else { return nil }
+        return StageCueParser.scanBracketStructure(in: text).firstUnclosedOpenUTF16
     }
 
-    private static func scanBracketRanges(in buf: UnsafeBufferPointer<UInt8>, includeEmpty: Bool) -> [NSRange] {
-        let count = buf.count
-        guard count >= 2 else { return [] }
-        // Find last ']' once so any '[' past it finishes in O(1).
-        var lastCloseIdx = -1
-        var r = count - 1
-        while r >= 0 {
-            if buf[r] == 0x5D { // ']'
-                lastCloseIdx = r
+    private struct LockedByteSpan {
+        let openByte: Int
+        let contentByte: Int
+        let closeByte: Int
+    }
+
+    private static func scanLockedByteSpans(
+        in buf: UnsafeBufferPointer<UInt8>,
+        upTo lastCloseIdx: Int
+    ) -> [LockedByteSpan] {
+        guard lastCloseIdx >= 8 else { return [] }
+        // Fast check for ASCII case-insensitive `[locked:` before allocating stack/arrays.
+        var hasPrefix = false
+        var probe = 0
+        let limit = lastCloseIdx - 7
+        while probe <= limit {
+            if buf[probe] == 0x5B && matchesLockedPrefix(in: buf, at: probe, limit: lastCloseIdx) {
+                hasPrefix = true
                 break
             }
-            r -= 1
+            probe += 1
         }
-        guard lastCloseIdx > 0 else { return [] }
+        guard hasPrefix else { return [] }
 
-        var ranges: [NSRange] = []
-        var openUTF16 = -1
-        var openUTF8 = -1
-        var i = 0
-        var utf16 = 0
-        while i <= lastCloseIdx {
-            let b = buf[i]
-            if b == 0x5B { // '['
-                if openUTF16 < 0 {
-                    openUTF16 = utf16
-                    openUTF8 = i
-                }
-                i += 1
-                utf16 += 1
-            } else if b == 0x5D { // ']'
-                if openUTF16 >= 0 {
-                    let utf16End = utf16 + 1
-                    let innerByteLen = i - openUTF8 - 1
-                    if includeEmpty || innerByteLen > 0 {
-                        ranges.append(NSRange(location: openUTF16, length: utf16End - openUTF16))
-                    }
-                    openUTF16 = -1
-                    openUTF8 = -1
-                }
-                i += 1
-                utf16 += 1
-            } else {
-                let (step, u16) = utf8LeadStep(b)
-                i += min(step, count - i)
-                utf16 += u16
+        let count = lastCloseIdx + 1
+        var matchedClose = Array(repeating: -1, count: count)
+        var openStack: [Int] = []
+        var scan = 0
+        while scan < count {
+            let b = buf[scan]
+            if b == 0x5C, scan + 1 < count, (buf[scan + 1] == 0x5B || buf[scan + 1] == 0x5D) {
+                scan += 2
+                continue
             }
+            if b == 0x5B {
+                openStack.append(scan)
+            } else if b == 0x5D, let openIdx = openStack.popLast() {
+                matchedClose[openIdx] = scan
+            }
+            scan += 1
         }
-        return ranges
+
+        var spans: [LockedByteSpan] = []
+        var activeClose = -1
+        var i = 0
+        while i < count {
+            let b = buf[i]
+            if b == 0x5C, i + 1 < count, (buf[i + 1] == 0x5B || buf[i + 1] == 0x5D) {
+                i += 2
+                continue
+            }
+            if i == activeClose {
+                activeClose = -1
+                i += 1
+                continue
+            }
+            if b == 0x5B {
+                let closeIdx = matchedClose[i]
+                if closeIdx > i {
+                    if activeClose < 0 && matchesLockedPrefix(in: buf, at: i, limit: closeIdx) {
+                        var contentStart = i + 8
+                        if contentStart < closeIdx && buf[contentStart] == 0x20 {
+                            contentStart += 1
+                        }
+                        spans.append(LockedByteSpan(openByte: i, contentByte: contentStart, closeByte: closeIdx))
+                        activeClose = closeIdx
+                        i = contentStart
+                        continue
+                    }
+                    i = closeIdx + 1
+                    continue
+                }
+            }
+            i += 1
+        }
+        return spans
     }
 
-    private static func scanBracketRangesFallback(in text: String, includeEmpty: Bool) -> [NSRange] {
-        let bytes = Array(text.utf8)
-        return bytes.withUnsafeBufferPointer { scanBracketRanges(in: $0, includeEmpty: includeEmpty) }
+    private static func matchesLockedPrefix(
+        in buf: UnsafeBufferPointer<UInt8>,
+        at start: Int,
+        limit: Int
+    ) -> Bool {
+        guard start + 8 <= limit else { return false }
+        let expected: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
+            0x5B, 0x6C, 0x6F, 0x63, 0x6B, 0x65, 0x64, 0x3A
+        )
+        func eq(_ offset: Int, _ want: UInt8) -> Bool {
+            var b = buf[start + offset]
+            if b >= 0x41 && b <= 0x5A { b &+= 32 }
+            return b == want
+        }
+        return eq(0, expected.0) && eq(1, expected.1) && eq(2, expected.2) && eq(3, expected.3)
+            && eq(4, expected.4) && eq(5, expected.5) && eq(6, expected.6) && eq(7, expected.7)
     }
 
     // MARK: Primary Synchronous Analysis Entry Point
@@ -631,6 +652,10 @@ nonisolated enum SpeakabilityAnalyzer {
             back -= 1
         }
 
+        let lockedSpans = lastCloseIdx >= 8 ? scanLockedByteSpans(in: buf, upTo: lastCloseIdx) : []
+        var lockedSpanCursor = 0
+        var activeLockedCloseByte = -1
+
         var tokens = ContiguousArray<RawToken>()
         tokens.reserveCapacity(min(max(16, byteCount / 5), 65_536))
 
@@ -643,6 +668,13 @@ nonisolated enum SpeakabilityAnalyzer {
             if utf16 >= maxAnalyzedUTF16Length {
                 isTruncated = true
                 break
+            }
+
+            if i == activeLockedCloseByte {
+                activeLockedCloseByte = -1
+                i += 1
+                utf16 += 1
+                continue
             }
 
             let b = buf[i]
@@ -765,12 +797,33 @@ nonisolated enum SpeakabilityAnalyzer {
                 }
             }
 
-            // 3. Stage cue `[...]` (strictly O(N) via bounded lastCloseIdx & maxAnalyzedUTF16Length)
+            // 3. Locked sponsor block `[LOCKED: ...]` opener or Stage cue `[...]`
             if b == 0x5B && i < lastCloseIdx { // '['
+                while lockedSpanCursor < lockedSpans.count && lockedSpans[lockedSpanCursor].openByte < i {
+                    lockedSpanCursor += 1
+                }
+                if activeLockedCloseByte < 0,
+                   lockedSpanCursor < lockedSpans.count,
+                   lockedSpans[lockedSpanCursor].openByte == i {
+                    let span = lockedSpans[lockedSpanCursor]
+                    let openLen = span.contentByte - i
+                    if utf16 + openLen >= maxAnalyzedUTF16Length {
+                        isTruncated = true
+                        utf16 = maxAnalyzedUTF16Length
+                        break
+                    }
+                    activeLockedCloseByte = span.closeByte
+                    i = span.contentByte
+                    utf16 += openLen
+                    lockedSpanCursor += 1
+                    continue
+                }
+
+                let cueCloseLimit = activeLockedCloseByte >= 0 ? (activeLockedCloseByte - 1) : lastCloseIdx
                 var closeIdx = i + 1
                 var closeUTF16 = utf16 + 1
                 var cueExceededCap = false
-                while closeIdx <= lastCloseIdx && buf[closeIdx] != 0x5D {
+                while closeIdx <= cueCloseLimit && buf[closeIdx] != 0x5D {
                     if closeUTF16 >= maxAnalyzedUTF16Length {
                         cueExceededCap = true
                         break
@@ -784,7 +837,7 @@ nonisolated enum SpeakabilityAnalyzer {
                     utf16 = closeUTF16
                     break
                 }
-                if closeIdx <= lastCloseIdx && buf[closeIdx] == 0x5D {
+                if closeIdx <= cueCloseLimit && buf[closeIdx] == 0x5D {
                     let endUTF8 = closeIdx + 1
                     let endUTF16 = closeUTF16 + 1
                     let isPause = isPauseCueBytes(buf, start: i + 1, end: closeIdx)
@@ -879,7 +932,7 @@ nonisolated enum SpeakabilityAnalyzer {
                 }
             }
 
-            // 5. General whitespace-delimited token (stops at whitespace, balanced '[', CJK, em-dash, or cap)
+            // 5. General whitespace-delimited token (stops at whitespace, balanced '[', locked ']', CJK, em-dash, or cap)
             let tokStartUTF8 = i
             let tokStartUTF16 = utf16
             var hasAlnum = false
@@ -900,6 +953,9 @@ nonisolated enum SpeakabilityAnalyzer {
             while i < byteCount {
                 if utf16 >= maxAnalyzedUTF16Length {
                     isTruncated = true
+                    break
+                }
+                if i == activeLockedCloseByte {
                     break
                 }
                 let cb = buf[i]
