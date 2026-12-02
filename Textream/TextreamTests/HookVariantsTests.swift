@@ -483,18 +483,18 @@ final class HookVariantsTests: XCTestCase {
 
         // 3. DaVinci Resolve EDL (pipe characters neutralized in title, static labels preserved)
         let edl = NLEMarkerExporter.exportDaVinciEDL(from: record, timebase: .fps30)
+        XCTAssertFalse(edl.contains("TITLE: =CMD|"))
         XCTAssertTrue(edl.contains("|C:ResolveColorPurple |M:Hook A"))
         XCTAssertTrue(edl.contains("|C:ResolveColorPurple |M:Hook B"))
         XCTAssertTrue(edl.contains("|C:ResolveColorPurple |M:Hook C"))
         XCTAssertTrue(edl.contains("|C:ResolveColorGreen |M:Main Body"))
 
-        // 4. Adobe Premiere Pro CSV (Chapter type, Hook A precedes Take Start at t=0)
+        // 4. Adobe Premiere Pro CSV (Chapter type in final column, Hook A precedes Take Start at t=0)
         let csv = NLEMarkerExporter.exportPremiereCSV(from: record, timebase: .fps30)
-        XCTAssertTrue(csv.contains("Hook A"))
+        XCTAssertTrue(csv.contains("Hook A,Hook Variant,00:00:00:00,00:00:00:00,00:00:00:00,Chapter"))
         XCTAssertTrue(csv.contains("Hook B"))
         XCTAssertTrue(csv.contains("Hook C"))
         XCTAssertTrue(csv.contains("Main Body"))
-        XCTAssertTrue(csv.contains(",Chapter,"))
         if let hookARange = csv.range(of: "Hook A"),
            let takeStartRange = csv.range(of: "Take Start") {
             XCTAssertLessThan(hookARange.lowerBound, takeStartRange.lowerBound)

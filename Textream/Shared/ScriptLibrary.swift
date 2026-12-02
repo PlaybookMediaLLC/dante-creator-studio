@@ -508,8 +508,8 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
                 switch assignment {
                 case .humanRole:
                     assignmentsBytes += 8
-                case .aiVoice(let voiceID):
-                    assignmentsBytes += voiceID.utf8.count
+                case .syntheticStockVoice(let voiceID, let displayName):
+                    assignmentsBytes += voiceID.utf8.count + displayName.utf8.count
                 }
             }
         }
