@@ -926,7 +926,7 @@ struct PromptCoreTests {
             continuousWordProgress: nil
         )
         let coordinator = initialView.makeCoordinator()
-        let textView = PromptUITextView(usingTextLayoutManager: false)
+        let textView = PromptUITextView.makeTextKit1()
         let cueRange = try #require(prompt.annotationRanges.first)
         let cueNSRange = prompt.nsRange(forCharacterRange: cueRange)
 
@@ -972,7 +972,7 @@ struct PromptCoreTests {
             continuousWordProgress: nil
         )
         let coordinator = view.makeCoordinator()
-        let textView = PromptUITextView(usingTextLayoutManager: false)
+        let textView = PromptUITextView.makeTextKit1()
 
         coordinator.update(textView: textView, force: true)
 
@@ -1225,7 +1225,7 @@ struct PromptCoreTests {
         let prompt = PromptScript(
             "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
         )
-        let textView = PromptUITextView(usingTextLayoutManager: false)
+        let textView = PromptUITextView.makeTextKit1()
         textView.frame = CGRect(x: 0, y: 0, width: 210, height: 360)
         textView.readingPosition = .center
         textView.textContainer.lineFragmentPadding = 0
@@ -1249,7 +1249,7 @@ struct PromptCoreTests {
         let prompt = PromptScript(
             "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
         )
-        let textView = PromptUITextView(usingTextLayoutManager: false)
+        let textView = PromptUITextView.makeTextKit1()
         textView.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
         textView.readingPosition = .center
         textView.topOverlayClearance = 56
@@ -1390,7 +1390,7 @@ struct PromptCoreTests {
         let prompt = PromptScript(
             "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
         )
-        let textView = PromptUITextView(usingTextLayoutManager: false)
+        let textView = PromptUITextView.makeTextKit1()
         textView.frame = CGRect(x: 0, y: 0, width: 220, height: 420)
         textView.readingPosition = .nearCamera
         textView.topOverlayClearance = 64
@@ -1468,7 +1468,7 @@ struct PromptCoreTests {
         let prompt = PromptScript(
             "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
         )
-        let textView = PromptUITextView(usingTextLayoutManager: false)
+        let textView = PromptUITextView.makeTextKit1()
         textView.frame = CGRect(x: 0, y: 0, width: 210, height: 220)
         textView.horizontalTextInsets = UIEdgeInsets(
             top: 0,
@@ -1551,7 +1551,7 @@ struct PromptCoreTests {
             continuousWordProgress: nil
         )
         let coordinator = initialView.makeCoordinator()
-        let textView = PromptUITextView(usingTextLayoutManager: false)
+        let textView = PromptUITextView.makeTextKit1()
         textView.frame = CGRect(x: 0, y: 0, width: 210, height: 220)
         coordinator.update(textView: textView, force: true)
         await drainMainQueue()
