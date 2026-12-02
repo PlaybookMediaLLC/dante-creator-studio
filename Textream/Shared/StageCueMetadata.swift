@@ -74,6 +74,33 @@ nonisolated struct SpokenSourceSlice: Equatable, Hashable, Sendable {
     }
 }
 
+nonisolated struct RawLockedBlockSpan: Equatable, Hashable, Sendable {
+    let openUTF16Range: NSRange
+    let innerUTF16Range: NSRange
+    let closeUTF16Range: NSRange
+
+    nonisolated var fullUTF16Range: NSRange {
+        NSRange(
+            location: openUTF16Range.location,
+            length: (closeUTF16Range.location + closeUTF16Range.length) - openUTF16Range.location
+        )
+    }
+}
+
+nonisolated struct BracketStructureScan: Equatable, Sendable {
+    let stageCueUTF16Ranges: [NSRange]
+    let emptyCueUTF16Ranges: [NSRange]
+    let lockedBlocks: [RawLockedBlockSpan]
+    let firstUnclosedOpenUTF16: Int?
+
+    nonisolated static let empty = BracketStructureScan(
+        stageCueUTF16Ranges: [],
+        emptyCueUTF16Ranges: [],
+        lockedBlocks: [],
+        firstUnclosedOpenUTF16: nil
+    )
+}
+
 nonisolated enum StageCueParser {
     private static let durationRegex = try? NSRegularExpression(
         pattern: "(?:(\\d+(?:\\.\\d+)?)\\s*m(?:in(?:s|utes?)?)?\\s*)?(?:(\\d+(?:\\.\\d+)?)\\s*(ms|s(?:ec(?:s|onds?)?)?))(?![a-z])",
@@ -108,78 +135,63 @@ nonisolated enum StageCueParser {
         "demo",
     ]
 
-    /// Parses all balanced `[...]` stage cues in `rawText`, honoring `\[` / `\]` escapes
-    /// and balanced nested brackets (e.g. `[B-ROLL: show [chart] 5s]`).
-    static func parse(_ rawText: String) -> [ParsedStageCue] {
-        var cues: [ParsedStageCue] = []
-        let scalars = Array(rawText.unicodeScalars)
-        let count = scalars.count
-        var utf16Offsets: [Int] = []
-        utf16Offsets.reserveCapacity(count + 1)
-        var runningUTF16 = 0
-        for s in scalars {
-            utf16Offsets.append(runningUTF16)
-            runningUTF16 += s.utf16.count
-        }
-        utf16Offsets.append(runningUTF16)
-
-        // Pass 1 (strictly O(N)): pair every balanced unescaped '[' with its exact matching ']'.
-        var matchedClose = Array(repeating: -1, count: count)
-        var openStack: [Int] = []
-        var scan = 0
-        while scan < count {
-            let s = scalars[scan]
-            if s == "\\", scan + 1 < count, (scalars[scan + 1] == "[" || scalars[scan + 1] == "]") {
-                scan += 2
-                continue
-            }
-            if s == "[" {
-                openStack.append(scan)
-            } else if s == "]", let openIdx = openStack.popLast() {
-                matchedClose[openIdx] = scan
-            }
-            scan += 1
-        }
-
-        // Pass 2 (strictly O(N)): emit outermost balanced non-empty cues.
-        var i = 0
-        while i < count {
-            let s = scalars[i]
-            if s == "\\", i + 1 < count, (scalars[i + 1] == "[" || scalars[i + 1] == "]") {
-                i += 2
-                continue
-            }
-            if s == "[" {
-                let closeIdx = matchedClose[i]
-                if closeIdx > i {
-                    let closeExclusive = closeIdx + 1
-                    let innerScalars = scalars[(i + 1)..<closeIdx]
-                    if !innerScalars.isEmpty {
-                        var inner = ""
-                        inner.unicodeScalars.append(contentsOf: innerScalars)
-                        let trimmedInner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let loc = utf16Offsets[i]
-                        let len = utf16Offsets[closeExclusive] - loc
-                        cues.append(ParsedStageCue(
-                            rawUTF16Location: loc,
-                            rawUTF16Length: len,
-                            innerText: trimmedInner,
-                            timingSemantics: classify(innerText: trimmedInner)
-                        ))
-                    }
-                    i = closeExclusive
-                    continue
+    /// Fast zero-allocation UTF-8 byte scan checking whether `rawText` contains an ASCII
+    /// case-insensitive `[LOCKED:` opener so scripts without locked blocks stay on fast paths.
+    nonisolated static func containsLockedPrefix(in rawText: String) -> Bool {
+        let utf8 = rawText.utf8
+        guard utf8.count >= 9 else { return false }
+        var idx = utf8.startIndex
+        let end = utf8.endIndex
+        while idx < end {
+            if utf8[idx] == 0x5B { // '['
+                if matchesLockedPrefixInUTF8(utf8, at: idx) {
+                    return true
                 }
             }
-            i += 1
+            utf8.formIndex(after: &idx)
         }
-        return cues
+        return false
     }
 
-    /// Fast strictly-O(N) UTF-16 range scanner for editor highlighting & underline stripping.
-    /// Honors `\[` / `\]` escapes and nested `[cue [inner]]` spans without running regex duration classification.
-    static func cueUTF16Ranges(in rawText: String) -> [NSRange] {
-        guard rawText.contains("[") && rawText.contains("]") else { return [] }
+    private nonisolated static func matchesLockedPrefixInUTF8(_ utf8: String.UTF8View, at start: String.UTF8View.Index) -> Bool {
+        // "[locked:" = 8 bytes
+        let expected: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
+            0x5B, 0x6C, 0x6F, 0x63, 0x6B, 0x65, 0x64, 0x3A
+        )
+        var cur = start
+        let end = utf8.endIndex
+        func check(_ want: UInt8) -> Bool {
+            guard cur < end else { return false }
+            var b = utf8[cur]
+            if b >= 0x41 && b <= 0x5A { b &+= 32 }
+            guard b == want else { return false }
+            utf8.formIndex(after: &cur)
+            return true
+        }
+        return check(expected.0) && check(expected.1) && check(expected.2) && check(expected.3)
+            && check(expected.4) && check(expected.5) && check(expected.6) && check(expected.7)
+    }
+
+    private nonisolated static func lockedPrefixContentStartByte(in bytes: [UInt8], at start: Int, closeIdx: Int) -> Int? {
+        guard start + 8 <= closeIdx else { return nil }
+        let expected: [UInt8] = [0x5B, 0x6C, 0x6F, 0x63, 0x6B, 0x65, 0x64, 0x3A] // "[locked:"
+        for offset in 0..<8 {
+            var b = bytes[start + offset]
+            if b >= 0x41 && b <= 0x5A { b &+= 32 }
+            if b != expected[offset] { return nil }
+        }
+        var contentStart = start + 8
+        if contentStart < closeIdx && bytes[contentStart] == 0x20 { // optional single ASCII space
+            contentStart += 1
+        }
+        return contentStart
+    }
+
+    /// Single canonical strictly-O(N) iterative scanner for `[LOCKED: ...]` blocks and `[stage cues]`.
+    /// Honors `\[`/`\]` escapes and balanced nested cues (e.g. `[LOCKED: Buy Acme [pause 2s] today.]`
+    /// and `[B-ROLL: show [chart] 5s]`). Unclosed `[LOCKED: ...` is treated as literal text.
+    nonisolated static func scanBracketStructure(in rawText: String) -> BracketStructureScan {
+        guard rawText.contains("[") else { return .empty }
         let bytes = Array(rawText.utf8)
         let n = bytes.count
         var utf16AtByte = Array(repeating: 0, count: n + 1)
@@ -208,6 +220,7 @@ nonisolated enum StageCueParser {
         }
         utf16AtByte[n] = runningUTF16
 
+        // Pass 1 (strictly O(N)): pair every balanced unescaped '[' with its exact matching ']'.
         var matchedClose = Array(repeating: -1, count: n)
         var openStack: [Int] = []
         var scan = 0
@@ -224,8 +237,14 @@ nonisolated enum StageCueParser {
             }
             scan += 1
         }
+        let firstUnclosedUTF16 = openStack.first.map { utf16AtByte[$0] }
 
-        var ranges: [NSRange] = []
+        // Pass 2 (strictly O(N), iterative): unwrap outer balanced `[LOCKED: ...]` blocks
+        // while collecting non-locked stage cues (including cues nested inside locked blocks).
+        var stageCueRanges: [NSRange] = []
+        var emptyCueRanges: [NSRange] = []
+        var lockedBlocks: [RawLockedBlockSpan] = []
+        var activeLockedCloseByte = -1
         var i = 0
         while i < n {
             let b = bytes[i]
@@ -233,15 +252,39 @@ nonisolated enum StageCueParser {
                 i += 2
                 continue
             }
+            if i == activeLockedCloseByte {
+                activeLockedCloseByte = -1
+                i += 1
+                continue
+            }
             if b == 0x5B {
                 let closeIdx = matchedClose[i]
                 if closeIdx > i {
-                    if closeIdx > i + 1 { // skip empty `[]`
-                        let loc = utf16AtByte[i]
-                        let endLoc = utf16AtByte[closeIdx + 1]
+                    if activeLockedCloseByte < 0,
+                       let contentStartByte = lockedPrefixContentStartByte(in: bytes, at: i, closeIdx: closeIdx) {
+                        let openLoc = utf16AtByte[i]
+                        let contentLoc = utf16AtByte[contentStartByte]
+                        let closeLoc = utf16AtByte[closeIdx]
+                        let closeEndLoc = utf16AtByte[closeIdx + 1]
+                        lockedBlocks.append(RawLockedBlockSpan(
+                            openUTF16Range: NSRange(location: openLoc, length: max(0, contentLoc - openLoc)),
+                            innerUTF16Range: NSRange(location: contentLoc, length: max(0, closeLoc - contentLoc)),
+                            closeUTF16Range: NSRange(location: closeLoc, length: max(0, closeEndLoc - closeLoc))
+                        ))
+                        activeLockedCloseByte = closeIdx
+                        i = contentStartByte
+                        continue
+                    }
+
+                    // Normal stage cue (outside or nested inside a locked block).
+                    let loc = utf16AtByte[i]
+                    let endLoc = utf16AtByte[closeIdx + 1]
+                    if closeIdx > i + 1 {
                         if endLoc > loc {
-                            ranges.append(NSRange(location: loc, length: endLoc - loc))
+                            stageCueRanges.append(NSRange(location: loc, length: endLoc - loc))
                         }
+                    } else if endLoc > loc {
+                        emptyCueRanges.append(NSRange(location: loc, length: endLoc - loc))
                     }
                     i = closeIdx + 1
                     continue
@@ -249,7 +292,44 @@ nonisolated enum StageCueParser {
             }
             i += 1
         }
-        return ranges
+
+        return BracketStructureScan(
+            stageCueUTF16Ranges: stageCueRanges,
+            emptyCueUTF16Ranges: emptyCueRanges,
+            lockedBlocks: lockedBlocks,
+            firstUnclosedOpenUTF16: firstUnclosedUTF16
+        )
+    }
+
+    /// Parses all balanced `[...]` stage cues in `rawText`, honoring `\[` / `\]` escapes,
+    /// balanced nested cues (`[B-ROLL: show [chart] 5s]`), and unwrapping `[LOCKED: ...]`
+    /// sponsor blocks so locked copy stays spoken while inner cues are still parsed.
+    static func parse(_ rawText: String) -> [ParsedStageCue] {
+        guard rawText.contains("[") && rawText.contains("]") else { return [] }
+        let structure = scanBracketStructure(in: rawText)
+        guard !structure.stageCueUTF16Ranges.isEmpty else { return [] }
+        let nsRaw = rawText as NSString
+        var cues: [ParsedStageCue] = []
+        cues.reserveCapacity(structure.stageCueUTF16Ranges.count)
+        for range in structure.stageCueUTF16Ranges where range.length >= 2 {
+            let innerRange = NSRange(location: range.location + 1, length: range.length - 2)
+            let inner = nsRaw.substring(with: innerRange)
+            let trimmedInner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+            cues.append(ParsedStageCue(
+                rawUTF16Location: range.location,
+                rawUTF16Length: range.length,
+                innerText: trimmedInner,
+                timingSemantics: classify(innerText: trimmedInner)
+            ))
+        }
+        return cues
+    }
+
+    /// Fast strictly-O(N) UTF-16 range scanner for editor highlighting & underline stripping.
+    /// Guaranteed 1:1 identical to `parse(_:).map(\.rawUTF16Range)`.
+    static func cueUTF16Ranges(in rawText: String) -> [NSRange] {
+        guard rawText.contains("[") && rawText.contains("]") else { return [] }
+        return scanBracketStructure(in: rawText).stageCueUTF16Ranges
     }
 
     /// Classifies cue inner text into `.insertSilence`, `.overlaySpan`, or `.nonTimed`.
@@ -287,27 +367,28 @@ nonisolated enum StageCueParser {
 
     /// Extracts duration tokens like `3s`, `1.5s`, `500ms`, `2 sec`, `1m`, `1m30s`.
     static func extractDurationSeconds(from text: String) -> Double? {
-        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = durationRegex?.firstMatch(in: text, options: [], range: nsRange) else {
-            if let mMatch = minutesOnlyRegex?.firstMatch(in: text, options: [], range: nsRange),
-               let r = Range(mMatch.range(at: 1), in: text),
-               let mins = Double(text[r]) {
+        let bounded = text.count > 256 ? String(text.prefix(256)) : text
+        let nsRange = NSRange(bounded.startIndex..<bounded.endIndex, in: bounded)
+        guard let match = durationRegex?.firstMatch(in: bounded, options: [], range: nsRange) else {
+            if let mMatch = minutesOnlyRegex?.firstMatch(in: bounded, options: [], range: nsRange),
+               let r = Range(mMatch.range(at: 1), in: bounded),
+               let mins = Double(bounded[r]) {
                 return mins * 60.0
             }
             return nil
         }
         var total = 0.0
         if match.range(at: 1).location != NSNotFound,
-           let r1 = Range(match.range(at: 1), in: text),
-           let mins = Double(text[r1]) {
+           let r1 = Range(match.range(at: 1), in: bounded),
+           let mins = Double(bounded[r1]) {
             total += mins * 60.0
         }
         if match.range(at: 2).location != NSNotFound,
-           let r2 = Range(match.range(at: 2), in: text),
-           let val = Double(text[r2]) {
+           let r2 = Range(match.range(at: 2), in: bounded),
+           let val = Double(bounded[r2]) {
             let unit: String
-            if match.range(at: 3).location != NSNotFound, let r3 = Range(match.range(at: 3), in: text) {
-                unit = text[r3].lowercased()
+            if match.range(at: 3).location != NSNotFound, let r3 = Range(match.range(at: 3), in: bounded) {
+                unit = bounded[r3].lowercased()
             } else {
                 unit = "s"
             }
@@ -328,12 +409,47 @@ nonisolated enum StageCueParser {
     /// Strips cues directly from `rawText` (unescaping `\[` and `\]`) while preserving
     /// exact raw UTF-16 word spans!
     /// - Only `.insertSilence` cues split spoken slices (never `.overlaySpan` or `.nonTimed`!).
+    /// - `[LOCKED:` and `]` delimiters are excised as `.nonTimed` so locked copy is spoken verbatim.
     /// - Silence-only pages (e.g. `[demo 15s]`) emit a silence-only slice with `text == ""`.
     static func extractSpokenSlices(from rawText: String) -> [SpokenSourceSlice] {
-        let cues = parse(rawText)
         let nsRaw = rawText as NSString
         let totalLen = nsRaw.length
         guard totalLen > 0 else { return [] }
+
+        let structure = scanBracketStructure(in: rawText)
+        var cues: [ParsedStageCue] = []
+        cues.reserveCapacity(structure.stageCueUTF16Ranges.count + structure.lockedBlocks.count * 2)
+        for range in structure.stageCueUTF16Ranges where range.length >= 2 {
+            let innerRange = NSRange(location: range.location + 1, length: range.length - 2)
+            let trimmedInner = nsRaw.substring(with: innerRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            cues.append(ParsedStageCue(
+                rawUTF16Location: range.location,
+                rawUTF16Length: range.length,
+                innerText: trimmedInner,
+                timingSemantics: classify(innerText: trimmedInner)
+            ))
+        }
+        for block in structure.lockedBlocks {
+            if block.openUTF16Range.length > 0 {
+                cues.append(ParsedStageCue(
+                    rawUTF16Location: block.openUTF16Range.location,
+                    rawUTF16Length: block.openUTF16Range.length,
+                    innerText: "",
+                    timingSemantics: .nonTimed
+                ))
+            }
+            if block.closeUTF16Range.length > 0 {
+                cues.append(ParsedStageCue(
+                    rawUTF16Location: block.closeUTF16Range.location,
+                    rawUTF16Length: block.closeUTF16Range.length,
+                    innerText: "",
+                    timingSemantics: .nonTimed
+                ))
+            }
+        }
+        if !structure.lockedBlocks.isEmpty {
+            cues.sort { $0.rawUTF16Location < $1.rawUTF16Location }
+        }
 
         var slices: [SpokenSourceSlice] = []
         var cursorUTF16 = 0

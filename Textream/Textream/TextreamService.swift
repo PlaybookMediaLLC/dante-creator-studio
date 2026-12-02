@@ -1380,6 +1380,22 @@ class TextreamService: NSObject, ObservableObject {
                 return .success(result)
             }
         }
+        directorServer.onSyncLibrary = { remoteScripts, remoteSnippets, _ in
+            MainActor.assumeIsolated {
+                guard NotchSettings.shared.lanScriptSyncEnabled else {
+                    return .failure(NSError(
+                        domain: "DanteDirectorSync",
+                        code: 403,
+                        userInfo: [NSLocalizedDescriptionKey: "Local Wi-Fi Script Sync is off on Mac."]
+                    ))
+                }
+                let result = ScriptLibraryStore.shared.mergeLibraryFromLAN(
+                    remoteScripts: remoteScripts,
+                    remoteSnippets: remoteSnippets
+                )
+                return .success((scripts: result.scripts, snippets: result.snippets, didChange: result.didChange))
+            }
+        }
     }
 
     // MARK: - OBS Studio WebSocket v5

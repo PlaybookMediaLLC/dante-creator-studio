@@ -671,6 +671,13 @@ enum ScriptLibraryJSONCodec {
 
 // MARK: - Persistence
 
+nonisolated enum SnippetLoadResult: Equatable, Sendable {
+    case missing
+    case loaded([StudioSnippet])
+    case corrupt
+    case unreadable
+}
+
 nonisolated struct ScriptLibraryPersistence: Sendable {
     let fileURL: URL
 
@@ -691,12 +698,20 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
         fileURL.deletingLastPathComponent().appendingPathComponent("folders.json")
     }
 
+    nonisolated var snippetsFileURL: URL {
+        fileURL.deletingLastPathComponent().appendingPathComponent("snippets.json")
+    }
+
     nonisolated var scriptsFileExists: Bool {
         FileManager.default.fileExists(atPath: fileURL.path)
     }
 
     nonisolated var foldersFileExists: Bool {
         FileManager.default.fileExists(atPath: foldersFileURL.path)
+    }
+
+    nonisolated var snippetsFileExists: Bool {
+        FileManager.default.fileExists(atPath: snippetsFileURL.path)
     }
 
     nonisolated static func makeEncoder() -> JSONEncoder {
@@ -707,9 +722,36 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
         ScriptLibraryJSONCodec.makeDecoder()
     }
 
+    private nonisolated func loadJSONArray<T: Decodable>(_ type: T.Type, from url: URL) -> [T]? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return ScriptLibraryJSONCodec.decodeLossyArray(type, from: data)
+    }
+
+    @discardableResult
+    private nonisolated func saveJSONArray<T: Encodable>(_ items: [T], to url: URL) -> Bool {
+        let directory = url.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            let data = try ScriptLibraryJSONCodec.makeEncoder().encode(items)
+            #if os(iOS)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try data.write(to: url, options: .atomic)
+            #endif
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     nonisolated func load() -> [DanteScript] {
-        guard let data = try? Data(contentsOf: fileURL),
-              let scripts = ScriptLibraryJSONCodec.decodeLossyArray(DanteScript.self, from: data) else {
+        guard let scripts = loadJSONArray(DanteScript.self, from: fileURL) else {
             return []
         }
         return Self.sorted(scripts)
@@ -717,20 +759,11 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
 
     @discardableResult
     nonisolated func save(_ scripts: [DanteScript]) -> Bool {
-        let directory = fileURL.deletingLastPathComponent()
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let data = try ScriptLibraryJSONCodec.makeEncoder().encode(scripts)
-            try data.write(to: fileURL, options: .atomic)
-            return true
-        } catch {
-            return false
-        }
+        saveJSONArray(scripts, to: fileURL)
     }
 
     nonisolated func loadFolders() -> [DanteFolder] {
-        guard let data = try? Data(contentsOf: foldersFileURL),
-              let folders = ScriptLibraryJSONCodec.decodeLossyArray(DanteFolder.self, from: data) else {
+        guard let folders = loadJSONArray(DanteFolder.self, from: foldersFileURL) else {
             return []
         }
         return Self.sortedFolders(folders)
@@ -738,16 +771,49 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
 
     @discardableResult
     nonisolated func saveFolders(_ folders: [DanteFolder]) -> Bool {
-        let directory = foldersFileURL.deletingLastPathComponent()
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let data = try ScriptLibraryJSONCodec.makeEncoder().encode(folders)
-            try data.write(to: foldersFileURL, options: .atomic)
-            return true
-        } catch {
-            return false
+        saveJSONArray(folders, to: foldersFileURL)
+    }
+
+    /// Four-state snippet loader: distinguishes `.missing` (seed starter templates),
+    /// `.loaded([])` (preserve intentionally emptied library), `.unreadable` (transient I/O or
+    /// iOS pre-first-unlock EPERM — never wipe!), and `.corrupt` (JSON read succeeded but decode failed).
+    nonisolated func loadSnippetsResult() -> SnippetLoadResult {
+        guard FileManager.default.fileExists(atPath: snippetsFileURL.path) else {
+            return .missing
+        }
+        guard let data = try? Data(contentsOf: snippetsFileURL) else {
+            return .unreadable
+        }
+        if let decoded = ScriptLibraryJSONCodec.decodeLossyArray(StudioSnippet.self, from: data) {
+            return .loaded(StudioSnippet.sorted(decoded))
+        }
+        let stamp = Int(Date().timeIntervalSince1970)
+        let backupURL = snippetsFileURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("snippets.corrupt.\(stamp).json")
+        #if os(iOS)
+        try? data.write(to: backupURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try? data.write(to: backupURL, options: .atomic)
+        #endif
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backupURL.path)
+        return .corrupt
+    }
+
+    nonisolated func loadSnippets() -> [StudioSnippet] {
+        switch loadSnippetsResult() {
+        case .loaded(let snippets):
+            return snippets
+        case .missing, .corrupt, .unreadable:
+            return []
         }
     }
+
+    @discardableResult
+    nonisolated func saveSnippets(_ snippets: [StudioSnippet]) -> Bool {
+        saveJSONArray(snippets, to: snippetsFileURL)
+    }
+
 
     nonisolated static func sorted(_ scripts: [DanteScript]) -> [DanteScript] {
         scripts.sorted { lhs, rhs in

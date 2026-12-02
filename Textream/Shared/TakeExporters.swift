@@ -988,32 +988,59 @@ nonisolated enum NLEMarkerExporter {
             ""
         ]
 
-        // Sort chronologically and deduplicate colliding markers at the same quantized frame (highest priority wins)
-        let sortedMarkers = record.markers.sorted { lhs, rhs in
-            let lhsFrame = Int(timebase.snappedFrameCount(seconds: lhs.timestampSeconds))
-            let rhsFrame = Int(timebase.snappedFrameCount(seconds: rhs.timestampSeconds))
-            if lhsFrame != rhsFrame {
-                return lhsFrame < rhsFrame
+        // Two-pass frame allocation:
+        // 1. Reserve primary frames for non-sponsor markers first (highest priority wins per frame)
+        //    so a bumped `.sponsorRead` marker can never evict an adjacent `.chapter` or `.retake`.
+        // 2. Place `.sponsorRead` markers on their snapped frame or the next unoccupied frame,
+        //    then sort all placed events chronologically before emitting (up to CMX 999 limit).
+        let sortedNonSponsor = record.markers
+            .filter { $0.kind != .sponsorRead }
+            .sorted { lhs, rhs in
+                let lhsFrame = Int(timebase.snappedFrameCount(seconds: lhs.timestampSeconds))
+                let rhsFrame = Int(timebase.snappedFrameCount(seconds: rhs.timestampSeconds))
+                if lhsFrame != rhsFrame { return lhsFrame < rhsFrame }
+                let lhsPriority = chapterPriority(for: lhs.kind)
+                let rhsPriority = chapterPriority(for: rhs.kind)
+                if lhsPriority != rhsPriority { return lhsPriority > rhsPriority }
+                return lhs.timestampSeconds < rhs.timestampSeconds
             }
-            let lhsPriority = chapterPriority(for: lhs.kind)
-            let rhsPriority = chapterPriority(for: rhs.kind)
-            if lhsPriority != rhsPriority {
-                return lhsPriority > rhsPriority
+        let sortedSponsor = record.markers
+            .filter { $0.kind == .sponsorRead }
+            .sorted { lhs, rhs in
+                if lhs.timestampSeconds != rhs.timestampSeconds {
+                    return lhs.timestampSeconds < rhs.timestampSeconds
+                }
+                return lhs.wordIndex < rhs.wordIndex
             }
-            return lhs.timestampSeconds < rhs.timestampSeconds
-        }
-        var emittedFrames = Set<Int>()
-        var eventIndex = 0
 
-        for marker in sortedMarkers {
-            let inFrame = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
-            guard emittedFrames.insert(inFrame).inserted else { continue }
+        var emittedFrames = Set<Int>()
+        var placedEvents: [(frame: Int, marker: TakeMarker)] = []
+        placedEvents.reserveCapacity(record.markers.count)
+
+        for marker in sortedNonSponsor {
+            let targetFrame = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
+            guard emittedFrames.insert(targetFrame).inserted else { continue }
+            placedEvents.append((frame: targetFrame, marker: marker))
+        }
+        for marker in sortedSponsor {
+            var targetFrame = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
+            while !emittedFrames.insert(targetFrame).inserted {
+                targetFrame += 1
+            }
+            placedEvents.append((frame: targetFrame, marker: marker))
+        }
+        placedEvents.sort { $0.frame < $1.frame }
+
+        var eventIndex = 0
+        for placed in placedEvents {
+            let targetFrame = placed.frame
+            let marker = placed.marker
             eventIndex += 1
             if eventIndex > 999 { break }
 
             let eventNum = String(format: "%03d", eventIndex)
-            let tcIn = formatSMPTE(frameNumber: inFrame, timebase: timebase)
-            let tcOut = formatSMPTE(frameNumber: inFrame + 1, timebase: timebase)
+            let tcIn = formatSMPTE(frameNumber: targetFrame, timebase: timebase)
+            let tcOut = formatSMPTE(frameNumber: targetFrame + 1, timebase: timebase)
             let color: String
             switch marker.kind {
             case .retake:        color = "ResolveColorRed"
@@ -1021,6 +1048,7 @@ nonisolated enum NLEMarkerExporter {
             case .chapter:       color = "ResolveColorBlue"
             case .pageBreak:     color = "ResolveColorBlue"
             case .stageCue:      color = "ResolveColorYellow"
+            case .sponsorRead:   color = "ResolveColorSand"
             case .manual:        color = "ResolveColorCyan"
             }
             let safeLabel = sanitizeEDLField(marker.label, maxLength: 120)
@@ -1121,7 +1149,11 @@ nonisolated enum NLEMarkerExporter {
             .replacingOccurrences(of: "\u{2029}", with: " ")
         let cleaned = normalized.unicodeScalars.filter { scalar in
             let v = scalar.value
-            return v >= 0x20 && v != 0x7F && !(0x80...0x9F).contains(v)
+            if v < 0x20 || v == 0x7F || (0x80...0x9F).contains(v) { return false }
+            if v == 0xFEFF || v == 0x061C { return false }
+            if (0x200B...0x200F).contains(v) { return false }
+            if (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v) { return false }
+            return true
         }
         return String(String.UnicodeScalarView(cleaned))
     }

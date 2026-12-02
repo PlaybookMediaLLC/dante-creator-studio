@@ -278,7 +278,10 @@ struct PromptTextView: UIViewRepresentable {
 
             if needsTextUpdate {
                 let previousOffset = textView.contentOffset
-                textView.attributedText = makeAttributedString()
+                textView.lockedBlockNSRanges = parent.prompt.lockedBlockNSRanges
+                textView.lockedStyleFontSize = parent.font.pointSize
+                textView.lockedStyleIsRTL = (parent.prompt.direction == .rightToLeft)
+                textView.attributedText = makeAttributedString(availableWidth: max(240, textView.bounds.width))
                 textView.invalidateScrollGeometry()
                 if (!force && !textChanged) || isDragging {
                     textView.contentOffset = previousOffset
@@ -500,7 +503,24 @@ struct PromptTextView: UIViewRepresentable {
                 || abs(previous.height - current.height) > 0.5
         }
 
-        private func makeAttributedString() -> NSAttributedString {
+        static func buildLockedDisplayText(for prompt: PromptScript) -> String {
+            guard !prompt.lockedBlockNSRanges.isEmpty else { return prompt.text }
+            let mutable = NSMutableString(string: prompt.text)
+            let totalLen = mutable.length
+            for nsRange in prompt.lockedBlockNSRanges {
+                let start = nsRange.location
+                let end = NSMaxRange(nsRange)
+                if start > 0 && start <= totalLen && mutable.character(at: start - 1) == 0x20 {
+                    mutable.replaceCharacters(in: NSRange(location: start - 1, length: 1), with: "\n")
+                }
+                if end >= 0 && end < totalLen && mutable.character(at: end) == 0x20 {
+                    mutable.replaceCharacters(in: NSRange(location: end, length: 1), with: "\n")
+                }
+            }
+            return mutable as String
+        }
+
+        private func makeAttributedString(availableWidth: CGFloat = 320) -> NSAttributedString {
             let paragraph = NSMutableParagraphStyle()
             paragraph.alignment = parent.centerText ? .center : .natural
             paragraph.baseWritingDirection = parent.prompt.direction == .rightToLeft
@@ -515,8 +535,9 @@ struct PromptTextView: UIViewRepresentable {
                 ?? (parent.font.pointSize * 0.22)
             paragraph.hyphenationFactor = 0
 
+            let displayString = Self.buildLockedDisplayText(for: parent.prompt)
             let result = NSMutableAttributedString(
-                string: parent.prompt.text,
+                string: displayString,
                 attributes: [
                     .font: parent.font,
                     .foregroundColor: parent.textColor.withAlphaComponent(parent.wordTracking ? 1 : 0.94),
@@ -524,6 +545,29 @@ struct PromptTextView: UIViewRepresentable {
                     .kern: parent.font.pointSize * 0.008
                 ]
             )
+
+            // Apply paragraph spacing and rail indentation for [LOCKED: ...] verbatim blocks
+            if !parent.prompt.lockedBlockNSRanges.isEmpty {
+                let lockedTokens = DanteLockedBlockStyle.overlay(
+                    fontSize: parent.font.pointSize,
+                    containerWidth: max(200, availableWidth),
+                    isDarkSurface: true,
+                    isTranslucentSurface: true,
+                    increaseContrast: UIAccessibility.isDarkerSystemColorsEnabled
+                )
+                let lockedParagraph = (paragraph.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                lockedParagraph.paragraphSpacingBefore = lockedTokens.headerHeight + 6
+                lockedParagraph.paragraphSpacing = max(paragraph.paragraphSpacing, 12)
+                lockedParagraph.firstLineHeadIndent = lockedTokens.railWidth + 12
+                lockedParagraph.headIndent = lockedTokens.railWidth + 12
+                lockedParagraph.tailIndent = -10
+
+                for lockedRange in parent.prompt.lockedBlockNSRanges {
+                    guard lockedRange.location >= 0,
+                          NSMaxRange(lockedRange) <= result.length else { continue }
+                    result.addAttribute(.paragraphStyle, value: lockedParagraph, range: lockedRange)
+                }
+            }
 
             // Apply **bold** vocal emphasis fonts
             let boldFont = parent.emphasizedFont ?? parent.font
@@ -734,6 +778,124 @@ final class PromptUITextView: UITextView {
             setNeedsLayout()
         }
     }
+    var lockedBlockNSRanges: [NSRange] = [] {
+        didSet {
+            guard oldValue != lockedBlockNSRanges else { return }
+            lastLockedCardSignature = nil
+            setNeedsLayout()
+        }
+    }
+    var lockedStyleFontSize: CGFloat = 28 {
+        didSet {
+            guard abs(oldValue - lockedStyleFontSize) > 0.5 else { return }
+            lastLockedCardSignature = nil
+            setNeedsLayout()
+        }
+    }
+    var lockedStyleIsRTL: Bool = false {
+        didSet {
+            guard oldValue != lockedStyleIsRTL else { return }
+            lastLockedCardSignature = nil
+            setNeedsLayout()
+        }
+    }
+
+    private struct LockedCardLayoutSignature: Equatable {
+        let textLength: Int
+        let widthBucket: Int
+        let topInsetBucket: Int
+        let fontSizeBucket: Int
+        let isRTL: Bool
+        let increaseContrast: Bool
+        let ranges: [NSRange]
+    }
+
+    private final class LockedBlockCardView: UIView {
+        let railView = UIView()
+        let badgePill = UIView()
+        let lockIconView = UIImageView()
+        let badgeLabel = UILabel()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+            layer.cornerRadius = 8
+            layer.masksToBounds = true
+
+            railView.isUserInteractionEnabled = false
+            addSubview(railView)
+
+            badgePill.isUserInteractionEnabled = false
+            badgePill.layer.borderWidth = 1
+            badgePill.isAccessibilityElement = true
+            badgePill.accessibilityLabel = "Locked sponsor block. Read verbatim."
+            badgePill.accessibilityTraits = .staticText
+            addSubview(badgePill)
+
+            lockIconView.image = UIImage(systemName: "lock.fill")
+            lockIconView.contentMode = .scaleAspectFit
+            lockIconView.isAccessibilityElement = false
+            badgePill.addSubview(lockIconView)
+
+            badgeLabel.numberOfLines = 1
+            badgeLabel.isAccessibilityElement = false
+            badgePill.addSubview(badgeLabel)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            return nil
+        }
+
+        func configure(
+            frame: CGRect,
+            tokens: DanteLockedBlockStyle.OverlayTokens,
+            isRTL: Bool
+        ) {
+            self.frame = frame
+            backgroundColor = tokens.cardBackground.uiColor
+
+            railView.backgroundColor = tokens.railColor.uiColor
+            let railX: CGFloat = isRTL ? max(0, frame.width - tokens.railWidth) : 0
+            railView.frame = CGRect(x: railX, y: 0, width: tokens.railWidth, height: frame.height)
+
+            badgePill.backgroundColor = tokens.badgeBackground.uiColor
+            badgePill.layer.borderColor = tokens.badgeBorder.uiColor.cgColor
+
+            let badgeFont = UIFont.systemFont(ofSize: tokens.badgeFontSize, weight: .bold)
+            badgeLabel.font = badgeFont
+            badgeLabel.text = tokens.badgeLabel
+            badgeLabel.textColor = tokens.badgeForeground.uiColor
+            lockIconView.tintColor = tokens.badgeForeground.uiColor
+
+            let iconSide = max(9, tokens.badgeFontSize - 0.5)
+            let labelSize = badgeLabel.sizeThatFits(CGSize(width: max(60, frame.width - 36), height: 24))
+            let pillH = max(18, ceil(labelSize.height) + 6)
+            let pillW = min(max(60, frame.width - tokens.railWidth - 16), 8 + iconSide + 4 + ceil(labelSize.width) + 8)
+            let pillX: CGFloat = isRTL
+                ? max(8, frame.width - tokens.railWidth - 10 - pillW)
+                : (tokens.railWidth + 10)
+            badgePill.frame = CGRect(x: pillX, y: 4, width: pillW, height: pillH)
+            badgePill.layer.cornerRadius = pillH * 0.5
+
+            lockIconView.frame = CGRect(x: 8, y: (pillH - iconSide) * 0.5, width: iconSide, height: iconSide)
+            badgeLabel.frame = CGRect(
+                x: 8 + iconSide + 4,
+                y: (pillH - ceil(labelSize.height)) * 0.5,
+                width: max(0, pillW - (8 + iconSide + 4 + 8)),
+                height: ceil(labelSize.height)
+            )
+        }
+    }
+
+    private var lockedCardViews: [LockedBlockCardView] = []
+    private var lastLockedCardSignature: LockedCardLayoutSignature?
+
+    var lockedCardOverlayViewsCount: Int {
+        lockedCardViews.filter { !$0.isHidden }.count
+    }
+
     private(set) var effectiveAnchorY: CGFloat = 0
     private var lineAnchors: [LineAnchor] = []
     private var lineAnchorTextLength = -1
@@ -770,14 +932,29 @@ final class PromptUITextView: UITextView {
         // space, rather than SwiftUI view padding, lets the first and final
         // lines reach a readable anchor without clipping the scrolling canvas.
         let halfLineHeight = lineHeight * 0.5
+        let increaseContrast = traitCollection.accessibilityContrast == .high
+            || UIAccessibility.isDarkerSystemColorsEnabled
+        let lockedParagraphZeroHeadroom: CGFloat
+        if lockedBlockNSRanges.first?.location == 0 {
+            let tokens = DanteLockedBlockStyle.overlay(
+                fontSize: lockedStyleFontSize,
+                containerWidth: max(200, bounds.width),
+                isDarkSurface: true,
+                isTranslucentSurface: true,
+                increaseContrast: increaseContrast
+            )
+            lockedParagraphZeroHeadroom = tokens.headerHeight + 6
+        } else {
+            lockedParagraphZeroHeadroom = 0
+        }
         effectiveAnchorY = PromptReadingAnchorLayout.effectiveAnchorY(
             viewportHeight: bounds.height,
             lineHeight: lineHeight,
             position: readingPosition,
-            topOverlayClearance: topOverlayClearance,
+            topOverlayClearance: max(topOverlayClearance, lockedParagraphZeroHeadroom),
             bottomOverlayClearance: bottomOverlayClearance
         )
-        let topPadding = max(0, effectiveAnchorY - halfLineHeight)
+        let topPadding = max(lockedParagraphZeroHeadroom, effectiveAnchorY - halfLineHeight)
         let bottomPadding = max(0, bounds.height - effectiveAnchorY + halfLineHeight)
         let leftPadding = max(0, horizontalTextInsets.left)
         let rightPadding = max(0, horizontalTextInsets.right)
@@ -796,12 +973,86 @@ final class PromptUITextView: UITextView {
             layoutManager.ensureLayout(for: textContainer)
         }
         if abs(lineAnchorWidth - availableTextWidth) > 0.5 { invalidateScrollGeometry() }
+        syncLockedBlockCardViewsIfNeeded()
+    }
+
+    /// Updates pooled GPU-scrolled amber card subviews ONLY when text layout geometry changes
+    /// (zero CPU cost during 120Hz scrolling and 10Hz ASR partial foreground-color updates).
+    private func syncLockedBlockCardViewsIfNeeded() {
+        guard !lockedBlockNSRanges.isEmpty, textStorage.length > 0, availableTextWidth > 20 else {
+            if !lockedCardViews.isEmpty {
+                for card in lockedCardViews { card.isHidden = true }
+            }
+            lastLockedCardSignature = nil
+            return
+        }
+
+        let increaseContrast = traitCollection.accessibilityContrast == .high
+            || UIAccessibility.isDarkerSystemColorsEnabled
+        let sig = LockedCardLayoutSignature(
+            textLength: textStorage.length,
+            widthBucket: Int(availableTextWidth.rounded()),
+            topInsetBucket: Int(textContainerInset.top.rounded()),
+            fontSizeBucket: Int(lockedStyleFontSize.rounded()),
+            isRTL: lockedStyleIsRTL,
+            increaseContrast: increaseContrast,
+            ranges: lockedBlockNSRanges
+        )
+        guard sig != lastLockedCardSignature else { return }
+        lastLockedCardSignature = sig
+
+        layoutManager.ensureLayout(for: textContainer)
+        let tokens = DanteLockedBlockStyle.overlay(
+            fontSize: lockedStyleFontSize,
+            containerWidth: availableTextWidth,
+            isDarkSurface: true,
+            isTranslucentSurface: true,
+            increaseContrast: increaseContrast
+        )
+        let headerBand = tokens.headerHeight + 4
+        var visibleIndex = 0
+
+        for nsRange in lockedBlockNSRanges {
+            guard nsRange.location >= 0,
+                  NSMaxRange(nsRange) <= textStorage.length,
+                  nsRange.length > 0 else { continue }
+            let glyphRange = layoutManager.glyphRange(forCharacterRange: nsRange, actualCharacterRange: nil)
+            guard glyphRange.length > 0, glyphRange.location < layoutManager.numberOfGlyphs else { continue }
+            let bounding = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+            guard bounding.height > 1 else { continue }
+
+            let cardFrame = CGRect(
+                x: textContainerInset.left,
+                y: textContainerInset.top + bounding.minY - headerBand,
+                width: availableTextWidth,
+                height: bounding.height + headerBand + 6
+            )
+
+            let cardView: LockedBlockCardView
+            if visibleIndex < lockedCardViews.count {
+                cardView = lockedCardViews[visibleIndex]
+            } else {
+                cardView = LockedBlockCardView(frame: cardFrame)
+                addSubview(cardView)
+                lockedCardViews.append(cardView)
+            }
+            cardView.isHidden = false
+            cardView.configure(frame: cardFrame, tokens: tokens, isRTL: lockedStyleIsRTL)
+            sendSubviewToBack(cardView)
+            visibleIndex += 1
+        }
+
+        while visibleIndex < lockedCardViews.count {
+            lockedCardViews[visibleIndex].isHidden = true
+            visibleIndex += 1
+        }
     }
 
     func invalidateScrollGeometry() {
         lineAnchors = []
         lineAnchorTextLength = -1
         lineAnchorWidth = -1
+        lastLockedCardSignature = nil
     }
 
     func cancelProgrammaticScrollAnimation() {

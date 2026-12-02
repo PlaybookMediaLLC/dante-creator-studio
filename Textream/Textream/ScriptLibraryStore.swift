@@ -16,8 +16,11 @@ final class ScriptLibraryStore {
     private let notifyService: Bool
     private var allScripts: [DanteScript] = []
     private var allFolders: [DanteFolder] = []
+    private var allSnippets: [StudioSnippet] = []
+    private var snippetsDeferredDueToUnreadableStorage = false
     private(set) var scripts: [DanteScript] = []
     private(set) var folders: [DanteFolder] = []
+    private(set) var snippets: [StudioSnippet] = []
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
     private(set) var lastLANSyncAt: Date?
     private(set) var remoteReloadRevision: Int = 0
@@ -47,6 +50,15 @@ final class ScriptLibraryStore {
         let loadedFolders = persistence.loadFolders()
         self.allFolders = loadedFolders
         self.folders = loadedFolders.filter { !$0.isDeleted }
+
+        let snippetLoadResult = persistence.loadSnippetsResult()
+        self.snippetsDeferredDueToUnreadableStorage = (snippetLoadResult == .unreadable)
+        let initialSnippets = StudioSnippetLibrary.initialSnippets(from: snippetLoadResult)
+        self.allSnippets = initialSnippets.all
+        self.snippets = StudioSnippetLibrary.visible(initialSnippets.all)
+        if initialSnippets.shouldPersist {
+            persistence.saveSnippets(initialSnippets.all)
+        }
 
         var loaded = persistence.load()
         let activeLoaded = loaded.filter { !$0.isDeleted }
@@ -130,6 +142,18 @@ final class ScriptLibraryStore {
         allScripts
     }
 
+    var allSnippetsSnapshot: [StudioSnippet] {
+        allSnippets
+    }
+
+    var outboundSnippetsForSync: [StudioSnippet] {
+        StudioSnippetLibrary.syncableOutboundSnapshot(from: allSnippets)
+    }
+
+    func filteredSnippets(query: String) -> [StudioSnippet] {
+        StudioSnippet.filtered(snippets, query: query)
+    }
+
     func scriptSummaries() -> [StudioRemoteScriptSummary] {
         scripts.map(StudioRemoteScriptSummary.init(script:))
     }
@@ -162,8 +186,9 @@ final class ScriptLibraryStore {
             needsFollowUpSync = false
             lastCloudSyncAttemptAt = Date()
             let merged = await syncCoordinator.synchronize(
-                localScripts: allScripts,
-                localFolders: allFolders,
+                scriptsProvider: { [weak self] in self?.allScripts ?? [] },
+                foldersProvider: { [weak self] in self?.allFolders ?? [] },
+                snippetsProvider: { [weak self] in self?.allSnippets ?? [] },
                 enabled: NotchSettings.shared.iCloudSyncEnabled
             )
             let scriptsChanged = applyMergedScripts(
@@ -174,7 +199,13 @@ final class ScriptLibraryStore {
                 notifyLANPeers: true
             )
             let localFolderEdited = applyMergedFolders(merged.folders)
-            if (localFolderEdited || (scriptsChanged && merged.scripts != allScripts))
+            let snippetOutcome = applyMergedSnippets(
+                merged.snippets,
+                enforceLANBounds: false,
+                triggerCloudSync: false,
+                notifyLANPeers: true
+            )
+            if (localFolderEdited || snippetOutcome.localWon || (scriptsChanged && merged.scripts != allScripts))
                 && NotchSettings.shared.iCloudSyncEnabled {
                 needsFollowUpSync = true
             }
@@ -195,6 +226,15 @@ final class ScriptLibraryStore {
             triggerCloudSync: false,
             notifyLANPeers: true
         )
+        let remoteSnippets = await syncCoordinator.fetchCachedRemoteSnippets()
+        if !remoteSnippets.isEmpty {
+            _ = applyMergedSnippets(
+                remoteSnippets,
+                enforceLANBounds: false,
+                triggerCloudSync: false,
+                notifyLANPeers: true
+            )
+        }
     }
 
     func handleCloudAccountChanged() async {
@@ -216,6 +256,152 @@ final class ScriptLibraryStore {
         )
         lastLANSyncAt = Date()
         return (allScripts, didChange)
+    }
+
+    /// Merges incoming scripts and optional snippets from a PIN-authenticated iOS/iPadOS peer
+    /// over LAN Bonjour. When `remoteSnippets == nil` (older iOS client), local snippets remain intact
+    /// and the reply omits snippets (`nil`) for strict wire compatibility.
+    func mergeLibraryFromLAN(
+        remoteScripts: [DanteScript],
+        remoteSnippets: [StudioSnippet]?
+    ) -> (scripts: [DanteScript], snippets: [StudioSnippet]?, didChange: Bool) {
+        let scriptsChanged = applyMergedScripts(
+            remoteScripts,
+            hardDeletedIDs: [],
+            enforceLANBounds: true,
+            triggerCloudSync: true,
+            notifyLANPeers: false
+        )
+        var snippetsChanged = false
+        let replySnippets: [StudioSnippet]?
+        if let remoteSnippets {
+            let outcome = applyMergedSnippets(
+                remoteSnippets,
+                enforceLANBounds: true,
+                triggerCloudSync: true,
+                notifyLANPeers: false
+            )
+            snippetsChanged = outcome.didChange
+            let byteBudget = StudioRemotePayloadValidator.remainingSnippetByteBudget(forScripts: allScripts)
+            replySnippets = StudioSnippetLibrary.lanOutboundSnapshot(
+                from: allSnippets,
+                maxCount: StudioBonjour.maxSyncSnippetCount,
+                maxBytes: byteBudget
+            )
+        } else {
+            replySnippets = nil
+        }
+        lastLANSyncAt = Date()
+        return (allScripts, replySnippets, scriptsChanged || snippetsChanged)
+    }
+
+    // MARK: - Studio Snippets CRUD
+
+    private func saveSnippetsSafely() {
+        if snippetsDeferredDueToUnreadableStorage {
+            switch persistence.loadSnippetsResult() {
+            case .unreadable:
+                return
+            case .loaded(let diskSnippets):
+                let merged = StudioSnippet.merge(local: allSnippets, remote: diskSnippets)
+                allSnippets = merged
+                snippets = StudioSnippetLibrary.visible(merged)
+                snippetsDeferredDueToUnreadableStorage = false
+            case .missing, .corrupt:
+                snippetsDeferredDueToUnreadableStorage = false
+            }
+        }
+        persistence.saveSnippets(allSnippets)
+    }
+
+    @discardableResult
+    func createSnippet(
+        trigger: String,
+        title: String,
+        body: String,
+        isLocked: Bool
+    ) -> Result<StudioSnippet, StudioSnippetLibraryError> {
+        switch StudioSnippetLibrary.create(
+            in: allSnippets,
+            trigger: trigger,
+            title: title,
+            body: body,
+            isLocked: isLocked
+        ) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let outcome):
+            allSnippets = outcome.all
+            snippets = StudioSnippetLibrary.visible(allSnippets)
+            saveSnippetsSafely()
+            scheduleSync()
+            scheduleLANBroadcast()
+            return .success(outcome.snippet)
+        }
+    }
+
+    @discardableResult
+    func updateSnippet(
+        id: UUID,
+        trigger: String,
+        title: String,
+        body: String,
+        isLocked: Bool
+    ) -> Result<Void, StudioSnippetLibraryError> {
+        switch StudioSnippetLibrary.update(
+            in: allSnippets,
+            id: id,
+            trigger: trigger,
+            title: title,
+            body: body,
+            isLocked: isLocked
+        ) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let updatedAll):
+            allSnippets = updatedAll
+            snippets = StudioSnippetLibrary.visible(allSnippets)
+            saveSnippetsSafely()
+            scheduleSync()
+            scheduleLANBroadcast()
+            return .success(())
+        }
+    }
+
+    func deleteSnippet(id: UUID) {
+        let updatedAll = StudioSnippetLibrary.softDelete(in: allSnippets, id: id)
+        guard updatedAll != allSnippets else { return }
+        allSnippets = updatedAll
+        snippets = StudioSnippetLibrary.visible(allSnippets)
+        saveSnippetsSafely()
+        scheduleSync()
+        scheduleLANBroadcast()
+    }
+
+    @discardableResult
+    private func applyMergedSnippets(
+        _ incomingSnippets: [StudioSnippet],
+        enforceLANBounds: Bool,
+        triggerCloudSync: Bool,
+        notifyLANPeers: Bool
+    ) -> StudioSnippetMergeOutcome {
+        let outcome = StudioSnippetLibrary.reconcileMerged(
+            local: allSnippets,
+            incoming: incomingSnippets,
+            maxCount: enforceLANBounds ? StudioBonjour.maxSyncSnippetCount : nil
+        )
+        if outcome.didChange {
+            allSnippets = outcome.allSnippets
+            snippets = outcome.visibleSnippets
+            saveSnippetsSafely()
+            if triggerCloudSync {
+                scheduleSync()
+            }
+            if notifyLANPeers {
+                scheduleLANBroadcast()
+            }
+        }
+        return outcome
     }
 
     private func scheduleSync() {

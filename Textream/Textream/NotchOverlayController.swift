@@ -4521,7 +4521,8 @@ struct FloatingOverlayView: View {
                                 showParagraphDividerDots: settings.showParagraphDividers,
                                 lineSpacingOverride: fitResult?.extraLineSpacing,
                                 paragraphSpacingOverride: fitResult?.paragraphSpacing,
-                                centeredLines: fitResult != nil && settings.smartTextFitCenterText
+                                centeredLines: fitResult != nil && settings.smartTextFitCenterText,
+                                isTranslucentSurface: settings.floatingGlassEffect
                             )
                             .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
                             .opacity(content.isPreRollActive ? 0.28 : 1.0)
