@@ -71,6 +71,9 @@ nonisolated struct ParsedPromptMarkup: Equatable, Sendable {
     let emphasisRanges: [Range<Int>]
     let chapterHeadings: [PromptChapterHeading]
     let lockedBlocks: [PromptLockedBlock]
+    /// Plain-text Character offsets of literal `[` / `]` characters unescaped from `\[` / `\]`
+    /// inside `[LOCKED: ...]` blocks so Smart Follow never treats them as stage-cue delimiters.
+    let escapedBracketPlainOffsets: Set<Int>
     /// Maps each plain `Character` index `0...plainText.count` to its corresponding raw
     /// `Character` index in `rawText` (empty when `rawText == plainText` on the fast path).
     let plainToRawCharOffsets: [Int]
@@ -84,13 +87,15 @@ nonisolated struct ParsedPromptMarkup: Equatable, Sendable {
         chapterHeadings: [PromptChapterHeading],
         plainToRawCharOffsets: [Int],
         rawCharToUTF16: [Int]? = nil,
-        lockedBlocks: [PromptLockedBlock] = []
+        lockedBlocks: [PromptLockedBlock] = [],
+        escapedBracketPlainOffsets: Set<Int> = []
     ) {
         self.rawText = rawText
         self.plainText = plainText
         self.emphasisRanges = emphasisRanges
         self.chapterHeadings = chapterHeadings
         self.lockedBlocks = lockedBlocks
+        self.escapedBracketPlainOffsets = escapedBracketPlainOffsets
         self.plainToRawCharOffsets = plainToRawCharOffsets
         if let rawCharToUTF16 {
             self.rawCharToUTF16 = rawCharToUTF16
@@ -234,6 +239,7 @@ enum PromptMarkupParser {
         let unwrappedToRaw: [Int] // empty when no locked blocks existed (fast path)
         let lockedSpans: [(unwrappedRange: Range<Int>, rawUTF16Range: NSRange)]
         let rawLockedBlocks: [RawLockedBlockSpan]
+        let escapedUnwrappedOffsets: Set<Int>
     }
 
     private nonisolated static func utf16ToCharIndex(_ utf16Offset: Int, charToUTF16: [Int]) -> Int {
@@ -253,7 +259,8 @@ enum PromptMarkupParser {
     }
 
     /// Stage A: strictly O(N) unwrapping of balanced `[LOCKED: ...]` delimiters into `unwrappedChars`
-    /// while recording exact `unwrappedToRaw` character offsets and boundary-safe spacing.
+    /// while recording exact `unwrappedToRaw` character offsets, boundary-safe spacing, and
+    /// unescaping `\[`/`\]` literal brackets so Smart Follow never misclassifies them as stage cues.
     private nonisolated static func unwrapLockedBlocks(
         rawText: String,
         rawChars: [Character],
@@ -264,7 +271,8 @@ enum PromptMarkupParser {
                 chars: rawChars,
                 unwrappedToRaw: [],
                 lockedSpans: [],
-                rawLockedBlocks: []
+                rawLockedBlocks: [],
+                escapedUnwrappedOffsets: []
             )
         }
         let scan = StageCueParser.scanBracketStructure(in: rawText)
@@ -273,7 +281,8 @@ enum PromptMarkupParser {
                 chars: rawChars,
                 unwrappedToRaw: [],
                 lockedSpans: [],
-                rawLockedBlocks: []
+                rawLockedBlocks: [],
+                escapedUnwrappedOffsets: []
             )
         }
 
@@ -283,6 +292,7 @@ enum PromptMarkupParser {
         mapToRaw.reserveCapacity(rawChars.count + 1)
         var spans: [(unwrappedRange: Range<Int>, rawUTF16Range: NSRange)] = []
         spans.reserveCapacity(scan.lockedBlocks.count)
+        var escapedOffsets: Set<Int> = []
 
         var rawCursor = 0
         for block in scan.lockedBlocks {
@@ -314,9 +324,20 @@ enum PromptMarkupParser {
             }
 
             let unwrappedStart = unwrapped.count
-            for k in innerStart..<innerEnd {
+            var k = innerStart
+            while k < innerEnd {
+                if rawChars[k] == "\\",
+                   k + 1 < innerEnd,
+                   (rawChars[k + 1] == "[" || rawChars[k + 1] == "]") {
+                    escapedOffsets.insert(unwrapped.count)
+                    mapToRaw.append(k + 1)
+                    unwrapped.append(rawChars[k + 1])
+                    k += 2
+                    continue
+                }
                 mapToRaw.append(k)
                 unwrapped.append(rawChars[k])
+                k += 1
             }
             let unwrappedEnd = unwrapped.count
             spans.append((unwrappedRange: unwrappedStart..<unwrappedEnd, rawUTF16Range: block.fullUTF16Range))
@@ -342,7 +363,8 @@ enum PromptMarkupParser {
             chars: unwrapped,
             unwrappedToRaw: mapToRaw,
             lockedSpans: spans,
-            rawLockedBlocks: scan.lockedBlocks
+            rawLockedBlocks: scan.lockedBlocks,
+            escapedUnwrappedOffsets: escapedOffsets
         )
     }
 
@@ -507,6 +529,16 @@ enum PromptMarkupParser {
             )
         }
 
+        var escapedPlainOffsets: Set<Int> = []
+        if !unwrappedResult.escapedUnwrappedOffsets.isEmpty {
+            escapedPlainOffsets.reserveCapacity(unwrappedResult.escapedUnwrappedOffsets.count)
+            for plainIdx in 0..<plainChars.count {
+                if unwrappedResult.escapedUnwrappedOffsets.contains(plainToWork[plainIdx]) {
+                    escapedPlainOffsets.insert(plainIdx)
+                }
+            }
+        }
+
         return ParsedPromptMarkup(
             rawText: rawText,
             plainText: String(plainChars),
@@ -514,7 +546,8 @@ enum PromptMarkupParser {
             chapterHeadings: chapterHeadings,
             plainToRawCharOffsets: plainToRaw,
             rawCharToUTF16: rawCharToUTF16,
-            lockedBlocks: plainLockedBlocks
+            lockedBlocks: plainLockedBlocks,
+            escapedBracketPlainOffsets: escapedPlainOffsets
         )
     }
 
@@ -1140,11 +1173,23 @@ nonisolated struct PromptScript: Equatable, Sendable {
             }
         )
 
-        // Compute bracket cues ONLY outside chapter heading ranges so brackets inside
-        // `# Intro [Draft]` never corrupt non-nesting SpeechTextAlignment.annotationRanges.
+        var escapedCollapsedOffsets: Set<Int> = []
+        if !parsed.escapedBracketPlainOffsets.isEmpty {
+            escapedCollapsedOffsets.reserveCapacity(parsed.escapedBracketPlainOffsets.count)
+            for (wordIdx, item) in rawWordsWithRanges.enumerated() {
+                let collapsedStart = collapsedRawWordOffsets[wordIdx]
+                for plainPos in item.sourceRange where parsed.escapedBracketPlainOffsets.contains(plainPos) {
+                    escapedCollapsedOffsets.insert(collapsedStart + (plainPos - item.sourceRange.lowerBound))
+                }
+            }
+        }
+
+        // Compute bracket cues ONLY outside chapter heading ranges and escaped literal brackets
+        // so `# Intro [Draft]` and `\[...\]` inside `[LOCKED: ...]` never become stage cues.
         let bracketAnnotationRanges = Self.bracketAnnotationRanges(
             in: collapsed,
-            excluding: chapterHeadingRanges
+            excluding: chapterHeadingRanges,
+            escapedBracketOffsets: escapedCollapsedOffsets
         )
         let allAnnotationRanges = Self.mergeAnnotationRanges(
             bracketAnnotationRanges + chapterHeadingRanges
@@ -1467,9 +1512,10 @@ nonisolated struct PromptScript: Equatable, Sendable {
 
     private nonisolated static func bracketAnnotationRanges(
         in collapsed: String,
-        excluding excludedRanges: [Range<Int>]
+        excluding excludedRanges: [Range<Int>],
+        escapedBracketOffsets: Set<Int> = []
     ) -> [Range<Int>] {
-        if excludedRanges.isEmpty {
+        if excludedRanges.isEmpty && escapedBracketOffsets.isEmpty {
             return SpeechTextAlignment.annotationRanges(in: collapsed)
         }
         var ranges: [Range<Int>] = []
@@ -1483,6 +1529,9 @@ nonisolated struct PromptScript: Equatable, Sendable {
             if excludedCursor < excludedRanges.count
                 && excludedRanges[excludedCursor].contains(index) {
                 openingIndex = nil
+                continue
+            }
+            if !escapedBracketOffsets.isEmpty && escapedBracketOffsets.contains(index) {
                 continue
             }
             if character == "[", openingIndex == nil {

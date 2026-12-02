@@ -138,7 +138,11 @@ nonisolated struct StudioSnippet: Identifiable, Codable, Equatable, Hashable, Se
         if Self.isAlreadyWrappedAsLockedBlock(trimmed) {
             return trimmed
         }
-        let safeBody = Self.escapeForLockedBlock(trimmed)
+        var safeBody = Self.escapeForLockedBlock(trimmed)
+        // Guard against a trailing `\` escaping the closing `]` of `[LOCKED: ...]`
+        if safeBody.hasSuffix("\\") {
+            safeBody.append(" ")
+        }
         return "[LOCKED: \(safeBody)]"
     }
 
@@ -179,7 +183,7 @@ nonisolated struct StudioSnippet: Identifiable, Codable, Equatable, Hashable, Se
         0xFEFF
     ]
 
-    nonisolated static func sanitizeSingleLine(_ raw: String, maxLength: Int) -> String {
+    nonisolated static func sanitizeSingleLine(_ raw: String, maxLength: Int, maxUTF8Bytes: Int = 256) -> String {
         var cleaned = ""
         cleaned.reserveCapacity(min(raw.count, maxLength))
         for scalar in raw.unicodeScalars {
@@ -196,10 +200,20 @@ nonisolated struct StudioSnippet: Identifiable, Codable, Equatable, Hashable, Se
         let collapsed = cleaned
             .split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
             .joined(separator: " ")
-        if collapsed.count > maxLength {
-            return String(collapsed.prefix(maxLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+        var bounded = ""
+        bounded.reserveCapacity(min(collapsed.count, maxLength))
+        var charCount = 0
+        var utf8Bytes = 0
+        for ch in collapsed {
+            let chBytes = ch.utf8.count
+            if charCount + 1 > maxLength || utf8Bytes + chBytes > maxUTF8Bytes {
+                break
+            }
+            bounded.append(ch)
+            charCount += 1
+            utf8Bytes += chBytes
         }
-        return collapsed
+        return bounded.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     nonisolated static func sanitizeBody(_ raw: String) -> String {
@@ -222,8 +236,8 @@ nonisolated struct StudioSnippet: Identifiable, Codable, Equatable, Hashable, Se
         return cleaned
     }
 
-    /// True if `trimmed` begins with `[LOCKED:` (ASCII case-insensitive) and its opening `[`
-    /// pairs with the final `]` of `trimmed` without premature closing.
+    /// True if `trimmed` begins with `[LOCKED:` (ASCII case-insensitive), contains no inner
+    /// unescaped `[LOCKED:` opener, and its opening `[` pairs with the final `]` without premature closing.
     nonisolated static func isAlreadyWrappedAsLockedBlock(_ trimmed: String) -> Bool {
         let scalars = Array(trimmed.unicodeScalars)
         guard scalars.count >= 9, scalars.first == "[", scalars.last == "]" else { return false }
@@ -238,6 +252,9 @@ nonisolated struct StudioSnippet: Identifiable, Codable, Equatable, Hashable, Se
                 continue
             }
             if s == "[" {
+                if i > 0, matchesLockedPrefix(in: scalars, at: i) != nil {
+                    return false
+                }
                 depth += 1
             } else if s == "]" {
                 depth -= 1
@@ -567,6 +584,9 @@ nonisolated enum StudioSnippetLibrary {
             return (StudioSnippet.sorted(snippets), false)
         case .corrupt:
             return (StudioSnippet.sorted(StudioSnippet.starterTemplates), true)
+        case .unreadable:
+            // Transient I/O or pre-first-unlock EPERM: do NOT persist/overwrite existing file on disk.
+            return (StudioSnippet.sorted(StudioSnippet.starterTemplates), false)
         }
     }
 
@@ -674,6 +694,46 @@ nonisolated enum StudioSnippetLibrary {
         all.filter { !$0.isUntouchedStarterSeed }
     }
 
+    /// Wire-bounded outbound snapshot for LAN Bonjour sync so large local libraries never
+    /// produce payloads rejected by `StudioRemotePayloadValidator` (deadlocking script sync).
+    /// Prioritizes starter tombstones first, then most-recently-updated active snippets, then custom tombstones.
+    nonisolated static func lanOutboundSnapshot(
+        from all: [StudioSnippet],
+        maxCount: Int,
+        maxBytes: Int
+    ) -> [StudioSnippet] {
+        let candidates = syncableOutboundSnapshot(from: all)
+        guard maxCount > 0, maxBytes > 0, !candidates.isEmpty else { return [] }
+
+        let starterTombstones = candidates
+            .filter { $0.isDeleted && StudioSnippet.starterSeedIDs.contains($0.id) }
+            .sorted { $0.syncTimestamp > $1.syncTimestamp }
+        let active = candidates
+            .filter { !$0.isDeleted }
+            .sorted { lhs, rhs in
+                if lhs.syncTimestamp != rhs.syncTimestamp {
+                    return lhs.syncTimestamp > rhs.syncTimestamp
+                }
+                return lhs.trigger < rhs.trigger
+            }
+        let customTombstones = candidates
+            .filter { $0.isDeleted && !StudioSnippet.starterSeedIDs.contains($0.id) }
+            .sorted { $0.syncTimestamp > $1.syncTimestamp }
+
+        var selected: [StudioSnippet] = []
+        selected.reserveCapacity(min(candidates.count, maxCount))
+        var usedBytes = 0
+
+        for item in (starterTombstones + active + customTombstones) {
+            if selected.count >= maxCount { break }
+            let itemBytes = item.trigger.utf8.count + item.title.utf8.count + item.body.utf8.count
+            if usedBytes + itemBytes > maxBytes { continue }
+            selected.append(item)
+            usedBytes += itemBytes
+        }
+        return StudioSnippet.sorted(selected)
+    }
+
     nonisolated static func reconcileMerged(
         local: [StudioSnippet],
         incoming: [StudioSnippet],
@@ -682,17 +742,16 @@ nonisolated enum StudioSnippetLibrary {
     ) -> StudioSnippetMergeOutcome {
         var merged = StudioSnippet.merge(local: local, remote: incoming, now: now)
         if let maxCount, merged.count > maxCount {
-            let active = merged.filter { !$0.isDeleted }
+            // Preserve all active local snippets and permanent starter tombstones; trim only
+            // excess non-starter tombstones first so LAN merges never silently delete user data.
             let starterTombstones = merged.filter { $0.isDeleted && StudioSnippet.starterSeedIDs.contains($0.id) }
+            let active = merged.filter { !$0.isDeleted }
             let otherTombstones = merged
                 .filter { $0.isDeleted && !StudioSnippet.starterSeedIDs.contains($0.id) }
                 .sorted { $0.syncTimestamp > $1.syncTimestamp }
-            let cappedActive = Array(active.prefix(maxCount))
-            let remaining = max(0, maxCount - cappedActive.count)
-            let cappedStarterTombstones = Array(starterTombstones.prefix(remaining))
-            let remainingAfterStarters = max(0, remaining - cappedStarterTombstones.count)
+            let remainingForOtherTombstones = max(0, maxCount - active.count - starterTombstones.count)
             merged = StudioSnippet.sorted(
-                cappedActive + cappedStarterTombstones + Array(otherTombstones.prefix(remainingAfterStarters))
+                active + starterTombstones + Array(otherTombstones.prefix(remainingForOtherTombstones))
             )
         }
 
@@ -730,6 +789,7 @@ nonisolated struct SlashSnippetInsertCommand: Equatable, Sendable {
     let expectedTriggerText: String
     let fallbackUTF16Range: NSRange
     let snippet: StudioSnippet
+    let isDirectInsertAtCaret: Bool
 
     nonisolated init(
         id: UUID = UUID(),
@@ -742,6 +802,22 @@ nonisolated struct SlashSnippetInsertCommand: Equatable, Sendable {
         self.expectedTriggerText = match.rawTokenText
         self.fallbackUTF16Range = match.utf16Range
         self.snippet = snippet
+        self.isDirectInsertAtCaret = false
+    }
+
+    /// Inserts `snippet.insertionText` directly at the live caret/selection through the
+    /// native editor's undo stack (used by the Snippets Manager sheet).
+    nonisolated init(
+        id: UUID = UUID(),
+        documentIdentity: String,
+        snippet: StudioSnippet
+    ) {
+        self.id = id
+        self.documentIdentity = documentIdentity
+        self.expectedTriggerText = ""
+        self.fallbackUTF16Range = NSRange(location: NSNotFound, length: 0)
+        self.snippet = snippet
+        self.isDirectInsertAtCaret = true
     }
 }
 
@@ -796,7 +872,8 @@ nonisolated enum SlashCommandDetector {
 
     /// Re-detects synchronously against live `text` + `selectionUTF16` (protecting against stale
     /// async ranges during fast typing), falling back to `command.fallbackUTF16Range` only if it
-    /// still matches `command.expectedTriggerText` verbatim.
+    /// still matches `command.expectedTriggerText` verbatim. For `isDirectInsertAtCaret` commands
+    /// (from the Snippets Manager sheet), inserts directly at the clamped live selection/caret.
     nonisolated static func planInsertion(
         for command: SlashSnippetInsertCommand,
         in liveText: NSString,
@@ -805,6 +882,24 @@ nonisolated enum SlashCommandDetector {
         let replacement = command.snippet.insertionText
         guard !replacement.isEmpty else { return nil }
         let replacementUTF16Length = (replacement as NSString).length
+
+        if command.isDirectInsertAtCaret {
+            let safeLoc: Int
+            let safeLen: Int
+            if liveSelectionUTF16.location == NSNotFound {
+                safeLoc = liveText.length
+                safeLen = 0
+            } else {
+                safeLoc = max(0, min(liveSelectionUTF16.location, liveText.length))
+                safeLen = max(0, min(liveSelectionUTF16.length, liveText.length - safeLoc))
+            }
+            let targetRange = NSRange(location: safeLoc, length: safeLen)
+            return SlashInsertionPlan(
+                targetUTF16Range: targetRange,
+                replacementText: replacement,
+                newCaretUTF16Location: safeLoc + replacementUTF16Length
+            )
+        }
 
         if let liveMatch = activeMatch(in: liveText, selectionUTF16: liveSelectionUTF16),
            liveMatch.utf16Range.location + liveMatch.utf16Range.length <= liveText.length {

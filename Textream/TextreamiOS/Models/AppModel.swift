@@ -68,6 +68,7 @@ final class AppModel {
     @ObservationIgnored private var allScripts: [DanteScript]
     @ObservationIgnored private var allFolders: [DanteFolder]
     @ObservationIgnored private var allSnippets: [StudioSnippet]
+    @ObservationIgnored private var snippetsDeferredDueToUnreadableStorage = false
     @ObservationIgnored private var isSynchronizingLibrary = false
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var isSyncing = false
@@ -285,6 +286,7 @@ final class AppModel {
             defaults: defaults,
             filePersistence: resolvedPersistence
         )
+        self.snippetsDeferredDueToUnreadableStorage = initialSnippets.isUnreadable
         self.allSnippets = initialSnippets.all
         self.snippets = StudioSnippetLibrary.visible(initialSnippets.all)
         if initialSnippets.shouldPersist {
@@ -694,9 +696,15 @@ final class AppModel {
             lastLANSyncError = nil
             defer { isSyncingLAN = false }
             do {
+                let snippetBudget = StudioRemotePayloadValidator.remainingSnippetByteBudget(forScripts: allScripts)
+                let boundedSnippets = StudioSnippetLibrary.lanOutboundSnapshot(
+                    from: allSnippets,
+                    maxCount: StudioBonjour.maxSyncSnippetCount,
+                    maxBytes: snippetBudget
+                )
                 let rawMerged = try await lanSyncBridge.syncLibrary(
                     localScripts: allScripts,
-                    localSnippets: outboundSnippetsForSync
+                    localSnippets: boundedSnippets
                 )
                 switch StudioRemotePayloadValidator.validateSyncPayload(
                     scripts: rawMerged.scripts,
@@ -1379,7 +1387,24 @@ final class AppModel {
                 defaults.removeObject(forKey: Key.scriptLibrary)
             }
             filePersistence.saveFolders(allFolders)
-            filePersistence.saveSnippets(allSnippets)
+            if snippetsDeferredDueToUnreadableStorage {
+                switch filePersistence.loadSnippetsResult() {
+                case .unreadable:
+                    // File is still locked/unreadable (e.g. pre-first-unlock); do not overwrite!
+                    break
+                case .loaded(let diskSnippets):
+                    let merged = StudioSnippet.merge(local: allSnippets, remote: diskSnippets)
+                    allSnippets = merged
+                    snippets = StudioSnippetLibrary.visible(merged)
+                    snippetsDeferredDueToUnreadableStorage = false
+                    filePersistence.saveSnippets(allSnippets)
+                case .missing, .corrupt:
+                    snippetsDeferredDueToUnreadableStorage = false
+                    filePersistence.saveSnippets(allSnippets)
+                }
+            } else {
+                filePersistence.saveSnippets(allSnippets)
+            }
         } else {
             if let encoded = try? ScriptLibraryJSONCodec.encode(allScripts) {
                 defaults.set(encoded, forKey: Key.scriptLibrary)
@@ -1473,15 +1498,17 @@ final class AppModel {
     private static func loadInitialSnippets(
         defaults: UserDefaults,
         filePersistence: ScriptLibraryPersistence?
-    ) -> (all: [StudioSnippet], shouldPersist: Bool) {
+    ) -> (all: [StudioSnippet], shouldPersist: Bool, isUnreadable: Bool) {
         if let filePersistence {
-            return StudioSnippetLibrary.initialSnippets(from: filePersistence.loadSnippetsResult())
+            let result = filePersistence.loadSnippetsResult()
+            let initData = StudioSnippetLibrary.initialSnippets(from: result)
+            return (initData.all, initData.shouldPersist, result == .unreadable)
         }
         if let data = defaults.data(forKey: Key.snippetLibrary) {
             let decoded = ScriptLibraryJSONCodec.decodeArrayLossy(StudioSnippet.self, from: data)
-            return (StudioSnippet.sorted(decoded), false)
+            return (StudioSnippet.sorted(decoded), false, false)
         }
-        return (StudioSnippet.sorted(StudioSnippet.starterTemplates), true)
+        return (StudioSnippet.sorted(StudioSnippet.starterTemplates), true, false)
     }
 
     func configuration() -> PromptSessionConfiguration {

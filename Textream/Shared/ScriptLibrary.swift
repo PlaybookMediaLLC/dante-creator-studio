@@ -656,6 +656,7 @@ nonisolated enum SnippetLoadResult: Equatable, Sendable {
     case missing
     case loaded([StudioSnippet])
     case corrupt
+    case unreadable
 }
 
 nonisolated struct ScriptLibraryPersistence: Sendable {
@@ -716,6 +717,7 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
             let data = try ScriptLibraryJSONCodec.makeEncoder().encode(items)
             #if os(iOS)
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -753,15 +755,15 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
         saveJSONArray(folders, to: foldersFileURL)
     }
 
-    /// Tri-state snippet loader: distinguishes `.missing` (seed starter templates) from
-    /// `.loaded([])` (preserve intentionally emptied library) and `.corrupt` (quarantine
-    /// corrupt JSON backup before re-initializing).
+    /// Four-state snippet loader: distinguishes `.missing` (seed starter templates),
+    /// `.loaded([])` (preserve intentionally emptied library), `.unreadable` (transient I/O or
+    /// iOS pre-first-unlock EPERM — never wipe!), and `.corrupt` (JSON read succeeded but decode failed).
     nonisolated func loadSnippetsResult() -> SnippetLoadResult {
         guard FileManager.default.fileExists(atPath: snippetsFileURL.path) else {
             return .missing
         }
         guard let data = try? Data(contentsOf: snippetsFileURL) else {
-            return .corrupt
+            return .unreadable
         }
         if let decoded = ScriptLibraryJSONCodec.decodeLossyArray(StudioSnippet.self, from: data) {
             return .loaded(StudioSnippet.sorted(decoded))
@@ -770,7 +772,11 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
         let backupURL = snippetsFileURL
             .deletingLastPathComponent()
             .appendingPathComponent("snippets.corrupt.\(stamp).json")
+        #if os(iOS)
+        try? data.write(to: backupURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
         try? data.write(to: backupURL, options: .atomic)
+        #endif
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backupURL.path)
         return .corrupt
     }
@@ -779,7 +785,7 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
         switch loadSnippetsResult() {
         case .loaded(let snippets):
             return snippets
-        case .missing, .corrupt:
+        case .missing, .corrupt, .unreadable:
             return []
         }
     }

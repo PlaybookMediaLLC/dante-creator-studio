@@ -17,6 +17,7 @@ final class ScriptLibraryStore {
     private var allScripts: [DanteScript] = []
     private var allFolders: [DanteFolder] = []
     private var allSnippets: [StudioSnippet] = []
+    private var snippetsDeferredDueToUnreadableStorage = false
     private(set) var scripts: [DanteScript] = []
     private(set) var folders: [DanteFolder] = []
     private(set) var snippets: [StudioSnippet] = []
@@ -50,7 +51,9 @@ final class ScriptLibraryStore {
         self.allFolders = loadedFolders
         self.folders = loadedFolders.filter { !$0.isDeleted }
 
-        let initialSnippets = StudioSnippetLibrary.initialSnippets(from: persistence.loadSnippetsResult())
+        let snippetLoadResult = persistence.loadSnippetsResult()
+        self.snippetsDeferredDueToUnreadableStorage = (snippetLoadResult == .unreadable)
+        let initialSnippets = StudioSnippetLibrary.initialSnippets(from: snippetLoadResult)
         self.allSnippets = initialSnippets.all
         self.snippets = StudioSnippetLibrary.visible(initialSnippets.all)
         if initialSnippets.shouldPersist {
@@ -256,11 +259,12 @@ final class ScriptLibraryStore {
     }
 
     /// Merges incoming scripts and optional snippets from a PIN-authenticated iOS/iPadOS peer
-    /// over LAN Bonjour. When `remoteSnippets == nil` (older iOS client), local snippets remain intact.
+    /// over LAN Bonjour. When `remoteSnippets == nil` (older iOS client), local snippets remain intact
+    /// and the reply omits snippets (`nil`) for strict wire compatibility.
     func mergeLibraryFromLAN(
         remoteScripts: [DanteScript],
         remoteSnippets: [StudioSnippet]?
-    ) -> (scripts: [DanteScript], snippets: [StudioSnippet], didChange: Bool) {
+    ) -> (scripts: [DanteScript], snippets: [StudioSnippet]?, didChange: Bool) {
         let scriptsChanged = applyMergedScripts(
             remoteScripts,
             hardDeletedIDs: [],
@@ -269,6 +273,7 @@ final class ScriptLibraryStore {
             notifyLANPeers: false
         )
         var snippetsChanged = false
+        let replySnippets: [StudioSnippet]?
         if let remoteSnippets {
             let outcome = applyMergedSnippets(
                 remoteSnippets,
@@ -277,12 +282,37 @@ final class ScriptLibraryStore {
                 notifyLANPeers: false
             )
             snippetsChanged = outcome.didChange
+            let byteBudget = StudioRemotePayloadValidator.remainingSnippetByteBudget(forScripts: allScripts)
+            replySnippets = StudioSnippetLibrary.lanOutboundSnapshot(
+                from: allSnippets,
+                maxCount: StudioBonjour.maxSyncSnippetCount,
+                maxBytes: byteBudget
+            )
+        } else {
+            replySnippets = nil
         }
         lastLANSyncAt = Date()
-        return (allScripts, outboundSnippetsForSync, scriptsChanged || snippetsChanged)
+        return (allScripts, replySnippets, scriptsChanged || snippetsChanged)
     }
 
     // MARK: - Studio Snippets CRUD
+
+    private func saveSnippetsSafely() {
+        if snippetsDeferredDueToUnreadableStorage {
+            switch persistence.loadSnippetsResult() {
+            case .unreadable:
+                return
+            case .loaded(let diskSnippets):
+                let merged = StudioSnippet.merge(local: allSnippets, remote: diskSnippets)
+                allSnippets = merged
+                snippets = StudioSnippetLibrary.visible(merged)
+                snippetsDeferredDueToUnreadableStorage = false
+            case .missing, .corrupt:
+                snippetsDeferredDueToUnreadableStorage = false
+            }
+        }
+        persistence.saveSnippets(allSnippets)
+    }
 
     @discardableResult
     func createSnippet(
@@ -303,7 +333,7 @@ final class ScriptLibraryStore {
         case .success(let outcome):
             allSnippets = outcome.all
             snippets = StudioSnippetLibrary.visible(allSnippets)
-            persistence.saveSnippets(allSnippets)
+            saveSnippetsSafely()
             scheduleSync()
             scheduleLANBroadcast()
             return .success(outcome.snippet)
@@ -331,7 +361,7 @@ final class ScriptLibraryStore {
         case .success(let updatedAll):
             allSnippets = updatedAll
             snippets = StudioSnippetLibrary.visible(allSnippets)
-            persistence.saveSnippets(allSnippets)
+            saveSnippetsSafely()
             scheduleSync()
             scheduleLANBroadcast()
             return .success(())
@@ -343,7 +373,7 @@ final class ScriptLibraryStore {
         guard updatedAll != allSnippets else { return }
         allSnippets = updatedAll
         snippets = StudioSnippetLibrary.visible(allSnippets)
-        persistence.saveSnippets(allSnippets)
+        saveSnippetsSafely()
         scheduleSync()
         scheduleLANBroadcast()
     }
@@ -363,7 +393,7 @@ final class ScriptLibraryStore {
         if outcome.didChange {
             allSnippets = outcome.allSnippets
             snippets = outcome.visibleSnippets
-            persistence.saveSnippets(allSnippets)
+            saveSnippetsSafely()
             if triggerCloudSync {
                 scheduleSync()
             }

@@ -988,32 +988,53 @@ nonisolated enum NLEMarkerExporter {
             ""
         ]
 
-        // Sort chronologically and deduplicate colliding markers at the same quantized frame (highest priority wins)
-        let sortedMarkers = record.markers.sorted { lhs, rhs in
-            let lhsFrame = Int(timebase.snappedFrameCount(seconds: lhs.timestampSeconds))
-            let rhsFrame = Int(timebase.snappedFrameCount(seconds: rhs.timestampSeconds))
-            if lhsFrame != rhsFrame {
-                return lhsFrame < rhsFrame
+        // Two-pass frame allocation:
+        // 1. Reserve primary frames for non-sponsor markers first (highest priority wins per frame)
+        //    so a bumped `.sponsorRead` marker can never evict an adjacent `.chapter` or `.retake`.
+        // 2. Place `.sponsorRead` markers on their snapped frame or the next unoccupied frame,
+        //    then sort all placed events chronologically before emitting (up to CMX 999 limit).
+        let sortedNonSponsor = record.markers
+            .filter { $0.kind != .sponsorRead }
+            .sorted { lhs, rhs in
+                let lhsFrame = Int(timebase.snappedFrameCount(seconds: lhs.timestampSeconds))
+                let rhsFrame = Int(timebase.snappedFrameCount(seconds: rhs.timestampSeconds))
+                if lhsFrame != rhsFrame { return lhsFrame < rhsFrame }
+                let lhsPriority = chapterPriority(for: lhs.kind)
+                let rhsPriority = chapterPriority(for: rhs.kind)
+                if lhsPriority != rhsPriority { return lhsPriority > rhsPriority }
+                return lhs.timestampSeconds < rhs.timestampSeconds
             }
-            let lhsPriority = chapterPriority(for: lhs.kind)
-            let rhsPriority = chapterPriority(for: rhs.kind)
-            if lhsPriority != rhsPriority {
-                return lhsPriority > rhsPriority
-            }
-            return lhs.timestampSeconds < rhs.timestampSeconds
-        }
-        var emittedFrames = Set<Int>()
-        var eventIndex = 0
-
-        for marker in sortedMarkers {
-            var targetFrame = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
-            if marker.kind == .sponsorRead {
-                while !emittedFrames.insert(targetFrame).inserted {
-                    targetFrame += 1
+        let sortedSponsor = record.markers
+            .filter { $0.kind == .sponsorRead }
+            .sorted { lhs, rhs in
+                if lhs.timestampSeconds != rhs.timestampSeconds {
+                    return lhs.timestampSeconds < rhs.timestampSeconds
                 }
-            } else {
-                guard emittedFrames.insert(targetFrame).inserted else { continue }
+                return lhs.wordIndex < rhs.wordIndex
             }
+
+        var emittedFrames = Set<Int>()
+        var placedEvents: [(frame: Int, marker: TakeMarker)] = []
+        placedEvents.reserveCapacity(record.markers.count)
+
+        for marker in sortedNonSponsor {
+            let targetFrame = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
+            guard emittedFrames.insert(targetFrame).inserted else { continue }
+            placedEvents.append((frame: targetFrame, marker: marker))
+        }
+        for marker in sortedSponsor {
+            var targetFrame = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
+            while !emittedFrames.insert(targetFrame).inserted {
+                targetFrame += 1
+            }
+            placedEvents.append((frame: targetFrame, marker: marker))
+        }
+        placedEvents.sort { $0.frame < $1.frame }
+
+        var eventIndex = 0
+        for placed in placedEvents {
+            let targetFrame = placed.frame
+            let marker = placed.marker
             eventIndex += 1
             if eventIndex > 999 { break }
 

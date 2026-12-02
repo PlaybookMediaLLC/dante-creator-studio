@@ -22,11 +22,11 @@ nonisolated enum StudioBonjour {
     static let maxPagesPerScript = 200
     static let maxTitleBytes = 512
     static let maxSingleScriptBytes = 512 * 1024
-    static let maxSyncSnippetCount = 200
+    static let maxSyncSnippetCount = 500
     static let maxSnippetTriggerBytes = 32
-    static let maxSnippetTitleBytes = 256
+    static let maxSnippetTitleBytes = 512
     static let maxSnippetBodyBytes = 16 * 1024
-    static let maxSyncSnippetsBatchBytes = 1 * 1024 * 1024
+    static let maxSyncSnippetsBatchBytes = 2 * 1024 * 1024
     static let maxFutureClockSkewSeconds: TimeInterval = 300
 }
 
@@ -585,6 +585,7 @@ nonisolated enum StudioRemoteValidationError: Error, LocalizedError, Equatable, 
     case snippetTooLarge(limit: Int)
     case snippetsBatchTooLarge(limit: Int)
     case duplicateSnippetID
+    case invalidSnippetTrigger
 
     var errorDescription: String? {
         switch self {
@@ -601,11 +602,15 @@ nonisolated enum StudioRemoteValidationError: Error, LocalizedError, Equatable, 
         case .tooManySnippets(let limit):
             return "Sync payload exceeds maximum of \(limit) snippets."
         case .snippetTooLarge(let limit):
-            return "A studio snippet exceeds the maximum size of \(limit / 1024) KB."
+            return limit >= 1024
+                ? "A studio snippet exceeds the maximum size of \(limit / 1024) KB."
+                : "A studio snippet field exceeds the maximum size of \(limit) bytes."
         case .snippetsBatchTooLarge(let limit):
             return "Snippets sync payload exceeds the maximum size of \(limit / (1024 * 1024)) MB."
         case .duplicateSnippetID:
             return "Snippets sync payload contains duplicate snippet identifiers."
+        case .invalidSnippetTrigger:
+            return "Snippets sync payload contains an active snippet with an empty trigger."
         }
     }
 }
@@ -613,6 +618,26 @@ nonisolated enum StudioRemoteValidationError: Error, LocalizedError, Equatable, 
 nonisolated enum StudioRemotePayloadValidator {
     static let maxLocaleIdentifierBytes = 64
     static let maxSpeakerVoiceAssignments = 64
+
+    /// Computes the exact byte budget consumed by `scripts` under `validateSyncPayload`
+    /// so peers can bound outbound snippets to the remaining combined LAN budget.
+    static func remainingSnippetByteBudget(forScripts scripts: [DanteScript]) -> Int {
+        var scriptsBytes = 0
+        for script in scripts {
+            scriptsBytes += script.title.utf8.count
+            for page in script.pages {
+                scriptsBytes += page.utf8.count
+            }
+            for tag in script.tags {
+                scriptsBytes += tag.utf8.count
+            }
+            for pageTitle in script.pageTitles {
+                scriptsBytes += pageTitle.utf8.count
+            }
+        }
+        let remainingCombined = max(0, StudioBonjour.maxSyncBatchBytes - scriptsBytes)
+        return min(StudioBonjour.maxSyncSnippetsBatchBytes, remainingCombined)
+    }
 
     static func validateSyncScripts(
         _ scripts: [DanteScript],
@@ -682,12 +707,19 @@ nonisolated enum StudioRemotePayloadValidator {
             guard seenIDs.insert(snippet.id).inserted else {
                 return .failure(.duplicateSnippetID)
             }
+            if !snippet.isDeleted && snippet.trigger.isEmpty {
+                return .failure(.invalidSnippetTrigger)
+            }
             let triggerBytes = snippet.trigger.utf8.count
             let titleBytes = snippet.title.utf8.count
             let bodyBytes = snippet.body.utf8.count
-            guard triggerBytes <= StudioBonjour.maxSnippetTriggerBytes,
-                  titleBytes <= StudioBonjour.maxSnippetTitleBytes,
-                  bodyBytes <= StudioBonjour.maxSnippetBodyBytes else {
+            if triggerBytes > StudioBonjour.maxSnippetTriggerBytes {
+                return .failure(.snippetTooLarge(limit: StudioBonjour.maxSnippetTriggerBytes))
+            }
+            if titleBytes > StudioBonjour.maxSnippetTitleBytes {
+                return .failure(.snippetTooLarge(limit: StudioBonjour.maxSnippetTitleBytes))
+            }
+            if bodyBytes > StudioBonjour.maxSnippetBodyBytes {
                 return .failure(.snippetTooLarge(limit: StudioBonjour.maxSnippetBodyBytes))
             }
             let snippetBytes = triggerBytes + titleBytes + bodyBytes

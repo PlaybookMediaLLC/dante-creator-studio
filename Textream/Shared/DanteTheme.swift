@@ -564,17 +564,29 @@ nonisolated struct DanteRGBAColor: Equatable, Hashable, Sendable {
 /// Centralized WCAG AA/AAA surface-adaptive visual tokens for `[LOCKED: ...]`
 /// verbatim-read blocks across macOS snapped notch, floating (Dark/Light/Glass),
 /// external display, iOS prompter (over live camera preview), and both script editors.
-nonisolated struct DanteLockedBlockStyle: Equatable, Sendable {
+nonisolated enum DanteLockedBlockStyle {
     static let fullBadgeLabel = "LOCKED · READ VERBATIM"
     static let compactBadgeLabel = "LOCKED · VERBATIM"
     static let badgeSymbolName = "lock.fill"
 
-    let badgeInk: DanteRGBAColor
-    let badgeScrim: DanteRGBAColor
-    let badgeBorder: DanteRGBAColor
-    let railColor: DanteRGBAColor
-    let rowFill: DanteRGBAColor
-    let rowBorder: DanteRGBAColor
+    nonisolated struct OverlayTokens: Equatable, Sendable {
+        let cardBackground: DanteRGBAColor
+        let railColor: DanteRGBAColor
+        let badgeForeground: DanteRGBAColor
+        let badgeBackground: DanteRGBAColor
+        let badgeBorder: DanteRGBAColor
+        let rowBorder: DanteRGBAColor
+        let railWidth: CGFloat
+        let headerHeight: CGFloat
+        let badgeFontSize: CGFloat
+        let badgeLabel: String
+    }
+
+    nonisolated struct EditorTokens: Equatable, Sendable {
+        let delimiterColor: DanteRGBAColor
+        let delimiterBackground: DanteRGBAColor
+        let contentBackground: DanteRGBAColor
+    }
 
     /// Adapts label text cleanly in narrow snapped-notch or Smart Text Fit columns (< 240pt).
     nonisolated static func badgeLabel(forColumnWidth width: CGFloat) -> String {
@@ -596,60 +608,83 @@ nonisolated struct DanteLockedBlockStyle: Equatable, Sendable {
         ceil(badgeFontSize(forPromptFontSize: fontSize) * 1.65 + 8)
     }
 
-    /// Resolves WCAG AA/AAA (>= 7:1 on badge scrim) colors for any teleprompter overlay surface.
+    /// Resolves WCAG AA/AAA (>= 6:1 on light scrim, >= 9.6:1 on dark scrim) tokens for any prompter surface.
     nonisolated static func overlay(
+        fontSize: CGFloat,
+        containerWidth: CGFloat,
         isDarkSurface: Bool,
         isTranslucentSurface: Bool = false,
         increaseContrast: Bool = false
-    ) -> DanteLockedBlockStyle {
+    ) -> OverlayTokens {
+        let resolvedRailWidth = railWidth(forPromptFontSize: fontSize)
+        let resolvedHeaderHeight = headerHeight(forPromptFontSize: fontSize)
+        let resolvedBadgeFontSize = badgeFontSize(forPromptFontSize: fontSize)
+        let resolvedBadgeLabel = badgeLabel(forColumnWidth: containerWidth)
+
         if isDarkSurface {
             let scrimAlpha = isTranslucentSurface ? 0.94 : (increaseContrast ? 0.96 : 0.90)
             let fillAlpha = isTranslucentSurface ? 0.24 : (increaseContrast ? 0.22 : 0.14)
             let borderAlpha = increaseContrast ? 0.85 : (isTranslucentSurface ? 0.72 : 0.55)
-            return DanteLockedBlockStyle(
-                badgeInk: DanteRGBAColor(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: 1.0),
-                badgeScrim: DanteRGBAColor(red: 24.0 / 255.0, green: 18.0 / 255.0, blue: 8.0 / 255.0, alpha: scrimAlpha),
-                badgeBorder: DanteRGBAColor(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: borderAlpha),
+            return OverlayTokens(
+                cardBackground: DanteRGBAColor(red: 245.0 / 255.0, green: 158.0 / 255.0, blue: 11.0 / 255.0, alpha: fillAlpha),
                 railColor: DanteRGBAColor(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: 1.0),
-                rowFill: DanteRGBAColor(red: 245.0 / 255.0, green: 158.0 / 255.0, blue: 11.0 / 255.0, alpha: fillAlpha),
-                rowBorder: DanteRGBAColor(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: borderAlpha)
+                badgeForeground: DanteRGBAColor(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: 1.0),
+                badgeBackground: DanteRGBAColor(red: 24.0 / 255.0, green: 18.0 / 255.0, blue: 8.0 / 255.0, alpha: scrimAlpha),
+                badgeBorder: DanteRGBAColor(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: borderAlpha),
+                rowBorder: DanteRGBAColor(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: borderAlpha),
+                railWidth: resolvedRailWidth,
+                headerHeight: resolvedHeaderHeight,
+                badgeFontSize: resolvedBadgeFontSize,
+                badgeLabel: resolvedBadgeLabel
             )
         } else {
             // Light / Floating Light / Light Translucent Glass: deep amber #92400E (7.05:1 on #FFFBEB)
             let scrimAlpha = isTranslucentSurface ? 0.95 : 0.92
             let fillAlpha = isTranslucentSurface ? 0.18 : (increaseContrast ? 0.16 : 0.10)
             let borderAlpha = increaseContrast ? 0.85 : 0.60
-            return DanteLockedBlockStyle(
-                badgeInk: DanteRGBAColor(red: 146.0 / 255.0, green: 64.0 / 255.0, blue: 14.0 / 255.0, alpha: 1.0),
-                badgeScrim: DanteRGBAColor(red: 255.0 / 255.0, green: 251.0 / 255.0, blue: 235.0 / 255.0, alpha: scrimAlpha),
-                badgeBorder: DanteRGBAColor(red: 180.0 / 255.0, green: 83.0 / 255.0, blue: 9.0 / 255.0, alpha: borderAlpha),
+            return OverlayTokens(
+                cardBackground: DanteRGBAColor(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0, alpha: fillAlpha),
                 railColor: DanteRGBAColor(red: 180.0 / 255.0, green: 83.0 / 255.0, blue: 9.0 / 255.0, alpha: 1.0),
-                rowFill: DanteRGBAColor(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0, alpha: fillAlpha),
-                rowBorder: DanteRGBAColor(red: 180.0 / 255.0, green: 83.0 / 255.0, blue: 9.0 / 255.0, alpha: borderAlpha)
+                badgeForeground: DanteRGBAColor(red: 146.0 / 255.0, green: 64.0 / 255.0, blue: 14.0 / 255.0, alpha: 1.0),
+                badgeBackground: DanteRGBAColor(red: 255.0 / 255.0, green: 251.0 / 255.0, blue: 235.0 / 255.0, alpha: scrimAlpha),
+                badgeBorder: DanteRGBAColor(red: 180.0 / 255.0, green: 83.0 / 255.0, blue: 9.0 / 255.0, alpha: borderAlpha),
+                rowBorder: DanteRGBAColor(red: 180.0 / 255.0, green: 83.0 / 255.0, blue: 9.0 / 255.0, alpha: borderAlpha),
+                railWidth: resolvedRailWidth,
+                headerHeight: resolvedHeaderHeight,
+                badgeFontSize: resolvedBadgeFontSize,
+                badgeLabel: resolvedBadgeLabel
             )
         }
     }
 
-    /// Resolves editor syntax-highlighting colors: bold amber delimiters + subtle amber tint
+    /// Resolves editor syntax-highlighting tokens: bold amber delimiters + subtle amber tint
     /// while preserving primary body ink so Speakability underlines stay distinct.
     nonisolated static func editor(
         isDark: Bool,
         increaseContrast: Bool
-    ) -> (delimiterInk: DanteRGBAColor, delimiterBackground: DanteRGBAColor, contentBackground: DanteRGBAColor) {
+    ) -> EditorTokens {
         if isDark {
             let ink = increaseContrast
                 ? DanteRGBAColor(red: 253.0 / 255.0, green: 224.0 / 255.0, blue: 71.0 / 255.0, alpha: 1.0)
                 : DanteRGBAColor(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0, alpha: 1.0)
             let delimBg = DanteRGBAColor(red: 245.0 / 255.0, green: 158.0 / 255.0, blue: 11.0 / 255.0, alpha: increaseContrast ? 0.24 : 0.16)
             let contentBg = DanteRGBAColor(red: 245.0 / 255.0, green: 158.0 / 255.0, blue: 11.0 / 255.0, alpha: increaseContrast ? 0.14 : 0.09)
-            return (ink, delimBg, contentBg)
+            return EditorTokens(
+                delimiterColor: ink,
+                delimiterBackground: delimBg,
+                contentBackground: contentBg
+            )
         } else {
             let ink = increaseContrast
                 ? DanteRGBAColor(red: 120.0 / 255.0, green: 53.0 / 255.0, blue: 15.0 / 255.0, alpha: 1.0)
                 : DanteRGBAColor(red: 146.0 / 255.0, green: 64.0 / 255.0, blue: 14.0 / 255.0, alpha: 1.0)
             let delimBg = DanteRGBAColor(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0, alpha: increaseContrast ? 0.20 : 0.13)
             let contentBg = DanteRGBAColor(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0, alpha: increaseContrast ? 0.12 : 0.08)
-            return (ink, delimBg, contentBg)
+            return EditorTokens(
+                delimiterColor: ink,
+                delimiterBackground: delimBg,
+                contentBackground: contentBg
+            )
         }
     }
 }
