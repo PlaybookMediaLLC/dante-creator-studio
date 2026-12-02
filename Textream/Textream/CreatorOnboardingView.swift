@@ -14,10 +14,13 @@ struct CreatorOnboardingView: View {
     @Environment(\.dismiss) private var dismiss
     let onApplyPreset: (CreatorPreset) -> Void
 
+    @State private var settings = NotchSettings.shared
+    @State private var library = ScriptLibraryStore.shared
     @State private var step = 0
     @State private var selectedPresetID: CreatorPresetID = .youtubeStudio
     @State private var micStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     @State private var speechStatus: SFSpeechRecognizerAuthorizationStatus = SFSpeechRecognizer.authorizationStatus()
+    @State private var showPaceCalibration = false
 
     static let completedDefaultsKey = "dante.mac.hasCompletedOnboarding"
 
@@ -71,6 +74,24 @@ struct CreatorOnboardingView: View {
         .background(palette.canvasBackground)
         .onAppear {
             refreshPermissions()
+        }
+        .onChange(of: TextreamService.shared.isPrompterActive) { _, isActive in
+            if isActive && showPaceCalibration {
+                DictationManager.stopAllActive()
+                showPaceCalibration = false
+            }
+        }
+        .sheet(isPresented: $showPaceCalibration, onDismiss: {
+            refreshPermissions()
+        }) {
+            PaceCalibrationSheet(settings: settings) { calibratedWPM in
+                let previous = settings.applyCalibratedBaselineWPM(
+                    calibratedWPM,
+                    activePresetID: library.activeScript?.presetID
+                )
+                library.applyCalibratedBaselineWPM(calibratedWPM, previousBaselineWPM: previous)
+            }
+            .preferredColorScheme(settings.appAppearance.colorScheme)
         }
     }
 
@@ -140,7 +161,7 @@ struct CreatorOnboardingView: View {
                                         .foregroundStyle(palette.textSecondary)
                                         .multilineTextAlignment(.leading)
                                         .fixedSize(horizontal: false, vertical: true)
-                                    Text(preset.badgeLabel)
+                                    Text(preset.badgeLabel(forBaseline: settings.calibratedBaselineWPM))
                                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                                         .foregroundStyle(palette.textTertiary)
                                 }
@@ -165,67 +186,110 @@ struct CreatorOnboardingView: View {
     }
 
     private var permissionsStep: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Microphone & Speech Access")
-                    .font(.title2.weight(.bold))
-                Text("Grant permissions now for Smart Follow, or skip and use Classic auto-scroll without a microphone.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Microphone, Speech & Pace")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text("Grant permissions now for Smart Follow, or skip and use Classic auto-scroll without a microphone.")
+                        .font(.callout)
+                        .foregroundStyle(palette.textSecondary)
+                }
 
-            permissionCard(
-                icon: "mic.fill",
-                title: "Microphone",
-                detail: "Used only while reading or dictating so Dante can follow your voice and display live audio levels.",
-                statusLabel: micStatusLabel,
-                isGranted: micStatus == .authorized,
-                isDenied: micStatus == .denied || micStatus == .restricted
-            ) {
-                if micStatus == .denied || micStatus == .restricted {
-                    if let url = SpeechRecognizer.microphoneSettingsURL {
-                        NSWorkspace.shared.open(url)
-                    }
-                } else {
-                    AVCaptureDevice.requestAccess(for: .audio) { _ in
-                        DispatchQueue.main.async { refreshPermissions() }
+                permissionCard(
+                    icon: "mic.fill",
+                    title: "Microphone",
+                    detail: "Used only while reading or dictating so Dante can follow your voice and display live audio levels.",
+                    statusLabel: micStatusLabel,
+                    isGranted: micStatus == .authorized,
+                    isDenied: micStatus == .denied || micStatus == .restricted
+                ) {
+                    if micStatus == .denied || micStatus == .restricted {
+                        if let url = SpeechRecognizer.microphoneSettingsURL {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } else {
+                        AVCaptureDevice.requestAccess(for: .audio) { _ in
+                            DispatchQueue.main.async { refreshPermissions() }
+                        }
                     }
                 }
-            }
 
-            permissionCard(
-                icon: "text.bubble.fill",
-                title: "Apple Speech Recognition",
-                detail: "Powers instant Word Tracking out of the box. You can also switch to a 100% offline Local AI Model in Settings → Guidance.",
-                statusLabel: speechStatusLabel,
-                isGranted: speechStatus == .authorized,
-                isDenied: speechStatus == .denied || speechStatus == .restricted
-            ) {
-                if speechStatus == .denied || speechStatus == .restricted {
-                    if let url = SpeechRecognizer.speechRecognitionSettingsURL {
-                        NSWorkspace.shared.open(url)
-                    }
-                } else {
-                    SFSpeechRecognizer.requestAuthorization { _ in
-                        DispatchQueue.main.async { refreshPermissions() }
+                permissionCard(
+                    icon: "text.bubble.fill",
+                    title: "Apple Speech Recognition",
+                    detail: "Powers instant Word Tracking out of the box. You can also switch to a 100% offline Local AI Model in Settings → Guidance.",
+                    statusLabel: speechStatusLabel,
+                    isGranted: speechStatus == .authorized,
+                    isDenied: speechStatus == .denied || speechStatus == .restricted
+                ) {
+                    if speechStatus == .denied || speechStatus == .restricted {
+                        if let url = SpeechRecognizer.speechRecognitionSettingsURL {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } else {
+                        SFSpeechRecognizer.requestAuthorization { _ in
+                            DispatchQueue.main.async { refreshPermissions() }
+                        }
                     }
                 }
-            }
 
-            Spacer()
+                HStack(alignment: .center, spacing: 14) {
+                    Image(systemName: "gauge.with.needle")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(settings.hasCalibratedPace ? palette.statusSuccess : palette.accentText)
+                        .frame(width: 36, height: 36)
+                        .background(
+                            (settings.hasCalibratedPace ? palette.statusSuccess : palette.accent).opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 9)
+                        )
 
-            HStack(spacing: 8) {
-                Image(systemName: "lock.shield.fill")
-                    .foregroundStyle(Color.accentColor)
-                Text("Dante for Creators collects zero analytics and requires no account. Your scripts stay on your Mac.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Calibrate Your Speaking Pace (Optional)")
+                            .font(.headline)
+                            .foregroundStyle(palette.textPrimary)
+                        Text(
+                            settings.hasCalibratedPace
+                                ? "Personal baseline saved at \(settings.effectiveBaselineWPM) WPM. Script durations, Pacing Coach targets, and Classic auto-scroll speed are tuned to your voice."
+                                : "Read an 80-word passage for 30 seconds so Dante measures your true natural WPM instead of assuming 150 WPM."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 10)
+
+                    Button(settings.hasCalibratedPace ? "Recalibrate" : "Calibrate (30s)") {
+                        guard !TextreamService.shared.isPrompterActive else { return }
+                        showPaceCalibration = true
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .disabled(TextreamService.shared.isPrompterActive)
+                    .accessibilityIdentifier("macOnboardingCalibratePaceButton")
+                }
+                .padding(14)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.shield.fill")
+                        .foregroundStyle(palette.accentText)
+                    Text("Dante for Creators collects zero analytics and requires no account. Your scripts stay on your Mac.")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+            .padding(22)
         }
-        .padding(22)
     }
 
     private func permissionCard(

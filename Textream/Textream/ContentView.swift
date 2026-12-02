@@ -74,10 +74,10 @@ struct ContentView: View {
     @State private var showPronunciationEditor = false
     @State private var showVoiceoverStudio = false
     @State private var tableRead = TableReadController()
-    @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
     @State private var showTakesHistory = false
     @State private var showSpeakabilityPopover: Bool
     @State private var showRambleSheet = false
+    @State private var showPaceCalibration = false
     @State private var rambleInitialPresetID: CreatorPresetID = .shortsReels
     @State private var pendingStartPrompterAfterRambleDismiss = false
     @State private var pendingOpenModelsSettingsAfterRambleDismiss = false
@@ -116,9 +116,15 @@ struct ContentView: View {
     @State private var speakabilityAnalysisTask: Task<Void, Never>?
     @State private var speakabilityFormatRequest: SpeakabilityFormatCommand? = nil
     @State private var speakabilityFocusRequest: SpeakabilityFocusRequest? = nil
+    @State private var sectionBreakdownCache = SectionBreakdownCacheBox()
+    @State private var externalFileTargetWPM: Int = ScriptMetrics.defaultWPM
     @State private var editorHasSelection = false
     @State private var formatFeedbackBanner: String? = nil
     @State private var formatFeedbackTask: Task<Void, Never>? = nil
+    @State private var showSnippetsManager = false
+    @State private var snippetDraftTrigger: String? = nil
+    @State private var slashSession = SlashCommandSessionState()
+    @State private var slashCaretRect: CGRect? = nil
     @FocusState private var isTextFocused: Bool
 
     @State private var highlightClearTimer: Timer?
@@ -150,9 +156,11 @@ struct ContentView: View {
             && !showAbout
             && !showQuickComposer
             && !showRambleSheet
+            && !showPaceCalibration
             && !showRehearsalStudio
             && !showPronunciationEditor
             && !showVoiceoverStudio
+            && !showSnippetsManager
             && !showFolderEditorSheet
             && !showTakesHistory
             && renamingScriptID == nil
@@ -209,17 +217,41 @@ struct ContentView: View {
         library.activeScript
     }
 
-    private var activeMetrics: ScriptMetrics {
-        let wpm = activeScript?.targetWPM ?? ScriptMetrics.defaultWPM
-        return ScriptMetrics.measure(
-            activeHook: service.currentFileURL == nil ? service.activeHookText : nil,
-            pages: service.pages,
-            wordsPerMinute: wpm
-        )
+    private var activeTargetWPM: Int {
+        if service.currentFileURL != nil {
+            return ScriptMetrics.clampedWPM(externalFileTargetWPM)
+        }
+        return ScriptMetrics.clampedWPM(activeScript?.targetWPM ?? settings.effectiveBaselineWPM)
     }
 
     private var activePreset: CreatorPreset? {
         activeScript?.presetID.map { CreatorPreset.preset(for: $0) }
+    }
+
+    private var activeTargetDurationSeconds: Int? {
+        service.currentFileURL == nil ? activePreset?.targetDurationSeconds : nil
+    }
+
+    private var activeSectionBreakdown: SectionDurationBreakdown {
+        sectionBreakdownCache.breakdown(
+            pages: service.pages,
+            pageTitles: service.pageTitles,
+            wordsPerMinute: activeTargetWPM,
+            targetDurationSeconds: activeTargetDurationSeconds
+        )
+    }
+
+    private var activeMetrics: ScriptMetrics {
+        if service.currentFileURL == nil,
+           let activeHook = service.activeHookText,
+           activeHook.contains(where: { !$0.isWhitespace }) {
+            return ScriptMetrics.measure(
+                activeHook: activeHook,
+                pages: service.pages,
+                wordsPerMinute: activeTargetWPM
+            )
+        }
+        return activeSectionBreakdown.aggregateMetrics
     }
 
     private var setupChecklist: CreatorSetupChecklistState {
@@ -230,7 +262,8 @@ struct ContentView: View {
             hasChosenPreset: activePreset != nil,
             hasConfiguredGuidance: guidanceReady,
             hasCustomScript: library.scripts.count > 1 || service.currentFileURL != nil,
-            hasRunSession: settings.hasCompletedFirstSession
+            hasRunSession: settings.hasCompletedFirstSession,
+            hasCalibratedPace: settings.hasCalibratedPace
         )
     }
 
@@ -327,13 +360,12 @@ struct ContentView: View {
                 scriptID: library.selectedScriptID,
                 scriptTitle: library.activeScript?.displayTitle ?? "Current Script",
                 pages: service.pages,
-                targetWPM: library.activeScript?.targetWPM ?? ScriptMetrics.defaultWPM,
-                dictionary: pronunciationDictionary,
+                targetWPM: service.currentFileURL != nil
+                    ? service.activeTargetWPM
+                    : (library.activeScript?.targetWPM ?? settings.effectiveBaselineWPM),
+                dictionary: library.pronunciationDictionary,
                 onAddPronunciationAlias: { entry in
-                    var updated = pronunciationDictionary
-                    updated.upsert(entry, mergeAliasesOnly: true)
-                    pronunciationDictionary = updated
-                    PronunciationDictionaryPersistence().save(updated)
+                    library.upsertPronunciationEntry(entry, mergeAliasesOnly: true)
                 },
                 onStartProductionShoot: { handoff in
                     library.updateActiveMetadata(targetWPM: handoff.targetWPM)
@@ -347,9 +379,13 @@ struct ContentView: View {
                 scriptID: library.selectedScriptID,
                 rawScriptText: service.pages.joined(separator: "\n\n"),
                 localeIdentifier: effectiveSpeechLocaleIdentifier,
-                dictionary: $pronunciationDictionary,
+                dictionary: Binding(
+                    get: { library.pronunciationDictionary },
+                    set: { _ in }
+                ),
                 onSave: { updated in
-                    PronunciationDictionaryPersistence().save(updated)
+                    library.savePronunciationDictionary(updated)
+                    service.refreshPronunciationHintsForActiveSession()
                 }
             )
             .preferredColorScheme(settings.appAppearance.colorScheme)
@@ -360,12 +396,38 @@ struct ContentView: View {
                 scriptTitle: library.activeScript?.displayTitle ?? "Current Script",
                 pages: service.pages,
                 localeIdentifier: effectiveSpeechLocaleIdentifier,
-                dictionary: pronunciationDictionary,
+                dictionary: library.pronunciationDictionary,
                 speakerAssignments: library.activeScript?.speakerVoiceAssignments,
                 installedModelRevision: "kokoro-v3",
                 onExportCompleted: nil
             )
             .preferredColorScheme(settings.appAppearance.colorScheme)
+        }
+        .sheet(isPresented: $showSnippetsManager, onDismiss: {
+            snippetDraftTrigger = nil
+        }) {
+            StudioSnippetsManagerSheet(
+                library: library,
+                initialCreateTrigger: snippetDraftTrigger,
+                onInsertSnippet: { snippet in
+                    insertSnippetDirectlyAtCaret(snippet)
+                }
+            )
+            .preferredColorScheme(settings.appAppearance.colorScheme)
+        }
+        .onChange(of: editorDocumentIdentity) { _, _ in
+            slashSession.resetForDocumentChange()
+            slashCaretRect = nil
+        }
+        .onChange(of: library.remoteReloadRevision) { _, _ in
+            slashSession.resetForDocumentChange()
+            slashCaretRect = nil
+        }
+        .onChange(of: isRecording) { _, recording in
+            if recording {
+                slashSession.dismiss(suppressCurrentToken: false)
+                slashCaretRect = nil
+            }
         }
         .onChange(of: service.pages) { _, pages in
             tableRead.markTimelineStaleIfSourceChanged(pages: pages)
@@ -401,7 +463,7 @@ struct ContentView: View {
     }
 
     private func openRambleSheet(presetID: CreatorPresetID? = nil) {
-        guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+        guard !showSettings, !showOnboarding, !showAbout, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
         tableRead.stop()
         if isRecording {
             dictation.stop()
@@ -415,6 +477,23 @@ struct ContentView: View {
         isTextFocused = false
         rambleInitialPresetID = presetID ?? library.activeScript?.presetID ?? .shortsReels
         showRambleSheet = true
+    }
+
+    private func openPaceCalibration() {
+        guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+        tableRead.stop()
+        DictationManager.stopAllActive()
+        if isRecording {
+            dictation.stop()
+            clearDictationCallbacks()
+        }
+        showQuickComposer = false
+        showTakesHistory = false
+        showWPMPopover = false
+        showSpeakabilityPopover = false
+        speakabilityFormatRequest = nil
+        isTextFocused = false
+        showPaceCalibration = true
     }
 
     private func openQuickComposer() {
@@ -647,6 +726,16 @@ struct ContentView: View {
                     }
                 )
             }
+            .sheet(isPresented: $showPaceCalibration) {
+                PaceCalibrationSheet(settings: settings) { calibratedWPM in
+                    let previous = settings.applyCalibratedBaselineWPM(
+                        calibratedWPM,
+                        activePresetID: library.activeScript?.presetID
+                    )
+                    library.applyCalibratedBaselineWPM(calibratedWPM, previousBaselineWPM: previous)
+                }
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
     }
 
     private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
@@ -671,7 +760,7 @@ struct ContentView: View {
     private func withNotificationModifiers<Content: View>(_ content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .startPrompter)) { _ in
-                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
+                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
                 isTextFocused = false
                 run()
             }
@@ -680,7 +769,7 @@ struct ContentView: View {
                 triggerFormatForTeleprompter()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openQuickComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled else { return }
                 if isRecording { stopRecording() }
                 showTakesHistory = false
                 showWPMPopover = false
@@ -691,12 +780,12 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openRambleComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
                 if showRambleSheet { return }
                 openRambleSheet()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTakesHistory)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !isRunning, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !isRunning, !settings.directorModeEnabled else { return }
                 showQuickComposer = false
                 showWPMPopover = false
                 showSpeakabilityPopover = false
@@ -710,7 +799,7 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { _ in
-                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 if showSettings {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
                         showSettings = false
@@ -720,19 +809,19 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openAbout)) { _ in
-                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 showAbout = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .openOnboarding)) { _ in
-                guard !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 showOnboarding = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .newScript)) { _ in
-                guard !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showSettings, !showOnboarding, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 tableRead.stop()
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
@@ -761,6 +850,7 @@ struct ContentView: View {
                     tableRead.stop()
                     DictationManager.stopAllActive()
                     showRambleSheet = false
+                    showPaceCalibration = false
                     showRehearsalStudio = false
                     showPronunciationEditor = false
                     showVoiceoverStudio = false
@@ -817,12 +907,14 @@ struct ContentView: View {
                 scheduleLanguageDetection(for: text)
                 scheduleSpeakabilityAnalysis(for: text, immediate: false)
             }
-            .onChange(of: service.currentPageIndex) { _, _ in
+            .onChange(of: service.currentPageIndex) { _, newIndex in
                 if isRecording {
                     stopRecording()
                 }
                 speakabilityFormatRequest = nil
-                speakabilityFocusRequest = nil
+                if speakabilityFocusRequest?.targetPageIndex != newIndex {
+                    speakabilityFocusRequest = nil
+                }
                 dismissFormatFeedbackBanner()
                 ignoredLanguageIdentifier = nil
                 scheduleLanguageDetection(for: service.currentPageText)
@@ -892,6 +984,9 @@ struct ContentView: View {
             if showRambleSheet {
                 showRambleSheet = false
             }
+            if showPaceCalibration {
+                showPaceCalibration = false
+            }
         }
         if service.currentFileURL == nil,
            let active = library.activeScript {
@@ -919,6 +1014,7 @@ struct ContentView: View {
                 && !showOnboarding
                 && !showQuickComposer
                 && !showRambleSheet
+                && !showPaceCalibration
                 && !showRehearsalStudio
                 && !showPronunciationEditor
                 && !showVoiceoverStudio
@@ -1055,7 +1151,7 @@ struct ContentView: View {
                                     Button {
                                         applyPreset(preset)
                                     } label: {
-                                        Label("\(preset.name) (\(preset.targetWPM) WPM)", systemImage: preset.systemImage)
+                                        Label("\(preset.name) (\(settings.effectiveTargetWPM(for: preset)) WPM)", systemImage: preset.systemImage)
                                     }
                                 }
                             } label: {
@@ -1075,7 +1171,7 @@ struct ContentView: View {
                                 Button {
                                     applyPreset(preset)
                                 } label: {
-                                    Label("\(preset.name) · \(preset.targetWPM) WPM", systemImage: preset.systemImage)
+                                    Label("\(preset.name) · \(settings.effectiveTargetWPM(for: preset)) WPM", systemImage: preset.systemImage)
                                 }
                             }
                         } label: {
@@ -1093,7 +1189,7 @@ struct ContentView: View {
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(palette.textPrimary)
                                         .lineLimit(1)
-                                    Text("\(currentPreset.targetWPM) WPM · \(settings.listeningMode.label)")
+                                    Text("\(settings.effectiveTargetWPM(for: currentPreset)) WPM · \(settings.listeningMode.label)")
                                         .font(.system(size: 10))
                                         .foregroundStyle(palette.textTertiary)
                                         .lineLimit(1)
@@ -1594,15 +1690,43 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(setupChecklist.steps) { step in
-                    HStack(spacing: 7) {
-                        Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(step.isCompleted ? palette.accent : palette.textTertiary)
-                        Text(step.title)
-                            .font(.system(size: 11))
-                            .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textSecondary)
-                            .strikethrough(step.isCompleted, color: palette.textTertiary)
-                            .lineLimit(1)
+                    if step.id == CreatorSetupChecklistState.calibratePaceStepID {
+                        Button {
+                            openPaceCalibration()
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(step.isCompleted ? palette.accent : palette.textTertiary)
+                                Text(step.title)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textPrimary)
+                                    .strikethrough(step.isCompleted, color: palette.textTertiary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if !step.isCompleted {
+                                    Text("30s")
+                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(palette.accentText)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isRunning)
+                        .accessibilityHint("Opens the 30-second speaking pace calibration test")
+                        .accessibilityIdentifier("macChecklistCalibratePaceButton")
+                    } else {
+                        HStack(spacing: 7) {
+                            Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 11))
+                                .foregroundStyle(step.isCompleted ? palette.accent : palette.textTertiary)
+                            Text(step.title)
+                                .font(.system(size: 11))
+                                .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textSecondary)
+                                .strikethrough(step.isCompleted, color: palette.textTertiary)
+                                .lineLimit(1)
+                        }
                     }
                 }
             }
@@ -2308,7 +2432,7 @@ struct ContentView: View {
                         Circle()
                             .fill(palette.accent)
                             .frame(width: 5, height: 5)
-                        Text(preset.badgeLabel)
+                        Text(preset.badgeLabel(forBaseline: settings.calibratedBaselineWPM))
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                     }
@@ -2337,8 +2461,53 @@ struct ContentView: View {
 
     // MARK: - Studio Editor Canvas
 
+    private func jumpToSection(_ segment: SectionDurationSegment) {
+        guard service.pages.indices.contains(segment.pageIndex) else { return }
+        tableRead.stop()
+        let expectedBase = service.activeScriptID?.uuidString ?? service.currentFileURL?.absoluteString ?? "adhoc"
+        let performJump = {
+            let currentBase = service.activeScriptID?.uuidString ?? service.currentFileURL?.absoluteString ?? "adhoc"
+            guard currentBase == expectedBase else { return }
+            let targetSegment = activeSectionBreakdown.segments.first { $0.id == segment.id } ?? segment
+            guard service.pages.indices.contains(targetSegment.pageIndex) else { return }
+            dictationCaretPosition = nil
+            dictationHighlightRange = nil
+            let targetDocIdentity = "\(currentBase):\(targetSegment.pageIndex)"
+            speakabilityFocusRequest = SpeakabilityFocusRequest(
+                utf16Range: targetSegment.utf16Range,
+                diagnosticHeadline: targetSegment.title,
+                selectRange: false,
+                targetPageIndex: targetSegment.pageIndex,
+                documentIdentity: targetDocIdentity
+            )
+            if service.currentPageIndex != targetSegment.pageIndex {
+                service.currentPageIndex = targetSegment.pageIndex
+            }
+            if let element: Any = NSApp?.mainWindow ?? NSApp {
+                let pageClause = service.pages.count > 1 ? ", page \(targetSegment.pageIndex + 1)" : ""
+                let announcement = "Jumped to \(targetSegment.title)\(pageClause), \(targetSegment.spokenAccessibilityDuration)"
+                NSAccessibility.post(
+                    element: element,
+                    notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: announcement,
+                        .priority: NSAccessibilityPriorityLevel.medium.rawValue
+                    ]
+                )
+            }
+        }
+        if isRecording {
+            stopRecording(followFinalText: false) {
+                performJump()
+            }
+        } else {
+            performJump()
+        }
+    }
+
     private var editorCanvas: some View {
-        VStack(spacing: 0) {
+        let breakdown = activeSectionBreakdown
+        return VStack(spacing: 0) {
             editorHeaderBar
 
             Rectangle()
@@ -2354,7 +2523,7 @@ struct ContentView: View {
                 HookVariantsStripView(
                     variants: service.hookVariants,
                     activeIndex: service.activeHookVariantIndex,
-                    targetWPM: activeScript?.targetWPM ?? ScriptMetrics.defaultWPM,
+                    targetWPM: activeTargetWPM,
                     filmAllHookVariants: $service.filmAllHookVariants,
                     isDisabled: isRunning || isRecording,
                     palette: palette,
@@ -2425,46 +2594,122 @@ struct ContentView: View {
                 .id(activeScript?.id)
             }
 
+            if breakdown.shouldDisplayBar {
+                HStack {
+                    Spacer(minLength: 0)
+                    SectionRuntimeBudgetBar(
+                        breakdown: breakdown,
+                        activeSegmentID: breakdown.activeSegmentID(
+                            pageIndex: service.currentPageIndex,
+                            caretUTF16Offset: editorCaretPosition
+                        ),
+                        showOverBudgetBadge: false,
+                        compact: false,
+                        onSelectSegment: { segment in
+                            jumpToSection(segment)
+                        }
+                    )
+                    .equatable()
+                    .frame(maxWidth: 820)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 6)
+                    Spacer(minLength: 0)
+                }
+                .background(palette.canvasBackground)
+
+                Rectangle()
+                    .fill(palette.borderSubtle)
+                    .frame(height: 1)
+            }
+
             ZStack {
                 HStack {
                     Spacer(minLength: 0)
-                    HighlightingTextEditor(
-                        text: currentText,
-                        font: settings.editorFont,
-                        highlightRange: dictationHighlightRange,
-                        playbackHighlightRange: tableRead.activePageIndex == service.currentPageIndex ? tableRead.activeHighlightRange : nil,
-                        caretPosition: $dictationCaretPosition,
-                        editorCaretPosition: $editorCaretPosition,
-                        onUserSelectionChange: {
-                            if isRecording { stopRecording() }
-                        },
-                        onDropImportURLs: { urls in
-                            handleImportURLs(urls)
-                        },
-                        documentIdentity: editorDocumentIdentity,
-                        speakabilityDiagnostics: settings.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
-                        speakabilitySourceUTF16Length: speakabilityReport.sourceUTF16Length,
-                        speakabilityHighlightsEnabled: settings.speakabilityLinterEnabled,
-                        isDictating: isRecording,
-                        formatRequest: speakabilityFormatRequest,
-                        focusRequest: speakabilityFocusRequest,
-                        onSelectionHasTextChanged: { hasSelection in
-                            editorHasSelection = hasSelection
-                        },
-                        onConsumeFormatRequest: { id in
-                            if speakabilityFormatRequest?.id == id {
-                                speakabilityFormatRequest = nil
-                            }
-                        },
-                        onFormatCompleted: { result, isSelection in
-                            handleFormatCompleted(result, isSelection: isSelection)
-                        },
-                        onConsumeFocusRequest: { id in
-                            if speakabilityFocusRequest?.id == id {
-                                speakabilityFocusRequest = nil
+                    GeometryReader { editorGeo in
+                        ZStack(alignment: .topLeading) {
+                            HighlightingTextEditor(
+                                text: currentText,
+                                font: settings.editorFont,
+                                highlightRange: dictationHighlightRange,
+                                playbackHighlightRange: tableRead.activePageIndex == service.currentPageIndex ? tableRead.activeHighlightRange : nil,
+                                caretPosition: $dictationCaretPosition,
+                                editorCaretPosition: $editorCaretPosition,
+                                onUserSelectionChange: {
+                                    if isRecording { stopRecording() }
+                                },
+                                onDropImportURLs: { urls in
+                                    handleImportURLs(urls)
+                                },
+                                documentIdentity: editorDocumentIdentity,
+                                speakabilityDiagnostics: settings.speakabilityLinterEnabled ? speakabilityReport.diagnostics : [],
+                                speakabilitySourceUTF16Length: speakabilityReport.sourceUTF16Length,
+                                speakabilityHighlightsEnabled: settings.speakabilityLinterEnabled,
+                                isDictating: isRecording,
+                                formatRequest: speakabilityFormatRequest,
+                                focusRequest: speakabilityFocusRequest,
+                                onSelectionHasTextChanged: { hasSelection in
+                                    editorHasSelection = hasSelection
+                                },
+                                onConsumeFormatRequest: { id in
+                                    if speakabilityFormatRequest?.id == id {
+                                        speakabilityFormatRequest = nil
+                                    }
+                                },
+                                onFormatCompleted: { result, isSelection in
+                                    handleFormatCompleted(result, isSelection: isSelection)
+                                },
+                                onConsumeFocusRequest: { id in
+                                    if speakabilityFocusRequest?.id == id {
+                                        speakabilityFocusRequest = nil
+                                    }
+                                },
+                                isSlashMenuOpen: slashSession.isOpen && !isRecording && !showSnippetsManager,
+                                slashInsertRequest: slashSession.pendingInsertCommand,
+                                onSlashMatchChanged: { match, caretRect in
+                                    slashSession.updateMatch(match)
+                                    slashCaretRect = caretRect
+                                    if let active = slashSession.activeMatch {
+                                        slashSession.clampSelection(matchCount: library.filteredSnippets(query: active.query).count)
+                                    }
+                                },
+                                onSlashKeyCommand: { event in
+                                    handleSlashKeyCommand(event)
+                                },
+                                onConsumeSlashInsertRequest: { id in
+                                    if slashSession.pendingInsertCommand?.id == id {
+                                        slashSession.pendingInsertCommand = nil
+                                    }
+                                }
+                            )
+
+                            if let activeMatch = slashSession.activeMatch,
+                               !isRecording,
+                               !showSnippetsManager {
+                                let matches = library.filteredSnippets(query: activeMatch.query)
+                                SlashCommandPopoverView(
+                                    query: activeMatch.query,
+                                    matches: matches,
+                                    selectedIndex: min(slashSession.selectedIndex, max(0, matches.count - 1)),
+                                    caretRect: slashCaretRect,
+                                    containerSize: editorGeo.size,
+                                    onSelect: { snippet in
+                                        slashSession.requestInsertion(of: snippet, documentIdentity: editorDocumentIdentity)
+                                        slashCaretRect = nil
+                                    },
+                                    onCreateWithTrigger: { query in
+                                        slashSession.dismiss(suppressCurrentToken: false)
+                                        slashCaretRect = nil
+                                        snippetDraftTrigger = query
+                                        showSnippetsManager = true
+                                    },
+                                    onDismiss: {
+                                        slashSession.dismiss()
+                                        slashCaretRect = nil
+                                    }
+                                )
                             }
                         }
-                    )
+                    }
                     .frame(maxWidth: 820, maxHeight: .infinity)
                     .padding(.horizontal, 28)
                     Spacer(minLength: 0)
@@ -2538,6 +2783,46 @@ struct ContentView: View {
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isRecording)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatFeedbackBanner)
+    }
+
+    private func handleSlashKeyCommand(_ event: SlashCommandKeyEvent) -> Bool {
+        guard let activeMatch = slashSession.activeMatch else { return false }
+        let matches = library.filteredSnippets(query: activeMatch.query)
+        switch event {
+        case .moveUp:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: -1, matchCount: matches.count)
+            return true
+        case .moveDown:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: 1, matchCount: matches.count)
+            return true
+        case .confirm:
+            guard !matches.isEmpty else {
+                // Dismiss empty-state popover and let Return/Tab pass through normally to NSTextView.
+                slashSession.dismiss(suppressCurrentToken: false)
+                slashCaretRect = nil
+                return false
+            }
+            let idx = min(slashSession.selectedIndex, matches.count - 1)
+            slashSession.requestInsertion(of: matches[idx], documentIdentity: editorDocumentIdentity)
+            slashCaretRect = nil
+            return true
+        case .dismiss:
+            slashSession.dismiss()
+            slashCaretRect = nil
+            return true
+        }
+    }
+
+    private func insertSnippetDirectlyAtCaret(_ snippet: StudioSnippet) {
+        guard !snippet.insertionText.isEmpty else { return }
+        slashSession.dismiss(suppressCurrentToken: false)
+        slashCaretRect = nil
+        slashSession.pendingInsertCommand = SlashSnippetInsertCommand(
+            documentIdentity: editorDocumentIdentity,
+            snippet: snippet
+        )
     }
 
     private var importDropOverlay: some View {
@@ -2749,7 +3034,7 @@ struct ContentView: View {
                     Button {
                         applyPreset(preset)
                     } label: {
-                        Label("\(preset.name) (\(preset.targetWPM) WPM)", systemImage: preset.systemImage)
+                        Label("\(preset.name) (\(settings.effectiveTargetWPM(for: preset)) WPM)", systemImage: preset.systemImage)
                     }
                 }
             } label: {
@@ -2777,15 +3062,15 @@ struct ContentView: View {
             .help("Apply a Creator Format Preset")
 
             // Target duration pill (e.g., 60s Shorts target)
-            let metrics = activeMetrics
-            if let targetSeconds = activePreset?.targetDurationSeconds,
-               metrics.spokenWordCount > 0 {
-                let isWithinTarget = metrics.estimatedSeconds <= targetSeconds
+            let targetPillMetrics = activeMetrics
+            if let targetSeconds = activeTargetDurationSeconds,
+               targetPillMetrics.spokenWordCount > 0 {
+                let isWithinTarget = targetPillMetrics.estimatedSeconds <= targetSeconds
                 let tint = isWithinTarget ? palette.statusSuccess : palette.statusWarningText
                 Label(
                     isWithinTarget
                         ? "Fits \(targetSeconds)s"
-                        : "+\(metrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s",
+                        : "+\(targetPillMetrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s",
                     systemImage: isWithinTarget ? "checkmark.circle.fill" : "clock.badge.exclamationmark"
                 )
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -2795,6 +3080,41 @@ struct ContentView: View {
                 .background((isWithinTarget ? palette.statusSuccess : palette.statusWarning).opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .fixedSize()
             }
+
+            // Studio Snippets button (ViewThatFits so 840pt min window never truncates)
+            Button {
+                showWPMPopover = false
+                showSpeakabilityPopover = false
+                showTakesHistory = false
+                snippetDraftTrigger = nil
+                showSnippetsManager = true
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "text.badge.plus")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                        Text("Snippets")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .fixedSize()
+                    }
+                    Image(systemName: "text.badge.plus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(showSnippetsManager ? palette.accent : palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Manage Studio Snippets (type / in editor)")
+            .accessibilityLabel("Studio Snippets")
+            .accessibilityIdentifier("macSnippetsButton")
 
             // Takes History pill + popover
             Button {
@@ -2856,6 +3176,7 @@ struct ContentView: View {
             }
 
             // WPM / Read-time metrics popover (adapts cleanly down to 840px window width)
+            let metrics = activeMetrics
             let talkingPointsDeck: TalkingPointsDeck? = settings.displayMode == .talkingPoints
                 ? TalkingPointsParser.parse(
                     service.currentPageText,
@@ -2932,12 +3253,20 @@ struct ContentView: View {
                         Spacer()
                         Text("\(metrics.targetWPM) WPM")
                             .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(palette.accentText)
                     }
                     Slider(
                         value: Binding(
-                            get: { Double(metrics.targetWPM) },
-                            set: { library.updateActiveMetadata(targetWPM: Int($0.rounded())) }
+                            get: { Double(activeMetrics.targetWPM) },
+                            set: { newValue in
+                                let clamped = ScriptMetrics.clampedWPM(Int(newValue.rounded()))
+                                if service.currentFileURL != nil {
+                                    externalFileTargetWPM = clamped
+                                    service.activeTargetWPM = clamped
+                                } else {
+                                    library.updateActiveMetadata(targetWPM: clamped)
+                                }
+                            }
                         ),
                         in: Double(ScriptMetrics.minWPM)...Double(ScriptMetrics.maxWPM),
                         step: 5
@@ -2945,9 +3274,32 @@ struct ContentView: View {
                     Text("Estimated read time: \(metrics.formattedDuration) for \(metrics.spokenWordCount) spoken words.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+
+                    Divider()
+
+                    HStack {
+                        Text(
+                            settings.hasCalibratedPace
+                                ? "Baseline: \(settings.effectiveBaselineWPM) WPM"
+                                : "Baseline: 150 WPM (Default)"
+                        )
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(palette.textTertiary)
+                        Spacer()
+                        Button(settings.hasCalibratedPace ? "Recalibrate…" : "Calibrate My Pace…") {
+                            showWPMPopover = false
+                            Task { @MainActor in
+                                openPaceCalibration()
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isRunning)
+                        .accessibilityIdentifier("macWPMPopoverCalibrateButton")
+                    }
                 }
                 .padding(14)
-                .frame(width: 240)
+                .frame(width: 264)
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
             .help("Adjust target speaking pace (WPM)")
@@ -3051,7 +3403,7 @@ struct ContentView: View {
                     Text(
                         settings.displayMode == .talkingPoints
                             ? "Use - bullets, ## sections, and [0:30] timers"
-                            : "Use [cues], **bold**, # chapters · Drop .md/.docx/.rtf/.txt/.pptx/.key"
+                            : "Use [cues], **bold**, # chapters, / snippets · Drop .md/.docx/.rtf/.txt/.pptx/.key"
                     )
                         .font(.system(size: 11))
                         .foregroundStyle(palette.textTertiary)
@@ -3291,6 +3643,7 @@ struct ContentView: View {
                 && !showAbout
                 && !showQuickComposer
                 && !showRambleSheet
+                && !showPaceCalibration
                 && !showRehearsalStudio
                 && !showPronunciationEditor
                 && !showVoiceoverStudio
@@ -3311,7 +3664,7 @@ struct ContentView: View {
                 tableRead.startTableRead(
                     scriptID: library.selectedScriptID,
                     pages: service.pages,
-                    dictionary: pronunciationDictionary
+                    dictionary: library.pronunciationDictionary
                 )
             }
             let openPronunciationsAction: () -> Void = {
@@ -4024,7 +4377,10 @@ struct ContentView: View {
 
     private func applyPreset(_ preset: CreatorPreset) {
         settings.apply(preset: preset)
-        library.updateActiveMetadata(targetWPM: preset.targetWPM, presetID: .some(preset.id))
+        library.updateActiveMetadata(
+            targetWPM: settings.effectiveTargetWPM(for: preset),
+            presetID: .some(preset.id)
+        )
     }
 
     private func createNewScript() {

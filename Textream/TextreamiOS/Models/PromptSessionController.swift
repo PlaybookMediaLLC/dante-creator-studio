@@ -128,7 +128,13 @@ final class PromptSessionController {
     let captureController: CaptureController
     let multiTakeStore: MultiTakeSessionStore
 
-    private(set) var prompt: PromptScript
+    private(set) var prompt: PromptScript {
+        didSet {
+            refreshPhoneticHints()
+        }
+    }
+    private(set) var phoneticHints: [Int: String] = [:]
+    private(set) var phoneticHintsRevision: Int = 0
     private(set) var sessionPages: [String]
     var pages: [String] { sessionPages }
     private(set) var talkingPointsDeck: TalkingPointsDeck
@@ -403,6 +409,7 @@ final class PromptSessionController {
         self.captureBridge = activeBridge
         self.preRollCoordinator = preRollCoordinator ?? PreRollCountdownCoordinator()
         activeBridge.connectSpeechFollower(speechFollower)
+        refreshPhoneticHints()
         activeBridge.onInterrupted = { [weak self] in
             self?.handleCaptureInterrupted()
         }
@@ -617,6 +624,37 @@ final class PromptSessionController {
         }
     }
 
+    private var resolvedSpeechAliases: [String: [String]] {
+        configuration.pronunciationDictionary.asrAliasMap(
+            for: configuration.scriptID,
+            localeIdentifier: configuration.speechLocaleIdentifier
+        )
+    }
+
+    private func resolvedContextualTerms(for script: PromptScript) -> [String] {
+        configuration.pronunciationDictionary.contextualStrings(
+            for: script,
+            scriptID: configuration.scriptID,
+            localeIdentifier: configuration.speechLocaleIdentifier,
+            limit: 50
+        )
+    }
+
+    private func refreshPhoneticHints() {
+        let resolved = configuration.pronunciationDictionary.phoneticHints(
+            for: prompt,
+            scriptID: configuration.scriptID,
+            localeIdentifier: configuration.speechLocaleIdentifier
+        )
+        if resolved != phoneticHints {
+            phoneticHints = resolved
+            phoneticHintsRevision &+= 1
+            if phoneticHintsRevision == 0 {
+                phoneticHintsRevision = 1
+            }
+        }
+    }
+
     func prepare() async {
         guard !isPrepared, !isShutDown else { return }
         preparationMessage = "Preparing speech…"
@@ -624,7 +662,9 @@ final class PromptSessionController {
             source: prompt,
             mode: configuration.followMode,
             localeIdentifier: configuration.speechLocaleIdentifier,
-            smartRetakeEnabled: !isTalkingPoints
+            smartRetakeEnabled: !isTalkingPoints,
+            speechAliases: resolvedSpeechAliases,
+            contextualTerms: resolvedContextualTerms(for: prompt)
         )
 
         preparationMessage = showsCamera ? "Preparing camera…" : "Preparing microphone…"
@@ -749,7 +789,10 @@ final class PromptSessionController {
             chapterTitle: currentPageTitle,
             at: now
         )
-        speechFollower.updateSource(nextPrompt)
+        speechFollower.updateSource(
+            nextPrompt,
+            contextualTerms: resolvedContextualTerms(for: nextPrompt)
+        )
         lastTickTime = now
         if !isPromptRunning && (captureBridge.isRecording || (configuration.sessionMode == .read && canStartPrompt)) {
             startPrompt()
@@ -1130,7 +1173,8 @@ final class PromptSessionController {
         speechFollower.updateSource(
             prompt,
             preservingCharacterCount: targetOffset,
-            smartRetakeEnabled: !isTalkingPoints
+            smartRetakeEnabled: !isTalkingPoints,
+            contextualTerms: resolvedContextualTerms(for: prompt)
         )
         timerWordProgress = prompt.wordProgress(forCharacterOffset: targetOffset)
         lastPacedCharacterOffset = targetOffset
@@ -1217,7 +1261,8 @@ final class PromptSessionController {
         speechFollower.updateSource(
             prompt,
             preservingCharacterCount: 0,
-            smartRetakeEnabled: !isTalkingPoints
+            smartRetakeEnabled: !isTalkingPoints,
+            contextualTerms: resolvedContextualTerms(for: prompt)
         )
         pacingEngine.reset(script: prompt, targetWPM: configuration.targetWPM)
         timelineRecorder.reset(script: prompt)

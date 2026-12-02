@@ -321,6 +321,8 @@ struct PromptSessionConfiguration: Equatable {
     var hookVariants: [String] = []
     var activeHookVariantIndex: Int = 0
     var filmAllHookVariants: Bool = false
+    var showPhoneticHints: Bool = true
+    var pronunciationDictionary: PronunciationDictionary = PronunciationDictionary()
 
     var resolvedPages: [String] {
         pages.isEmpty ? [script] : pages
@@ -356,6 +358,7 @@ struct PromptDisplaySettings: Equatable {
     var lineSpacingMultiplier: Double = ReadingErgonomicsBounds.defaultLineSpacing
     var eyeLineIndicatorStyle: EyeLineIndicatorStyle = .off
     var smartTextFit: SmartTextFitConfiguration = .defaultForIOS()
+    var showPhoneticHints: Bool = true
 
     init(configuration: PromptSessionConfiguration) {
         mirrorEnabled = configuration.mirrorEnabled
@@ -366,5 +369,6 @@ struct PromptDisplaySettings: Equatable {
         lineSpacingMultiplier = ReadingErgonomicsBounds.clampLineSpacing(configuration.lineSpacingMultiplier)
         eyeLineIndicatorStyle = configuration.eyeLineIndicatorStyle
         smartTextFit = configuration.smartTextFit
+        showPhoneticHints = configuration.showPhoneticHints
     }
 }

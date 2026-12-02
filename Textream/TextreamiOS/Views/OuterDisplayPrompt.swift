@@ -107,12 +107,16 @@ struct OuterDisplayPromptView: View {
                 let trailingInset = max(ergonomicsInsets.trailing, fitResult?.horizontalInset ?? 16)
                 let topClearance = fitResult?.safeZoneRect.minY ?? 0
                 let bottomClearance = fitResult.map { max(0, geo.size.height - $0.safeZoneRect.maxY) } ?? 0
+                let outerRubyTopClearance: CGFloat = (settings.showPhoneticHints && !controller.phoneticHints.isEmpty)
+                    ? PhoneticHintTypography.headroom(forBodyPointSize: activeFontPt)
+                    : 0
                 let anchorY = PromptReadingAnchorLayout.effectiveAnchorY(
                     viewportHeight: geo.size.height,
                     lineHeight: promptFont.lineHeight,
                     position: settings.readingPosition,
                     topOverlayClearance: topClearance,
-                    bottomOverlayClearance: bottomClearance
+                    bottomOverlayClearance: bottomClearance,
+                    rubyTopClearance: outerRubyTopClearance
                 )
 
                 ZStack {
@@ -169,7 +173,10 @@ struct OuterDisplayPromptView: View {
                             emphasizedFont: configuration.fontFamily.emphasizedUIFont(size: activeFontPt),
                             emphasisColor: configuration.resolvedEmphasisUIColor,
                             isDyslexiaFont: configuration.fontFamily == .dyslexia,
-                            lineSpacingMultiplier: settings.lineSpacingMultiplier
+                            lineSpacingMultiplier: settings.lineSpacingMultiplier,
+                            phoneticHints: settings.showPhoneticHints ? controller.phoneticHints : [:],
+                            phoneticHintsRevision: controller.phoneticHintsRevision,
+                            isCameraBackdrop: false
                         )
                         .opacity(controller.isPreRollActive ? 0.25 : 1)
                         .mask {

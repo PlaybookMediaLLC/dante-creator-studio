@@ -191,12 +191,16 @@ struct PromptSessionView: View {
                 weight: .semibold
             )
 
+            let activeRubyTopClearance: CGFloat = (displaySettings.showPhoneticHints && !controller.phoneticHints.isEmpty)
+                ? PhoneticHintTypography.headroom(forBodyPointSize: effectiveFontPt)
+                : 0
             let rawAnchorY = PromptReadingAnchorLayout.effectiveAnchorY(
                 viewportHeight: fullViewportHeight,
                 lineHeight: activePromptFont.lineHeight,
                 position: displaySettings.readingPosition,
                 topOverlayClearance: textTopClearance,
-                bottomOverlayClearance: textBottomClearance
+                bottomOverlayClearance: textBottomClearance,
+                rubyTopClearance: activeRubyTopClearance
             )
             let guideAnchorY = isFlippedY
                 ? max(0, fullViewportHeight - rawAnchorY)
@@ -336,7 +340,10 @@ struct PromptSessionView: View {
                             lineSpacingMultiplier: displaySettings.lineSpacingMultiplier,
                             allowsCameraFocusGestures: canInteractWithCameraFocus && !isFocusModeActive,
                             onCameraFocusWindowTap: handleCameraFocusWindowTap,
-                            onCameraFocusLockWindowLongPress: handleCameraFocusLockWindowLongPress
+                            onCameraFocusLockWindowLongPress: handleCameraFocusLockWindowLongPress,
+                            phoneticHints: displaySettings.showPhoneticHints ? controller.phoneticHints : [:],
+                            phoneticHintsRevision: controller.phoneticHintsRevision,
+                            isCameraBackdrop: controller.showsCamera
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .ignoresSafeArea()
@@ -542,6 +549,7 @@ struct PromptSessionView: View {
                         isLandscape: isLandscape,
                         // Half of a book is too narrow for two columns.
                         usesColumns: isLandscape && foldLayout?.posture != .book,
+                        matchedPhoneticHintCount: controller.phoneticHints.count,
                         showsSessionControls: $showsSessionControls,
                         onClose: {
                             dismissAllSettingsPanels()
@@ -2257,6 +2265,7 @@ private struct MirrorSessionSettingsPanel: View {
     let isReadMode: Bool
     let isLandscape: Bool
     let usesColumns: Bool
+    let matchedPhoneticHintCount: Int
     @Binding var showsSessionControls: Bool
     let onClose: () -> Void
 
@@ -2510,6 +2519,22 @@ private struct MirrorSessionSettingsPanel: View {
                     .accessibilityIdentifier("sessionScrollSpeedSlider")
                 }
             }
+
+            Toggle(isOn: $settings.showPhoneticHints) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Show phonetic guides")
+                        .font(.subheadline.weight(.semibold))
+                    Text(
+                        matchedPhoneticHintCount > 0
+                            ? "\(matchedPhoneticHintCount) in script"
+                            : "None in script"
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color.accentColor)
+            .accessibilityIdentifier("sessionPhoneticHintsToggle")
 
             Toggle("Show playback controls", isOn: $showsSessionControls)
                 .font(.subheadline.weight(.semibold))

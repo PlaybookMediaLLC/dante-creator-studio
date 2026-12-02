@@ -390,13 +390,20 @@ struct TextreamApp: App {
                         return latestEntry?.hasMarkers ?? false
                     }()
 
-                    ForEach(TakeExportFormat.allCases) { format in
-                        let isCaptionFormat = (format == .srt || format == .vtt)
-                        let formatDisabled = isCaptionFormat ? !hasCaptions : !hasMarkers
+                    ForEach(TakeExportFormat.markerAndCaptionFormats) { format in
                         Button(format.label) {
                             service.exportLastTake(format: format)
                         }
-                        .disabled(formatDisabled)
+                        .disabled(!format.isEnabled(hasCaptions: hasCaptions, hasMarkers: hasMarkers))
+                    }
+
+                    Divider()
+
+                    ForEach(TakeExportFormat.roughCutFormats) { format in
+                        Button(format.label) {
+                            service.exportLastTake(format: format)
+                        }
+                        .disabled(!format.isEnabled(hasCaptions: hasCaptions, hasMarkers: hasMarkers))
                     }
                 }
                 .disabled(service.lastTakeRecord == nil && takeHistory.latestExportableEntry == nil)

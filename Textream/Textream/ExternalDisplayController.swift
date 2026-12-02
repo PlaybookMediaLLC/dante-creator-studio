@@ -52,6 +52,12 @@ class ExternalDisplayController {
         overlayContent.totalCharCount = totalCharCount
         overlayContent.hasNextPage = hasNextPage
         overlayContent.contentRevision = OverlayContent.allocateContentRevision()
+        if let preRollSource {
+            overlayContent.copyPronunciationHints(from: preRollSource)
+        } else {
+            overlayContent.phoneticHints = [:]
+            overlayContent.phoneticHintsRevision = 0
+        }
         overlayContent.sessionRevision &+= 1
         overlayContent.isClassicPaused = preRollSource?.isClassicPaused ?? false
         overlayContent.contentResetRevision &+= 1
@@ -823,7 +829,9 @@ struct ExternalDisplayView: View {
                                 showParagraphDividerDots: settings.showParagraphDividers,
                                 lineSpacingOverride: fitResult?.extraLineSpacing,
                                 paragraphSpacingOverride: fitResult?.paragraphSpacing,
-                                centeredLines: fitResult != nil && settings.smartTextFitCenterText
+                                centeredLines: fitResult != nil && settings.smartTextFitCenterText,
+                                phoneticHints: settings.showPhoneticHints ? content.phoneticHints : [:],
+                                phoneticHintsRevision: settings.showPhoneticHints ? content.phoneticHintsRevision : 0
                             )
                             .id("\(content.currentPageIndex)-\(content.takeRestartRevision)")
                             .opacity(isPreRollActive ? 0.28 : 1.0)

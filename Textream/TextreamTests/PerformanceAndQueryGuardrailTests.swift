@@ -390,4 +390,161 @@ final class PerformanceAndQueryGuardrailTests: XCTestCase {
         #endif
         XCTAssertLessThan(elapsed, exportBudget, "Exporting 3,000-word take across all 5 formats regressed: \(elapsed * 1000)ms")
     }
+
+    // MARK: - 7. Pronunciation Dictionary Hint Resolution & PromptMatcher Alias Scaling (10,000 Words)
+
+    func testPhoneticHintsResolutionOn10kWordScriptWith250EntriesWithinBudget() {
+        let prose = makeLongProse(wordCount: 10_000)
+        let prompt = PromptScript(prose)
+        let entries: [PronunciationEntry] = (0..<250).map { i in
+            let term = i % 5 == 0 ? "teleprompter" : (i % 7 == 0 ? "studio lighting" : "customterm\(i)")
+            return PronunciationEntry(
+                term: term,
+                displayPhoneticHint: "hint-\(i)",
+                asrRecognitionAliases: ["alias\(i)"]
+            )
+        }
+        let dictionary = PronunciationDictionary(entries: entries)
+
+        // Warm up
+        _ = dictionary.phoneticHints(for: prompt, scriptID: nil, localeIdentifier: "en-US")
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let hints = dictionary.phoneticHints(for: prompt, scriptID: nil, localeIdentifier: "en-US")
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+
+        XCTAssertFalse(hints.isEmpty)
+        #if DEBUG
+        let budget = 0.25
+        #else
+        let budget = 0.08
+        #endif
+        XCTAssertLessThan(elapsed, budget, "phoneticHints(for:) 10k x 250 regressed: \(elapsed * 1000)ms")
+    }
+
+    func testPromptMatcherAliasTrackingOn10kWordScriptWith200AliasesWithinBudget() {
+        let prose = makeLongProse(wordCount: 10_000)
+        let prompt = PromptScript(prose)
+        var aliases: [String: [String]] = [
+            "teleprompter": ["tele prompter", "telly prompter"],
+            "broadcast": ["broad cast"]
+        ]
+        for i in 0..<198 {
+            aliases["syntheticterm\(i)"] = ["spoken form \(i)"]
+        }
+
+        var matcher = PromptMatcher(source: prompt, speechAliases: aliases)
+        let spokenWords = prompt.words.prefix(80).map { word -> String in
+            word.text.lowercased().hasPrefix("teleprompter") ? "tele prompter" : word.text
+        }
+        var transcript = ""
+        var durations: [Double] = []
+        durations.reserveCapacity(spokenWords.count)
+
+        for token in spokenWords {
+            transcript += transcript.isEmpty ? token : " \(token)"
+            let t0 = CFAbsoluteTimeGetCurrent()
+            _ = matcher.match(transcript: transcript)
+            durations.append(CFAbsoluteTimeGetCurrent() - t0)
+        }
+
+        durations.sort()
+        let p95 = durations[min(durations.count - 1, Int(Double(durations.count) * 0.95))]
+        XCTAssertGreaterThan(matcher.recognizedCharacterCount, 0)
+        #if DEBUG
+        let p95Budget = 0.050
+        #else
+        let p95Budget = 0.015
+        #endif
+        XCTAssertLessThan(p95, p95Budget, "PromptMatcher alias p95 regressed: \(p95 * 1000)ms")
+    }
+
+    // MARK: - 8. RoughCutBuilder O(N log N) Throughput & Scaling Guardrail (2k vs 20k Words)
+
+    @MainActor
+    func testRoughCutBuilderThroughputAndLinearScaling() {
+        func makeDenseRetakeRecord(wordCount: Int) -> TakeTranscriptRecord {
+            var timings: [WordTimingSample] = []
+            timings.reserveCapacity(wordCount + wordCount / 5)
+            var t: Double = 0.5
+            var pass = 0
+            for i in 0..<wordCount {
+                // Inject periodic 2.0s dead-air silence every 40 words
+                if i > 0 && i % 40 == 0 {
+                    t += 2.0
+                }
+                // Inject stumbled retake pass every 25 words
+                if i > 0 && i % 25 == 0 {
+                    timings.append(WordTimingSample(
+                        wordIndex: i,
+                        text: "stumble\(i)",
+                        startSeconds: t,
+                        endSeconds: t + 0.35,
+                        passIndex: pass
+                    ))
+                    t += 0.6
+                    pass += 1
+                }
+                timings.append(WordTimingSample(
+                    wordIndex: i,
+                    text: "word\(i % 100)",
+                    startSeconds: t,
+                    endSeconds: t + 0.32,
+                    passIndex: pass
+                ))
+                t += 0.35
+            }
+            let markers: [TakeMarker] = (0..<min(80, wordCount / 50)).map { idx in
+                TakeMarker(
+                    kind: idx == 0 ? .chapter : .manual,
+                    timestampSeconds: Double(idx) * 20.0,
+                    label: "Marker \(idx)",
+                    wordIndex: idx * 50
+                )
+            }
+            return TakeTranscriptRecord(
+                id: UUID(),
+                scriptTitle: "Long-Form Rough Cut \(wordCount)w",
+                createdAt: Date(timeIntervalSince1970: 1_760_000_000),
+                durationSeconds: t + 2.0,
+                targetWPM: 150,
+                wordTimings: timings,
+                markers: markers,
+                obsOutputFilename: "longform_take.mov"
+            )
+        }
+
+        let smallRecord = makeDenseRetakeRecord(wordCount: 2_000)
+        let largeRecord = makeDenseRetakeRecord(wordCount: 20_000)
+        let options = RoughCutOptions(keepRetakesAsDisabledClips: true)
+
+        let smallStart = CFAbsoluteTimeGetCurrent()
+        let smallPlan = RoughCutBuilder.build(from: smallRecord, options: options)
+        let smallFCP = RoughCutBuilder.exportFCPXML(from: smallRecord, plan: smallPlan, timebase: .fps30)
+        let smallEDL = RoughCutBuilder.exportEDL(from: smallRecord, plan: smallPlan, timebase: .fps30)
+        let smallElapsed = max(0.001, CFAbsoluteTimeGetCurrent() - smallStart)
+
+        let largeStart = CFAbsoluteTimeGetCurrent()
+        let largePlan = RoughCutBuilder.build(from: largeRecord, options: options)
+        let largeFCP = RoughCutBuilder.exportFCPXML(from: largeRecord, plan: largePlan, timebase: .fps30)
+        let largeEDL = RoughCutBuilder.exportEDL(from: largeRecord, plan: largePlan, timebase: .fps30)
+        let largeElapsed = CFAbsoluteTimeGetCurrent() - largeStart
+
+        XCTAssertTrue(smallPlan.isAvailable && largePlan.isAvailable)
+        XCTAssertTrue(smallFCP.contains("enabled=\"0\"") && largeFCP.contains("enabled=\"0\""))
+        XCTAssertTrue(smallEDL.contains("AA/V") && largeEDL.contains("AA/V"))
+
+        #if DEBUG
+        let largeBudget = 2.50
+        #else
+        let largeBudget = 0.80
+        #endif
+        XCTAssertLessThan(largeElapsed, largeBudget, "20k-word RoughCutBuilder + FCPXML/EDL regressed: \(largeElapsed * 1000)ms")
+        // 10x input growth must stay well below quadratic (100x); include 50ms CI jitter floor
+        XCTAssertLessThan(
+            largeElapsed,
+            max(0.050, smallElapsed * 30.0),
+            "RoughCutBuilder scaling appears super-linear: 2k=\(smallElapsed * 1000)ms vs 20k=\(largeElapsed * 1000)ms"
+        )
+    }
 }

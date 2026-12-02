@@ -142,18 +142,26 @@ final class EndToEndWorkflowGuardrailTests: XCTestCase {
         let loadedRecord = try XCTUnwrap(historyStore.loadRecord(for: record.id))
         XCTAssertEqual(loadedRecord.obsOutputFilename, "2026-11-30_studio_take1.mov")
 
-        // 6. Export captions and NLE markers from the persisted take record
+        // 6. Export captions, NLE markers, and pre-cut rough-cut timelines from the persisted take record
         let srt = CaptionExporter.exportSRT(from: loadedRecord)
         let vtt = CaptionExporter.exportVTT(from: loadedRecord)
         let fcpxml = NLEMarkerExporter.exportFCPXML(from: loadedRecord, frameRate: 30)
         let edl = NLEMarkerExporter.exportDaVinciEDL(from: loadedRecord, frameRate: 30)
         let csv = NLEMarkerExporter.exportPremiereCSV(from: loadedRecord, frameRate: 30)
+        let roughFCPXML = TakeExportFormat.roughCutFCPXML.render(record: loadedRecord, frameRate: 30)
+        let roughEDL = TakeExportFormat.roughCutEDL.render(record: loadedRecord, frameRate: 30)
 
         XCTAssertTrue(srt.contains("Welcome"))
         XCTAssertTrue(vtt.hasPrefix("WEBVTT\n\n"))
         XCTAssertTrue(fcpxml.contains("Clean B-roll cut"))
         XCTAssertTrue(edl.contains("Clean B-roll cut"))
         XCTAssertTrue(csv.contains("Clean B-roll cut"))
+        XCTAssertNotNil(historyStore.roughCutSummary(for: record.id))
+        XCTAssertTrue(roughFCPXML.contains("<fcpxml version=\"1.10\">"))
+        XCTAssertTrue(roughFCPXML.contains("2026-11-30_studio_take1.mov"))
+        XCTAssertTrue(roughFCPXML.contains("Clean B-roll cut"))
+        XCTAssertTrue(roughEDL.contains("AA/V"))
+        XCTAssertTrue(roughEDL.contains("* FROM CLIP NAME: 2026-11-30_studio_take1.mov"))
     }
 
     @MainActor
