@@ -1188,9 +1188,7 @@ struct WordFlowLayout: View {
                         let cardTopOffset: CGFloat = beginsParagraph ? paragraphGap : 0
                         let seamTopExtend: CGFloat = startsLocked ? 0 : (lineSpacing * 0.5 + 0.5)
                         let seamBottomExtend: CGFloat = endsLocked ? 0 : (lineSpacing * 0.5 + 0.5)
-                        let topCardPadding: CGFloat = startsLocked
-                            ? cardTopOffset
-                            : -(seamTopExtend + (beginsParagraph ? paragraphGap : 0))
+                        let topCardPadding: CGFloat = startsLocked ? cardTopOffset : -seamTopExtend
                         ZStack(alignment: .leading) {
                             Rectangle()
                                 .fill(lockedTokens.cardBackground.swiftUIColor)

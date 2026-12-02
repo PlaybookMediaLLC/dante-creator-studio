@@ -625,13 +625,25 @@ nonisolated enum StudioRemotePayloadValidator {
         var scriptsBytes = 0
         for script in scripts {
             scriptsBytes += script.title.utf8.count
+            scriptsBytes += script.localeIdentifier?.utf8.count ?? 0
+            if let assignments = script.speakerVoiceAssignments {
+                for (role, assignment) in assignments {
+                    scriptsBytes += role.utf8.count
+                    switch assignment {
+                    case .humanRole:
+                        scriptsBytes += 8
+                    case .syntheticStockVoice(let voiceID, let displayName):
+                        scriptsBytes += voiceID.utf8.count + displayName.utf8.count
+                    }
+                }
+            }
             for page in script.pages {
                 scriptsBytes += page.utf8.count
             }
-            for tag in script.tags {
+            for tag in DanteScript.normalizedTags(script.tags) {
                 scriptsBytes += tag.utf8.count
             }
-            for pageTitle in script.pageTitles {
+            for pageTitle in script.pageTitles.prefix(StudioBonjour.maxPagesPerScript) {
                 scriptsBytes += pageTitle.utf8.count
             }
         }

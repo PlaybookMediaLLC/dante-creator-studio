@@ -1346,8 +1346,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
 
     private func saveCachedSnippets() {
         let sorted = StudioSnippet.sorted(Array(cachedRemoteSnippetsByID.values))
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
+        let encoder = ScriptLibraryJSONCodec.makeEncoder()
+        encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(sorted) else { return }
         let directory = snippetCacheFileURL.deletingLastPathComponent()
         do {
@@ -1772,11 +1772,11 @@ final class ScriptSyncCoordinator {
             await inFlight.value
         }
 
-        var mergedFolders = foldersProvider()
-        var mergedSnippets = snippetsProvider()
-        var encounteredSyncError = false
+        let auxTask = Task { @MainActor () -> (folders: [DanteFolder], snippets: [StudioSnippet], encounteredSyncError: Bool) in
+            var mergedFolders = foldersProvider()
+            var mergedSnippets = snippetsProvider()
+            var encounteredSyncError = false
 
-        let auxTask = Task { @MainActor in
             // 1. Folders sync (isolated so snippet sync still runs and folder errors never drop scripts)
             do {
                 let remoteFolders = try await transport.fetchAllFolders()
@@ -1836,18 +1836,21 @@ final class ScriptSyncCoordinator {
             } catch {
                 encounteredSyncError = true
             }
+
+            return (mergedFolders, mergedSnippets, encounteredSyncError)
         }
-        activeAuxiliarySyncTask = auxTask
-        await auxTask.value
+        let waitTask = Task { @MainActor in _ = await auxTask.value }
+        activeAuxiliarySyncTask = waitTask
+        let auxResult = await auxTask.value
         activeAuxiliarySyncTask = nil
 
-        if encounteredSyncError {
+        if auxResult.encounteredSyncError {
             updateStatus(.offline)
         }
         return ScriptLibrarySyncSnapshot(
             scripts: mergedScripts,
-            folders: mergedFolders,
-            snippets: mergedSnippets
+            folders: auxResult.folders,
+            snippets: auxResult.snippets
         )
     }
 
