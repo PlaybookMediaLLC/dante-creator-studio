@@ -4,8 +4,8 @@
 //
 //  Guided 30-second read-aloud personal WPM calibration modal (`#38`).
 //  Supports iPhone & iPad adaptive layouts, Light & Dark mode via DantePalette,
-//  Dynamic Type (AX1-AX5), VoiceOver without live mic feedback, leaf-isolated
-//  20 Hz audio metering, and safe Swift 6 capture lifecycle.
+//  Dynamic Type (AX1-AX5), VoiceOver without live mic feedback, Reduce Motion,
+//  leaf-isolated 20 Hz audio metering, and safe Swift 6 capture lifecycle.
 //
 
 import Foundation
@@ -36,18 +36,36 @@ private enum IOSPaceCalibrationPhase: Equatable {
 private struct IOSPaceCalibrationWaveformView: View {
     let store: RambleAudioLevelStore
     let isActive: Bool
+    let reduceMotion: Bool
     let palette: DantePalette
 
     var body: some View {
-        HStack(spacing: 3) {
-            ForEach(Array(store.levels.enumerated()), id: \.offset) { _, level in
-                let clamped = min(1.0, max(0.08, Double(level)))
-                Capsule()
-                    .fill(isActive ? palette.accent : palette.textTertiary.opacity(0.45))
-                    .frame(width: 4, height: CGFloat(clamped) * 30.0)
+        Group {
+            if reduceMotion {
+                let latest = min(1.0, max(0.0, Double(store.levels.last ?? 0)))
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(palette.surface)
+                        Capsule()
+                            .fill(isActive ? palette.accent : palette.textTertiary.opacity(0.45))
+                            .frame(width: max(8, proxy.size.width * CGFloat(isActive ? latest : 0.08)))
+                    }
+                }
+                .frame(height: 8)
+                .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34, alignment: .center)
+            } else {
+                HStack(spacing: 3) {
+                    ForEach(Array(store.levels.enumerated()), id: \.offset) { _, level in
+                        let clamped = min(1.0, max(0.08, Double(level)))
+                        Capsule()
+                            .fill(isActive ? palette.accent : palette.textTertiary.opacity(0.45))
+                            .frame(width: 4, height: CGFloat(clamped) * 30.0)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34)
         .accessibilityHidden(true)
     }
 }
@@ -59,7 +77,7 @@ private struct IOSPaceCalibrationPassageView: View, Equatable {
     let recognizedCharacterCount: Int
     let palette: DantePalette
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.recognizedCharacterCount == rhs.recognizedCharacterCount
             && lhs.script.text == rhs.script.text
             && lhs.palette.colorScheme == rhs.palette.colorScheme
@@ -85,6 +103,7 @@ private struct IOSPaceCalibrationPassageView: View, Equatable {
     private func buildAttributedPassage() -> AttributedString {
         var result = AttributedString()
         let text = script.text
+        let textCount = text.count
         let totalWords = script.words.count
 
         var activeWordIndex: Int?
@@ -95,33 +114,38 @@ private struct IOSPaceCalibrationPassageView: View, Equatable {
             }
         }
 
+        // Advance String.Index linearly in O(N) rather than scanning from startIndex per word.
         var cursor = text.startIndex
+        var cursorOffset = 0
         for (idx, word) in script.words.enumerated() {
-            let lower = text.index(text.startIndex, offsetBy: min(word.characterRange.lowerBound, text.count))
-            let upper = text.index(text.startIndex, offsetBy: min(word.characterRange.upperBound, text.count))
+            let clampedLower = min(max(cursorOffset, word.characterRange.lowerBound), textCount)
+            let clampedUpper = min(max(clampedLower, word.characterRange.upperBound), textCount)
+            let lower = text.index(cursor, offsetBy: clampedLower - cursorOffset)
+            let upper = text.index(lower, offsetBy: clampedUpper - clampedLower)
 
             if cursor < lower {
                 var spaceChunk = AttributedString(String(text[cursor..<lower]))
-                spaceChunk.foregroundColor = palette.textPrimary
+                spaceChunk.swiftUI.foregroundColor = palette.textPrimary
                 result.append(spaceChunk)
             }
 
             var wordChunk = AttributedString(String(text[lower..<upper]))
             if word.characterRange.upperBound <= recognizedCharacterCount {
-                wordChunk.foregroundColor = palette.textTertiary
+                wordChunk.swiftUI.foregroundColor = palette.textTertiary
             } else if idx == activeWordIndex {
-                wordChunk.foregroundColor = palette.textPrimary
+                wordChunk.swiftUI.foregroundColor = palette.textPrimary
                 wordChunk.inlinePresentationIntent = .stronglyEmphasized
-                wordChunk.backgroundColor = palette.accentSubtle
-                wordChunk.underlineStyle = .single
+                wordChunk.swiftUI.backgroundColor = palette.accentSubtle
+                wordChunk.swiftUI.underlineStyle = .single
             } else {
-                wordChunk.foregroundColor = palette.textPrimary
+                wordChunk.swiftUI.foregroundColor = palette.textPrimary
             }
             result.append(wordChunk)
             cursor = upper
+            cursorOffset = clampedUpper
             if idx == totalWords - 1 && cursor < text.endIndex {
                 var tail = AttributedString(String(text[cursor..<text.endIndex]))
-                tail.foregroundColor = palette.textPrimary
+                tail.swiftUI.foregroundColor = palette.textPrimary
                 result.append(tail)
             }
         }
@@ -135,7 +159,7 @@ private struct IOSPaceCalibrationPresetPreviewStrip: View, Equatable {
     let palette: DantePalette
     let isAccessibilitySize: Bool
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.baselineWPM == rhs.baselineWPM
             && lhs.palette.colorScheme == rhs.palette.colorScheme
             && lhs.isAccessibilitySize == rhs.isAccessibilitySize
@@ -154,21 +178,38 @@ private struct IOSPaceCalibrationPresetPreviewStrip: View, Equatable {
 
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(previews) { item in
-                    HStack(spacing: 6) {
-                        Image(systemName: item.systemImage)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.accentText)
-                        Text(item.shortName)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.textPrimary)
-                        Spacer(minLength: 4)
-                        Text("\(item.targetWPM) WPM")
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(palette.accentText)
-                        Text(item.wasClamped ? "Clamped" : item.offsetLabel)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(palette.textTertiary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Image(systemName: item.systemImage)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.accentText)
+                            Text(item.shortName)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                        }
+
+                        if isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(item.targetWPM) WPM")
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(palette.accentText)
+                                Text(item.wasClamped ? "Max/Min" : item.offsetLabel)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(palette.textTertiary)
+                            }
+                        } else {
+                            HStack(spacing: 6) {
+                                Text("\(item.targetWPM) WPM")
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(palette.accentText)
+                                Text(item.wasClamped ? "Max/Min" : item.offsetLabel)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(palette.textTertiary)
+                            }
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -176,6 +217,7 @@ private struct IOSPaceCalibrationPresetPreviewStrip: View, Equatable {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(palette.borderSubtle, lineWidth: 1)
                     )
+                    .accessibilityElement(children: .combine)
                 }
             }
         }
@@ -186,19 +228,28 @@ struct PaceCalibrationSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
     @Bindable var model: AppModel
 
     @State private var capture = IOSPaceCalibrationCaptureController()
-    @State private var engine = PaceCalibrationEngine()
-    @State private var snapshot = PaceCalibrationEngine().currentSnapshot()
+    @State private var engine: PaceCalibrationEngine
+    @State private var snapshot: PaceCalibrationSnapshot
     @State private var phase: IOSPaceCalibrationPhase = .ready
     @State private var elapsedSeconds: Int = 0
     @State private var recordingStartedUptime: TimeInterval?
-    @State private var tickTimer: Timer?
+    @State private var countdownTask: Task<Void, Never>?
+    @State private var lifecycleTask: Task<Void, Never>?
     @State private var preflightOnDeviceSupported: Bool = false
+
+    init(model: AppModel) {
+        self.model = model
+        let initialEngine = PaceCalibrationEngine()
+        _engine = State(initialValue: initialEngine)
+        _snapshot = State(initialValue: initialEngine.currentSnapshot())
+    }
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -249,6 +300,7 @@ struct PaceCalibrationSheet: View {
                             recognizedCharacterCount: snapshot.recognizedCharacterCount,
                             palette: palette
                         )
+                        .equatable()
 
                         metricsSection
 
@@ -256,6 +308,7 @@ struct PaceCalibrationSheet: View {
                             IOSPaceCalibrationWaveformView(
                                 store: capture.audioLevels,
                                 isActive: phase == .listening,
+                                reduceMotion: reduceMotion,
                                 palette: palette
                             )
                         }
@@ -268,6 +321,7 @@ struct PaceCalibrationSheet: View {
                                 palette: palette,
                                 isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
                             )
+                            .equatable()
                         }
                     }
                     .padding(20)
@@ -283,10 +337,7 @@ struct PaceCalibrationSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
-                        Task {
-                            await tearDownImmediately()
-                            dismiss()
-                        }
+                        cancelAndDismiss()
                     }
                     .accessibilityIdentifier("iosPaceCalibrationCancelButton")
                 }
@@ -300,39 +351,34 @@ struct PaceCalibrationSheet: View {
             )
         }
         .onChange(of: capture.state) { _, newState in
-            switch newState {
-            case .recording:
-                if phase == .preparing {
-                    recordingStartedUptime = ProcessInfo.processInfo.systemUptime
-                    phase = .listening
-                    startCountdownTimer()
-                    announceMilestone("Calibration started. Read the passage aloud.")
-                }
-            case .paused:
-                if phase == .listening || phase == .preparing {
-                    stopTimerOnly()
-                    phase = .paused
-                }
-            case .error(let message):
-                stopTimerOnly()
-                phase = .failed(message)
-            case .idle, .starting, .finalizing:
-                break
-            }
+            reconcileCaptureState(newState)
         }
         .onChange(of: scenePhase) { _, newPhase in
             // Explicitly ignore .inactive (which fires during system Mic/Speech permission prompts).
             if newPhase == .background && (phase == .listening || phase == .preparing) {
-                stopTimerOnly()
-                Task {
+                stopCountdownOnly()
+                lifecycleTask?.cancel()
+                lifecycleTask = Task { @MainActor in
                     await capture.pauseForInterruption()
+                    guard !Task.isCancelled else { return }
+                    if phase == .listening || phase == .preparing {
+                        phase = .paused
+                    }
                 }
             }
         }
+        .onChange(of: model.isShowingSession) { _, showing in
+            if showing {
+                cancelAndDismiss()
+            }
+        }
         .onDisappear {
-            stopTimerOnly()
+            lifecycleTask?.cancel()
+            lifecycleTask = nil
+            stopCountdownOnly()
             capture.onTranscriptUpdate = nil
             capture.onPauseInterval = nil
+            capture.onSpeechTaskRollover = nil
             Task {
                 await capture.cancel()
             }
@@ -394,6 +440,7 @@ struct PaceCalibrationSheet: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(palette.diffFillerBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .accessibilityElement(children: .combine)
             }
         }
     }
@@ -415,6 +462,7 @@ struct PaceCalibrationSheet: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
         )
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -582,11 +630,7 @@ struct PaceCalibrationSheet: View {
                         .buttonStyle(.bordered)
 
                         Button {
-                            Task {
-                                await tearDownImmediately()
-                                model.applyCalibratedBaselineWPM(wpm)
-                                dismiss()
-                            }
+                            saveAndDismiss(wpm: wpm)
                         } label: {
                             Text("Save \(wpm) WPM Baseline")
                                 .font(.headline)
@@ -627,8 +671,35 @@ struct PaceCalibrationSheet: View {
 
     // MARK: - Capture Control
 
+    private func reconcileCaptureState(_ newState: IOSPaceCalibrationCaptureState) {
+        switch newState {
+        case .recording:
+            if phase == .preparing {
+                recordingStartedUptime = ProcessInfo.processInfo.systemUptime
+                phase = .listening
+                startCountdownTask()
+                // Tactile cue only (never VoiceOver speech while live mic is active).
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        case .paused:
+            if phase == .listening || phase == .preparing {
+                stopCountdownOnly()
+                phase = .paused
+                announcePostTeardown("Calibration paused after an audio interruption.")
+            }
+        case .error(let message):
+            guard phase == .preparing || phase == .listening else { return }
+            stopCountdownOnly()
+            phase = .failed(message)
+            announcePostTeardown(message)
+        case .idle, .starting, .finalizing:
+            break
+        }
+    }
+
     private func startCalibration() {
-        stopTimerOnly()
+        lifecycleTask?.cancel()
+        stopCountdownOnly()
         engine.reset()
         snapshot = engine.currentSnapshot()
         elapsedSeconds = 0
@@ -636,11 +707,13 @@ struct PaceCalibrationSheet: View {
         phase = .preparing
 
         capture.onTranscriptUpdate = { transcript, timestamp in
+            guard phase == .listening || phase == .finishing else { return }
             let wasReady = snapshot.canSave
             let updated = engine.processTranscript(transcript, at: timestamp)
             snapshot = updated
-            if !wasReady && updated.canSave {
-                announceMilestone("Minimum words reached. You can finish anytime or keep reading.")
+            if !wasReady && updated.canSave && phase == .listening {
+                // Silent tactile confirmation only — never speak via VoiceOver into the live mic.
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
             if updated.isPassageComplete && phase == .listening {
                 finishCalibration(freezeAt: timestamp)
@@ -649,29 +722,44 @@ struct PaceCalibrationSheet: View {
         capture.onPauseInterval = {
             engine.pauseInterval()
         }
+        capture.onSpeechTaskRollover = {
+            engine.resetTranscriptCursorForSpeechRollover()
+        }
 
         let locale = calibrationLocale
         let preferredInput = model.preferredAudioInputUID
-        Task {
+        lifecycleTask = Task { @MainActor in
             await capture.start(
                 localeIdentifier: locale,
                 preferredAudioInputUID: preferredInput
             )
+            guard !Task.isCancelled, phase == .preparing else { return }
+            // Reconcile state directly so repeated synchronous fail-closed errors on Try Again
+            // never rely solely on `.onChange(of: capture.state)`.
+            reconcileCaptureState(capture.state)
         }
     }
 
     private func restartCalibration() {
-        Task {
-            await tearDownImmediately()
+        lifecycleTask?.cancel()
+        stopCountdownOnly()
+        // Immediately enter `.preparing` so footer buttons disable during teardown and prevent double-tap races.
+        phase = .preparing
+        lifecycleTask = Task { @MainActor in
+            await tearDownCaptureOnly()
+            guard !Task.isCancelled else { return }
             startCalibration()
         }
     }
 
-    private func startCountdownTimer() {
-        stopTimerOnly()
-        tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
-            Task { @MainActor in
-                guard phase == .listening, let started = recordingStartedUptime else { return }
+    private func startCountdownTask() {
+        stopCountdownOnly()
+        countdownTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, phase == .listening, let started = recordingStartedUptime else {
+                    return
+                }
                 let now = ProcessInfo.processInfo.systemUptime
                 let elapsed = max(0, now - started)
                 let wholeSeconds = min(PaceCalibrationPolicy.targetDurationSeconds, Int(elapsed.rounded(.down)))
@@ -680,6 +768,7 @@ struct PaceCalibrationSheet: View {
                 }
                 if elapsed >= Double(PaceCalibrationPolicy.targetDurationSeconds) {
                     finishCalibration(freezeAt: now)
+                    return
                 }
             }
         }
@@ -687,46 +776,75 @@ struct PaceCalibrationSheet: View {
 
     private func finishCalibration(freezeAt stopTimestamp: TimeInterval) {
         guard phase == .listening else { return }
-        stopTimerOnly()
+        lifecycleTask?.cancel()
+        stopCountdownOnly()
         engine.freezeCaptureTimestamp(at: stopTimestamp)
         phase = .finishing
 
-        Task {
+        lifecycleTask = Task { @MainActor in
             await capture.stopAndFinalize()
+            guard !Task.isCancelled, phase == .finishing else { return }
             capture.onTranscriptUpdate = nil
             capture.onPauseInterval = nil
+            capture.onSpeechTaskRollover = nil
             snapshot = engine.currentSnapshot()
             if let wpm = snapshot.displayWPM {
                 phase = .completed
-                announceMilestone("Calibration complete. Natural speaking pace measured at \(wpm) words per minute.")
+                announcePostTeardown("Calibration complete. Natural speaking pace measured at \(wpm) words per minute.")
             } else {
                 phase = .insufficientSpeech
-                announceMilestone("Not enough steady speech detected. Try again.")
+                announcePostTeardown("Not enough steady speech detected. Try again.")
             }
         }
     }
 
-    private func stopTimerOnly() {
-        tickTimer?.invalidate()
-        tickTimer = nil
+    private func cancelAndDismiss() {
+        lifecycleTask?.cancel()
+        stopCountdownOnly()
+        phase = .ready
+        lifecycleTask = Task { @MainActor in
+            await tearDownCaptureOnly()
+            dismiss()
+        }
     }
 
-    private func tearDownImmediately() async {
-        stopTimerOnly()
+    private func saveAndDismiss(wpm: Int) {
+        lifecycleTask?.cancel()
+        stopCountdownOnly()
+        lifecycleTask = Task { @MainActor in
+            await tearDownCaptureOnly()
+            model.applyCalibratedBaselineWPM(wpm)
+            dismiss()
+        }
+    }
+
+    private func stopCountdownOnly() {
+        countdownTask?.cancel()
+        countdownTask = nil
+    }
+
+    private func tearDownCaptureOnly() async {
+        stopCountdownOnly()
         capture.onTranscriptUpdate = nil
         capture.onPauseInterval = nil
+        capture.onSpeechTaskRollover = nil
         await capture.cancel()
     }
 
-    private func announceMilestone(_ message: String) {
+    /// Posts VoiceOver feedback strictly after audio capture has stopped so VoiceOver
+    /// never speaks into the active microphone.
+    private func announcePostTeardown(_ message: String) {
+        guard phase != .preparing, phase != .listening, phase != .finishing else { return }
         UIAccessibility.post(notification: .announcement, argument: message)
     }
 }
 
 /// Reusable Settings section extracted to keep iOS SettingsView concise.
+/// Sheet presentation is hoisted to `SettingsView`'s outer `NavigationStack` to avoid
+/// UIKit-backed `Form` section recycling drops.
 struct PaceCalibrationSettingsSection: View {
     @Bindable var model: AppModel
-    @State private var isShowingCalibration = false
+    var onCalibrate: () -> Void
 
     var body: some View {
         Section {
@@ -750,7 +868,7 @@ struct PaceCalibrationSettingsSection: View {
             }
 
             Button {
-                isShowingCalibration = true
+                onCalibrate()
             } label: {
                 Label(
                     model.hasCalibratedPace ? "Recalibrate My Pace (30s)" : "Calibrate My Pace (30s)",
@@ -770,9 +888,6 @@ struct PaceCalibrationSettingsSection: View {
             Text("Personal Speaking Pace")
         } footer: {
             Text("Complete a guided 30-second read-aloud so Dante calibrates default script duration estimates and Pacing Coach targets to your natural speed. Resetting reverts default-target scripts while keeping manually customized targets.")
-        }
-        .sheet(isPresented: $isShowingCalibration) {
-            PaceCalibrationSheet(model: model)
         }
     }
 }

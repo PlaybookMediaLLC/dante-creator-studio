@@ -498,6 +498,20 @@ nonisolated struct PacingCoachEngine: Sendable {
             return
         }
 
+        // If the previous anchor was below the prior high-water mark (retake + re-read)
+        // and this step straddles `calibrationMaxWordCount`, re-anchor cleanly at the
+        // new high-water mark so we never pair a partial `newUniqueWords` count with
+        // the full elapsed `dt` spanning re-read words.
+        if calibrationAnchorWordCount < calibrationMaxWordCount {
+            if let anchor = calibrationAnchorTimestamp, timestamp < anchor {
+                return
+            }
+            calibrationAnchorTimestamp = timestamp
+            calibrationAnchorWordCount = currentWordCount
+            calibrationMaxWordCount = currentWordCount
+            return
+        }
+
         let newUniqueWords = currentWordCount - max(calibrationAnchorWordCount, calibrationMaxWordCount)
         guard newUniqueWords > 0 else { return }
 

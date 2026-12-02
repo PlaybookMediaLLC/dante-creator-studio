@@ -212,7 +212,12 @@ struct ContentView: View {
     }
 
     private var activeMetrics: ScriptMetrics {
-        let wpm = activeScript?.targetWPM ?? settings.effectiveBaselineWPM
+        let wpm: Int
+        if service.currentFileURL != nil {
+            wpm = service.activeTargetWPM
+        } else {
+            wpm = activeScript?.targetWPM ?? settings.effectiveBaselineWPM
+        }
         return ScriptMetrics.measure(pages: service.pages, wordsPerMinute: wpm)
     }
 
@@ -326,7 +331,9 @@ struct ContentView: View {
                 scriptID: library.selectedScriptID,
                 scriptTitle: library.activeScript?.displayTitle ?? "Current Script",
                 pages: service.pages,
-                targetWPM: library.activeScript?.targetWPM ?? settings.effectiveBaselineWPM,
+                targetWPM: service.currentFileURL != nil
+                    ? service.activeTargetWPM
+                    : (library.activeScript?.targetWPM ?? settings.effectiveBaselineWPM),
                 dictionary: pronunciationDictionary,
                 onAddPronunciationAlias: { entry in
                     var updated = pronunciationDictionary

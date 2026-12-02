@@ -242,6 +242,8 @@ class DictationManager {
         sessionGeneration &+= 1
         isRecording = false
         isStarting = false
+        error = nil
+        permissionSettingsURL = nil
         cleanup()
         isFinalizing = false
         if releaseModel {

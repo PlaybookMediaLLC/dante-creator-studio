@@ -94,7 +94,19 @@ struct PaceCalibrationiOSTests {
         await controller.start(localeIdentifier: "en-US", preferredAudioInputUID: nil)
         #expect(controller.state.errorMessage != nil)
         #expect(!controller.hasActiveLiveASRLease)
+
+        // Repeated start() while gate remains closed must stay in error cleanly without hanging or leaking leases
+        await controller.start(localeIdentifier: "en-US", preferredAudioInputUID: nil)
+        #expect(controller.state.errorMessage != nil)
+        #expect(!controller.hasActiveLiveASRLease)
         _ = coordinator.inputGate.open(token: holdToken)
+
+        // Active camera capture recording (#101a) must also fail-closed
+        coordinator.setCaptureRecordingActive(true)
+        await controller.start(localeIdentifier: "en-US", preferredAudioInputUID: nil)
+        #expect(controller.state.errorMessage != nil)
+        #expect(!controller.hasActiveLiveASRLease)
+        coordinator.setCaptureRecordingActive(false)
     }
 
     @MainActor
@@ -155,6 +167,10 @@ struct PaceCalibrationiOSTests {
         let clampedNew = reloaded.createNewScript(title: "Too Fast", text: "Hi", targetWPM: 260)
         #expect(clampedNew.targetWPM == ScriptMetrics.maxWPM)
 
+        // RambleTargetFormat honors calibrated baseline + preset offsets
+        let rambleShorts = RambleTargetFormat(presetID: .shortsReels, baselineWPM: reloaded.calibratedBaselineWPM)
+        #expect(rambleShorts.targetWPM == 195)
+
         // preserveScriptTargetWPM: true stays intact under calibration
         reloaded.setActiveTargetWPM(192)
         reloaded.apply(preset: CreatorPreset.preset(for: .podcastInterview), preserveScriptTargetWPM: true)
@@ -178,7 +194,10 @@ struct PaceCalibrationiOSTests {
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        for corrupt: Any in [0, -20, 45, 500, "180", true] {
+        for corrupt: Any in [
+            0, -20, 45, 500, "180", true, false, 155.5,
+            Double.nan, Double.infinity, -Double.infinity, Double.greatestFiniteMagnitude
+        ] {
             defaults.set(corrupt, forKey: "ios.calibratedBaselineWPM")
             let model = AppModel(defaults: defaults)
             #expect(model.calibratedBaselineWPM == nil)

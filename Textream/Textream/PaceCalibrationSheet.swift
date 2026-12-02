@@ -33,27 +33,54 @@ private enum MacPaceCalibrationPhase: Equatable {
     }
 }
 
+private struct MacCalibrationEnginePlan: Equatable {
+    let engine: SpeechEngine
+    let requireOnDevice: Bool
+    let privacyBadge: String
+    let notice: String?
+    let noticeIsWarning: Bool
+}
+
 /// Leaf-isolated 20 Hz macOS waveform bar meter (no per-bar implicit animations)
 /// so live mic metering never invalidates the 80-word calibration passage view.
 private struct PaceCalibrationMacWaveformView: View {
     let dictation: DictationManager
     let isActive: Bool
+    let reduceMotion: Bool
     let palette: DantePalette
 
     var body: some View {
         let levels = dictation.audioLevels
-        let barCount = min(32, levels.count)
-        let slice = levels.suffix(barCount)
+        let latestLevel = min(1.0, max(0.0, Double(levels.last ?? 0)))
 
-        HStack(spacing: 3) {
-            ForEach(Array(slice.enumerated()), id: \.offset) { _, level in
-                let clamped = min(1.0, max(0.08, Double(level)))
-                Capsule()
-                    .fill(isActive ? palette.accent : palette.textTertiary.opacity(0.45))
-                    .frame(width: 4, height: CGFloat(clamped) * 28.0)
+        Group {
+            if reduceMotion {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(palette.surface)
+                        Capsule()
+                            .fill(isActive ? palette.accent : palette.textTertiary.opacity(0.45))
+                            .frame(width: max(8, proxy.size.width * CGFloat(isActive ? latestLevel : 0.08)))
+                    }
+                }
+                .frame(height: 8)
+                .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32, alignment: .center)
+            } else {
+                let barCount = min(32, levels.count)
+                let slice = levels.suffix(barCount)
+
+                HStack(spacing: 3) {
+                    ForEach(Array(slice.enumerated()), id: \.offset) { _, level in
+                        let clamped = min(1.0, max(0.08, Double(level)))
+                        Capsule()
+                            .fill(isActive ? palette.accent : palette.textTertiary.opacity(0.45))
+                            .frame(width: 4, height: CGFloat(clamped) * 28.0)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32)
         .accessibilityHidden(true)
     }
 }
@@ -65,7 +92,7 @@ private struct PaceCalibrationPassageView: View, Equatable {
     let recognizedCharacterCount: Int
     let palette: DantePalette
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.recognizedCharacterCount == rhs.recognizedCharacterCount
             && lhs.script.text == rhs.script.text
             && lhs.palette.colorScheme == rhs.palette.colorScheme
@@ -95,6 +122,7 @@ private struct PaceCalibrationPassageView: View, Equatable {
     private func buildAttributedPassage() -> AttributedString {
         var result = AttributedString()
         let text = script.text
+        let textCount = text.count
         let totalWords = script.words.count
 
         // Identify the active upcoming word index for non-color-reliant tracking cue.
@@ -106,33 +134,38 @@ private struct PaceCalibrationPassageView: View, Equatable {
             }
         }
 
+        // Advance String.Index linearly in O(N) rather than scanning from startIndex per word.
         var cursor = text.startIndex
+        var cursorOffset = 0
         for (idx, word) in script.words.enumerated() {
-            let lower = text.index(text.startIndex, offsetBy: min(word.characterRange.lowerBound, text.count))
-            let upper = text.index(text.startIndex, offsetBy: min(word.characterRange.upperBound, text.count))
+            let clampedLower = min(max(cursorOffset, word.characterRange.lowerBound), textCount)
+            let clampedUpper = min(max(clampedLower, word.characterRange.upperBound), textCount)
+            let lower = text.index(cursor, offsetBy: clampedLower - cursorOffset)
+            let upper = text.index(lower, offsetBy: clampedUpper - clampedLower)
 
             if cursor < lower {
                 var spaceChunk = AttributedString(String(text[cursor..<lower]))
-                spaceChunk.foregroundColor = palette.textPrimary
+                spaceChunk.swiftUI.foregroundColor = palette.textPrimary
                 result.append(spaceChunk)
             }
 
             var wordChunk = AttributedString(String(text[lower..<upper]))
             if word.characterRange.upperBound <= recognizedCharacterCount {
-                wordChunk.foregroundColor = palette.textTertiary
+                wordChunk.swiftUI.foregroundColor = palette.textTertiary
             } else if idx == activeWordIndex {
-                wordChunk.foregroundColor = palette.textPrimary
-                wordChunk.font = .system(size: 16, weight: .bold)
-                wordChunk.backgroundColor = palette.accentSubtle
-                wordChunk.underlineStyle = .single
+                wordChunk.swiftUI.foregroundColor = palette.textPrimary
+                wordChunk.swiftUI.font = .system(size: 16, weight: .bold)
+                wordChunk.swiftUI.backgroundColor = palette.accentSubtle
+                wordChunk.swiftUI.underlineStyle = .single
             } else {
-                wordChunk.foregroundColor = palette.textPrimary
+                wordChunk.swiftUI.foregroundColor = palette.textPrimary
             }
             result.append(wordChunk)
             cursor = upper
+            cursorOffset = clampedUpper
             if idx == totalWords - 1 && cursor < text.endIndex {
                 var tail = AttributedString(String(text[cursor..<text.endIndex]))
-                tail.foregroundColor = palette.textPrimary
+                tail.swiftUI.foregroundColor = palette.textPrimary
                 result.append(tail)
             }
         }
@@ -147,7 +180,7 @@ private struct PaceCalibrationPresetPreviewGrid: View, Equatable {
     let baselineWPM: Int
     let palette: DantePalette
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.baselineWPM == rhs.baselineWPM
             && lhs.palette.colorScheme == rhs.palette.colorScheme
     }
@@ -188,6 +221,7 @@ private struct PaceCalibrationPresetPreviewGrid: View, Equatable {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .strokeBorder(palette.borderSubtle, lineWidth: 1)
                     )
+                    .accessibilityElement(children: .combine)
                 }
             }
         }
@@ -203,15 +237,26 @@ struct PaceCalibrationSheet: View {
     var onSaveBaselineWPM: (Int) -> Void
 
     @State private var dictation = DictationManager()
-    @State private var engine = PaceCalibrationEngine()
-    @State private var snapshot = PaceCalibrationEngine().currentSnapshot()
+    @State private var engine: PaceCalibrationEngine
+    @State private var snapshot: PaceCalibrationSnapshot
     @State private var phase: MacPaceCalibrationPhase = .ready
     @State private var elapsedSeconds: Int = 0
     @State private var recordingStartedUptime: TimeInterval?
     @State private var heardAnyAudio = false
+    @State private var cachedPlan: MacCalibrationEnginePlan?
+    @State private var activeRunEngine: SpeechEngine = .apple
     @State private var fallbackNotice: String?
-    @State private var tickTimer: Timer?
+    @State private var fallbackNoticeIsWarning = false
+    @State private var countdownTask: Task<Void, Never>?
     @State private var flushTimeoutTask: Task<Void, Never>?
+
+    init(settings: NotchSettings, onSaveBaselineWPM: @escaping (Int) -> Void) {
+        self.settings = settings
+        self.onSaveBaselineWPM = onSaveBaselineWPM
+        let initialEngine = PaceCalibrationEngine()
+        _engine = State(initialValue: initialEngine)
+        _snapshot = State(initialValue: initialEngine.currentSnapshot())
+    }
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -225,49 +270,67 @@ struct PaceCalibrationSheet: View {
         PaceCalibrationPolicy.isNonEnglishPreferredLocale(settings.speechLocale)
     }
 
-    private var resolvedEnginePlan: (engine: SpeechEngine, requireOnDevice: Bool, privacyBadge: String, notice: String?) {
+    private func computeEnginePlan() -> MacCalibrationEnginePlan {
         let appleSupportsOnDevice = SFSpeechRecognizer(locale: Locale(identifier: calibrationLocale))?
             .supportsOnDeviceRecognition ?? false
 
         if settings.speechEngine == .local {
             let filename = settings.localModelFilename
             let modelExists = !filename.isEmpty
-                && FileManager.default.fileExists(
-                    atPath: LocalSpeechModelStore.modelsDirectory.appendingPathComponent(filename).path
-                )
+                && LocalSpeechModelStore.shared.model(named: filename) != nil
             if modelExists {
-                return (
-                    .local,
-                    true,
-                    "On-Device · Local Speech Model (Audio stays on this Mac)",
-                    nil
+                return MacCalibrationEnginePlan(
+                    engine: .local,
+                    requireOnDevice: true,
+                    privacyBadge: "On-Device · Local Speech Model (Audio stays on this Mac)",
+                    notice: nil,
+                    noticeIsWarning: false
                 )
             }
-            let badge = appleSupportsOnDevice
-                ? "On-Device · Apple Speech (Audio stays on this Mac)"
-                : "Apple Speech · Audio may be processed by Apple"
-            return (
-                .apple,
-                appleSupportsOnDevice,
-                badge,
-                "Selected local speech model is not installed; using Apple Speech for calibration."
+            if appleSupportsOnDevice {
+                return MacCalibrationEnginePlan(
+                    engine: .apple,
+                    requireOnDevice: true,
+                    privacyBadge: "On-Device · Apple Speech (Audio stays on this Mac)",
+                    notice: "Selected local speech model is not installed; using on-device Apple Speech for calibration.",
+                    noticeIsWarning: false
+                )
+            }
+            return MacCalibrationEnginePlan(
+                engine: .apple,
+                requireOnDevice: false,
+                privacyBadge: "Apple Speech · Audio may be processed by Apple",
+                notice: "Selected local speech model is not installed; calibration will use Apple Speech and audio may be processed by Apple.",
+                noticeIsWarning: true
             )
         }
 
         if appleSupportsOnDevice {
-            return (
-                .apple,
-                true,
-                "On-Device · Apple Speech (Audio stays on this Mac)",
-                nil
+            return MacCalibrationEnginePlan(
+                engine: .apple,
+                requireOnDevice: true,
+                privacyBadge: "On-Device · Apple Speech (Audio stays on this Mac)",
+                notice: nil,
+                noticeIsWarning: false
             )
         }
 
-        return (
-            .apple,
-            false,
-            "Apple Speech · Audio may be processed by Apple",
-            nil
+        return MacCalibrationEnginePlan(
+            engine: .apple,
+            requireOnDevice: false,
+            privacyBadge: "Apple Speech · Audio may be processed by Apple",
+            notice: nil,
+            noticeIsWarning: false
+        )
+    }
+
+    private var activePlan: MacCalibrationEnginePlan {
+        cachedPlan ?? MacCalibrationEnginePlan(
+            engine: .apple,
+            requireOnDevice: true,
+            privacyBadge: "Preparing speech recognition status…",
+            notice: nil,
+            noticeIsWarning: false
         )
     }
 
@@ -280,51 +343,62 @@ struct PaceCalibrationSheet: View {
     }
 
     var body: some View {
-        let plan = resolvedEnginePlan
+        let plan = activePlan
 
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
-                headerRow(privacyBadge: plan.privacyBadge)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    headerRow(privacyBadge: plan.privacyBadge)
 
-                if let activeNotice = fallbackNotice ?? plan.notice {
-                    infoBanner(icon: "info.circle.fill", text: activeNotice, isWarning: false)
-                }
+                    if let activeNotice = fallbackNotice ?? plan.notice {
+                        let isWarn = fallbackNotice != nil ? fallbackNoticeIsWarning : plan.noticeIsWarning
+                        infoBanner(
+                            icon: isWarn ? "exclamationmark.triangle.fill" : "info.circle.fill",
+                            text: activeNotice,
+                            isWarning: isWarn
+                        )
+                    }
 
-                if isNonEnglishUserLocale {
-                    infoBanner(
-                        icon: "globe",
-                        text: "This calibration passage is in English; temporarily recognizing in \(calibrationLocale) without changing your saved speech language.",
-                        isWarning: false
-                    )
-                }
+                    if isNonEnglishUserLocale {
+                        infoBanner(
+                            icon: "globe",
+                            text: "This calibration passage is in English; temporarily recognizing in \(calibrationLocale) without changing your saved speech language.",
+                            isWarning: false
+                        )
+                    }
 
-                PaceCalibrationPassageView(
-                    script: engine.script,
-                    recognizedCharacterCount: snapshot.recognizedCharacterCount,
-                    palette: palette
-                )
-
-                metricsStrip
-
-                if phase == .listening || phase == .preparing {
-                    PaceCalibrationMacWaveformView(
-                        dictation: dictation,
-                        isActive: phase == .listening,
+                    PaceCalibrationPassageView(
+                        script: engine.script,
+                        recognizedCharacterCount: snapshot.recognizedCharacterCount,
                         palette: palette
                     )
-                }
+                    .equatable()
 
-                statusBannerSection
+                    metricsStrip
 
-                if let wpm = snapshot.displayWPM {
-                    PaceCalibrationPresetPreviewGrid(
-                        baselineWPM: wpm,
-                        palette: palette
-                    )
+                    if phase == .listening || phase == .preparing {
+                        PaceCalibrationMacWaveformView(
+                            dictation: dictation,
+                            isActive: phase == .listening,
+                            reduceMotion: reduceMotion,
+                            palette: palette
+                        )
+                    }
+
+                    statusBannerSection
+
+                    if let wpm = snapshot.displayWPM {
+                        PaceCalibrationPresetPreviewGrid(
+                            baselineWPM: wpm,
+                            palette: palette
+                        )
+                        .equatable()
+                    }
                 }
+                .padding(22)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .padding(22)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Rectangle()
                 .fill(palette.borderSubtle)
@@ -335,17 +409,36 @@ struct PaceCalibrationSheet: View {
                 .padding(.vertical, 12)
                 .background(palette.surface)
         }
-        .frame(minWidth: 580, idealWidth: 620, minHeight: 540, idealHeight: 610)
+        .frame(minWidth: 580, idealWidth: 620, minHeight: 540, idealHeight: 620)
         .background(palette.canvasBackground)
+        .task {
+            cachedPlan = computeEnginePlan()
+        }
+        .onChange(of: settings.speechEngine) { _, _ in
+            cachedPlan = computeEnginePlan()
+        }
+        .onChange(of: settings.localModelFilename) { _, _ in
+            cachedPlan = computeEnginePlan()
+        }
+        .onChange(of: settings.speechLocale) { _, _ in
+            cachedPlan = computeEnginePlan()
+        }
         .onChange(of: dictation.isRecording) { _, recording in
             if recording && phase == .preparing {
                 recordingStartedUptime = ProcessInfo.processInfo.systemUptime
                 phase = .listening
-                startCountdownTimer()
+                startCountdownTask()
+            } else if !recording && !dictation.isFinalizing && phase == .listening {
+                stopTimersOnly()
+                let err = dictation.error ?? "Microphone capture was interrupted. Try again."
+                phase = .failed(err)
             }
         }
         .onChange(of: dictation.error) { _, newError in
             guard let newError, !newError.isEmpty else { return }
+            // Only abort during active capture setup/listening; during `.finishing`, preserve
+            // any valid `snapshot.canSave` measurement via `completeEvaluation()`.
+            guard phase == .preparing || phase == .listening else { return }
             stopTimersOnly()
             phase = .failed(newError)
         }
@@ -386,26 +479,28 @@ struct PaceCalibrationSheet: View {
     }
 
     private var metricsStrip: some View {
-        HStack(spacing: 10) {
-            metricTile(
-                title: "TIME LEFT",
-                value: phase == .ready
-                    ? "\(PaceCalibrationPolicy.targetDurationSeconds)s"
-                    : "\(remainingSeconds)s",
-                accent: phase == .listening
-            )
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                metricTile(
+                    title: "TIME LEFT",
+                    value: phase == .ready
+                        ? "\(PaceCalibrationPolicy.targetDurationSeconds)s"
+                        : "\(remainingSeconds)s",
+                    accent: phase == .listening
+                )
 
-            metricTile(
-                title: "WORDS READ",
-                value: "\(snapshot.spokenWordsCompleted)/\(snapshot.totalSpokenWords)",
-                accent: false
-            )
+                metricTile(
+                    title: "WORDS READ",
+                    value: "\(snapshot.spokenWordsCompleted)/\(snapshot.totalSpokenWords)",
+                    accent: false
+                )
 
-            metricTile(
-                title: "NATURAL PACE",
-                value: snapshot.displayWPM.map { "\($0) WPM" } ?? "— WPM",
-                accent: snapshot.canSave
-            )
+                metricTile(
+                    title: "NATURAL PACE",
+                    value: snapshot.displayWPM.map { "\($0) WPM" } ?? "— WPM",
+                    accent: snapshot.canSave
+                )
+            }
 
             if snapshot.metrics.excludedPauseCount > 0 {
                 HStack(spacing: 5) {
@@ -421,8 +516,9 @@ struct PaceCalibrationSheet: View {
                 }
                 .foregroundStyle(palette.statusWarningText)
                 .padding(.horizontal, 9)
-                .padding(.vertical, 6)
+                .padding(.vertical, 5)
                 .background(palette.diffFillerBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .accessibilityElement(children: .combine)
             }
         }
     }
@@ -444,6 +540,7 @@ struct PaceCalibrationSheet: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
         )
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -498,7 +595,7 @@ struct PaceCalibrationSheet: View {
             }
         case .insufficientSpeech:
             let message: String = {
-                if snapshot.metrics.hasHighExclusionRatio && settings.speechEngine == .local {
+                if snapshot.metrics.hasHighExclusionRatio && activeRunEngine == .local {
                     return "Local speech model updates arrived slower than 2s per chunk, filtering out most words. Try Again or switch to Apple Speech in Settings → Guidance."
                 }
                 if !heardAnyAudio && snapshot.spokenWordsCompleted == 0 {
@@ -623,8 +720,11 @@ struct PaceCalibrationSheet: View {
         recordingStartedUptime = nil
         heardAnyAudio = false
 
-        let plan = resolvedEnginePlan
+        let plan = computeEnginePlan()
+        cachedPlan = plan
+        activeRunEngine = plan.engine
         fallbackNotice = plan.notice
+        fallbackNoticeIsWarning = plan.noticeIsWarning
         phase = .preparing
 
         dictation.onTextUpdate = { text in
@@ -641,6 +741,20 @@ struct PaceCalibrationSheet: View {
             requireOnDevice: plan.requireOnDevice,
             localeIdentifier: calibrationLocale
         )
+
+        // Reconcile synchronous transitions immediately so repeated denied-permission or
+        // closed-gate errors on "Try Again" never leave the modal stuck in `.preparing`.
+        if let immediateError = dictation.error, !immediateError.isEmpty {
+            stopTimersOnly()
+            phase = .failed(immediateError)
+        } else if dictation.isRecording {
+            recordingStartedUptime = ProcessInfo.processInfo.systemUptime
+            phase = .listening
+            startCountdownTask()
+        } else if !dictation.isStarting {
+            stopTimersOnly()
+            phase = .failed("Unable to start microphone capture. Try again.")
+        }
     }
 
     private func restartCalibration() {
@@ -648,11 +762,14 @@ struct PaceCalibrationSheet: View {
         startCalibration()
     }
 
-    private func startCountdownTimer() {
+    private func startCountdownTask() {
         stopTimersOnly()
-        tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
-            Task { @MainActor in
-                guard phase == .listening, let started = recordingStartedUptime else { return }
+        countdownTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, phase == .listening, let started = recordingStartedUptime else {
+                    return
+                }
                 let now = ProcessInfo.processInfo.systemUptime
                 let elapsed = max(0, now - started)
                 let wholeSeconds = min(PaceCalibrationPolicy.targetDurationSeconds, Int(elapsed.rounded(.down)))
@@ -664,6 +781,7 @@ struct PaceCalibrationSheet: View {
                 }
                 if elapsed >= Double(PaceCalibrationPolicy.targetDurationSeconds) {
                     finishCalibration(freezeAt: now)
+                    return
                 }
             }
         }
@@ -704,8 +822,8 @@ struct PaceCalibrationSheet: View {
     }
 
     private func stopTimersOnly() {
-        tickTimer?.invalidate()
-        tickTimer = nil
+        countdownTask?.cancel()
+        countdownTask = nil
         flushTimeoutTask?.cancel()
         flushTimeoutTask = nil
     }
@@ -745,7 +863,7 @@ struct PaceCalibrationSettingsRow: View {
             iconColor: settings.hasCalibratedPace ? palette.accent : palette.textSecondary,
             palette: palette
         ) {
-            HStack(spacing: 8) {
+            VStack(alignment: .trailing, spacing: 6) {
                 SettingsStatusPill(
                     label: settings.hasCalibratedPace
                         ? "\(settings.effectiveBaselineWPM) WPM · Calibrated"
@@ -754,24 +872,26 @@ struct PaceCalibrationSettingsRow: View {
                     palette: palette
                 )
 
-                if settings.hasCalibratedPace {
-                    SettingsActionButton("Reset", palette: palette) {
-                        onReset()
+                HStack(spacing: 8) {
+                    if settings.hasCalibratedPace {
+                        SettingsActionButton("Reset", palette: palette) {
+                            onReset()
+                        }
+                        .help("Reset personal baseline to 150 WPM default")
+                        .accessibilityIdentifier("macSettingsResetPaceCalibrationButton")
                     }
-                    .help("Reset personal baseline to 150 WPM default")
-                    .accessibilityIdentifier("macSettingsResetPaceCalibrationButton")
-                }
 
-                SettingsActionButton(
-                    settings.hasCalibratedPace ? "Recalibrate" : "Calibrate My Pace",
-                    icon: "waveform",
-                    isProminent: !settings.hasCalibratedPace,
-                    isDisabled: isPrompterActive,
-                    palette: palette
-                ) {
-                    onCalibrate()
+                    SettingsActionButton(
+                        settings.hasCalibratedPace ? "Recalibrate" : "Calibrate My Pace",
+                        icon: "waveform",
+                        isProminent: !settings.hasCalibratedPace,
+                        isDisabled: isPrompterActive,
+                        palette: palette
+                    ) {
+                        onCalibrate()
+                    }
+                    .accessibilityIdentifier("macSettingsCalibratePaceButton")
                 }
-                .accessibilityIdentifier("macSettingsCalibratePaceButton")
             }
         }
     }

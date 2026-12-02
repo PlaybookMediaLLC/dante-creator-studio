@@ -369,8 +369,11 @@ final class PaceCalibrationTests: XCTestCase {
         XCTAssertFalse(afterClear.hasCalibratedPace)
         XCTAssertEqual(afterClear.effectiveBaselineWPM, 150)
 
-        // Corrupt / wrong-type / boolean / out-of-range stored values decode strictly as nil
-        for corrupt: Any in [0, -10, 50, 400, "fast", true, 155.5] {
+        // Corrupt / wrong-type / boolean / non-finite / out-of-range stored values decode strictly as nil
+        for corrupt: Any in [
+            0, -10, 50, 400, "fast", true, false, 155.5,
+            Double.nan, Double.infinity, -Double.infinity, Double.greatestFiniteMagnitude
+        ] {
             defaults.set(corrupt, forKey: NotchSettings.calibratedBaselineWPMKey)
             let check = NotchSettings(defaults: defaults, notifyServices: false)
             XCTAssertNil(check.calibratedBaselineWPM, "Corrupt value \(corrupt) must decode as nil")
@@ -435,8 +438,10 @@ final class PaceCalibrationTests: XCTestCase {
         XCTAssertEqual(activeAfter180.targetWPM, 180)
         XCTAssertEqual(ScriptMetrics.measure(pages: activeAfter180.pages, wordsPerMinute: activeAfter180.targetWPM).estimatedSeconds, 50)
         XCTAssertEqual(shortsAfter180.targetWPM, 195) // 180 + 15
-        XCTAssertEqual(shortsAfter180.updatedAt, defaultShorts.updatedAt, "Non-active scripts keep updatedAt to preserve sort/LWW")
+        XCTAssertGreaterThan(shortsAfter180.updatedAt, defaultShorts.updatedAt, "Mutated non-active default script must bump updatedAt monotonically for CloudKit/LAN LWW safety")
+        XCTAssertGreaterThan(activeAfter180.updatedAt, shortsAfter180.updatedAt, "Active script stays newest among mutated scripts")
         XCTAssertEqual(customAfter180.targetWPM, 205, "Custom non-active target must be preserved")
+        XCTAssertEqual(customAfter180.updatedAt, customNonActive.updatedAt, "Unmodified custom script must keep original updatedAt")
         XCTAssertEqual(welcomeAfter180.syncTimestamp, DanteScript.welcomeSeedEpoch, "Untouched Welcome seed must keep welcomeSeedEpoch")
 
         // Creating a new script picks up calibrated baseline + preset offset
@@ -558,5 +563,167 @@ final class PaceCalibrationTests: XCTestCase {
         XCTAssertEqual(PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: "ja_JP"), "en-US")
         XCTAssertFalse(PaceCalibrationPolicy.isNonEnglishPreferredLocale("en-AU"))
         XCTAssertTrue(PaceCalibrationPolicy.isNonEnglishPreferredLocale("fr-FR"))
+    }
+
+    func testRetakeStraddlingHighWaterMarkPreservesAccurateSteadyWPM() {
+        let script = PromptScript(PaceCalibrationEngine.defaultPassage)
+        let offsets = script.words.map { $0.characterRange.upperBound }
+        var coach = PacingCoachEngine(script: script, targetWPM: 150)
+
+        // Speak words 1..15 at 150 WPM (1 word every 0.4s)
+        var t = 1.0
+        _ = coach.recordProgress(characterOffset: offsets[0], at: t)
+        for idx in 1..<15 {
+            t += 0.4
+            _ = coach.recordProgress(characterOffset: offsets[idx], at: t)
+        }
+        // Retake back to word 10 and re-read to word 13 (below high-water 15)
+        t += 0.4
+        _ = coach.recordProgress(characterOffset: offsets[9], at: t, isRetake: true)
+        t += 1.2
+        _ = coach.recordProgress(characterOffset: offsets[12], at: t)
+
+        // Multi-word batch jumps across high-water mark 15 to word 18 (5 words in 2.0s)
+        t += 2.0
+        _ = coach.recordProgress(characterOffset: offsets[17], at: t)
+
+        // Continue speaking at 150 WPM for 10 more words
+        for idx in 18..<28 {
+            t += 0.4
+            _ = coach.recordProgress(characterOffset: offsets[idx], at: t)
+        }
+
+        let metrics = coach.calibrationMetrics()
+        XCTAssertTrue(metrics.isReadyToSave)
+        XCTAssertEqual(metrics.clampedWPM, 150)
+        XCTAssertEqual(metrics.rawWPM ?? 0, 150.0, accuracy: 0.5)
+    }
+
+    func testPauseIntervalSpeechRolloverFreezeTimestampAndHighExclusionRatio() {
+        var engine = PaceCalibrationEngine()
+        let words = PaceCalibrationEngine.defaultPassage.split(separator: " ").map(String.init)
+
+        // Speak first 12 words at 150 WPM (2 words every 0.8s)
+        var spoken: [String] = []
+        var t: TimeInterval = 1.0
+        for startIdx in stride(from: 0, to: 12, by: 2) {
+            if startIdx > 0 { t += 0.8 }
+            spoken.append(contentsOf: words[startIdx..<(startIdx + 2)])
+            _ = engine.processTranscript(spoken.joined(separator: " "), at: t)
+        }
+
+        // 1. Hardware route rebuild (pauseInterval) across 4.0s must NOT add active time or count a user pause
+        engine.pauseInterval()
+        t += 4.0
+        var postRouteSpoken: [String] = []
+        for startIdx in stride(from: 12, to: 24, by: 2) {
+            if startIdx > 12 { t += 0.8 }
+            postRouteSpoken.append(contentsOf: words[startIdx..<(startIdx + 2)])
+            _ = engine.processTranscript(postRouteSpoken.joined(separator: " "), at: t)
+        }
+        XCTAssertEqual(engine.currentSnapshot().metrics.excludedPauseCount, 0)
+
+        // 2. Speech task rollover across a genuine 3.5s user pause MUST re-sync matcher AND exclude the pause
+        engine.resetTranscriptCursorForSpeechRollover()
+        t += 3.5
+        var postRolloverSpoken: [String] = []
+        for startIdx in stride(from: 24, to: 38, by: 2) {
+            if startIdx > 24 { t += 0.8 }
+            postRolloverSpoken.append(contentsOf: words[startIdx..<(startIdx + 2)])
+            _ = engine.processTranscript(postRolloverSpoken.joined(separator: " "), at: t)
+        }
+        let beforeFreeze = engine.currentSnapshot()
+        XCTAssertEqual(beforeFreeze.metrics.excludedPauseCount, 1)
+        XCTAssertTrue(beforeFreeze.canSave)
+        XCTAssertTrue((145...155).contains(beforeFreeze.displayWPM ?? 0))
+
+        // 3. Freezing capture timestamp prevents 3.0s post-stop flush latency from depressing WPM or adding pauses
+        let stopTime = t
+        engine.freezeCaptureTimestamp(at: stopTime)
+        postRolloverSpoken.append(contentsOf: words[38..<40])
+        let afterLateFlush = engine.processTranscript(postRolloverSpoken.joined(separator: " "), at: stopTime + 3.0)
+        XCTAssertEqual(afterLateFlush.metrics.excludedPauseCount, 1)
+        XCTAssertEqual(afterLateFlush.displayWPM, beforeFreeze.displayWPM)
+
+        // 4. High exclusion ratio flag triggers when > 50% of progress events are excluded pauses
+        let script = PromptScript(PaceCalibrationEngine.defaultPassage)
+        let offsets = script.words.map { $0.characterRange.upperBound }
+        var slowBatchCoach = PacingCoachEngine(script: script)
+        _ = slowBatchCoach.recordProgress(characterOffset: offsets[0], at: 1.0)
+        _ = slowBatchCoach.recordProgress(characterOffset: offsets[4], at: 3.5) // excluded (>2s)
+        _ = slowBatchCoach.recordProgress(characterOffset: offsets[8], at: 6.2) // excluded (>2s)
+        _ = slowBatchCoach.recordProgress(characterOffset: offsets[10], at: 7.0) // included
+        XCTAssertTrue(slowBatchCoach.calibrationMetrics().hasHighExclusionRatio)
+    }
+
+    func testCalibrateDownAndUpStayDeterministicUnderCloudKitAndLANMergeAndProtectActiveWelcomeSeed() throws {
+        // 1. Calibrating while untouched Welcome seed is active preserves welcomeSeedEpoch & sets shouldTriggerSync == false
+        let welcome = DanteScript.welcomeScript(forMac: true)
+        let welcomeUpdate = PaceCalibrationPolicy.applyingBaselineChange(
+            to: [welcome],
+            activeScriptID: welcome.id,
+            previousBaselineWPM: nil,
+            newBaselineWPM: 180
+        )
+        XCTAssertTrue(welcomeUpdate.activeScriptChanged)
+        XCTAssertFalse(welcomeUpdate.shouldTriggerSync, "Untouched Welcome seed alone must never trigger CloudKit push")
+        let updatedWelcome = try XCTUnwrap(welcomeUpdate.scripts.first)
+        XCTAssertEqual(updatedWelcome.targetWPM, 180)
+        XCTAssertEqual(updatedWelcome.syncTimestamp, DanteScript.welcomeSeedEpoch)
+        XCTAssertTrue(
+            ScriptSyncCoordinator.scriptsNeedingPush(merged: welcomeUpdate.scripts, cloudBaseline: [:]).isEmpty,
+            "Untouched Welcome seed must remain excluded from CloudKit push"
+        )
+
+        // 2. Calibrating DOWN (150 -> 125 WPM) must win deterministically over stale 150 WPM peer copy in DanteScript.merge
+        let olderNonActive = DanteScript(
+            title: "Older Explainer",
+            pages: ["Intro body"],
+            presetID: .youtubeStudio,
+            targetWPM: 150,
+            createdAt: Date(timeIntervalSince1970: 100),
+            updatedAt: Date(timeIntervalSince1970: 100)
+        )
+        let newerNonActive = DanteScript(
+            title: "Newer Short",
+            pages: ["Hook body"],
+            presetID: .shortsReels,
+            targetWPM: 165,
+            createdAt: Date(timeIntervalSince1970: 200),
+            updatedAt: Date(timeIntervalSince1970: 200)
+        )
+        let remotePeerSnapshot = [olderNonActive, newerNonActive]
+
+        let calibratedDown = PaceCalibrationPolicy.applyingBaselineChange(
+            to: remotePeerSnapshot,
+            activeScriptID: nil,
+            previousBaselineWPM: nil,
+            newBaselineWPM: 125
+        )
+        XCTAssertTrue(calibratedDown.shouldTriggerSync)
+        let localOlder = try XCTUnwrap(calibratedDown.scripts.first { $0.id == olderNonActive.id })
+        let localNewer = try XCTUnwrap(calibratedDown.scripts.first { $0.id == newerNonActive.id })
+        XCTAssertEqual(localOlder.targetWPM, 125)
+        XCTAssertEqual(localNewer.targetWPM, 140)
+        XCTAssertGreaterThan(localNewer.updatedAt, localOlder.updatedAt, "Relative library recency order must be preserved")
+
+        let mergedAfterDown = DanteScript.merge(local: calibratedDown.scripts, remote: remotePeerSnapshot)
+        XCTAssertEqual(mergedAfterDown.first { $0.id == olderNonActive.id }?.targetWPM, 125)
+        XCTAssertEqual(mergedAfterDown.first { $0.id == newerNonActive.id }?.targetWPM, 140)
+    }
+
+    func testRambleTargetFormatAndDraftSessionHonorCalibratedBaselineOffsets() {
+        let defaultShorts = RambleTargetFormat(presetID: .shortsReels)
+        XCTAssertEqual(defaultShorts.targetWPM, 165)
+
+        let calibratedShorts = RambleTargetFormat(presetID: .shortsReels, baselineWPM: 180)
+        XCTAssertEqual(calibratedShorts.targetWPM, 195)
+
+        var session = RambleDraftSession(
+            rawTranscript: "Quick test script",
+            format: calibratedShorts
+        )
+        session.selectPreset(.keynoteLive, baselineWPM: 180)
+        XCTAssertEqual(session.format.targetWPM, 165) // 180 - 15
     }
 }

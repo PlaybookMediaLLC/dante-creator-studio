@@ -6,7 +6,8 @@
 //  calibration test (`#38`). Composes the nonisolated CoreAudio/Mutex primitives
 //  from `IOSRambleCaptureController`, enforces `#101a` AudioRoutingCoordinator /
 //  AudioInputGate / SpeechResourceArbiter isolation, prefers on-device speech
-//  recognition when supported, drains 20 Hz metering from `@MainActor` with zero
+//  recognition when supported, transparently rolls over SFSpeechRecognitionTask
+//  across natural pauses > 2s, drains 20 Hz metering from `@MainActor` with zero
 //  realtime-thread Task allocations, and guarantees AVAudioSession teardown.
 //
 
@@ -55,6 +56,8 @@ final class IOSPaceCalibrationCaptureController {
         subsystem: Bundle.main.bundleIdentifier ?? "com.playbookmedia.dante",
         category: "IOSPaceCalibrationCapture"
     )
+    private static let maxRapidRolloversPerWindow = 4
+    private static let rapidRolloverWindowSeconds: TimeInterval = 3.0
 
     let audioLevels = RambleAudioLevelStore()
 
@@ -64,7 +67,10 @@ final class IOSPaceCalibrationCaptureController {
     private(set) var heardAnyAudio: Bool = false
 
     var onTranscriptUpdate: ((String, TimeInterval) -> Void)?
+    /// Invoked on genuine audio-graph interruptions/route rebuilds to re-anchor both matcher and pacing engine.
     var onPauseInterval: (() -> Void)?
+    /// Invoked on silent SFSpeechRecognitionTask rollovers so PromptMatcher re-syncs without clearing PacingCoachEngine's pause timer.
+    var onSpeechTaskRollover: (() -> Void)?
 
     @ObservationIgnored private let audioQueue = DispatchQueue(
         label: "com.dante.calibration.ios.audio",
@@ -85,6 +91,9 @@ final class IOSPaceCalibrationCaptureController {
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var currentLocaleIdentifier: String = "en-US"
     @ObservationIgnored private var currentPreferredAudioInputUID: String?
+    @ObservationIgnored private var isReconfiguringRoute: Bool = false
+    @ObservationIgnored private var rapidRolloverCount: Int = 0
+    @ObservationIgnored private var rapidRolloverWindowStart: TimeInterval = 0
 
     /// Intentionally performs zero AVAudioSession, NotificationCenter, or SFSpeechRecognizer
     /// work in `init()` so Simulator unit tests remain completely isolated.
@@ -109,7 +118,6 @@ final class IOSPaceCalibrationCaptureController {
     nonisolated deinit {
         observerRegistry.removeAll()
         tapBridge.cancelRecognitionTask()
-        engineBox.stopAndClear()
         let leaseToRelease = liveASRLeaseBox.withLock { lease -> SpeechResourceLease? in
             let current = lease
             lease = nil
@@ -121,6 +129,9 @@ final class IOSPaceCalibrationCaptureController {
         let box = engineBox
         let queue = audioQueue
         queue.async {
+            // Stop and clear strictly inside FIFO audioQueue before deactivating AVAudioSession
+            // so any previously queued configureAndStart cannot outlive teardown.
+            box.stopAndClear()
             if box.takeAudioSessionOwnership() {
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             }
@@ -149,6 +160,8 @@ final class IOSPaceCalibrationCaptureController {
         state = .starting
         permissionSettingsURL = nil
         heardAnyAudio = false
+        rapidRolloverCount = 0
+        rapidRolloverWindowStart = 0
         generation &+= 1
         let startGeneration = generation
 
@@ -251,6 +264,7 @@ final class IOSPaceCalibrationCaptureController {
             for: startGeneration
         )
         guard taskStarted else {
+            observerRegistry.removeAll()
             await teardownAudioGraph(notifyOthers: true, deactivateSession: true)
             releaseLiveASRLease()
             state = .error("Couldn't start speech recognition for \(localeIdentifier).")
@@ -325,7 +339,7 @@ final class IOSPaceCalibrationCaptureController {
             localeIdentifier: localeIdentifier,
             requiresOnDeviceRecognition: requiresOnDevice,
             addsPunctuation: false,
-            taskHint: .confirmation
+            taskHint: .dictation
         ) { [weak self] result, error in
             let transcript = result?.bestTranscription.formattedString
             let isFinal = result?.isFinal ?? false
@@ -353,11 +367,18 @@ final class IOSPaceCalibrationCaptureController {
         guard generation == expectedGeneration else { return }
 
         if let transcript, !transcript.isEmpty, inputGate.isOpen {
+            rapidRolloverCount = 0
             onTranscriptUpdate?(transcript, timestamp)
         }
 
         if isFinal {
-            resumeFinalizeWaiterIfNeeded()
+            if state.isFinalizing {
+                resumeFinalizeWaiterIfNeeded()
+                return
+            }
+            if state.isRecording {
+                performSeamlessSpeechRollover(at: timestamp)
+            }
             return
         }
 
@@ -366,15 +387,63 @@ final class IOSPaceCalibrationCaptureController {
                 resumeFinalizeWaiterIfNeeded()
                 return
             }
-            // Ignore benign cancellation/no-speech errors (203/216/1110) while keeping session alive.
-            let benignCodes: Set<Int> = [203, 216, 1110]
-            if benignCodes.contains(errorCode) {
+            // Recoverable silence/end-of-utterance/cancellation errors (203/216/301/1110):
+            // SFSpeechRecognitionTask is terminal once any error fires, so roll over seamlessly
+            // while recording so pauses > 2s never deafen the remaining calibration window.
+            let recoverableCodes: Set<Int> = [203, 216, 301, 1110]
+            if recoverableCodes.contains(errorCode) {
+                if state.isRecording {
+                    performSeamlessSpeechRollover(at: timestamp)
+                }
                 return
             }
             Self.logger.error("Calibration recognition failed: code=\(errorCode)")
             Task { @MainActor [weak self] in
-                await self?.cancel()
-                self?.state = .error("Speech recognition stopped unexpectedly. Try again in a moment.")
+                guard let self, self.generation == expectedGeneration else { return }
+                await self.cancel()
+                // Only set error if no newer session started while `cancel()` was awaiting audioQueue.
+                guard self.generation == expectedGeneration &+ 1 else { return }
+                self.state = .error("Speech recognition stopped unexpectedly. Try again in a moment.")
+            }
+        }
+    }
+
+    /// Replaces a terminated `SFSpeechRecognitionTask` while keeping `AVAudioEngine` running
+    /// and preserving `PacingCoachEngine`'s pause anchor so pauses > 2s remain excluded accurately.
+    private func performSeamlessSpeechRollover(at timestamp: TimeInterval) {
+        guard state.isRecording else { return }
+        if timestamp - rapidRolloverWindowStart > Self.rapidRolloverWindowSeconds {
+            rapidRolloverWindowStart = timestamp
+            rapidRolloverCount = 1
+        } else {
+            rapidRolloverCount += 1
+        }
+        guard rapidRolloverCount <= Self.maxRapidRolloversPerWindow else {
+            Self.logger.error("Calibration recognition exceeded rapid rollover limit.")
+            let currentGen = generation
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == currentGen else { return }
+                await self.cancel()
+                guard self.generation == currentGen &+ 1 else { return }
+                self.state = .error("Speech recognition restarted too many times. Try again in a moment.")
+            }
+            return
+        }
+
+        generation &+= 1
+        let nextGeneration = generation
+        onSpeechTaskRollover?()
+        let restarted = startRecognitionTask(
+            localeIdentifier: currentLocaleIdentifier,
+            requiresOnDevice: usesOnDeviceRecognition,
+            for: nextGeneration
+        )
+        if !restarted {
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == nextGeneration else { return }
+                await self.cancel()
+                guard self.generation == nextGeneration &+ 1 else { return }
+                self.state = .error("Speech recognition stopped unexpectedly. Try again in a moment.")
             }
         }
     }
@@ -406,9 +475,23 @@ final class IOSPaceCalibrationCaptureController {
     }
 
     private func handleHardwareRouteOrFormatChange() async {
-        guard state.isRecording else { return }
+        guard state.isRecording, !isReconfiguringRoute else { return }
+
+        // Re-verify #101a audio routing isolation fail-closed before touching AVAudioSession/AVAudioEngine.
+        guard audioRoutingCoordinator.isMicCaptureAllowed,
+              !audioRoutingCoordinator.isCaptureRecordingActive else {
+            await pauseForInterruption()
+            return
+        }
+
+        isReconfiguringRoute = true
+        defer { isReconfiguringRoute = false }
+
         onPauseInterval?()
-        let activeGeneration = generation
+        // Increment generation BEFORE cancelling the old task so cancellation callbacks
+        // from the pre-route-change task are ignored as stale.
+        generation &+= 1
+        let rebuildGeneration = generation
         let bridge = tapBridge
         let engineStorage = engineBox
         let gate = inputGate
@@ -437,11 +520,17 @@ final class IOSPaceCalibrationCaptureController {
             }
         }
 
-        guard generation == activeGeneration, state.isRecording else { return }
+        guard generation == rebuildGeneration, state.isRecording else { return }
+        guard audioRoutingCoordinator.isMicCaptureAllowed,
+              !audioRoutingCoordinator.isCaptureRecordingActive else {
+            await pauseForInterruption()
+            return
+        }
+
         if !restarted || !startRecognitionTask(
             localeIdentifier: currentLocaleIdentifier,
             requiresOnDevice: usesOnDeviceRecognition,
-            for: activeGeneration
+            for: rebuildGeneration
         ) {
             await pauseForInterruption()
         }
@@ -451,17 +540,23 @@ final class IOSPaceCalibrationCaptureController {
 
     private func startLevelDrainTimer() {
         stopLevelDrainTimer()
-        levelDrainTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.state.isRecording else { return }
-                if let sample = self.tapBridge.drainPendingLevel() {
-                    if sample.rms > 0.015 {
-                        self.heardAnyAudio = true
+        let timer = Timer(timeInterval: 1.0 / 20.0, repeats: true) { [weak self] activeTimer in
+            guard let controller = self else {
+                activeTimer.invalidate()
+                return
+            }
+            Task { @MainActor in
+                guard controller.state.isRecording else { return }
+                if let sample = controller.tapBridge.drainPendingLevel() {
+                    if !controller.heardAnyAudio, sample.rms > 0.015 {
+                        controller.heardAnyAudio = true
                     }
-                    self.audioLevels.push(rms: sample.rms, peak: sample.peak, isClipping: sample.isClipping)
+                    controller.audioLevels.push(rms: sample.rms, peak: sample.peak, isClipping: sample.isClipping)
                 }
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        levelDrainTimer = timer
     }
 
     private func stopLevelDrainTimer() {

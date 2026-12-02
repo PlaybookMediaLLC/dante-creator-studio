@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Bindable var model: AppModel
     var onOpenStudioRemote: (() -> Void)? = nil
     @State private var locales: [Locale] = []
+    @State private var isShowingPaceCalibration = false
 
     var body: some View {
         NavigationStack {
@@ -151,7 +152,9 @@ struct SettingsView: View {
                     Text("Near Camera keeps the active line just below the camera and controls for better eye contact. Center keeps it in the middle of the screen.")
                 }
 
-                PaceCalibrationSettingsSection(model: model)
+                PaceCalibrationSettingsSection(model: model) {
+                    isShowingPaceCalibration = true
+                }
 
                 Section {
                     Toggle("Live speakability linter", isOn: $model.speakabilityLinterEnabled)
@@ -732,6 +735,9 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(model.appAppearance.colorScheme)
+        .sheet(isPresented: $isShowingPaceCalibration) {
+            PaceCalibrationSheet(model: model)
+        }
         .task {
             guard locales.isEmpty else { return }
             let supported = await Task.detached(priority: .userInitiated) {

@@ -559,25 +559,38 @@ struct ScriptLibrarySheet: View {
             }
             Slider(value: wpmBinding, in: wpmRange, step: 5)
                 .tint(palette.accent)
-            HStack {
-                Text(
-                    model.hasCalibratedPace
-                        ? "Baseline: \(model.effectiveBaselineWPM) WPM · Calibrated"
-                        : "Baseline: 150 WPM (Default)"
-                )
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(palette.textTertiary)
-                Spacer()
-                Button {
-                    isShowingPaceCalibration = true
-                } label: {
-                    Label(model.hasCalibratedPace ? "Recalibrate" : "Calibrate", systemImage: "gauge.with.needle")
-                        .font(.caption.weight(.semibold))
+            let baselineText = Text(
+                model.hasCalibratedPace
+                    ? "Baseline: \(model.effectiveBaselineWPM) WPM · Calibrated"
+                    : "Baseline: 150 WPM (Default)"
+            )
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(palette.textTertiary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            let calibrateButton = Button {
+                isShowingPaceCalibration = true
+            } label: {
+                Label(model.hasCalibratedPace ? "Recalibrate" : "Calibrate", systemImage: "gauge.with.needle")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 6)
+            }
+            .buttonStyle(.bordered)
+            .disabled(model.isShowingSession)
+            .accessibilityIdentifier("iosLibraryCalibratePaceButton")
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    baselineText
+                    calibrateButton
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .disabled(model.isShowingSession)
-                .accessibilityIdentifier("iosLibraryCalibratePaceButton")
+            } else {
+                HStack(spacing: 8) {
+                    baselineText
+                    Spacer()
+                    calibrateButton
+                }
             }
         }
         .padding(14)

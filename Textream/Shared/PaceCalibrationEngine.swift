@@ -113,10 +113,12 @@ nonisolated enum PaceCalibrationPolicy {
                 return nil
             }
             let doubleVal = number.doubleValue
-            guard doubleVal.isFinite, doubleVal == floor(doubleVal) else { return nil }
-            let intVal = number.intValue
-            guard (ScriptMetrics.minWPM...ScriptMetrics.maxWPM).contains(intVal) else { return nil }
-            return intVal
+            guard doubleVal.isFinite,
+                  doubleVal == floor(doubleVal),
+                  (Double(ScriptMetrics.minWPM)...Double(ScriptMetrics.maxWPM)).contains(doubleVal) else {
+                return nil
+            }
+            return Int(doubleVal)
         }
         return nil
     }
@@ -171,13 +173,17 @@ nonisolated enum PaceCalibrationPolicy {
     ///
     /// Rules:
     /// 1. Skips soft-deleted tombstones (`isDeleted == true`).
-    /// 2. Updates the active script to `effectiveTargetWPM(for: script.presetID, baseline: newBaselineWPM)`.
-    ///    Bumps `updatedAt` only when `targetWPM` changed AND the script is NOT an untouched built-in
-    ///    Welcome seed (`welcomeSeedEpoch`), preserving `ScriptSyncCoordinator`'s fresh-install invariant.
-    /// 3. Updates non-active scripts whose `targetWPM` still matched the previous baseline's default
-    ///    for their preset locally in-place WITHOUT bumping `updatedAt`, so library recency order and
-    ///    cross-device CloudKit/LAN LWW edits stay intact while default duration estimates update immediately.
-    /// 4. Leaves non-active manually customized scripts untouched.
+    /// 2. Updates the active script and any non-active script whose `targetWPM` still matched the
+    ///    previous baseline's default for its preset to
+    ///    `effectiveTargetWPM(for: script.presetID, baseline: newBaselineWPM)`.
+    /// 3. Bumps `updatedAt` monotonically on every mutated non-Welcome script (preserving their
+    ///    existing relative recency order, with the active script newest if mutated) and sets
+    ///    `shouldTriggerSync = true`, ensuring CloudKit/LAN LWW merges remain deterministic on both
+    ///    calibrate-up and calibrate-down without stale-timestamp tie-breaker reversions (`RC-1`).
+    /// 4. Keeps untouched built-in Welcome seeds (`welcomeSeedEpoch`) at `welcomeSeedEpoch` so
+    ///    `ScriptSyncCoordinator.scriptsNeedingPush` never pushes a fresh-install seed over a real
+    ///    synced Welcome script, while updating its local `targetWPM` immediately for AC-2.
+    /// 5. Leaves non-active manually customized scripts untouched.
     static func applyingBaselineChange(
         to scripts: [DanteScript],
         activeScriptID: UUID?,
@@ -191,6 +197,7 @@ nonisolated enum PaceCalibrationPolicy {
         var changedIDs = Set<UUID>()
         var activeScriptChanged = false
         var shouldTriggerSync = false
+        var syncableMutatedIndices: [(index: Int, priorTimestamp: Date, isActive: Bool)] = []
 
         for idx in updatedScripts.indices {
             let item = updatedScripts[idx]
@@ -215,16 +222,39 @@ nonisolated enum PaceCalibrationPolicy {
 
             updatedScripts[idx].targetWPM = nextTarget
             changedIDs.insert(item.id)
-
             if isActive {
                 activeScriptChanged = true
-                let isUntouchedWelcomeSeed = (item.id == DanteScript.welcomeScriptID)
-                    && (item.syncTimestamp == DanteScript.welcomeSeedEpoch)
-                if !isUntouchedWelcomeSeed {
-                    updatedScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: item.syncTimestamp)
-                    shouldTriggerSync = true
-                }
             }
+
+            let isUntouchedWelcomeSeed = (item.id == DanteScript.welcomeScriptID)
+                && (item.syncTimestamp == DanteScript.welcomeSeedEpoch)
+            if !isUntouchedWelcomeSeed {
+                syncableMutatedIndices.append((idx, item.syncTimestamp, isActive))
+            }
+        }
+
+        if !syncableMutatedIndices.isEmpty {
+            // Preserve relative recency order across mutated non-active scripts, keeping the active
+            // script strictly newest if it was mutated, while guaranteeing every bumped timestamp
+            // advances monotonically beyond both `now` and its previous `syncTimestamp`.
+            syncableMutatedIndices.sort { lhs, rhs in
+                if lhs.isActive != rhs.isActive {
+                    return !lhs.isActive // non-active first, active last (newest)
+                }
+                if lhs.priorTimestamp != rhs.priorTimestamp {
+                    return lhs.priorTimestamp < rhs.priorTimestamp
+                }
+                return lhs.index < rhs.index
+            }
+            var runningTimestamp = Date()
+            for entry in syncableMutatedIndices {
+                let candidate = DanteScript.nextMonotonicTimestamp(
+                    after: max(entry.priorTimestamp, runningTimestamp)
+                )
+                updatedScripts[entry.index].updatedAt = candidate
+                runningTimestamp = candidate
+            }
+            shouldTriggerSync = true
         }
 
         return PaceCalibrationLibraryUpdate(
@@ -295,6 +325,14 @@ struct PaceCalibrationEngine {
     mutating func pauseInterval() {
         _ = matcher.restartFromCurrentProgress()
         pacingEngine.pauseCalibrationInterval()
+        lastProcessedTranscript = ""
+    }
+
+    /// Re-syncs `PromptMatcher` when an underlying speech recognition task rolls over to a
+    /// fresh transcript (e.g., after an iOS silence timeout) WITHOUT clearing `PacingCoachEngine`'s
+    /// anchor timestamp, so genuine user pauses > 2s remain measured and excluded accurately.
+    mutating func resetTranscriptCursorForSpeechRollover() {
+        _ = matcher.restartFromCurrentProgress()
         lastProcessedTranscript = ""
     }
 

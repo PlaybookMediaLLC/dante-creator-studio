@@ -895,6 +895,7 @@ class TextreamService: NSObject, ObservableObject {
             currentFileURL = url
             activeScriptID = nil
             activeAdHocText = nil
+            activeTargetWPM = NotchSettings.shared.effectiveBaselineWPM
             let fileTitle = url.deletingPathExtension().lastPathComponent
             activeScriptTitle = fileTitle.isEmpty ? "Untitled Script" : fileTitle
             rememberDocumentURL(url)

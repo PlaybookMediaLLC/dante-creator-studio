@@ -75,9 +75,8 @@ nonisolated final class RambleAudioTapBridge: Sendable {
 
     private static let levelPublishInterval: TimeInterval = 1.0 / 20.0
 
-    /// Creates, configures, and starts a speech recognition task outside the mutex so
-    /// Objective-C/XPC setup never blocks the CoreAudio realtime tap thread, then swaps
-    /// the request/task pointers atomically under `speechState.withLock`.
+    /// Creates, configures, and starts a speech recognition task while storing both
+    /// request and task inside the mutex so non-Sendable Speech objects never cross domains.
     @discardableResult
     func startRecognitionTask(
         localeIdentifier: String,
@@ -86,53 +85,47 @@ nonisolated final class RambleAudioTapBridge: Sendable {
         taskHint: SFSpeechRecognitionTaskHint = .dictation,
         resultHandler: @escaping @Sendable (SFSpeechRecognitionResult?, Error?) -> Void
     ) -> Bool {
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)) else {
-            cancelRecognitionTask()
-            return false
-        }
+        speechState.withLock { s in
+            s.recognitionRequest?.endAudio()
+            s.recognitionRequest = nil
+            s.recognitionTask?.cancel()
+            s.recognitionTask = nil
+            s.activeFormatFingerprint = nil
 
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        request.requiresOnDeviceRecognition = requiresOnDeviceRecognition
-        request.addsPunctuation = addsPunctuation
-        request.taskHint = taskHint
-        let task = recognizer.recognitionTask(with: request, resultHandler: resultHandler)
-
-        let previous: (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) = speechState.withLock { s in
-            let old = (s.recognitionRequest, s.recognitionTask)
+            guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)) else {
+                return false
+            }
+            let request = SFSpeechAudioBufferRecognitionRequest()
+            request.shouldReportPartialResults = true
+            request.requiresOnDeviceRecognition = requiresOnDeviceRecognition
+            request.addsPunctuation = addsPunctuation
+            request.taskHint = taskHint
+            let task = recognizer.recognitionTask(with: request, resultHandler: resultHandler)
             s.recognitionRequest = request
             s.recognitionTask = task
-            s.activeFormatFingerprint = nil
-            return old
+            return true
         }
-        previous.0?.endAudio()
-        previous.1?.cancel()
-        return true
     }
 
     /// Signals end-of-audio on the active request while leaving the recognition task
     /// alive so Apple Speech can flush its final punctuation/word revision.
     func endAudioAndClear() {
-        let oldRequest: SFSpeechAudioBufferRecognitionRequest? = speechState.withLock { s in
-            let req = s.recognitionRequest
+        speechState.withLock { s in
+            s.recognitionRequest?.endAudio()
             s.recognitionRequest = nil
             s.activeFormatFingerprint = nil
-            return req
         }
-        oldRequest?.endAudio()
     }
 
     /// Immediately ends audio and cancels any active recognition task.
     func cancelRecognitionTask() {
-        let old: (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) = speechState.withLock { s in
-            let prev = (s.recognitionRequest, s.recognitionTask)
+        speechState.withLock { s in
+            s.recognitionRequest?.endAudio()
             s.recognitionRequest = nil
+            s.recognitionTask?.cancel()
             s.recognitionTask = nil
             s.activeFormatFingerprint = nil
-            return prev
         }
-        old.0?.endAudio()
-        old.1?.cancel()
     }
 
     func resetCoalescer() {

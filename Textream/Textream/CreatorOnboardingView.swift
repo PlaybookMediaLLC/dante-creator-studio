@@ -75,7 +75,15 @@ struct CreatorOnboardingView: View {
         .onAppear {
             refreshPermissions()
         }
-        .sheet(isPresented: $showPaceCalibration) {
+        .onChange(of: TextreamService.shared.isPrompterActive) { _, isActive in
+            if isActive && showPaceCalibration {
+                DictationManager.stopAllActive()
+                showPaceCalibration = false
+            }
+        }
+        .sheet(isPresented: $showPaceCalibration, onDismiss: {
+            refreshPermissions()
+        }) {
             PaceCalibrationSheet(settings: settings) { calibratedWPM in
                 let previous = settings.calibratedBaselineWPM
                 settings.calibratedBaselineWPM = calibratedWPM
@@ -252,10 +260,12 @@ struct CreatorOnboardingView: View {
                     Spacer(minLength: 10)
 
                     Button(settings.hasCalibratedPace ? "Recalibrate" : "Calibrate (30s)") {
+                        guard !TextreamService.shared.isPrompterActive else { return }
                         showPaceCalibration = true
                     }
                     .controlSize(.small)
                     .buttonStyle(.bordered)
+                    .disabled(TextreamService.shared.isPrompterActive)
                     .accessibilityIdentifier("macOnboardingCalibratePaceButton")
                 }
                 .padding(14)
