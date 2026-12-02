@@ -47,18 +47,21 @@ export function _resetAppcastCacheForTests() {
 }
 
 function hasUnsafePathTraversal(rawUrl: string, pathname: string): boolean {
-  const lowerRaw = rawUrl.toLowerCase()
+  const beforeQuery = rawUrl.split(/[?#]/, 1)[0] ?? ''
+  if (beforeQuery.includes('\\')) {
+    return true
+  }
+  const authorityAndPath = beforeQuery.split('://', 2)[1] ?? ''
+  const firstSlash = authorityAndPath.indexOf('/')
+  const rawPath = firstSlash >= 0 ? authorityAndPath.slice(firstSlash) : ''
+  const lowerRawPath = rawPath.toLowerCase()
   if (
-    rawUrl.includes('\\') ||
-    lowerRaw.includes('%2e') ||
-    lowerRaw.includes('%2f') ||
-    lowerRaw.includes('%5c')
+    lowerRawPath.includes('%2e') ||
+    lowerRawPath.includes('%2f') ||
+    lowerRawPath.includes('%5c')
   ) {
     return true
   }
-  const pathWithoutQuery = rawUrl.split('://', 2)[1]?.split(/[?#]/, 1)[0] ?? ''
-  const firstSlash = pathWithoutQuery.indexOf('/')
-  const rawPath = firstSlash >= 0 ? pathWithoutQuery.slice(firstSlash) : ''
   for (const candidate of [rawPath, pathname]) {
     if (candidate.split('/').some((seg) => seg === '.' || seg === '..')) {
       return true

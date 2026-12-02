@@ -220,4 +220,42 @@ describe('Sparkle appcast proxy & validation', () => {
     expect(huge.ok).toBe(false)
     expect(huge.status).toBe(502)
   })
+
+  it('allows signed GitHub release-asset redirects containing %2F and %2E in query params while blocking them in paths', async () => {
+    const signedRedirectUrl =
+      'https://release-assets.githubusercontent.com/github-production-release-asset/123456/abcdef?rscd=attachment&rsct=application%2Foctet-stream&sig=abc%2Fdef%2Eghi%3D'
+    expect(isAllowedAppcastUrl(signedRedirectUrl)).toBe(true)
+    expect(
+      isAllowedAppcastUrl(
+        'https://release-assets.githubusercontent.com/github-production-release-asset/%2e%2e/evil?rsct=application%2Foctet-stream',
+      ),
+    ).toBe(false)
+    expect(
+      isAllowedAppcastUrl(
+        'https://release-assets.githubusercontent.com/github-production-release-asset/123%2f456?rsct=application%2Foctet-stream',
+      ),
+    ).toBe(false)
+
+    let callCount = 0
+    const redirectFetch = vi.fn(async (url: string) => {
+      callCount += 1
+      if (callCount === 1) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: signedRedirectUrl },
+        })
+      }
+      expect(url).toBe(signedRedirectUrl)
+      return new Response(VALID_APPCAST_XML, {
+        status: 200,
+        headers: { 'content-type': 'application/xml' },
+      })
+    })
+
+    const result = await fetchSparkleAppcast(redirectFetch as unknown as typeof fetch)
+    expect(result.ok).toBe(true)
+    expect(result.status).toBe(200)
+    expect(result.source).toBe('fresh')
+    expect(redirectFetch).toHaveBeenCalledTimes(2)
+  })
 })

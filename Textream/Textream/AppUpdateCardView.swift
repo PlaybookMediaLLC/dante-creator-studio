@@ -149,7 +149,7 @@ struct AppUpdateFloatingCard: View {
     }
 
     /// Opaque, WCAG AA contrast-verified cobalt fills across idle, hover, and downloading states
-    /// in both Dark and Light appearances (all >= 5.1:1 against white label ink).
+    /// in both Dark and Light appearances (all >= 4.5:1 against white label ink).
     private var primaryPillFillColor: Color {
         if model.phase.isDownloading {
             return colorScheme == .dark

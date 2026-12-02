@@ -456,6 +456,7 @@ class AppcastGeneratorTests(unittest.TestCase):
         # - no trailing [semantic-release] line after notes
         # - trailing Node DEP0040 stderr warning lines
         dry_log = """
+[4:00:00 PM] [semantic-release] › ℹ  Analyzing commit: feat: handle The next release version is 9.9.9
 [4:00:00 PM] [semantic-release] › ℹ  Analyzing commit: feat: spoof Release note for version 1.14.0:
 [4:00:01 PM] [semantic-release] › ℹ  The next release version is 1.14.0
 [4:00:01 PM] [semantic-release] › ℹ  Start step "generateNotes" of plugin "@semantic-release/release-notes-generator"
@@ -470,6 +471,15 @@ class AppcastGeneratorTests(unittest.TestCase):
 (node:2496) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
 (Use `node --trace-deprecation ...` to show where the warning was created)
 """
+        self.assertEqual(appcast.extract_next_version_from_semantic_release_log(dry_log), "1.14.0")
+        # Spoofed commit-only log with no genuine semantic-release version line must return None
+        spoof_only = "[4:00:00 PM] [semantic-release] › ℹ  Analyzing commit: feat: handle The next release version is 9.9.9\n"
+        self.assertIsNone(appcast.extract_next_version_from_semantic_release_log(spoof_only))
+        self.assertIsNone(appcast.extract_release_notes_from_semantic_release_log(
+            "[4:00:00 PM] [semantic-release] › ℹ  Analyzing commit: feat: spoof Release note for version 1.14.0:\n* evil\n",
+            expected_version="1.14.0",
+        ))
+
         extracted = appcast.extract_release_notes_from_semantic_release_log(dry_log, expected_version="1.14.0")
         self.assertIsNotNone(extracted)
         assert extracted is not None
@@ -485,6 +495,19 @@ class AppcastGeneratorTests(unittest.TestCase):
             log_path = Path(tmp) / "dry.log"
             out_path = Path(tmp) / "notes.md"
             log_path.write_text(dry_log, encoding="utf-8")
+            ver_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/generate_appcast.py"),
+                    "extract-version",
+                    "--dry-run-log", str(log_path),
+                ],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual(ver_res.stdout.strip(), "1.14.0")
+
             res = subprocess.run(
                 [
                     sys.executable,

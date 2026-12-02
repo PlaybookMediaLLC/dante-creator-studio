@@ -153,8 +153,11 @@ ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 RELEASE_TITLE_HEADING_RE = re.compile(
     r"^#{1,2}\s+\[?\d+\.\d+\.\d+\]?(?:\s*\([^)]*\))?(?:\s+\(\d{4}-\d{2}-\d{2}\))?\s*$"
 )
+SEMANTIC_RELEASE_NEXT_VERSION_RE = re.compile(
+    r"^\[[^\]]+\]\s+\[semantic-release\]\s+›\s+ℹ\s+The next release version is (\d+\.\d+\.\d+)\s*$"
+)
 SEMANTIC_RELEASE_NOTES_HEADER_RE = re.compile(
-    r"^\[[^\]]+\]\s+\[semantic-release\][^\n]*Release note for version (\d+\.\d+\.\d+):\s*$"
+    r"^\[[^\]]+\]\s+\[semantic-release\]\s+›\s+ℹ\s+Release note for version (\d+\.\d+\.\d+):\s*$"
 )
 SEMANTIC_RELEASE_LOG_PREFIX_RE = re.compile(r"^\[[^\]]+\]\s+\[semantic-release\]")
 RUNTIME_WARNING_LINE_RE = re.compile(r"^(?:\(node:\d+\)|\(Use `node |npm (?:warn|notice|WARN)\b)")
@@ -210,6 +213,17 @@ def _strip_bullet_marker(stripped: str) -> tuple[bool, str]:
     if len(stripped) >= 2 and stripped[0] in ("*", "-") and stripped[1].isspace():
         return True, stripped[2:].strip()
     return False, stripped
+
+
+def extract_next_version_from_semantic_release_log(log_text: str) -> str | None:
+    """Extract the planned semantic version emitted by `semantic-release --dry-run`."""
+    if not log_text:
+        return None
+    for line in log_text.splitlines():
+        match = SEMANTIC_RELEASE_NEXT_VERSION_RE.match(line.strip())
+        if match:
+            return match.group(1)
+    return None
 
 
 def extract_release_notes_from_semantic_release_log(
@@ -678,6 +692,14 @@ def _cmd_extract_notes(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_extract_version(args: argparse.Namespace) -> int:
+    log_text = Path(args.dry_run_log).read_text(encoding="utf-8", errors="replace")
+    version = extract_next_version_from_semantic_release_log(log_text)
+    if version:
+        print(version)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate and validate Sparkle 2 appcast.xml feeds.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -718,6 +740,10 @@ def main(argv: list[str] | None = None) -> int:
     ext.add_argument("--version", help="Expected semantic version to match against the semantic-release notes header")
     ext.add_argument("--output", required=True, help="Destination path for extracted Markdown notes")
     ext.set_defaults(func=_cmd_extract_notes)
+
+    ext_ver = sub.add_parser("extract-version", help="Extract planned next release version from a semantic-release --dry-run log.")
+    ext_ver.add_argument("--dry-run-log", required=True, help="Path to semantic-release --dry-run log")
+    ext_ver.set_defaults(func=_cmd_extract_version)
 
     parsed = parser.parse_args(argv)
     return parsed.func(parsed)

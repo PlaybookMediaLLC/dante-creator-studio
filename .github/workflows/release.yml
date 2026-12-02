@@ -67,7 +67,7 @@ jobs:
             exit "$DRY_STATUS"
           fi
 
-          NEXT_VERSION="$(sed -nE 's/^\[[^]]+\] \[semantic-release\] .*The next release version is ([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' "$DRY_LOG" | head -n 1)"
+          NEXT_VERSION="$(python3 scripts/generate_appcast.py extract-version --dry-run-log "$DRY_LOG")"
 
           if [ -n "$NEXT_VERSION" ] && [ "$GITHUB_REF" = "refs/heads/master" ]; then
             echo "should_release=true" >> "$GITHUB_OUTPUT"
