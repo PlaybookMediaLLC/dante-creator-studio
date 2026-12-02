@@ -131,7 +131,7 @@ struct HookVariantsStripView: View {
 
             // Per-hook runtime readout + collapse + guarded delete
             HStack(spacing: 8) {
-                Text(HookVariantLabels.shortLabel(for: clampedIndex))
+                Text(HookVariantLabels.tabTitle(for: clampedIndex))
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(palette.accentText)
 
@@ -139,7 +139,7 @@ struct HookVariantsStripView: View {
                     .font(.caption2.monospacedDigit().weight(.medium))
                     .foregroundStyle(palette.textSecondary)
                     .accessibilityLabel(
-                        "\(HookVariantLabels.shortLabel(for: clampedIndex)) estimated duration \(activeHookMetrics.formattedDuration), \(activeHookMetrics.spokenWordCount) words"
+                        "\(HookVariantLabels.tabTitle(for: clampedIndex)) estimated duration \(activeHookMetrics.formattedDuration), \(activeHookMetrics.spokenWordCount) words"
                     )
 
                 Spacer(minLength: 4)
@@ -171,25 +171,25 @@ struct HookVariantsStripView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Remove \(HookVariantLabels.shortLabel(for: clampedIndex))")
+                .accessibilityLabel("Remove \(HookVariantLabels.tabTitle(for: clampedIndex))")
                 .confirmationDialog(
-                    "Remove \(HookVariantLabels.shortLabel(for: clampedIndex))?",
+                    "Remove \(HookVariantLabels.tabTitle(for: clampedIndex))?",
                     isPresented: $isConfirmingDelete,
                     titleVisibility: .visible
                 ) {
-                    Button("Remove \(HookVariantLabels.shortLabel(for: clampedIndex))", role: .destructive) {
+                    Button("Remove \(HookVariantLabels.tabTitle(for: clampedIndex))", role: .destructive) {
                         onRemoveVariant(clampedIndex)
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("This removes the text written for \(HookVariantLabels.shortLabel(for: clampedIndex)).")
+                    Text("This removes the text written for \(HookVariantLabels.tabTitle(for: clampedIndex)).")
                 }
             }
             .frame(height: 30)
 
             if isEditorExpanded {
                 TextField(
-                    "Write \(HookVariantLabels.shortLabel(for: clampedIndex)) — spoken before the main script body…",
+                    "Write \(HookVariantLabels.tabTitle(for: clampedIndex)) — spoken before the main script body…",
                     text: activeHookBinding,
                     axis: .vertical
                 )
@@ -203,7 +203,7 @@ struct HookVariantsStripView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(palette.borderSubtle, lineWidth: 1)
                 )
-                .accessibilityLabel("\(HookVariantLabels.shortLabel(for: clampedIndex)) text")
+                .accessibilityLabel("\(HookVariantLabels.tabTitle(for: clampedIndex)) text")
                 .accessibilityIdentifier("hookVariantTextField")
             }
         }
@@ -219,7 +219,7 @@ struct HookVariantsStripView: View {
     private func variantTab(at index: Int) -> some View {
         let isSelected = index == clampedIndex
         let hasText = !variants[index].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let label = HookVariantLabels.shortLabel(for: index)
+        let label = HookVariantLabels.tabTitle(for: index)
 
         return Button {
             isEditorExpanded = true

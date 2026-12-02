@@ -291,10 +291,10 @@ final class PromptSessionController {
             let candidate = HookVariantSessionPlan.build(
                 hookVariants: normalizedHooks,
                 activeHookVariantIndex: configuration.activeHookVariantIndex,
-                filmAllHookVariants: configuration.filmAllHookVariants,
                 pages: normalizedPages,
                 pageTitles: configuration.pageTitles,
-                startBodyPageIndex: initialIndex
+                filmAllHookVariants: configuration.filmAllHookVariants,
+                initialBodyPageIndex: initialIndex
             )
             if candidate.hasHooks {
                 builtHookPlan = candidate
@@ -349,7 +349,7 @@ final class PromptSessionController {
                 hasStructuredBullets: false,
                 spokenPromptScript: PromptScript("")
             )
-            let stageText = hookPlan.text(for: stage0, hookVariants: normalizedHooks, pages: normalizedPages)
+            let stageText = stage0.resolveText(hookVariants: normalizedHooks, pages: normalizedPages)
             builtPrompt = PromptScript(stageText)
             if let bodyIdx = stage0.bodyPageIndex {
                 self.currentPageIndex = bodyIdx
@@ -1695,7 +1695,7 @@ final class PromptSessionController {
             if let bodyIdx = stage0.bodyPageIndex {
                 currentPageIndex = bodyIdx
             }
-            let stage0Prompt = PromptScript(plan.text(for: stage0, hookVariants: sessionHookVariants, pages: sessionPages))
+            let stage0Prompt = PromptScript(stage0.resolveText(hookVariants: sessionHookVariants, pages: sessionPages))
             prompt = stage0Prompt
             speechFollower.updateSource(stage0Prompt)
             speechFollower.jump(to: 0, forceRestart: true)
@@ -1816,7 +1816,7 @@ final class PromptSessionController {
         guard let plan = hookSessionPlan,
               let stage = plan.stage(at: targetStageIndex) else { return }
         cancelPreRoll()
-        let nextPrompt = PromptScript(plan.text(for: stage, hookVariants: sessionHookVariants, pages: sessionPages))
+        let nextPrompt = PromptScript(stage.resolveText(hookVariants: sessionHookVariants, pages: sessionPages))
         currentStageIndex = targetStageIndex
         if let bodyIdx = stage.bodyPageIndex {
             currentPageIndex = bodyIdx
@@ -1843,17 +1843,18 @@ final class PromptSessionController {
     }
 
     private func advanceAfterHookStageCompleted(at timestamp: TimeInterval) {
-        guard let plan = hookSessionPlan else { return }
+        guard let plan = hookSessionPlan,
+              let currentStage = plan.stage(at: currentStageIndex) else { return }
         let nextIndex = currentStageIndex + 1
         guard let nextStage = plan.stage(at: nextIndex) else { return }
 
-        if plan.needsResetCue(from: currentStageIndex, to: nextIndex) {
+        if currentStage.resetCueSecondsAfter > 0 {
             let wasRunning = isPromptRunning
             wasRunningBeforeHookResetCue = wasRunning
             pausePrompt()
 
             // Preload next hook text immediately behind the 2s reset cue while keeping any live recording rolling.
-            let nextPrompt = PromptScript(plan.text(for: nextStage, hookVariants: sessionHookVariants, pages: sessionPages))
+            let nextPrompt = PromptScript(nextStage.resolveText(hookVariants: sessionHookVariants, pages: sessionPages))
             currentStageIndex = nextIndex
             if let bodyIdx = nextStage.bodyPageIndex {
                 currentPageIndex = bodyIdx
@@ -1868,12 +1869,13 @@ final class PromptSessionController {
             speechFollower.updateSource(nextPrompt)
 
             isHookResetCueActive = true
-            hookResetCueHeadline = "Up Next: \(nextStage.markerLabel)"
+            hookResetCueHeadline = plan.nextStageResetCueLabel(after: currentStageIndex - 1)
+                ?? "Up Next: \(nextStage.markerLabel)"
             isUserScrolling = false
             let playAudioBeat = !captureBridge.isRecording && configuration.preRollAudioCueEnabled
             audioCuePlayer.prepareHaptics(audioEnabled: playAudioBeat)
             preRollCoordinator.start(
-                seconds: HookVariantSessionPlan.interHookResetCueSeconds,
+                seconds: currentStage.resetCueSecondsAfter,
                 initialRevealDelay: .zero,
                 onStateChange: { [weak self] state in
                     self?.preRollState = state

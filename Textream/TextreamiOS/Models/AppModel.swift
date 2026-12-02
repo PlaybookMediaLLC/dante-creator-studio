@@ -1204,7 +1204,7 @@ final class AppModel {
     func addHookVariant(initialText: String = "") -> Bool {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return false }
         var candidate = allScripts[idx]
-        guard candidate.addHookVariant(initialText: initialText) else { return false }
+        guard candidate.addHookVariant(initialText) != nil else { return false }
         guard fitsCombinedScriptBudget(pages: candidate.pages, hookVariants: candidate.hookVariants) else { return false }
         candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
         allScripts[idx] = candidate

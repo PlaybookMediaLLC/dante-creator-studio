@@ -145,7 +145,7 @@ struct HookVariantsStripView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Add Hook Variant")
-                            .help("Add \(HookVariantLabels.shortLabel(for: variants.count))")
+                            .help("Add \(HookVariantLabels.tabTitle(for: variants.count))")
                         }
                     }
                     .padding(2)
@@ -165,7 +165,7 @@ struct HookVariantsStripView: View {
                     .foregroundStyle(palette.textSecondary)
                     .fixedSize()
                     .accessibilityLabel(
-                        "\(HookVariantLabels.shortLabel(for: clampedIndex)) estimated duration \(activeHookMetrics.formattedDuration), \(activeHookMetrics.spokenWordCount) words"
+                        "\(HookVariantLabels.tabTitle(for: clampedIndex)) estimated duration \(activeHookMetrics.formattedDuration), \(activeHookMetrics.spokenWordCount) words"
                     )
 
                 // Film All Hook Variants toggle (shown when >= 2 hook slots exist)
@@ -209,14 +209,14 @@ struct HookVariantsStripView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Remove \(HookVariantLabels.shortLabel(for: clampedIndex))")
-                .help("Remove \(HookVariantLabels.shortLabel(for: clampedIndex))")
+                .accessibilityLabel("Remove \(HookVariantLabels.tabTitle(for: clampedIndex))")
+                .help("Remove \(HookVariantLabels.tabTitle(for: clampedIndex))")
                 .popover(isPresented: $showDeleteConfirmation, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Remove \(HookVariantLabels.shortLabel(for: clampedIndex))?")
+                        Text("Remove \(HookVariantLabels.tabTitle(for: clampedIndex))?")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
-                        Text("This will delete the text inside \(HookVariantLabels.shortLabel(for: clampedIndex)).")
+                        Text("This will delete the text inside \(HookVariantLabels.tabTitle(for: clampedIndex)).")
                             .font(.system(size: 11))
                             .foregroundStyle(palette.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -251,7 +251,7 @@ struct HookVariantsStripView: View {
             if isEditorExpanded {
                 ZStack(alignment: .topLeading) {
                     if activeHookText.isEmpty {
-                        Text("Write \(HookVariantLabels.shortLabel(for: clampedIndex)) — spoken right before your main script body...")
+                        Text("Write \(HookVariantLabels.tabTitle(for: clampedIndex)) — spoken right before your main script body...")
                             .font(.system(size: 13))
                             .foregroundStyle(palette.textTertiary)
                             .padding(.horizontal, 9)
@@ -266,7 +266,7 @@ struct HookVariantsStripView: View {
                         .padding(.horizontal, 4)
                         .padding(.vertical, 4)
                         .frame(minHeight: 56, maxHeight: 84)
-                        .accessibilityLabel("\(HookVariantLabels.shortLabel(for: clampedIndex)) script text")
+                        .accessibilityLabel("\(HookVariantLabels.tabTitle(for: clampedIndex)) script text")
                 }
                 .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(
@@ -299,7 +299,7 @@ struct HookVariantsStripView: View {
     private func variantTabButton(at index: Int) -> some View {
         let isSelected = index == clampedIndex
         let hasText = !variants[index].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let label = HookVariantLabels.shortLabel(for: index)
+        let label = HookVariantLabels.tabTitle(for: index)
 
         return Button {
             isEditorExpanded = true
