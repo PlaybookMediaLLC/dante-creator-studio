@@ -110,10 +110,16 @@ nonisolated struct ScriptPushResult: Equatable, Sendable {
 nonisolated struct ScriptLibrarySyncSnapshot: Equatable, Sendable {
     let scripts: [DanteScript]
     let folders: [DanteFolder]
+    let snippets: [StudioSnippet]
 
-    nonisolated init(scripts: [DanteScript], folders: [DanteFolder]) {
+    nonisolated init(
+        scripts: [DanteScript],
+        folders: [DanteFolder],
+        snippets: [StudioSnippet] = []
+    ) {
         self.scripts = scripts
         self.folders = folders
+        self.snippets = snippets
     }
 }
 
@@ -124,6 +130,20 @@ protocol LANScriptSyncBridge: AnyObject, Sendable {
     var isLANSyncReady: Bool { get }
     var connectedHostDisplayName: String? { get }
     func syncScripts(localScripts: [DanteScript]) async throws -> [DanteScript]
+    func syncLibrary(
+        localScripts: [DanteScript],
+        localSnippets: [StudioSnippet]
+    ) async throws -> (scripts: [DanteScript], snippets: [StudioSnippet]?)
+}
+
+extension LANScriptSyncBridge {
+    func syncLibrary(
+        localScripts: [DanteScript],
+        localSnippets: [StudioSnippet]
+    ) async throws -> (scripts: [DanteScript], snippets: [StudioSnippet]?) {
+        let scripts = try await syncScripts(localScripts: localScripts)
+        return (scripts: scripts, snippets: nil)
+    }
 }
 
 @MainActor
@@ -139,6 +159,8 @@ protocol ScriptSyncTransport: Sendable {
     func resetAccountState() async
     func fetchAllFolders() async throws -> [DanteFolder]
     func push(folders: [DanteFolder]) async throws
+    func fetchAllSnippets() async throws -> [StudioSnippet]
+    func push(snippets: [StudioSnippet]) async throws
     func fetchSnapshot() async throws -> ScriptLibrarySyncSnapshot
 }
 
@@ -162,10 +184,13 @@ extension ScriptSyncTransport {
     func resetAccountState() async {}
     func fetchAllFolders() async throws -> [DanteFolder] { [] }
     func push(folders: [DanteFolder]) async throws {}
+    func fetchAllSnippets() async throws -> [StudioSnippet] { [] }
+    func push(snippets: [StudioSnippet]) async throws {}
     func fetchSnapshot() async throws -> ScriptLibrarySyncSnapshot {
         let scripts = try await fetchAllScripts()
         let folders = try await fetchAllFolders()
-        return ScriptLibrarySyncSnapshot(scripts: scripts, folders: folders)
+        let snippets = try await fetchAllSnippets()
+        return ScriptLibrarySyncSnapshot(scripts: scripts, folders: folders, snippets: snippets)
     }
 }
 
@@ -176,6 +201,7 @@ extension ScriptSyncTransport {
 final class InMemoryScriptSyncTransport: ScriptSyncTransport {
     private var storage: [UUID: DanteScript] = [:]
     private var folderStorage: [UUID: DanteFolder] = [:]
+    private var snippetStorage: [UUID: StudioSnippet] = [:]
     private var available: Bool
     private var hasRegisteredSubscription = false
     var availabilityOverride: ScriptSyncAvailability?
@@ -189,14 +215,17 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
     private(set) var subscriptionRegisteredCount = 0
     private(set) var pushCallCount = 0
     private(set) var folderPushCallCount = 0
+    private(set) var snippetPushCallCount = 0
     private(set) var pushedScriptBatches: [[DanteScript]] = []
     private(set) var lastPushedFolders: [DanteFolder] = []
+    private(set) var lastPushedSnippets: [StudioSnippet] = []
     private(set) var expiredDeletedIDs: [UUID] = []
     private(set) var accountResetCount = 0
 
     init(
         initialScripts: [DanteScript] = [],
         initialFolders: [DanteFolder] = [],
+        initialSnippets: [StudioSnippet] = [],
         available: Bool = true
     ) {
         self.available = available
@@ -205,6 +234,9 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
         }
         for folder in initialFolders {
             folderStorage[folder.id] = folder
+        }
+        for snippet in initialSnippets {
+            snippetStorage[snippet.id] = snippet
         }
     }
 
@@ -223,6 +255,12 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
         }
     }
 
+    func seedRemoteSnippets(_ snippets: [StudioSnippet]) {
+        for snippet in snippets {
+            snippetStorage[snippet.id] = snippet
+        }
+    }
+
     func removeRemoteHard(id: UUID) {
         storage.removeValue(forKey: id)
         pendingDeletedRecordIDs.append(id)
@@ -236,6 +274,10 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
         Array(folderStorage.values)
     }
 
+    func storedSnippets() -> [StudioSnippet] {
+        Array(snippetStorage.values)
+    }
+
     func fetchAllFolders() async throws -> [DanteFolder] {
         Array(folderStorage.values)
     }
@@ -245,6 +287,23 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
         lastPushedFolders = folders
         for folder in folders {
             folderStorage[folder.id] = folder
+        }
+    }
+
+    func fetchAllSnippets() async throws -> [StudioSnippet] {
+        Array(snippetStorage.values)
+    }
+
+    func push(snippets: [StudioSnippet]) async throws {
+        guard await isAvailable() else {
+            throw NSError(domain: "DanteSync", code: 1, userInfo: [NSLocalizedDescriptionKey: "Sync offline"])
+        }
+        snippetPushCallCount += 1
+        lastPushedSnippets = snippets
+        let merged = StudioSnippet.merge(local: Array(snippetStorage.values), remote: snippets)
+        snippetStorage.removeAll(keepingCapacity: true)
+        for snippet in merged {
+            snippetStorage[snippet.id] = snippet
         }
     }
 
@@ -396,8 +455,11 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     private static let zoneName = "DanteScriptsZone"
     private static let recordType = "DanteScriptRecord"
     private static let folderRecordType = "DanteFolderRecord"
+    private static let snippetRecordType = "DanteSnippetRecord"
     private static let zoneChangeTokenDefaultsKey = "dante.cloudkit.zoneChangeToken.DanteScriptsZone"
     private static let cachedFoldersDefaultsKey = "dante.cloudkit.cachedFolders.v1"
+    private static let cachedSnippetsDefaultsKey = "dante.cloudkit.cachedSnippets.v1"
+    private static let didHydrateSnippetsDefaultsKey = "dante.cloudkit.didHydrateSnippets.v1"
     private static let accountFingerprintDefaultsKey = "dante.cloudkit.accountFingerprint.v1"
     private static let maxBatchRecordCount = 100
     private static let maxBatchByteSize = 500 * 1024
@@ -408,16 +470,32 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     }
 
     private let defaults: UserDefaults
+    private let snippetCacheFileURL: URL
     private var cachedContainer: CKContainer?
     private var hasVerifiedZoneThisLaunch = false
     private var hasVerifiedSubscriptionThisLaunch = false
     private var hasVerifiedAccountThisLaunch = false
     private var cachedSystemFieldsByID: [UUID: Data] = [:]
+    private var cachedSnippetSystemFieldsByID: [UUID: Data] = [:]
     private var cachedRemoteFoldersByID: [UUID: DanteFolder]
+    private var cachedRemoteSnippetsByID: [UUID: StudioSnippet]
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, snippetCacheFileURL: URL? = nil) {
         self.defaults = defaults
+        let resolvedCacheURL: URL
+        if let snippetCacheFileURL {
+            resolvedCacheURL = snippetCacheFileURL
+        } else {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            resolvedCacheURL = base
+                .appendingPathComponent("Dante for Creators", isDirectory: true)
+                .appendingPathComponent("Library", isDirectory: true)
+                .appendingPathComponent("cloudkit-snippets-cache.json")
+        }
+        self.snippetCacheFileURL = resolvedCacheURL
         self.cachedRemoteFoldersByID = Self.loadCachedFolders(from: defaults)
+        self.cachedRemoteSnippetsByID = Self.loadCachedSnippets(from: resolvedCacheURL, legacyDefaults: defaults)
     }
 
     nonisolated static func isPreviewOrTestEnvironment() -> Bool {
@@ -573,17 +651,14 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     }
 
     func fetchChanges() async throws -> ScriptZoneChangesResult {
-        // One-time upgrade hydration: if a zone token predates folder persistence,
-        // run a single full-zone fetch so pre-existing remote folders are hydrated once.
-        let savedToken = needsOneTimeFolderHydration ? nil : loadSavedChangeToken()
+        // One-time upgrade hydration: if a zone token predates folder or snippet persistence,
+        // run a single full-zone fetch so pre-existing remote records are hydrated once.
+        let savedToken = (needsOneTimeFolderHydration || needsOneTimeSnippetHydration) ? nil : loadSavedChangeToken()
         do {
             return try await fetchZoneChanges(since: savedToken)
         } catch {
             if Self.isZoneOrTokenResetError(error) {
-                clearSavedChangeToken()
-                clearCachedFolders()
-                hasVerifiedZoneThisLaunch = false
-                cachedSystemFieldsByID.removeAll()
+                invalidateAllZoneCaches()
                 return try await fetchZoneChanges(since: nil)
             }
             throw error
@@ -599,6 +674,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
 
         var cursorToken = initialToken
         var workingFoldersByID = initialToken == nil ? [:] : cachedRemoteFoldersByID
+        var workingSnippetsByID = initialToken == nil ? [:] : cachedRemoteSnippetsByID
         var scriptsByID: [UUID: DanteScript] = [:]
         var deletedIDs: Set<UUID> = []
         var pagesFetched = 0
@@ -623,6 +699,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                     } else if record.recordType == Self.folderRecordType, let parsedFolder = Self.folder(from: record) {
                         workingFoldersByID[parsedFolder.id] = parsedFolder
                         cacheSystemFields(from: record, for: parsedFolder.id)
+                    } else if record.recordType == Self.snippetRecordType, let parsedSnippet = Self.snippet(from: record) {
+                        workingSnippetsByID[parsedSnippet.id] = parsedSnippet
+                        cacheSnippetSystemFields(from: record, for: parsedSnippet.id)
                     }
                 }
             }
@@ -637,6 +716,10 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                           let id = UUID(uuidString: deletion.recordID.recordName) {
                     workingFoldersByID.removeValue(forKey: id)
                     cachedSystemFieldsByID.removeValue(forKey: id)
+                } else if deletion.recordType == Self.snippetRecordType,
+                          let id = UUID(uuidString: deletion.recordID.recordName) {
+                    workingSnippetsByID.removeValue(forKey: id)
+                    cachedSnippetSystemFieldsByID.removeValue(forKey: id)
                 }
             }
 
@@ -656,6 +739,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         }
         cachedRemoteFoldersByID = workingFoldersByID
         saveCachedFolders()
+        cachedRemoteSnippetsByID = workingSnippetsByID
+        saveCachedSnippets()
 
         return ScriptZoneChangesResult(
             changedScripts: Array(scriptsByID.values),
@@ -800,8 +885,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                     )
                 }
                 if Self.isZoneOrTokenResetError(ckError), allowZoneRetry {
-                    hasVerifiedZoneThisLaunch = false
-                    cachedSystemFieldsByID.removeAll()
+                    invalidateAllZoneCaches()
                     try await ensureZoneExists(in: db)
                     return try await pushBatch(batch, in: db, allowSplit: false, allowZoneRetry: false)
                 }
@@ -838,7 +922,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         hasVerifiedSubscriptionThisLaunch = false
         hasVerifiedAccountThisLaunch = false
         cachedSystemFieldsByID.removeAll()
+        cachedSnippetSystemFieldsByID.removeAll()
         clearCachedFolders()
+        clearCachedSnippets()
         if let container = containerIfEntitled() {
             await verifyAccountFingerprintIfNeeded(in: container)
         }
@@ -853,7 +939,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             if let previous, previous != digest {
                 clearSavedChangeToken()
                 cachedSystemFieldsByID.removeAll()
+                cachedSnippetSystemFieldsByID.removeAll()
                 clearCachedFolders()
+                clearCachedSnippets()
                 hasVerifiedZoneThisLaunch = false
                 hasVerifiedSubscriptionThisLaunch = false
             }
@@ -901,7 +989,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         cachedSystemFieldsByID[id] = archiver.encodedData
     }
 
-    private static func applyFields(from script: DanteScript, onto record: CKRecord) {
+    internal static func applyFields(from script: DanteScript, onto record: CKRecord) {
         record["title"] = script.title as CKRecordValue
         if let pagesData = try? JSONEncoder().encode(script.pages),
            let pagesJSON = String(data: pagesData, encoding: .utf8) {
@@ -919,6 +1007,15 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         } else {
             record["speakerVoiceAssignmentsJSON"] = nil
         }
+        if !script.hookVariants.isEmpty,
+           let hooksData = try? JSONEncoder().encode(Array(script.hookVariants.prefix(DanteScript.maxHookVariantsCount))),
+           let hooksJSON = String(data: hooksData, encoding: .utf8) {
+            record["hookVariantsJSON"] = hooksJSON as CKRecordValue
+            record["activeHookVariantIndex"] = NSNumber(value: script.clampedActiveHookVariantIndex)
+        } else {
+            record["hookVariantsJSON"] = nil
+            record["activeHookVariantIndex"] = nil
+        }
         if let tagsData = try? JSONEncoder().encode(script.tags),
            let tagsJSON = String(data: tagsData, encoding: .utf8) {
             record["tagsJSON"] = tagsJSON as CKRecordValue
@@ -932,7 +1029,28 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         record["deletedAt"] = script.deletedAt as CKRecordValue?
     }
 
-    private static func script(from record: CKRecord) -> DanteScript? {
+    private nonisolated struct BoundedHookVariantsPayload: Decodable {
+        let values: [String]
+
+        init(from decoder: Decoder) throws {
+            var container = try decoder.unkeyedContainer()
+            var result: [String] = []
+            var visited = 0
+            while !container.isAtEnd && visited < DanteScript.maxHookVariantsCount {
+                visited += 1
+                let before = container.currentIndex
+                if let text = try? container.decode(String.self) {
+                    result.append(text)
+                } else {
+                    break
+                }
+                if container.currentIndex == before { break }
+            }
+            self.values = result
+        }
+    }
+
+    internal static func script(from record: CKRecord) -> DanteScript? {
         guard let id = UUID(uuidString: record.recordID.recordName) else { return nil }
         let title = record["title"] as? String ?? ""
         let pages: [String]
@@ -957,6 +1075,16 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         } else {
             speakerAssignments = nil
         }
+        let hookVariants: [String]
+        if let hooksJSON = record["hookVariantsJSON"] as? String,
+           hooksJSON.utf8.count <= StudioBonjour.maxSingleScriptBytes,
+           let data = hooksJSON.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(BoundedHookVariantsPayload.self, from: data) {
+            hookVariants = decoded.values
+        } else {
+            hookVariants = []
+        }
+        let activeHookVariantIndex = (record["activeHookVariantIndex"] as? NSNumber)?.intValue ?? 0
         let tags: [String]
         if let tagsJSON = record["tagsJSON"] as? String,
            let data = tagsJSON.data(using: .utf8),
@@ -990,7 +1118,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             tags: tags,
             pageTitles: pageTitles,
             localeIdentifier: localeIdentifier,
-            speakerVoiceAssignments: speakerAssignments
+            speakerVoiceAssignments: speakerAssignments,
+            hookVariants: hookVariants,
+            activeHookVariantIndex: activeHookVariantIndex
         )
     }
 
@@ -1071,6 +1201,319 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         defaults.removeObject(forKey: Self.cachedFoldersDefaultsKey)
     }
 
+    // MARK: - Studio Snippets (`DanteSnippetRecord`)
+
+    func fetchAllSnippets() async throws -> [StudioSnippet] {
+        guard containerIfEntitled() != nil else { return [] }
+        return Array(cachedRemoteSnippetsByID.values)
+    }
+
+    func push(snippets: [StudioSnippet]) async throws {
+        guard !snippets.isEmpty else { return }
+        guard let container = containerIfEntitled() else { return }
+        let db = container.privateCloudDatabase
+        try await ensureZoneExists(in: db)
+
+        let chunks = Self.chunkSnippetsForCloudKit(snippets)
+        var didUpdateCache = false
+        defer {
+            if didUpdateCache {
+                saveCachedSnippets()
+            }
+        }
+        var firstError: Error?
+        for chunk in chunks {
+            do {
+                let (updated, batchError) = try await pushSnippetBatch(
+                    chunk,
+                    in: db,
+                    allowSplit: true,
+                    allowZoneRetry: true
+                )
+                if updated { didUpdateCache = true }
+                if firstError == nil, let batchError {
+                    firstError = batchError
+                }
+            } catch {
+                if firstError == nil {
+                    firstError = error
+                }
+            }
+        }
+        if let firstError {
+            throw firstError
+        }
+    }
+
+    private func pushSnippetBatch(
+        _ batch: [StudioSnippet],
+        in db: CKDatabase,
+        allowSplit: Bool,
+        allowZoneRetry: Bool
+    ) async throws -> (didUpdateCache: Bool, firstError: Error?) {
+        guard !batch.isEmpty else { return (false, nil) }
+        let records = batch.map { makeSnippetRecord(from: $0) }
+        let snippetsByRecordID = Dictionary(
+            batch.map { (CKRecord.ID(recordName: $0.id.uuidString, zoneID: Self.zoneID), $0) },
+            uniquingKeysWith: { _, newer in newer }
+        )
+
+        do {
+            let result = try await db.modifyRecords(
+                saving: records,
+                deleting: [],
+                savePolicy: .ifServerRecordUnchanged,
+                atomically: false
+            )
+            var didUpdateCache = false
+            var firstError: Error?
+            var conflictRetries: [(record: CKRecord, snippet: StudioSnippet)] = []
+
+            for (recordID, saveOutcome) in result.saveResults {
+                guard let id = UUID(uuidString: recordID.recordName) else { continue }
+                switch saveOutcome {
+                case .success(let saved):
+                    cacheSnippetSystemFields(from: saved, for: id)
+                    if let savedSnippet = snippetsByRecordID[recordID] {
+                        cachedRemoteSnippetsByID[id] = savedSnippet
+                        didUpdateCache = true
+                    }
+                case .failure(let error):
+                    if let ckError = error as? CKError {
+                        if Self.isZoneOrTokenResetError(ckError) {
+                            hasVerifiedZoneThisLaunch = false
+                            cachedSnippetSystemFieldsByID.removeValue(forKey: id)
+                            if firstError == nil { firstError = ckError }
+                            continue
+                        }
+                        if ckError.code == .serverRecordChanged,
+                           let serverRecord = ckError.serverRecord,
+                           let localSnippet = snippetsByRecordID[recordID] {
+                            if let serverSnippet = Self.snippet(from: serverRecord) {
+                                let resolved = StudioSnippet.merge(local: [localSnippet], remote: [serverSnippet])
+                                    .first(where: { $0.id == localSnippet.id }) ?? localSnippet
+                                if resolved == serverSnippet {
+                                    cacheSnippetSystemFields(from: serverRecord, for: id)
+                                    cachedRemoteSnippetsByID[id] = serverSnippet
+                                    didUpdateCache = true
+                                    continue
+                                }
+                                Self.applySnippetFields(from: resolved, onto: serverRecord)
+                                conflictRetries.append((record: serverRecord, snippet: resolved))
+                            } else {
+                                Self.applySnippetFields(from: localSnippet, onto: serverRecord)
+                                conflictRetries.append((record: serverRecord, snippet: localSnippet))
+                            }
+                            continue
+                        }
+                    }
+                    if firstError == nil {
+                        firstError = error
+                    }
+                }
+            }
+
+            if !conflictRetries.isEmpty {
+                let retrySnippetsByID = Dictionary(
+                    conflictRetries.map { ($0.record.recordID, $0.snippet) },
+                    uniquingKeysWith: { _, newer in newer }
+                )
+                let retryResult = try await db.modifyRecords(
+                    saving: conflictRetries.map(\.record),
+                    deleting: [],
+                    savePolicy: .ifServerRecordUnchanged,
+                    atomically: false
+                )
+                for (recordID, outcome) in retryResult.saveResults {
+                    guard let id = UUID(uuidString: recordID.recordName) else { continue }
+                    switch outcome {
+                    case .success(let saved):
+                        cacheSnippetSystemFields(from: saved, for: id)
+                        if let resolved = retrySnippetsByID[recordID] {
+                            cachedRemoteSnippetsByID[id] = resolved
+                            didUpdateCache = true
+                        }
+                    case .failure(let error):
+                        if firstError == nil { firstError = error }
+                    }
+                }
+            }
+
+            return (didUpdateCache, firstError)
+        } catch {
+            if let ckError = error as? CKError {
+                if ckError.code == .limitExceeded, allowSplit, batch.count > 1 {
+                    let mid = batch.count / 2
+                    let first = try await pushSnippetBatch(Array(batch[..<mid]), in: db, allowSplit: true, allowZoneRetry: allowZoneRetry)
+                    let second = try await pushSnippetBatch(Array(batch[mid...]), in: db, allowSplit: true, allowZoneRetry: allowZoneRetry)
+                    return (first.didUpdateCache || second.didUpdateCache, first.firstError ?? second.firstError)
+                }
+                if Self.isZoneOrTokenResetError(ckError), allowZoneRetry {
+                    invalidateAllZoneCaches()
+                    try await ensureZoneExists(in: db)
+                    return try await pushSnippetBatch(batch, in: db, allowSplit: false, allowZoneRetry: false)
+                }
+            }
+            throw error
+        }
+    }
+
+    private func invalidateAllZoneCaches() {
+        clearSavedChangeToken()
+        clearCachedFolders()
+        clearCachedSnippets()
+        hasVerifiedZoneThisLaunch = false
+        cachedSystemFieldsByID.removeAll()
+        cachedSnippetSystemFieldsByID.removeAll()
+    }
+
+    var needsOneTimeSnippetHydration: Bool {
+        !defaults.bool(forKey: Self.didHydrateSnippetsDefaultsKey)
+            && defaults.data(forKey: Self.cachedSnippetsDefaultsKey) == nil
+    }
+
+    var cachedRemoteSnippetsSnapshot: [StudioSnippet] {
+        StudioSnippet.sorted(Array(cachedRemoteSnippetsByID.values))
+    }
+
+    static func loadCachedSnippets(from fileURL: URL, legacyDefaults: UserDefaults) -> [UUID: StudioSnippet] {
+        if let fileData = try? Data(contentsOf: fileURL) {
+            let snippets = ScriptLibraryJSONCodec.decodeArrayLossy(StudioSnippet.self, from: fileData)
+            return Dictionary(snippets.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+        }
+        guard let legacyData = legacyDefaults.data(forKey: cachedSnippetsDefaultsKey) else { return [:] }
+        let snippets = ScriptLibraryJSONCodec.decodeArrayLossy(StudioSnippet.self, from: legacyData)
+        return Dictionary(snippets.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+    }
+
+    private func saveCachedSnippets() {
+        let sorted = StudioSnippet.sorted(Array(cachedRemoteSnippetsByID.values))
+        let encoder = ScriptLibraryJSONCodec.makeEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(sorted) else { return }
+        let directory = snippetCacheFileURL.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            #if os(iOS)
+            try data.write(to: snippetCacheFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try data.write(to: snippetCacheFileURL, options: .atomic)
+            #endif
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: snippetCacheFileURL.path)
+            defaults.set(true, forKey: Self.didHydrateSnippetsDefaultsKey)
+            defaults.removeObject(forKey: Self.cachedSnippetsDefaultsKey)
+        } catch {
+            // Preserve previous cache state on transient write failure rather than leaving stale data marked hydrated.
+        }
+    }
+
+    private func clearCachedSnippets() {
+        cachedRemoteSnippetsByID.removeAll()
+        defaults.removeObject(forKey: Self.didHydrateSnippetsDefaultsKey)
+        defaults.removeObject(forKey: Self.cachedSnippetsDefaultsKey)
+        try? FileManager.default.removeItem(at: snippetCacheFileURL)
+    }
+
+    private func cacheSnippetSystemFields(from record: CKRecord, for id: UUID) {
+        let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+        record.encodeSystemFields(with: archiver)
+        archiver.finishEncoding()
+        cachedSnippetSystemFieldsByID[id] = archiver.encodedData
+    }
+
+    private func makeSnippetRecord(from snippet: StudioSnippet) -> CKRecord {
+        let record: CKRecord
+        if let encodedFields = cachedSnippetSystemFieldsByID[snippet.id],
+           let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: encodedFields) {
+            unarchiver.requiresSecureCoding = true
+            if let restored = CKRecord(coder: unarchiver),
+               restored.recordType == Self.snippetRecordType {
+                record = restored
+            } else {
+                let recordID = CKRecord.ID(recordName: snippet.id.uuidString, zoneID: Self.zoneID)
+                record = CKRecord(recordType: Self.snippetRecordType, recordID: recordID)
+            }
+            unarchiver.finishDecoding()
+        } else {
+            let recordID = CKRecord.ID(recordName: snippet.id.uuidString, zoneID: Self.zoneID)
+            record = CKRecord(recordType: Self.snippetRecordType, recordID: recordID)
+        }
+        Self.applySnippetFields(from: snippet, onto: record)
+        return record
+    }
+
+    private static func applySnippetFields(from snippet: StudioSnippet, onto record: CKRecord) {
+        record["trigger"] = snippet.trigger as CKRecordValue
+        record["title"] = snippet.title as CKRecordValue
+        record["body"] = snippet.body as CKRecordValue
+        record["isLocked"] = NSNumber(value: snippet.isLocked ? 1 : 0)
+        record["createdAt"] = snippet.createdAt as CKRecordValue
+        record["updatedAt"] = snippet.updatedAt as CKRecordValue
+        record["deletedAt"] = snippet.deletedAt as CKRecordValue?
+    }
+
+    private static func snippet(from record: CKRecord) -> StudioSnippet? {
+        guard let id = UUID(uuidString: record.recordID.recordName) else { return nil }
+        let trigger = record["trigger"] as? String ?? ""
+        let title = record["title"] as? String ?? ""
+        let body = record["body"] as? String ?? ""
+        let isLocked = ((record["isLocked"] as? NSNumber)?.intValue ?? 0) != 0
+        let createdAt = record["createdAt"] as? Date ?? Date()
+        let updatedAt = record["updatedAt"] as? Date ?? createdAt
+        let deletedAt = record["deletedAt"] as? Date
+        return StudioSnippet(
+            id: id,
+            trigger: trigger,
+            title: title,
+            body: body,
+            isLocked: isLocked,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            deletedAt: deletedAt
+        )
+    }
+
+    private static func chunkSnippetsForCloudKit(_ snippets: [StudioSnippet]) -> [[StudioSnippet]] {
+        var chunks: [[StudioSnippet]] = []
+        var current: [StudioSnippet] = []
+        var currentBytes = 0
+
+        for snippet in snippets {
+            let estimatedBytes = snippet.trigger.utf8.count
+                + snippet.title.utf8.count
+                + snippet.body.utf8.count
+                + 256
+            if !current.isEmpty,
+               (current.count >= maxBatchRecordCount || currentBytes + estimatedBytes > maxBatchByteSize) {
+                chunks.append(current)
+                current = []
+                currentBytes = 0
+            }
+            current.append(snippet)
+            currentBytes += estimatedBytes
+        }
+        if !current.isEmpty {
+            chunks.append(current)
+        }
+        return chunks
+    }
+
+    nonisolated static func isUnknownItemError(_ error: Error) -> Bool {
+        guard let ckError = error as? CKError else { return false }
+        if ckError.code == .unknownItem { return true }
+        if ckError.code == .partialFailure, let partials = ckError.partialErrorsByItemID, !partials.isEmpty {
+            return partials.values.allSatisfy { itemError in
+                (itemError as? CKError)?.code == .unknownItem
+            }
+        }
+        return false
+    }
+
     private func makeFolderRecord(from folder: DanteFolder) -> CKRecord {
         let record: CKRecord
         if let encodedFields = cachedSystemFieldsByID[folder.id],
@@ -1149,15 +1592,13 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         return false
     }
 
-    private static func chunkScriptsForCloudKit(_ scripts: [DanteScript]) -> [[DanteScript]] {
+    internal static func chunkScriptsForCloudKit(_ scripts: [DanteScript]) -> [[DanteScript]] {
         var chunks: [[DanteScript]] = []
         var current: [DanteScript] = []
         var currentBytes = 0
 
         for script in scripts {
-            let estimatedBytes = script.title.utf8.count
-                + script.pages.reduce(0) { $0 + $1.utf8.count }
-                + 256
+            let estimatedBytes = script.estimatedPayloadUTF8Bytes + 256
             if !current.isEmpty,
                (current.count >= maxBatchRecordCount || currentBytes + estimatedBytes > maxBatchByteSize) {
                 chunks.append(current)
@@ -1219,6 +1660,7 @@ final class ScriptSyncCoordinator {
 
     private var lastCloudBaselineByID: [UUID: SyncedScriptFingerprint]?
     private var activeTask: Task<[DanteScript], Never>?
+    private var activeAuxiliarySyncTask: Task<Void, Never>?
     private var queuedSnapshotProvider: (@MainActor () -> [DanteScript])?
     private var queuedEnabled: Bool = true
     private var queuedPullOnly: Bool = true
@@ -1274,6 +1716,9 @@ final class ScriptSyncCoordinator {
             queuedSnapshotProvider = nil
             _ = await inFlight.value
         }
+        if let auxInFlight = activeAuxiliarySyncTask {
+            await auxInFlight.value
+        }
         lastCloudBaselineByID = nil
         lastHardDeletedIDs.removeAll()
         clearBaseline()
@@ -1304,6 +1749,12 @@ final class ScriptSyncCoordinator {
         return (merged, changed ? .newData : .noData)
     }
 
+    /// Reads the latest remote snippets hydrated by the preceding zone pull (e.g. APNs silent push)
+    /// without issuing an outbound push echo.
+    func fetchCachedRemoteSnippets() async -> [StudioSnippet] {
+        (try? await transport.fetchAllSnippets()) ?? []
+    }
+
     /// Pulls remote scripts, merges with `localScripts` using deterministic LWW,
     /// pushes only changed local scripts back to CloudKit, and returns the merged snapshot.
     func synchronize(localScripts: [DanteScript], enabled: Bool) async -> [DanteScript] {
@@ -1322,43 +1773,125 @@ final class ScriptSyncCoordinator {
         )
     }
 
-    /// Pulls remote scripts and folders, merges with deterministic LWW, pushes dirty
-    /// local changes, and transitions to `.offline` if folder sync fails (excluding
-    /// `.unknownItem` on legacy schemas without `DanteFolderRecord`).
+    /// Pulls remote scripts, folders, and snippets, merges with deterministic LWW, pushes dirty
+    /// local changes (excluding untouched starter seeds), and transitions to `.offline` if folder
+    /// or snippet sync fails (excluding `.unknownItem` on legacy schemas).
     func synchronize(
         localScripts: [DanteScript],
         localFolders: [DanteFolder],
+        localSnippets: [StudioSnippet] = [],
         enabled: Bool
     ) async -> ScriptLibrarySyncSnapshot {
-        let mergedScripts = await synchronize(localScripts: localScripts, enabled: enabled)
+        await synchronize(
+            scriptsProvider: { localScripts },
+            foldersProvider: { localFolders },
+            snippetsProvider: { localSnippets },
+            enabled: enabled
+        )
+    }
+
+    /// Live-provider bidirectional sync so edits typed during async network awaits are preserved.
+    func synchronize(
+        scriptsProvider: @escaping @MainActor () -> [DanteScript],
+        foldersProvider: @escaping @MainActor () -> [DanteFolder],
+        snippetsProvider: @escaping @MainActor () -> [StudioSnippet],
+        enabled: Bool
+    ) async -> ScriptLibrarySyncSnapshot {
+        let mergedScripts = await synchronize(snapshotProvider: scriptsProvider, enabled: enabled)
         guard enabled, case .idle = status else {
-            return ScriptLibrarySyncSnapshot(scripts: mergedScripts, folders: localFolders)
+            return ScriptLibrarySyncSnapshot(
+                scripts: mergedScripts,
+                folders: foldersProvider(),
+                snippets: snippetsProvider()
+            )
         }
-        do {
-            let remoteFolders = try await transport.fetchAllFolders()
-            let mergedFolders = DanteFolder.merge(local: localFolders, remote: remoteFolders)
-            let remoteByID = Dictionary(uniqueKeysWithValues: remoteFolders.map { ($0.id, $0) })
-            let dirtyFolders = mergedFolders.filter { folder in
-                guard let remote = remoteByID[folder.id] else { return true }
-                return !folder.isSyncEquivalent(to: remote)
-            }
-            if !dirtyFolders.isEmpty {
-                do {
-                    try await transport.push(folders: dirtyFolders)
-                } catch {
-                    #if canImport(CloudKit)
-                    if let ckError = error as? CKError, ckError.code == .unknownItem {
-                        return ScriptLibrarySyncSnapshot(scripts: mergedScripts, folders: mergedFolders)
-                    }
-                    #endif
-                    throw error
+
+        // Wait for any prior folder/snippet push phase to finish so concurrent callers never
+        // overlap `transport.push(folders:)` / `transport.push(snippets:)` writes.
+        while let inFlight = activeAuxiliarySyncTask {
+            await inFlight.value
+        }
+
+        let auxTask = Task { @MainActor () -> (folders: [DanteFolder], snippets: [StudioSnippet], encounteredSyncError: Bool) in
+            var mergedFolders = foldersProvider()
+            var mergedSnippets = snippetsProvider()
+            var encounteredSyncError = false
+
+            // 1. Folders sync (isolated so snippet sync still runs and folder errors never drop scripts)
+            do {
+                let remoteFolders = try await transport.fetchAllFolders()
+                mergedFolders = DanteFolder.merge(local: foldersProvider(), remote: remoteFolders)
+                let remoteByID = Dictionary(uniqueKeysWithValues: remoteFolders.map { ($0.id, $0) })
+                let dirtyFolders = mergedFolders.filter { folder in
+                    guard let remote = remoteByID[folder.id] else { return true }
+                    return !folder.isSyncEquivalent(to: remote)
                 }
+                if !dirtyFolders.isEmpty {
+                    do {
+                        try await transport.push(folders: dirtyFolders)
+                    } catch {
+                        #if canImport(CloudKit)
+                        if !CloudKitScriptSyncTransport.isUnknownItemError(error) {
+                            encounteredSyncError = true
+                        }
+                        #else
+                        encounteredSyncError = true
+                        #endif
+                    }
+                }
+            } catch {
+                encounteredSyncError = true
             }
-            return ScriptLibrarySyncSnapshot(scripts: mergedScripts, folders: mergedFolders)
-        } catch {
-            updateStatus(.offline)
-            return ScriptLibrarySyncSnapshot(scripts: mergedScripts, folders: localFolders)
+
+            // 2. Studio Snippets sync (isolated; excludes untouched seedEpoch starters from outbound pushes)
+            do {
+                let remoteSnippets = try await transport.fetchAllSnippets()
+                mergedSnippets = StudioSnippet.merge(local: snippetsProvider(), remote: remoteSnippets)
+                let remoteByID = Dictionary(remoteSnippets.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+                let dirtySnippets = mergedSnippets.filter { snippet in
+                    if snippet.isUntouchedStarterSeed {
+                        return false
+                    }
+                    guard let remote = remoteByID[snippet.id] else { return true }
+                    return !snippet.isSyncEquivalent(to: remote)
+                }
+                if !dirtySnippets.isEmpty {
+                    do {
+                        try await transport.push(snippets: dirtySnippets)
+                        // Re-merge cached remote snippets so any `.serverRecordChanged` server winners
+                        // resolved during `push(snippets:)` surface immediately to callers.
+                        if let postPushRemote = try? await transport.fetchAllSnippets() {
+                            mergedSnippets = StudioSnippet.merge(local: mergedSnippets, remote: postPushRemote)
+                        }
+                    } catch {
+                        #if canImport(CloudKit)
+                        if !CloudKitScriptSyncTransport.isUnknownItemError(error) {
+                            encounteredSyncError = true
+                        }
+                        #else
+                        encounteredSyncError = true
+                        #endif
+                    }
+                }
+            } catch {
+                encounteredSyncError = true
+            }
+
+            return (mergedFolders, mergedSnippets, encounteredSyncError)
         }
+        let waitTask = Task { @MainActor in _ = await auxTask.value }
+        activeAuxiliarySyncTask = waitTask
+        let auxResult = await auxTask.value
+        activeAuxiliarySyncTask = nil
+
+        if auxResult.encounteredSyncError {
+            updateStatus(.offline)
+        }
+        return ScriptLibrarySyncSnapshot(
+            scripts: mergedScripts,
+            folders: auxResult.folders,
+            snippets: auxResult.snippets
+        )
     }
 
     private func enqueueAndAwait(

@@ -128,7 +128,13 @@ final class PromptSessionController {
     let captureController: CaptureController
     let multiTakeStore: MultiTakeSessionStore
 
-    private(set) var prompt: PromptScript
+    private(set) var prompt: PromptScript {
+        didSet {
+            refreshPhoneticHints()
+        }
+    }
+    private(set) var phoneticHints: [Int: String] = [:]
+    private(set) var phoneticHintsRevision: Int = 0
     private(set) var sessionPages: [String]
     var pages: [String] { sessionPages }
     private(set) var talkingPointsDeck: TalkingPointsDeck
@@ -154,6 +160,10 @@ final class PromptSessionController {
     private(set) var preRollState: PreRollState = .idle
     private(set) var isLaunchingRecording = false
     private(set) var captureRigSettings: CaptureRigSettings
+    private(set) var sessionHookVariants: [String]
+    private(set) var currentStageIndex: Int = 0
+    private(set) var isHookResetCueActive = false
+    private(set) var hookResetCueHeadline: String?
 
     var isPreRollActive: Bool { preRollState.isActive }
     var preRollRemaining: Int { preRollState.remainingSeconds }
@@ -161,6 +171,37 @@ final class PromptSessionController {
     var isTalkingPoints: Bool { configuration.displayMode == .talkingPoints }
     var isMultiTakeActive: Bool {
         configuration.sessionMode == .record && configuration.multiTakeEnabled && multiTakeSession != nil
+    }
+
+    var currentHookStage: HookShootStage? {
+        hookSessionPlan?.stage(at: currentStageIndex)
+    }
+
+    var hookStageBadge: String? {
+        currentHookStage?.badgeLabel
+    }
+
+    var hookStageAccessibilityBadge: String? {
+        currentHookStage?.accessibilityBadgeLabel
+    }
+
+    var isOnHookStage: Bool {
+        currentHookStage?.isHook == true
+    }
+
+    var currentStageTitle: String? {
+        if let stage = currentHookStage {
+            return stage.markerLabel
+        }
+        return currentPageTitle
+    }
+
+    private var currentStageTimelineSlot: Int {
+        currentHookStage?.timelineSlot ?? currentPageIndex
+    }
+
+    private var currentStageMarkerKind: TakeMarkerKind {
+        currentHookStage?.markerKind ?? .chapter
     }
 
     var activeScene: RecordingScene? {
@@ -177,11 +218,16 @@ final class PromptSessionController {
     }
 
     @ObservationIgnored var onPagesDidUpdate: (([String], UUID?) -> Void)?
+    @ObservationIgnored var onHookVariantsDidUpdate: (([String], UUID?) -> Void)?
+    @ObservationIgnored var onHookVariantDidUpdate: ((UUID?, Int, String, String) -> Void)?
     @ObservationIgnored var onRequestOpenInlineEdit: (() -> Void)?
 
     @ObservationIgnored private let captureBridge: any PromptCaptureControlling
     @ObservationIgnored private let preRollCoordinator: PreRollCountdownCoordinator
     @ObservationIgnored private let audioCuePlayer = PreRollAudioCuePlayer()
+    @ObservationIgnored private let nowClock: @MainActor () -> TimeInterval
+    @ObservationIgnored private let hookSessionPlan: HookVariantSessionPlan?
+    @ObservationIgnored private var pendingTimelineStageSync: HookShootStage?
     @ObservationIgnored private var pacingEngine: PacingCoachEngine
     @ObservationIgnored private var timelineRecorder: TakeTimelineRecorder
     @ObservationIgnored private let hardwareBridge = HardwareControlBridge()
@@ -190,7 +236,9 @@ final class PromptSessionController {
     @ObservationIgnored private var lastTickTime: TimeInterval?
     @ObservationIgnored private var wasRunningBeforeManualScroll = false
     @ObservationIgnored private var wasRunningBeforeInlineEdit = false
+    @ObservationIgnored private var wasRunningBeforeHookResetCue = false
     @ObservationIgnored private var inlineEditTargetPageIndex: Int = 0
+    @ObservationIgnored private var inlineEditTargetHookVariantIndex: Int?
     @ObservationIgnored private var inlineEditSceneID: UUID?
     @ObservationIgnored private var inlineEditSourceRawText: String = ""
     @ObservationIgnored private var scrollSpeedAtGestureStart: Double
@@ -206,9 +254,11 @@ final class PromptSessionController {
         configuration: PromptSessionConfiguration,
         captureBridge: (any PromptCaptureControlling)? = nil,
         preRollCoordinator: PreRollCountdownCoordinator? = nil,
-        multiTakeStore: MultiTakeSessionStore? = nil
+        multiTakeStore: MultiTakeSessionStore? = nil,
+        clock: (@MainActor () -> TimeInterval)? = nil
     ) {
         self.configuration = configuration
+        self.nowClock = clock ?? { ProcessInfo.processInfo.systemUptime }
         let resolvedPages = configuration.resolvedPages
         let initialIndex = max(0, min(configuration.initialPageIndex, max(0, resolvedPages.count - 1)))
         self.pageTitles = configuration.pageTitles
@@ -219,6 +269,8 @@ final class PromptSessionController {
 
         let normalizedPages = resolvedPages.map { PromptInlineEditor.normalizeLineEndings($0) }
         self.sessionPages = normalizedPages
+        let normalizedHooks = configuration.hookVariants.map { PromptInlineEditor.normalizeLineEndings($0) }
+        self.sessionHookVariants = normalizedHooks
 
         // Build multi-take scenes when Record + Multi-Take is active.
         var builtMultiTake: MultiTakeSession?
@@ -241,9 +293,29 @@ final class PromptSessionController {
         }
         self.multiTakeSession = builtMultiTake
 
+        // Build Hook Variant session plan when hooks exist (Teleprompter single-take flow).
+        var builtHookPlan: HookVariantSessionPlan?
+        if builtMultiTake == nil && configuration.displayMode != .talkingPoints {
+            let candidate = HookVariantSessionPlan.build(
+                hookVariants: normalizedHooks,
+                activeHookVariantIndex: configuration.activeHookVariantIndex,
+                pages: normalizedPages,
+                pageTitles: configuration.pageTitles,
+                filmAllHookVariants: configuration.filmAllHookVariants,
+                initialBodyPageIndex: initialIndex
+            )
+            if candidate.hasHooks {
+                builtHookPlan = candidate
+            }
+        }
+        self.hookSessionPlan = builtHookPlan
+
         // Derive initial deck & active PromptScript.
         let initialDeck: TalkingPointsDeck
         let builtPrompt: PromptScript
+        let initialTimelineSlot: Int
+        let initialChapterTitle: String?
+        let initialMarkerKind: TakeMarkerKind
         if let firstScene = builtMultiTake?.scenes.first {
             if configuration.displayMode == .talkingPoints {
                 initialDeck = Self.buildSingleSceneTalkingPointsDeck(
@@ -261,6 +333,11 @@ final class PromptSessionController {
                 )
                 builtPrompt = PromptScript(firstScene.rawText)
             }
+            initialTimelineSlot = initialIndex
+            initialChapterTitle = (initialIndex >= 0 && initialIndex < configuration.pageTitles.count)
+                ? configuration.pageTitles[initialIndex]
+                : nil
+            initialMarkerKind = .chapter
         } else if configuration.displayMode == .talkingPoints {
             initialDeck = TalkingPointsParser.parse(
                 pages: normalizedPages,
@@ -268,6 +345,26 @@ final class PromptSessionController {
                 defaultCardSeconds: configuration.talkingPointsDefaultCardSeconds
             )
             builtPrompt = initialDeck.spokenPromptScript
+            initialTimelineSlot = initialIndex
+            initialChapterTitle = (initialIndex >= 0 && initialIndex < configuration.pageTitles.count)
+                ? configuration.pageTitles[initialIndex]
+                : nil
+            initialMarkerKind = .chapter
+        } else if let hookPlan = builtHookPlan, let stage0 = hookPlan.stage(at: 0) {
+            initialDeck = TalkingPointsDeck(
+                cards: [],
+                totalTargetSeconds: 0,
+                hasStructuredBullets: false,
+                spokenPromptScript: PromptScript("")
+            )
+            let stageText = stage0.resolveText(hookVariants: normalizedHooks, pages: normalizedPages)
+            builtPrompt = PromptScript(stageText)
+            if let bodyIdx = stage0.bodyPageIndex {
+                self.currentPageIndex = bodyIdx
+            }
+            initialTimelineSlot = stage0.timelineSlot
+            initialChapterTitle = stage0.markerLabel
+            initialMarkerKind = stage0.markerKind
         } else {
             initialDeck = TalkingPointsDeck(
                 cards: [],
@@ -279,6 +376,11 @@ final class PromptSessionController {
                 ? normalizedPages[initialIndex]
                 : (normalizedPages.first ?? configuration.script)
             builtPrompt = PromptScript(initialPageText)
+            initialTimelineSlot = initialIndex
+            initialChapterTitle = (initialIndex >= 0 && initialIndex < configuration.pageTitles.count)
+                ? configuration.pageTitles[initialIndex]
+                : nil
+            initialMarkerKind = .chapter
         }
 
         self.talkingPointsDeck = initialDeck
@@ -287,13 +389,11 @@ final class PromptSessionController {
             script: builtPrompt,
             targetWPM: configuration.targetWPM
         )
-        let initialChapterTitle: String? = (initialIndex >= 0 && initialIndex < configuration.pageTitles.count)
-            ? configuration.pageTitles[initialIndex]
-            : nil
         self.timelineRecorder = TakeTimelineRecorder(
             script: builtPrompt,
-            initialPageIndex: initialIndex,
-            initialChapterTitle: initialChapterTitle
+            initialPageIndex: initialTimelineSlot,
+            initialChapterTitle: initialChapterTitle,
+            initialMarkerKind: initialMarkerKind
         )
         self.showsCamera = configuration.usesCamera
         let initialScrollSpeed = min(
@@ -309,6 +409,7 @@ final class PromptSessionController {
         self.captureBridge = activeBridge
         self.preRollCoordinator = preRollCoordinator ?? PreRollCountdownCoordinator()
         activeBridge.connectSpeechFollower(speechFollower)
+        refreshPhoneticHints()
         activeBridge.onInterrupted = { [weak self] in
             self?.handleCaptureInterrupted()
         }
@@ -322,9 +423,19 @@ final class PromptSessionController {
 
     var pageCount: Int { pages.count }
 
-    var hasPreviousPage: Bool { currentPageIndex > 0 }
+    var hasPreviousPage: Bool {
+        if let plan = hookSessionPlan {
+            return currentStageIndex > 0 && !plan.stages.isEmpty
+        }
+        return currentPageIndex > 0
+    }
 
-    var hasNextPage: Bool { currentPageIndex + 1 < pages.count }
+    var hasNextPage: Bool {
+        if let plan = hookSessionPlan {
+            return currentStageIndex + 1 < plan.stages.count
+        }
+        return currentPageIndex + 1 < pages.count
+    }
 
     func titleForPage(at index: Int) -> String? {
         guard index >= 0, index < pageTitles.count else { return nil }
@@ -337,12 +448,15 @@ final class PromptSessionController {
     }
 
     var nextPageTitle: String? {
+        if let plan = hookSessionPlan, let nextStage = plan.stage(at: currentStageIndex + 1) {
+            return nextStage.markerLabel
+        }
         guard hasNextPage else { return nil }
         return titleForPage(at: currentPageIndex + 1)
     }
 
     var takeSummary: TakeSummary {
-        pacingEngine.makeSummary(at: ProcessInfo.processInfo.systemUptime)
+        pacingEngine.makeSummary(at: nowClock())
     }
 
     var hasRecordedTimeline: Bool {
@@ -351,7 +465,7 @@ final class PromptSessionController {
 
     func makeTakeRecord() -> TakeTranscriptRecord {
         timelineRecorder.makeRecord(
-            at: ProcessInfo.processInfo.systemUptime,
+            at: nowClock(),
             scriptTitle: activeScene?.title ?? configuration.scriptTitle,
             targetWPM: configuration.targetWPM
         )
@@ -389,9 +503,17 @@ final class PromptSessionController {
         return min(1, Double(effectiveCharacterCount) / Double(prompt.characterCount))
     }
 
-    var isFinished: Bool {
+    private var isCurrentStageTextComplete: Bool {
         guard !isTalkingPoints else { return false }
         return prompt.characterCount > 0 && effectiveCharacterCount >= prompt.characterCount
+    }
+
+    var isFinished: Bool {
+        guard isCurrentStageTextComplete else { return false }
+        if let plan = hookSessionPlan {
+            return currentStageIndex >= plan.stages.count - 1
+        }
+        return true
     }
 
     var canRecord: Bool {
@@ -502,6 +624,37 @@ final class PromptSessionController {
         }
     }
 
+    private var resolvedSpeechAliases: [String: [String]] {
+        configuration.pronunciationDictionary.asrAliasMap(
+            for: configuration.scriptID,
+            localeIdentifier: configuration.speechLocaleIdentifier
+        )
+    }
+
+    private func resolvedContextualTerms(for script: PromptScript) -> [String] {
+        configuration.pronunciationDictionary.contextualStrings(
+            for: script,
+            scriptID: configuration.scriptID,
+            localeIdentifier: configuration.speechLocaleIdentifier,
+            limit: 50
+        )
+    }
+
+    private func refreshPhoneticHints() {
+        let resolved = configuration.pronunciationDictionary.phoneticHints(
+            for: prompt,
+            scriptID: configuration.scriptID,
+            localeIdentifier: configuration.speechLocaleIdentifier
+        )
+        if resolved != phoneticHints {
+            phoneticHints = resolved
+            phoneticHintsRevision &+= 1
+            if phoneticHintsRevision == 0 {
+                phoneticHintsRevision = 1
+            }
+        }
+    }
+
     func prepare() async {
         guard !isPrepared, !isShutDown else { return }
         preparationMessage = "Preparing speech…"
@@ -509,7 +662,9 @@ final class PromptSessionController {
             source: prompt,
             mode: configuration.followMode,
             localeIdentifier: configuration.speechLocaleIdentifier,
-            smartRetakeEnabled: !isTalkingPoints
+            smartRetakeEnabled: !isTalkingPoints,
+            speechAliases: resolvedSpeechAliases,
+            contextualTerms: resolvedContextualTerms(for: prompt)
         )
 
         preparationMessage = showsCamera ? "Preparing camera…" : "Preparing microphone…"
@@ -557,6 +712,21 @@ final class PromptSessionController {
     func cancelPreRoll() {
         preRollCoordinator.cancel()
         preRollState = .idle
+        isHookResetCueActive = false
+        hookResetCueHeadline = nil
+        wasRunningBeforeHookResetCue = false
+    }
+
+    /// Cancels an initial pre-roll cleanly, or stops an active recording if the user taps Cancel
+    /// during a mid-take 2-second inter-hook reset cue so the camera never keeps rolling paused.
+    func cancelPreRollOrStopRecording() {
+        if isHookResetCueActive && captureBridge.isRecording {
+            cancelPreRoll()
+            captureBridge.stopRecording()
+            pausePrompt()
+            return
+        }
+        cancelPreRoll()
     }
 
     func restartScriptToTop() {
@@ -575,7 +745,7 @@ final class PromptSessionController {
         } else {
             let atVeryBeginning = isTalkingPoints
                 ? (effectiveCharacterCount == 0 && activeCardIndex == 0 && cardElapsedSeconds == 0)
-                : (effectiveCharacterCount == 0)
+                : (effectiveCharacterCount == 0 && currentStageIndex == 0)
             if atVeryBeginning && configuration.preRollDuration.isEnabled {
                 beginReadTakeWithOptionalPreRoll()
             } else {
@@ -585,14 +755,25 @@ final class PromptSessionController {
     }
 
     func goToPage(_ index: Int) {
-        guard !isLaunchingRecording,
+        guard !isPreRollActive,
+              !isLaunchingRecording,
               !isInlineEditing,
               !isMultiTakeActive,
               !isTalkingPoints,
-              pages.indices.contains(index),
-              index != currentPageIndex else { return }
+              pages.indices.contains(index) else { return }
+        if let plan = hookSessionPlan {
+            guard let targetStage = plan.stageIndex(forBodyPageIndex: index),
+                  targetStage != currentStageIndex else { return }
+            transitionToStage(
+                targetStage,
+                at: nowClock(),
+                autoResumeIfRunning: isPromptRunning || captureBridge.isRecording || (configuration.sessionMode == .read && canStartPrompt)
+            )
+            return
+        }
+        guard index != currentPageIndex else { return }
         cancelPreRoll()
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = nowClock()
         let nextPrompt = PromptScript(pages[index])
         currentPageIndex = index
         prompt = nextPrompt
@@ -608,36 +789,60 @@ final class PromptSessionController {
             chapterTitle: currentPageTitle,
             at: now
         )
-        speechFollower.updateSource(nextPrompt)
+        speechFollower.updateSource(
+            nextPrompt,
+            contextualTerms: resolvedContextualTerms(for: nextPrompt)
+        )
         lastTickTime = now
-        if !isPromptRunning && configuration.sessionMode == .read && canStartPrompt {
+        if !isPromptRunning && (captureBridge.isRecording || (configuration.sessionMode == .read && canStartPrompt)) {
             startPrompt()
         }
     }
 
     func goToNextPage() {
-        guard hasNextPage else { return }
+        if isHookResetCueActive {
+            skipPreRoll()
+            return
+        }
+        guard !isPreRollActive, hasNextPage else { return }
+        if hookSessionPlan != nil {
+            transitionToStage(
+                currentStageIndex + 1,
+                at: nowClock(),
+                autoResumeIfRunning: isPromptRunning || captureBridge.isRecording || (configuration.sessionMode == .read && canStartPrompt)
+            )
+            return
+        }
         goToPage(currentPageIndex + 1)
     }
 
     func goToPreviousPage() {
-        guard hasPreviousPage else { return }
+        guard !isPreRollActive, hasPreviousPage else { return }
+        if hookSessionPlan != nil {
+            transitionToStage(
+                currentStageIndex - 1,
+                at: nowClock(),
+                autoResumeIfRunning: isPromptRunning || captureBridge.isRecording || (configuration.sessionMode == .read && canStartPrompt)
+            )
+            return
+        }
         goToPage(currentPageIndex - 1)
     }
 
     func toggleRecording() async {
         guard configuration.sessionMode == .record, !isShutDown, !isInlineEditing, !isReviewingMultiTake else { return }
 
-        // 1. Tap during active countdown cancels cleanly without starting a recording.
-        if isPreRollActive {
+        // 1. Tap while recording stops cleanly (including during a mid-take inter-hook reset cue).
+        if captureBridge.isRecording {
             cancelPreRoll()
+            captureBridge.stopRecording()
+            pausePrompt()
             return
         }
 
-        // 2. Tap while recording stops cleanly.
-        if captureBridge.isRecording {
-            captureBridge.stopRecording()
-            pausePrompt()
+        // 2. Tap during pre-recording countdown cancels cleanly without starting a recording.
+        if isPreRollActive {
+            cancelPreRoll()
             return
         }
 
@@ -749,6 +954,28 @@ final class PromptSessionController {
             return ctx
         }
 
+        if let plan = hookSessionPlan,
+           case .hookVariant(let hookIdx) = plan.inlineEditTarget(at: currentStageIndex),
+           sessionHookVariants.indices.contains(hookIdx) {
+            inlineEditTargetHookVariantIndex = hookIdx
+            inlineEditSceneID = nil
+            let hookRaw = PromptInlineEditor.normalizeLineEndings(sessionHookVariants[hookIdx])
+            inlineEditSourceRawText = hookRaw
+            guard let ctx = PromptInlineEditor.extractContext(
+                from: hookRaw,
+                at: effectiveCharacterCount,
+                scope: .sentence,
+                talkingPointsDeck: nil
+            ) else {
+                inlineEditTargetHookVariantIndex = nil
+                return nil
+            }
+            inlineEditContext = ctx
+            isInlineEditing = true
+            return ctx
+        }
+
+        inlineEditTargetHookVariantIndex = nil
         let targetPageIdx = max(0, min(currentPageIndex, max(0, sessionPages.count - 1)))
         inlineEditTargetPageIndex = targetPageIdx
         let pageRaw = PromptInlineEditor.normalizeLineEndings(
@@ -791,9 +1018,19 @@ final class PromptSessionController {
             inlineEditError = "Could not apply edit to this section."
             return false
         }
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = nowClock()
 
-        if isMultiTakeActive,
+        if let hookIdx = inlineEditTargetHookVariantIndex,
+           sessionHookVariants.indices.contains(hookIdx) {
+            let originalHookText = sessionHookVariants[hookIdx]
+            sessionHookVariants[hookIdx] = editResult.updatedRawText
+            prompt = editResult.updatedPromptScript
+            let targetOffset = max(0, min(editResult.preservedPromptOffset, prompt.characterCount))
+            applyPostEditTrackingState(targetOffset: targetOffset, at: now)
+            onHookVariantDidUpdate?(configuration.scriptID, hookIdx, originalHookText, editResult.updatedRawText)
+            onHookVariantsDidUpdate?(sessionHookVariants, configuration.scriptID)
+            inlineEditTargetHookVariantIndex = nil
+        } else if isMultiTakeActive,
            var session = multiTakeSession,
            let sceneID = inlineEditSceneID,
            let sceneIdx = session.scenes.firstIndex(where: { $0.id == sceneID }) {
@@ -929,13 +1166,15 @@ final class PromptSessionController {
         isInlineEditing = false
         inlineEditContext = nil
         inlineEditError = nil
+        inlineEditTargetHookVariantIndex = nil
     }
 
     private func applyPostEditTrackingState(targetOffset: Int, at timestamp: TimeInterval) {
         speechFollower.updateSource(
             prompt,
             preservingCharacterCount: targetOffset,
-            smartRetakeEnabled: !isTalkingPoints
+            smartRetakeEnabled: !isTalkingPoints,
+            contextualTerms: resolvedContextualTerms(for: prompt)
         )
         timerWordProgress = prompt.wordProgress(forCharacterOffset: targetOffset)
         lastPacedCharacterOffset = targetOffset
@@ -1022,7 +1261,8 @@ final class PromptSessionController {
         speechFollower.updateSource(
             prompt,
             preservingCharacterCount: 0,
-            smartRetakeEnabled: !isTalkingPoints
+            smartRetakeEnabled: !isTalkingPoints,
+            contextualTerms: resolvedContextualTerms(for: prompt)
         )
         pacingEngine.reset(script: prompt, targetWPM: configuration.targetWPM)
         timelineRecorder.reset(script: prompt)
@@ -1481,11 +1721,14 @@ final class PromptSessionController {
         }
 
         if started {
+            let now = nowClock()
+            pendingTimelineStageSync = nil
             if !isMultiTakeActive {
                 timelineRecorder.reset(
                     script: prompt,
-                    initialPageIndex: currentPageIndex,
-                    initialChapterTitle: currentPageTitle
+                    initialPageIndex: currentStageTimelineSlot,
+                    initialChapterTitle: currentStageTitle,
+                    initialMarkerKind: currentStageMarkerKind
                 )
             }
             if effectiveCharacterCount == 0 {
@@ -1495,20 +1738,32 @@ final class PromptSessionController {
                 paceSnapshot = nil
             }
             timelineRecorder.markStart(
-                at: ProcessInfo.processInfo.systemUptime,
-                chapterTitle: currentPageTitle
+                at: now,
+                chapterTitle: currentStageTitle,
+                markerKind: currentStageMarkerKind
             )
             startPrompt()
         }
     }
 
     private func resetTakePositionToTop(resetPacingAndTimeline: Bool) {
+        pendingTimelineStageSync = nil
         if isTalkingPoints {
             activeCardIndex = 0
             cardElapsedSeconds = 0
             let startOffset = talkingPointsDeck.cards.first?.promptCharacterRange.lowerBound ?? 0
             speechFollower.jump(to: startOffset, forceRestart: true)
             timerWordProgress = prompt.wordProgress(forCharacterOffset: startOffset)
+        } else if let plan = hookSessionPlan, let stage0 = plan.stage(at: 0) {
+            currentStageIndex = 0
+            if let bodyIdx = stage0.bodyPageIndex {
+                currentPageIndex = bodyIdx
+            }
+            let stage0Prompt = PromptScript(stage0.resolveText(hookVariants: sessionHookVariants, pages: sessionPages))
+            prompt = stage0Prompt
+            speechFollower.updateSource(stage0Prompt)
+            speechFollower.jump(to: 0, forceRestart: true)
+            timerWordProgress = 0
         } else {
             speechFollower.jump(to: 0, forceRestart: true)
             timerWordProgress = 0
@@ -1517,8 +1772,9 @@ final class PromptSessionController {
             pacingEngine.reset(script: prompt, targetWPM: configuration.targetWPM)
             timelineRecorder.reset(
                 script: prompt,
-                initialPageIndex: currentPageIndex,
-                initialChapterTitle: currentPageTitle
+                initialPageIndex: currentStageTimelineSlot,
+                initialChapterTitle: currentStageTitle,
+                initialMarkerKind: currentStageMarkerKind
             )
             lastPacedCharacterOffset = 0
             manualRetakeCount = 0
@@ -1533,7 +1789,7 @@ final class PromptSessionController {
               !isReviewingMultiTake,
               !captureBridge.isPausedForReview else { return }
         if isPreRollActive {
-            if action == .togglePause {
+            if action == .togglePause || (isHookResetCueActive && action == .nextPage) {
                 skipPreRoll()
             }
             return
@@ -1581,7 +1837,7 @@ final class PromptSessionController {
         case .dropMarker:
             timelineRecorder.addManualMarker(
                 label: "Hardware Marker",
-                at: ProcessInfo.processInfo.systemUptime
+                at: nowClock()
             )
         case .stop:
             break
@@ -1590,8 +1846,22 @@ final class PromptSessionController {
 
     private func startPrompt() {
         guard canStartPrompt, !isFinished, !isInlineEditing else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        timelineRecorder.markStart(at: now, chapterTitle: currentPageTitle)
+        let now = nowClock()
+        if let pendingStage = pendingTimelineStageSync {
+            pendingTimelineStageSync = nil
+            timelineRecorder.switchPage(
+                to: prompt,
+                pageIndex: pendingStage.timelineSlot,
+                chapterTitle: pendingStage.markerLabel,
+                markerKind: pendingStage.markerKind,
+                at: now
+            )
+        }
+        timelineRecorder.markStart(
+            at: now,
+            chapterTitle: currentStageTitle,
+            markerKind: currentStageMarkerKind
+        )
         isPromptRunning = true
         lastTickTime = now
         switch configuration.followMode {
@@ -1612,9 +1882,127 @@ final class PromptSessionController {
         if configuration.followMode != .classic { speechFollower.pause() }
     }
 
+    private func transitionToStage(
+        _ targetStageIndex: Int,
+        at timestamp: TimeInterval,
+        autoResumeIfRunning: Bool
+    ) {
+        guard let plan = hookSessionPlan,
+              let stage = plan.stage(at: targetStageIndex) else { return }
+        cancelPreRoll()
+        pendingTimelineStageSync = nil
+        let nextPrompt = PromptScript(stage.resolveText(hookVariants: sessionHookVariants, pages: sessionPages))
+        currentStageIndex = targetStageIndex
+        if let bodyIdx = stage.bodyPageIndex {
+            currentPageIndex = bodyIdx
+        }
+        prompt = nextPrompt
+        timerWordProgress = 0
+        lastPacedCharacterOffset = 0
+        pacingEngine = PacingCoachEngine(
+            script: nextPrompt,
+            targetWPM: configuration.targetWPM
+        )
+        timelineRecorder.switchPage(
+            to: nextPrompt,
+            pageIndex: stage.timelineSlot,
+            chapterTitle: stage.markerLabel,
+            markerKind: stage.markerKind,
+            at: timestamp
+        )
+        speechFollower.updateSource(nextPrompt)
+        lastTickTime = timestamp
+        if autoResumeIfRunning && !isPromptRunning && canStartPrompt && !isFinished {
+            startPrompt()
+        }
+    }
+
+    private func advanceAfterHookStageCompleted(at timestamp: TimeInterval) {
+        guard let plan = hookSessionPlan,
+              let currentStage = plan.stage(at: currentStageIndex) else { return }
+        let nextIndex = currentStageIndex + 1
+        guard let nextStage = plan.stage(at: nextIndex) else { return }
+
+        if currentStage.resetCueSecondsAfter > 0 {
+            let wasRunning = isPromptRunning
+            wasRunningBeforeHookResetCue = wasRunning
+            pausePrompt()
+
+            // Preload next hook text immediately behind the 2s reset cue while keeping any live recording rolling.
+            let nextPrompt = PromptScript(nextStage.resolveText(hookVariants: sessionHookVariants, pages: sessionPages))
+            currentStageIndex = nextIndex
+            if let bodyIdx = nextStage.bodyPageIndex {
+                currentPageIndex = bodyIdx
+            }
+            prompt = nextPrompt
+            timerWordProgress = 0
+            lastPacedCharacterOffset = 0
+            pacingEngine = PacingCoachEngine(
+                script: nextPrompt,
+                targetWPM: configuration.targetWPM
+            )
+            speechFollower.updateSource(nextPrompt)
+            pendingTimelineStageSync = nextStage
+
+            isHookResetCueActive = true
+            hookResetCueHeadline = plan.nextStageResetCueLabel(after: currentStageIndex - 1)
+                ?? "Up Next: \(nextStage.markerLabel)"
+            isUserScrolling = false
+            let playAudioBeat = !captureBridge.isRecording && configuration.preRollAudioCueEnabled
+            audioCuePlayer.prepareHaptics(audioEnabled: playAudioBeat)
+            preRollCoordinator.start(
+                seconds: currentStage.resetCueSecondsAfter,
+                initialRevealDelay: .zero,
+                onStateChange: { [weak self] state in
+                    self?.preRollState = state
+                },
+                onTick: { [weak self] remaining in
+                    guard let self else { return }
+                    let audioAllowed = !self.captureBridge.isRecording && self.configuration.preRollAudioCueEnabled
+                    self.audioCuePlayer.playBeat(
+                        remaining: remaining,
+                        audioEnabled: audioAllowed
+                    )
+                },
+                onComplete: { [weak self] didCountDown in
+                    guard let self else { return }
+                    let shouldResume = self.wasRunningBeforeHookResetCue || self.captureBridge.isRecording
+                    self.isHookResetCueActive = false
+                    self.hookResetCueHeadline = nil
+                    self.wasRunningBeforeHookResetCue = false
+                    if didCountDown {
+                        self.audioCuePlayer.playGoHaptic()
+                    }
+                    guard !self.isShutDown, !self.captureBridge.isInterrupted, !self.isInlineEditing else { return }
+                    let liveStart = self.nowClock()
+                    // Emit the next Hook Variant marker on the exact live start frame after the 2s reset cue.
+                    self.pendingTimelineStageSync = nil
+                    self.timelineRecorder.switchPage(
+                        to: self.prompt,
+                        pageIndex: nextStage.timelineSlot,
+                        chapterTitle: nextStage.markerLabel,
+                        markerKind: nextStage.markerKind,
+                        at: liveStart
+                    )
+                    self.lastTickTime = liveStart
+                    if shouldResume && self.canStartPrompt {
+                        self.startPrompt()
+                    }
+                }
+            )
+        } else {
+            // Final Hook -> Main Body: seamless 0-second transition into body pages.
+            transitionToStage(
+                nextIndex,
+                at: timestamp,
+                autoResumeIfRunning: isPromptRunning || captureBridge.isRecording
+            )
+        }
+    }
+
     private func startProgressTimer() {
         progressTimer?.invalidate()
-        lastTickTime = ProcessInfo.processInfo.systemUptime
+        lastTickTime = nowClock()
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.tick() }
         }
@@ -1625,8 +2013,8 @@ final class PromptSessionController {
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    private func tick() {
-        let now = ProcessInfo.processInfo.systemUptime
+    func tick() {
+        let now = nowClock()
         defer { lastTickTime = now }
         guard isPromptRunning, !isUserScrolling, !isFinished, !isPreRollActive, !isInlineEditing, !isReviewingMultiTake else { return }
         let elapsed = min(0.25, max(0, now - (lastTickTime ?? now)))
@@ -1668,6 +2056,8 @@ final class PromptSessionController {
             }
         }
 
+        // Always flush pacing and timeline progress BEFORE checking hook stage completion
+        // so the final word of each hook is committed before transitioning.
         let currentOffset = effectiveCharacterCount
         if currentOffset != lastPacedCharacterOffset {
             let isRetake = currentOffset < lastPacedCharacterOffset
@@ -1682,6 +2072,12 @@ final class PromptSessionController {
                 at: now,
                 isRetake: isRetake
             )
+        }
+
+        if isCurrentStageTextComplete,
+           let plan = hookSessionPlan,
+           plan.shouldAutoAdvanceAfterHook(at: currentStageIndex) {
+            advanceAfterHookStageCompleted(at: now)
         }
     }
 

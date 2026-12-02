@@ -18,6 +18,8 @@ class NotchPreviewController {
     private var originalFrame: NSRect?
     private var cursorTimer: AnyCancellable?
     private var trackingSettings: NotchSettings?
+    private var previewLibrary: ScriptLibraryStore?
+    private var previewMenuBarHeight: CGFloat = 0
     private var animationToken: UInt64 = 0
 
     func updateAppearance(_ appearance: AppAppearance) {
@@ -26,9 +28,17 @@ class NotchPreviewController {
         panel?.appearance = nsAppearance
     }
 
-    func show(settings: NotchSettings) {
-        // If panel already exists, refresh appearance and re-show it
+    func show(settings: NotchSettings, library: ScriptLibraryStore? = nil) {
+        // If panel already exists, refresh appearance (and rootView if library changed) and re-show it
         if let panel {
+            if let library, library !== previewLibrary {
+                previewLibrary = library
+                hostingView?.rootView = NotchPreviewContent(
+                    settings: settings,
+                    menuBarHeight: previewMenuBarHeight,
+                    library: library
+                )
+            }
             updateAppearance(settings.appAppearance)
             panel.orderFront(nil)
             return
@@ -38,6 +48,8 @@ class NotchPreviewController {
         let screenFrame = screen.frame
         let visibleFrame = screen.visibleFrame
         let menuBarHeight = screenFrame.maxY - visibleFrame.maxY
+        previewMenuBarHeight = menuBarHeight
+        previewLibrary = library
 
         let maxWidth = NotchSettings.maxWidth
         let maxHeight = menuBarHeight + NotchSettings.maxHeight + 40
@@ -45,7 +57,11 @@ class NotchPreviewController {
         let xPosition = screenFrame.midX - maxWidth / 2
         let yPosition = screenFrame.maxY - maxHeight
 
-        let content = NotchPreviewContent(settings: settings, menuBarHeight: menuBarHeight)
+        let content = NotchPreviewContent(
+            settings: settings,
+            menuBarHeight: menuBarHeight,
+            library: library
+        )
         let hostingView = NSHostingView(rootView: content)
         hostingView.appearance = settings.appAppearance.nsAppearance
         self.hostingView = hostingView
@@ -81,6 +97,7 @@ class NotchPreviewController {
         hostingView = nil
         originalFrame = nil
         trackingSettings = nil
+        previewLibrary = nil
     }
 
     var isAtCursor: Bool { originalFrame != nil }
@@ -178,26 +195,30 @@ struct NotchPreviewContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     let menuBarHeight: CGFloat
+    var library: ScriptLibraryStore? = nil
 
     private var darkPalette: DantePalette { DantePalette(colorScheme: .dark) }
     private var floatingPalette: DantePalette { DantePalette(colorScheme: colorScheme) }
 
-    private static let previewText = """
+    static let previewText = """
     Good morning, and thank you for being here. [smile]
 
-    Today I want to share a simple idea: clear communication begins when we **slow down** and connect with one person at a time. The words matter, but the space between them matters too. [pause]
+    Today I want to share a simple idea in Dante: clear communication begins when we **slow down** and connect with one person at a time. The words matter, but the space between them matters too. [pause]
 
-    Take a breath, look into the camera, and let **each sentence land**. [look at camera] When we speak with calm and purpose, even a complex message becomes easier to understand.
+    Take a breath, look into the camera, and let **each sentence land**. [look at camera] When we speak with calm and purpose, even a complex walkthrough in DaVinci Resolve becomes easier to understand.
 
     So keep your pace steady, trust the story, and bring the message home. Thank you for listening. [nod]
     """
-    private static let previewScript = PromptScript(previewText)
+    static let previewScript = PromptScript(previewText)
     private static let previewWords = previewScript.words.map(\.text)
     private static let paragraphBreaks = paragraphBreakWordIndices(in: previewText)
     private static let wordTrackingAnchorWordIndex = 18
-    private static let highlightedCount = previewWords
-        .prefix(wordTrackingAnchorWordIndex)
-        .reduce(0) { $0 + $1.count + 1 }
+    private static let highlightedCount: Int = {
+        guard wordTrackingAnchorWordIndex < previewScript.words.count else {
+            return previewScript.characterCount
+        }
+        return previewScript.words[wordTrackingAnchorWordIndex].characterRange.lowerBound
+    }()
 
     @State private var previewWordProgress = 0.0
     @State private var previewCycle = 0
@@ -208,6 +229,32 @@ struct NotchPreviewContent: View {
     // Phase 2: detach from top (0=stuck to top, 1=moved down + rounded)
     @State private var offsetPhase: CGFloat = 0
     @State private var modeTransitionTask: Task<Void, Never>?
+    @State private var cachedPhoneticHints: [Int: String]
+    @State private var cachedPhoneticHintsRevision: Int = 1
+
+    init(settings: NotchSettings, menuBarHeight: CGFloat, library: ScriptLibraryStore? = nil) {
+        self.settings = settings
+        self.menuBarHeight = menuBarHeight
+        self.library = library
+        _cachedPhoneticHints = State(
+            initialValue: SettingsPhoneticPreviewSample.resolvedHints(
+                for: Self.previewScript,
+                showPhoneticHints: settings.showPhoneticHints,
+                userDictionary: library?.pronunciationDictionary
+            )
+        )
+    }
+
+    private func refreshCachedPhoneticHints() {
+        let updated = SettingsPhoneticPreviewSample.resolvedHints(
+            for: Self.previewScript,
+            showPhoneticHints: settings.showPhoneticHints,
+            userDictionary: library?.pronunciationDictionary
+        )
+        guard updated != cachedPhoneticHints else { return }
+        cachedPhoneticHints = updated
+        cachedPhoneticHintsRevision &+= 1
+    }
 
     private var readingPreviewLayoutIdentity: String {
         [
@@ -367,7 +414,10 @@ struct NotchPreviewContent: View {
                                 isDarkSurface: isDarkPreviewSurface,
                                 isTranslucentSurface: !isPinned && settings.floatingGlassEffect
                             ),
-                            isDarkSurface: isDarkPreviewSurface
+                            isDarkSurface: isDarkPreviewSurface,
+                            phoneticHints: cachedPhoneticHints,
+                            phoneticHintsRevision: cachedPhoneticHintsRevision,
+                            isTranslucentSurface: isTransparent || (!isPinned && settings.floatingGlassEffect)
                         )
                         .id("\(readingPreviewLayoutIdentity)|\(previewCycle)")
                         .padding(.top, textTopPadding)
@@ -440,6 +490,12 @@ struct NotchPreviewContent: View {
             previewWordProgress = 0
             previewCycle &+= 1
         }
+        .onChange(of: settings.showPhoneticHints) { _, _ in
+            refreshCachedPhoneticHints()
+        }
+        .onChange(of: library?.pronunciationDictionary) { _, _ in
+            refreshCachedPhoneticHints()
+        }
     }
 }
 
@@ -447,14 +503,18 @@ struct NotchPreviewContent: View {
 
 enum SettingsModalSheet: Identifiable {
     case guidanceTest(SpeechEngine)
+    case paceCalibration
     case modelManager
     case acknowledgements
+    case pronunciationDictionary
 
     var id: String {
         switch self {
         case .guidanceTest(let engine): return "guidanceTest.\(engine.rawValue)"
+        case .paceCalibration:          return "paceCalibration"
         case .modelManager:             return "modelManager"
         case .acknowledgements:         return "acknowledgements"
+        case .pronunciationDictionary:  return "pronunciationDictionary"
         }
     }
 }
@@ -662,10 +722,35 @@ struct SettingsView: View {
                 switch sheet {
                 case .guidanceTest(let engine):
                     GuidanceTestSheet(engine: engine)
+                case .paceCalibration:
+                    PaceCalibrationSheet(settings: settings) { calibratedWPM in
+                        let previous = settings.applyCalibratedBaselineWPM(
+                            calibratedWPM,
+                            activePresetID: library.activeScript?.presetID
+                        )
+                        library.applyCalibratedBaselineWPM(calibratedWPM, previousBaselineWPM: previous)
+                    }
                 case .modelManager:
                     ModelManagerSheet(settings: settings)
                 case .acknowledgements:
                     OpenSourceLicensesView()
+                case .pronunciationDictionary:
+                    PronunciationEditorSheet(
+                        scriptID: library.selectedScriptID,
+                        rawScriptText: service.pages.joined(separator: "\n\n"),
+                        localeIdentifier: LocalizedNarrationCoordinator.effectiveLocale(
+                            scriptLocaleIdentifier: library.activeScript?.localeIdentifier,
+                            globalSpeechLocale: settings.speechLocale
+                        ),
+                        dictionary: Binding(
+                            get: { library.pronunciationDictionary },
+                            set: { _ in }
+                        ),
+                        onSave: { updated in
+                            library.savePronunciationDictionary(updated)
+                            service.refreshPronunciationHintsForActiveSession()
+                        }
+                    )
                 }
             }
             .preferredColorScheme(settings.appAppearance.colorScheme)
@@ -674,7 +759,11 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) { }
             Button("Reset", role: .destructive) {
                 withAnimation(.easeInOut(duration: 0.2)) {
+                    let previousBaseline = settings.calibratedBaselineWPM
                     settings.resetToDefaults()
+                    if previousBaseline != nil {
+                        library.applyCalibratedBaselineWPM(nil, previousBaselineWPM: previousBaseline)
+                    }
                     #if !APP_STORE
                     updateController.resetPreferencesToDefaults()
                     #endif
@@ -731,7 +820,11 @@ struct SettingsView: View {
         .onChange(of: service.directorIsReading) { _, _ in
             syncPreviewVisibility()
         }
-        .onChange(of: service.isPrompterActive) { _, _ in
+        .onChange(of: service.isPrompterActive) { _, active in
+            if active, case .paceCalibration = activeSheet {
+                DictationManager.stopAllActive()
+                activeSheet = nil
+            }
             syncPreviewVisibility()
         }
         .onChange(of: settings.appAppearance) { _, newAppearance in
@@ -761,7 +854,7 @@ struct SettingsView: View {
                 previewCursorTask?.cancel()
                 previewController.dismiss()
             } else {
-                previewController.show(settings: settings)
+                previewController.show(settings: settings, library: library)
                 if mode == .floating && settings.followCursorWhenUndocked {
                     previewController.animateToCursor(settings: settings)
                 } else if previewController.isAtCursor {
@@ -1323,7 +1416,10 @@ struct SettingsView: View {
             set: { newID in
                 let preset = CreatorPreset.preset(for: newID)
                 settings.apply(preset: preset)
-                library.updateActiveMetadata(targetWPM: preset.targetWPM, presetID: .some(preset.id))
+                library.updateActiveMetadata(
+                    targetWPM: settings.effectiveTargetWPM(for: preset),
+                    presetID: .some(preset.id)
+                )
             }
         )
         let checklistVisibleBinding = Binding<Bool>(
@@ -1533,6 +1629,26 @@ struct SettingsView: View {
 
                 SettingsRowDivider(palette: palette)
 
+                PaceCalibrationSettingsRow(
+                    settings: settings,
+                    isPrompterActive: isPrompterActive,
+                    palette: palette,
+                    onCalibrate: {
+                        guard !isPrompterActive else { return }
+                        DictationManager.stopAllActive()
+                        activeSheet = .paceCalibration
+                    },
+                    onReset: {
+                        let previous = settings.applyCalibratedBaselineWPM(
+                            nil,
+                            activePresetID: library.activeScript?.presetID
+                        )
+                        library.applyCalibratedBaselineWPM(nil, previousBaselineWPM: previous)
+                    }
+                )
+
+                SettingsRowDivider(palette: palette)
+
                 SettingsToggleRow(
                     title: "Hide from screen sharing",
                     subtitle: "Keep the teleprompter invisible during video calls and desktop recordings.",
@@ -1614,7 +1730,10 @@ struct SettingsView: View {
                     highlightColor: settings.fontColorPreset,
                     cueColor: settings.cueColorPreset,
                     cueBrightness: settings.cueBrightness,
-                    palette: palette
+                    palette: palette,
+                    emphasisColorPreset: settings.emphasisColorPreset,
+                    showPhoneticHints: settings.showPhoneticHints,
+                    pronunciationDictionary: library.pronunciationDictionary
                 )
                 .padding(14)
 
@@ -2067,6 +2186,33 @@ struct SettingsView: View {
                     isOn: $settings.showLastSpokenWords,
                     palette: palette
                 )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsToggleRow(
+                    title: "Show phonetic guides on teleprompter",
+                    subtitle: "Display subtle phonetic pronunciation guides above matched custom dictionary terms.",
+                    icon: "character.book.closed",
+                    isOn: $settings.showPhoneticHints,
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Pronunciation dictionary",
+                    subtitle: "Manage personal and per-script phonetic guides and Smart Follow speech aliases.",
+                    icon: "book.closed",
+                    palette: palette
+                ) {
+                    let entryCount = library.pronunciationDictionary.activeEntries.count
+                    Button("Manage (\(entryCount))…") {
+                        activeSheet = .pronunciationDictionary
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Manage Pronunciation Dictionary, \(entryCount) entries")
+                }
             }
 
             SettingsSection(title: "Reading ergonomics", palette: palette) {
@@ -2080,7 +2226,9 @@ struct SettingsView: View {
                     marginPercent: settings.readingMarginPercent,
                     lineSpacingMultiplier: settings.lineSpacingMultiplier,
                     eyeLineIndicatorStyle: settings.eyeLineIndicatorStyle,
-                    emphasisColorPreset: settings.emphasisColorPreset
+                    emphasisColorPreset: settings.emphasisColorPreset,
+                    showPhoneticHints: settings.showPhoneticHints,
+                    pronunciationDictionary: library.pronunciationDictionary
                 )
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -2626,7 +2774,7 @@ struct SettingsView: View {
             previewController.dismiss()
             return
         }
-        previewController.show(settings: settings)
+        previewController.show(settings: settings, library: library)
         if settings.followCursorWhenUndocked && settings.overlayMode == .floating {
             previewCursorTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(100))

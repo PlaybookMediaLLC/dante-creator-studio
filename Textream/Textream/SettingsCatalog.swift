@@ -254,6 +254,15 @@ enum SettingsSearchIndex {
             icon: "gauge.with.needle"
         ),
         SettingsSearchItem(
+            id: "general.calibratePace",
+            tab: .general,
+            section: "Live session",
+            title: "Calibrate My Pace (30-Second WPM Test)",
+            subtitle: "Measure your natural speaking speed with a guided 30-second read-aloud to calibrate script duration estimates and Pacing Coach targets.",
+            keywords: ["calibrate", "calibration", "pace", "wpm", "30-second", "30", "seconds", "baseline", "speaking speed", "natural", "pacing coach", "duration"],
+            icon: "gauge.with.needle"
+        ),
+        SettingsSearchItem(
             id: "general.markdownImport",
             tab: .general,
             section: "Script import",
@@ -483,6 +492,15 @@ enum SettingsSearchIndex {
             subtitle: "Display recently recognized words while Word Tracking is active.",
             keywords: ["spoken", "transcript", "caption", "recognized", "feedback"],
             icon: "captions.bubble"
+        ),
+        SettingsSearchItem(
+            id: "reading.showPhoneticHints",
+            tab: .reading,
+            section: "Layout & alignment",
+            title: "Show Phonetic Guides on Teleprompter",
+            subtitle: "Display subtle phonetic pronunciation guides above matched custom dictionary terms.",
+            keywords: ["phonetic", "dictionary", "ruby", "pronunciation", "guides", "aliases", "brand", "names"],
+            icon: "character.book.closed"
         ),
         SettingsSearchItem(
             id: "reading.speakability",

@@ -4,7 +4,8 @@
 //
 //  Keyboard-accessible (`⇧⌘P`) custom pronunciation & speakability quick-fix sheet (`#97`, `#29`, `#39`).
 //  Surfaces `SpeakabilityAnalyzer` OOV/acronym warnings, supports personal & per-project overrides,
-//  validates custom IPA against Kokoro Misaki rules, and never mutates displayed script spelling.
+//  teleprompter phonetic guides (`displayPhoneticHint`), Smart Follow ASR aliases, explicit edit-in-place,
+//  Kokoro Misaki IPA validation, and never mutates displayed script spelling.
 //
 
 import DanteSynthesisKit
@@ -21,12 +22,16 @@ struct PronunciationEditorSheet: View {
     @Binding var dictionary: PronunciationDictionary
     let onSave: (PronunciationDictionary) -> Void
 
+    @State private var editingEntryID: UUID? = nil
     @State private var term: String = ""
+    @State private var displayPhoneticHint: String = ""
+    @State private var asrAliasesText: String = ""
     @State private var spokenAlias: String = ""
     @State private var ipaOverride: String = ""
-    @State private var asrAliasesText: String = ""
-    @State private var isProjectScoped: Bool = true
+    @State private var isProjectScoped: Bool = false
+    @State private var showTTSOverrides: Bool = false
     @State private var validationError: String?
+    @State private var scrollToFormRevision: Int = 0
     @State private var speakabilityReport: SpeakabilityReport = SpeakabilityReport(
         issues: [],
         totalSpokenWords: 0,
@@ -37,34 +42,51 @@ struct PronunciationEditorSheet: View {
 
     private var palette: DantePalette { DantePalette(colorScheme: colorScheme) }
 
+    private var editingEntry: PronunciationEntry? {
+        guard let editingEntryID else { return nil }
+        return dictionary.entries.first(where: { $0.id == editingEntryID && !$0.isDeleted })
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if !speakabilityReport.issues.isEmpty {
-                        speakabilityCard
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if !speakabilityReport.issues.isEmpty {
+                            speakabilityCard
+                        }
+                        entryFormCard
+                            .id("entryFormCard")
+                        existingEntriesCard
                     }
-                    entryFormCard
-                    existingEntriesCard
+                    .padding(20)
                 }
-                .padding(20)
+                .onChange(of: scrollToFormRevision) { _, _ in
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo("entryFormCard", anchor: .top)
+                    }
+                }
             }
             .background(palette.canvasBackground)
             .navigationTitle("Pronunciations & Speakability")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
             }
             .onAppear {
                 refreshSpeakabilityReport()
             }
-            .onChange(of: dictionary) { _, _ in
+            .onChange(of: dictionary) { _, updated in
                 refreshSpeakabilityReport()
+                if let currentID = editingEntryID,
+                   !updated.entries.contains(where: { $0.id == currentID && !$0.isDeleted }) {
+                    resetForm()
+                }
             }
         }
         #if os(macOS)
-        .frame(minWidth: 520, minHeight: 500)
+        .frame(minWidth: 540, minHeight: 540)
         #endif
     }
 
@@ -119,8 +141,7 @@ struct PronunciationEditorSheet: View {
     private func configureIssueButton(_ issue: SpeakabilityIssue) -> some View {
         if issue.kind.offersPronunciationQuickFix {
             Button {
-                term = issue.term
-                validationError = nil
+                configureTermFromSpeakability(issue.term)
             } label: {
                 Text("Configure")
                     .font(.caption)
@@ -128,65 +149,145 @@ struct PronunciationEditorSheet: View {
                     .padding(.horizontal, 10)
             }
             .buttonStyle(.bordered)
+            .accessibilityLabel("Configure pronunciation for \(issue.term)")
         }
     }
 
     private var entryFormCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Add or Update Pronunciation")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(palette.textPrimary)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(editingEntry != nil ? "Edit Pronunciation" : "Add Pronunciation")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                if editingEntry != nil {
+                    Button {
+                        resetForm()
+                    } label: {
+                        Text("Cancel Edit")
+                            .font(.caption.weight(.medium))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Cancel editing pronunciation")
+                }
+            }
+
+            if let editingEntry {
+                HStack(spacing: 6) {
+                    Image(systemName: "pencil.circle.fill")
+                        .foregroundStyle(palette.accentText)
+                    Text("Editing “\(editingEntry.term)”")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.textSecondary)
+                }
+            }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Script term")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.textSecondary)
-                TextField("e.g. DaVinci, Kubernetes, C++", text: $term)
+                TextField("e.g. NVIDIA, Kubernetes, DaVinci Resolve", text: $term)
                     .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Script term")
+                    .accessibilityHint("Exact word or phrase as written in your script")
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Spoken alias for TTS")
+                Text("Phonetic guide (shown above word on teleprompter)")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.textSecondary)
-                TextField("e.g. Da Vinchi", text: $spokenAlias)
+                TextField("e.g. en-VID-ee-uh, koo-ber-NET-eez", text: $displayPhoneticHint)
                     .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Phonetic guide shown above word on teleprompter")
+                    .accessibilityHint("Subtle phonetic annotation displayed above matched words while reading")
+            }
+
+            let trimmedTerm = PronunciationEntryLimits.sanitizeTerm(term)
+            let trimmedHint = PronunciationEntryLimits.sanitizeText(
+                displayPhoneticHint,
+                maxLength: PronunciationEntryLimits.maxDisplayPhoneticHintLength
+            )
+            if !trimmedTerm.isEmpty && !trimmedHint.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Teleprompter preview")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textSecondary)
+                    VStack(spacing: 1) {
+                        Text(trimmedHint)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accentText)
+                        Text(trimmedTerm)
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Teleprompter preview: \(trimmedTerm), pronounced \(trimmedHint)")
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Optional Misaki / IPA (no periods)")
+                Text("Speech recognition aliases (comma-separated, optional)")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.textSecondary)
-                TextField("e.g. ʤˈɪf", text: $ipaOverride)
+                TextField("e.g. en vidia, in vidia, kube er net ease", text: $asrAliasesText)
                     .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Speech recognition aliases, comma-separated")
+                    .accessibilityHint("Alternate transcriptions recognized by Smart Follow without stalling")
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Optional Smart Follow ASR aliases (comma-separated)")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.textSecondary)
-                TextField("e.g. da vinci, divinchi", text: $asrAliasesText)
-                    .textFieldStyle(.roundedBorder)
+            DisclosureGroup("Voiceover & TTS Overrides (Optional)", isExpanded: $showTTSOverrides) {
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Spoken alias for TTS")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.textSecondary)
+                        TextField("e.g. En Vidia, Da Vinchi", text: $spokenAlias)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Spoken alias for text-to-speech")
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Misaki / IPA override (no periods)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.textSecondary)
+                        TextField("e.g. ʤˈɪf", text: $ipaOverride)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Misaki or IPA override")
+                    }
+                }
+                .padding(.top, 8)
             }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(palette.textSecondary)
 
             if scriptID != nil {
                 Toggle("Apply only to this script (Project override)", isOn: $isProjectScoped)
                     .font(.caption)
+                    .accessibilityHint("When off, this term syncs in your personal dictionary across all scripts")
             }
 
             if let validationError {
                 Label(validationError, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(palette.statusDanger)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Validation error: \(validationError)")
             }
 
             Button {
                 saveEntry()
             } label: {
-                Label("Save Pronunciation", systemImage: "checkmark.circle.fill")
-                    .frame(minWidth: 44, minHeight: 44)
-                    .padding(.horizontal, 14)
+                Label(
+                    editingEntry != nil ? "Update Pronunciation" : "Save Pronunciation",
+                    systemImage: "checkmark.circle.fill"
+                )
+                .frame(minWidth: 44, minHeight: 44)
+                .padding(.horizontal, 14)
             }
             .buttonStyle(.borderedProminent)
             .disabled(term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -201,7 +302,7 @@ struct PronunciationEditorSheet: View {
 
     private var existingEntriesCard: some View {
         let resolved = dictionary.resolvedEntries(for: scriptID, localeIdentifier: localeIdentifier)
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 10) {
             Text("Active Dictionary (\(resolved.count))")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.textPrimary)
@@ -212,30 +313,18 @@ struct PronunciationEditorSheet: View {
                     .foregroundStyle(palette.textSecondary)
             } else {
                 ForEach(resolved) { entry in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(entry.term)
-                                .font(.caption.weight(.semibold))
-                            let detail = [entry.synthesisSpokenAlias, entry.synthesisIPA]
-                                .compactMap { $0 }
-                                .filter { !$0.isEmpty }
-                                .joined(separator: " · ")
-                            if !detail.isEmpty {
-                                Text(detail)
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.textSecondary)
-                            }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .center, spacing: 10) {
+                            entrySummary(entry)
+                            Spacer(minLength: 8)
+                            entryActionButtons(entry)
                         }
-                        Spacer()
-                        Button(role: .destructive) {
-                            deleteEntry(entry)
-                        } label: {
-                            Image(systemName: "trash")
-                                .frame(minWidth: 44, minHeight: 44)
+                        VStack(alignment: .leading, spacing: 6) {
+                            entrySummary(entry)
+                            entryActionButtons(entry)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Delete pronunciation for \(entry.term)")
                     }
+                    .padding(.vertical, 4)
                 }
             }
         }
@@ -247,9 +336,111 @@ struct PronunciationEditorSheet: View {
         )
     }
 
+    private func entrySummary(_ entry: PronunciationEntry) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(entry.term)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                Text(entry.scope == .personal ? "Personal" : "Project")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(palette.canvasBackground, in: Capsule())
+            }
+            if let hint = entry.displayPhoneticHint, !hint.isEmpty {
+                Text(hint)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.accentText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !entry.asrRecognitionAliases.isEmpty {
+                Text("Aliases: \(entry.asrRecognitionAliases.joined(separator: ", "))")
+                    .font(.caption)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            let ttsDetail = [entry.synthesisSpokenAlias, entry.synthesisIPA]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+            if !ttsDetail.isEmpty {
+                Text("TTS: \(ttsDetail)")
+                    .font(.caption2)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func entryActionButtons(_ entry: PronunciationEntry) -> some View {
+        HStack(spacing: 4) {
+            Button {
+                beginEditing(entry)
+            } label: {
+                Image(systemName: "pencil")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Edit pronunciation for \(entry.term)")
+
+            Button(role: .destructive) {
+                deleteEntry(entry)
+            } label: {
+                Image(systemName: "trash")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Delete pronunciation for \(entry.term)")
+        }
+    }
+
+    private func beginEditing(_ entry: PronunciationEntry) {
+        editingEntryID = entry.id
+        term = entry.term
+        displayPhoneticHint = entry.displayPhoneticHint ?? ""
+        asrAliasesText = entry.asrRecognitionAliases.joined(separator: ", ")
+        spokenAlias = entry.synthesisSpokenAlias ?? ""
+        ipaOverride = entry.synthesisIPA ?? ""
+        isProjectScoped = (entry.scope != .personal)
+        showTTSOverrides = (entry.synthesisSpokenAlias != nil || entry.synthesisIPA != nil)
+        validationError = nil
+        scrollToFormRevision &+= 1
+    }
+
+    private func configureTermFromSpeakability(_ suggestedTerm: String) {
+        let normalizedKey = PronunciationEntryLimits.sanitizeTerm(suggestedTerm).lowercased()
+        let resolved = dictionary.resolvedEntries(for: scriptID, localeIdentifier: localeIdentifier)
+        if let existing = resolved.first(where: { $0.normalizedTermKey == normalizedKey }) {
+            beginEditing(existing)
+        } else {
+            resetForm()
+            term = suggestedTerm
+            scrollToFormRevision &+= 1
+        }
+    }
+
+    private func resetForm() {
+        editingEntryID = nil
+        term = ""
+        displayPhoneticHint = ""
+        asrAliasesText = ""
+        spokenAlias = ""
+        ipaOverride = ""
+        isProjectScoped = false
+        showTTSOverrides = false
+        validationError = nil
+    }
+
     private func saveEntry() {
-        let cleanTerm = term.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTerm.isEmpty else { return }
+        let cleanTerm = PronunciationEntryLimits.sanitizeTerm(term)
+        guard !cleanTerm.isEmpty else {
+            validationError = "Script term cannot be empty."
+            return
+        }
 
         var validatedIPA: String?
         let rawIPA = ipaOverride.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -265,41 +456,60 @@ struct PronunciationEditorSheet: View {
             }
         }
 
-        let aliases = asrAliasesText
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let scope: PronunciationScope = (isProjectScoped && scriptID != nil) ? .project(scriptID!) : .personal
-        let trimmedSpoken = spokenAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHint = PronunciationEntryLimits.sanitizeText(
+            displayPhoneticHint,
+            maxLength: PronunciationEntryLimits.maxDisplayPhoneticHintLength
+        )
+        let aliases = PronunciationEntryLimits.sanitizeAliases(
+            asrAliasesText
+                .split(separator: ",")
+                .map { String($0) }
+        )
+        let cleanSpoken = PronunciationEntryLimits.sanitizeText(
+            spokenAlias,
+            maxLength: PronunciationEntryLimits.maxSynthesisSpokenAliasLength
+        )
 
+        guard !cleanHint.isEmpty || !aliases.isEmpty || !cleanSpoken.isEmpty || validatedIPA != nil else {
+            validationError = "Add a phonetic guide, speech recognition alias, or TTS override."
+            return
+        }
+
+        let scope: PronunciationScope
+        if isProjectScoped, let scriptID {
+            scope = .project(scriptID)
+        } else {
+            scope = .personal
+        }
+
+        let existing = editingEntry
         let newEntry = PronunciationEntry(
+            id: existing?.id ?? UUID(),
             term: cleanTerm,
+            displayPhoneticHint: cleanHint.isEmpty ? nil : cleanHint,
             asrRecognitionAliases: aliases,
-            synthesisSpokenAlias: trimmedSpoken.isEmpty ? nil : trimmedSpoken,
+            synthesisSpokenAlias: cleanSpoken.isEmpty ? nil : cleanSpoken,
             synthesisIPA: validatedIPA,
-            localeIdentifier: localeIdentifier,
+            mandarinPinyin: existing?.mandarinPinyin,
+            mandarinBopomofo: existing?.mandarinBopomofo,
+            localeIdentifier: existing?.localeIdentifier ?? localeIdentifier,
             scope: scope
         )
 
         var updated = dictionary
-        updated.upsert(newEntry, mergeAliasesOnly: false)
+        updated.upsert(newEntry, replacingID: existing?.id, mergeAliasesOnly: false)
         dictionary = updated
         onSave(updated)
-
-        term = ""
-        spokenAlias = ""
-        ipaOverride = ""
-        asrAliasesText = ""
-        validationError = nil
+        resetForm()
     }
 
     private func deleteEntry(_ entry: PronunciationEntry) {
         var updated = dictionary
-        if let idx = updated.entries.firstIndex(where: { $0.id == entry.id }) {
-            updated.entries[idx].deletedAt = Date()
-            updated.entries[idx].updatedAt = Date()
-        }
+        updated.deleteEntry(id: entry.id)
         dictionary = updated
         onSave(updated)
+        if editingEntryID == entry.id {
+            resetForm()
+        }
     }
 }

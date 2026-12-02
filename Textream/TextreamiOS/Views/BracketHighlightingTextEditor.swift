@@ -2,6 +2,49 @@ import Foundation
 import SwiftUI
 import UIKit
 
+private final class SnippetAwareTextView: UITextView {
+    var isSlashMenuActive: Bool = false
+    var onSlashKeyCommand: ((SlashCommandKeyEvent) -> Bool)?
+
+    private lazy var slashKeyCommands: [UIKeyCommand] = {
+        let specs: [(String, Selector)] = [
+            (UIKeyCommand.inputUpArrow, #selector(handleSlashMoveUp)),
+            (UIKeyCommand.inputDownArrow, #selector(handleSlashMoveDown)),
+            ("\r", #selector(handleSlashConfirm)),
+            ("\t", #selector(handleSlashConfirm)),
+            (UIKeyCommand.inputEscape, #selector(handleSlashDismiss))
+        ]
+        return specs.map { input, action in
+            let cmd = UIKeyCommand(input: input, modifierFlags: [], action: action)
+            cmd.wantsPriorityOverSystemBehavior = true
+            return cmd
+        }
+    }()
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard isSlashMenuActive, markedTextRange == nil else {
+            return super.keyCommands
+        }
+        return slashKeyCommands + (super.keyCommands ?? [])
+    }
+
+    @objc private func handleSlashMoveUp() {
+        _ = onSlashKeyCommand?(.moveUp)
+    }
+
+    @objc private func handleSlashMoveDown() {
+        _ = onSlashKeyCommand?(.moveDown)
+    }
+
+    @objc private func handleSlashConfirm() {
+        _ = onSlashKeyCommand?(.confirm)
+    }
+
+    @objc private func handleSlashDismiss() {
+        _ = onSlashKeyCommand?(.dismiss)
+    }
+}
+
 /// A plain-text script editor that presents balanced bracket cues with the
 /// same visual treatment as the macOS editor, plus optional live Speakability
 /// underlines, tap-to-inspect hit-testing, and undoable spoken-line formatting.
@@ -34,6 +77,14 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
     var onAccessibilityFormat: (() -> Void)? = nil
     var onAccessibilityInspect: (() -> Void)? = nil
 
+    // Slash-command reusable snippets integration (appended strictly at end with defaults)
+    var isSlashMenuOpen: Bool = false
+    var slashInsertRequest: SlashSnippetInsertCommand? = nil
+    var onSlashMatchChanged: ((SlashCommandMatch?) -> Void)? = nil
+    var onSlashKeyCommand: ((SlashCommandKeyEvent) -> Bool)? = nil
+    var onConsumeSlashInsertRequest: ((UUID) -> Void)? = nil
+    var onAccessibilityInsertSnippet: (() -> Void)? = nil
+
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
     }
@@ -41,7 +92,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         // Opt in to TextKit 1 at creation time. The editor updates attributes
         // in place, and this avoids a runtime compatibility-mode transition.
-        let textView = UITextView(usingTextLayoutManager: false)
+        let textView = SnippetAwareTextView(usingTextLayoutManager: false)
         textView.delegate = context.coordinator
         textView.backgroundColor = .clear
         textView.isEditable = true
@@ -112,6 +163,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         private var lastHandledFormatRequestID: UUID?
         private var lastHandledUndoRequestID: UUID?
         private var lastHandledFocusRequestID: UUID?
+        private var lastHandledSlashInsertRequestID: UUID?
         private var lastReportedHasSelection: Bool?
         private var lastReportedSelectionRange: NSRange?
         private var fallbackUndoSnapshot: FallbackUndoSnapshot?
@@ -135,6 +187,14 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         func updateAccessibilityCustomActions(on textView: UITextView) {
             let hasContent = parent.text.contains(where: { !$0.isWhitespace && !$0.isNewline })
             var actions: [UIAccessibilityCustomAction] = []
+            if parent.onAccessibilityInsertSnippet != nil {
+                actions.append(
+                    UIAccessibilityCustomAction(name: "Insert Snippet") { [weak self] _ in
+                        self?.parent.onAccessibilityInsertSnippet?()
+                        return true
+                    }
+                )
+            }
             if hasContent, parent.onAccessibilityFormat != nil {
                 actions.append(
                     UIAccessibilityCustomAction(name: "Format for Teleprompter") { [weak self] _ in
@@ -158,6 +218,11 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             isUpdatingFromSwiftUI = true
             defer { isUpdatingFromSwiftUI = false }
 
+            if let snippetView = textView as? SnippetAwareTextView {
+                snippetView.isSlashMenuActive = parent.isSlashMenuOpen
+                snippetView.onSlashKeyCommand = parent.onSlashKeyCommand
+            }
+
             let font = UIFont.preferredFont(
                 forTextStyle: .body,
                 compatibleWith: textView.traitCollection
@@ -180,6 +245,9 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 textView.undoManager?.removeAllActions()
                 fallbackUndoSnapshot = nil
                 clearPlaybackOverlays()
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.onSlashMatchChanged?(nil)
+                }
             }
 
             // Cache SwiftUI @Environment(\.colorSchemeContrast) strictly inside updateUIView.
@@ -249,6 +317,15 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                     self.performFocus(req, on: textView)
                 }
             }
+
+            // Handle one-shot Slash-Command Snippet insertion asynchronously outside updateUIView.
+            if let req = parent.slashInsertRequest, lastHandledSlashInsertRequestID != req.id {
+                lastHandledSlashInsertRequestID = req.id
+                DispatchQueue.main.async { [weak self, weak textView] in
+                    guard let self, let textView else { return }
+                    self.performSlashInsert(req, on: textView)
+                }
+            }
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -263,7 +340,12 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             // Attribute mutations during a marked-text composition can break
             // multilingual keyboards. The final delegate callback after the
             // composition is committed applies the cue treatment instead.
-            guard textView.markedTextRange == nil else { return }
+            guard textView.markedTextRange == nil else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.onSlashMatchChanged?(nil)
+                }
+                return
+            }
             let newLength = textView.textStorage.length
             let isLarge = newLength > Self.paragraphScopeThreshold
             let isMultiParagraphPaste = abs(newLength - lastStyledLength) > 80
@@ -290,6 +372,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 ),
                 fullDocument: shouldStyleFull
             )
+            reportSlashMatch(for: textView)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -318,6 +401,24 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 }
             }
             reportSelectionState(hasSelection: hasSelection, selectionRange: selectionToReport)
+            reportSlashMatch(for: textView)
+        }
+
+        private func reportSlashMatch(for textView: UITextView) {
+            guard parent.onSlashMatchChanged != nil else { return }
+            guard textView.markedTextRange == nil else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.onSlashMatchChanged?(nil)
+                }
+                return
+            }
+            let match = SlashCommandDetector.activeMatch(
+                in: (textView.text ?? "") as NSString,
+                selectionUTF16: textView.selectedRange
+            )
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.onSlashMatchChanged?(match)
+            }
         }
 
         private func reportSelectionState(hasSelection: Bool, selectionRange: NSRange?) {
@@ -340,6 +441,9 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         func textViewDidEndEditing(_ textView: UITextView) {
             if parent.isFocused {
                 parent.isFocused = false
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.onSlashMatchChanged?(nil)
             }
             guard textView.markedTextRange == nil else { return }
             applyHighlighting(
@@ -627,6 +731,75 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             )
         }
 
+        func performSlashInsert(_ command: SlashSnippetInsertCommand, on textView: UITextView) {
+            defer { parent.onConsumeSlashInsertRequest?(command.id) }
+            guard textView.isEditable,
+                  textView.markedTextRange == nil,
+                  command.documentIdentity == parent.documentIdentity else {
+                return
+            }
+
+            let previousText = textView.text ?? ""
+            let previousSelection = textView.selectedRange
+            let previousOffset = textView.contentOffset
+            let liveNS = previousText as NSString
+            guard let plan = SlashCommandDetector.planInsertion(
+                for: command,
+                in: liveNS,
+                liveSelectionUTF16: previousSelection
+            ) else {
+                return
+            }
+            let storageLen = textView.textStorage.length
+            guard plan.targetUTF16Range.location >= 0,
+                  plan.targetUTF16Range.location <= storageLen,
+                  plan.targetUTF16Range.length <= storageLen - plan.targetUTF16Range.location else {
+                return
+            }
+
+            clearPlaybackOverlays()
+            fallbackUndoSnapshot = FallbackUndoSnapshot(
+                previousText: previousText,
+                previousSelection: previousSelection,
+                previousOffset: previousOffset
+            )
+
+            let startPos = textView.position(from: textView.beginningOfDocument, offset: plan.targetUTF16Range.location)
+            let endPos = startPos.flatMap { textView.position(from: $0, offset: plan.targetUTF16Range.length) }
+            if let startPos, let endPos, let uiRange = textView.textRange(from: startPos, to: endPos) {
+                textView.undoManager?.beginUndoGrouping()
+                textView.replace(uiRange, withText: plan.replacementText)
+                textView.undoManager?.setActionName("Insert Snippet")
+                textView.undoManager?.endUndoGrouping()
+            } else {
+                isApplyingHighlighting = true
+                textView.textStorage.beginEditing()
+                textView.textStorage.replaceCharacters(in: plan.targetUTF16Range, with: plan.replacementText)
+                textView.textStorage.endEditing()
+                isApplyingHighlighting = false
+            }
+
+            let updatedText = textView.text ?? ""
+            if parent.text != updatedText {
+                parent.text = updatedText
+            }
+            let font = UIFont.preferredFont(
+                forTextStyle: .body,
+                compatibleWith: textView.traitCollection
+            )
+            applyHighlighting(to: textView, font: font, fullDocument: true)
+
+            let newLen = textView.textStorage.length
+            let clampedCaret = max(0, min(plan.newCaretUTF16Location, newLen))
+            let newSelection = NSRange(location: clampedCaret, length: 0)
+            textView.selectedRange = newSelection
+            textView.scrollRangeToVisible(newSelection)
+            reportSelectionState(hasSelection: false, selectionRange: nil)
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.onSlashMatchChanged?(nil)
+            }
+        }
+
         // MARK: - Focus & Highlighting Internals
 
         private func clampedContentOffset(_ offset: CGPoint, in textView: UITextView) -> CGPoint {
@@ -774,11 +947,34 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
             let searchBefore = NSRange(location: 0, length: clampedLoc)
             let prevBlank = text.range(of: "\n\n", options: .backwards, range: searchBefore)
-            let blockStart = prevBlank.location == NSNotFound ? 0 : prevBlank.location + prevBlank.length
+            var blockStart = prevBlank.location == NSNotFound ? 0 : prevBlank.location + prevBlank.length
 
             let searchAfter = NSRange(location: clampedEnd, length: len - clampedEnd)
             let nextBlank = text.range(of: "\n\n", options: [], range: searchAfter)
-            let blockEnd = nextBlank.location == NSNotFound ? len : nextBlank.location
+            var blockEnd = nextBlank.location == NSNotFound ? len : nextBlank.location
+
+            let windowStart = max(0, blockStart - 16_384)
+            let windowEnd = min(len, blockEnd + 16_384)
+            let windowRange = NSRange(location: windowStart, length: max(0, windowEnd - windowStart))
+            let windowText = text.substring(with: windowRange)
+            if StageCueParser.containsLockedPrefix(in: windowText) {
+                let scan = StageCueParser.scanBracketStructure(in: windowText)
+                for block in scan.lockedBlocks {
+                    let fullStart = windowStart + block.fullUTF16Range.location
+                    let fullEnd = fullStart + block.fullUTF16Range.length
+                    if fullStart <= blockEnd && fullEnd >= blockStart {
+                        blockStart = min(blockStart, fullStart)
+                        blockEnd = max(blockEnd, fullEnd)
+                    }
+                }
+                if let unclosed = scan.firstUnclosedOpenUTF16 {
+                    let absOpen = windowStart + unclosed
+                    if absOpen <= blockEnd {
+                        blockStart = min(blockStart, absOpen)
+                        blockEnd = max(blockEnd, windowEnd)
+                    }
+                }
+            }
 
             return NSRange(location: blockStart, length: max(0, blockEnd - blockStart))
         }
@@ -956,6 +1152,24 @@ enum BracketCueTextStyling {
             .font: headingFont,
             .foregroundColor: headingColor
         ]
+        let lockedDelimiterColor = UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let highContrast = increaseContrast || traits.accessibilityContrast == .high
+            return DanteLockedBlockStyle.editor(isDark: isDark, increaseContrast: highContrast).delimiterColor.uiColor
+        }
+        let lockedContentWash = UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let highContrast = increaseContrast || traits.accessibilityContrast == .high
+            return DanteLockedBlockStyle.editor(isDark: isDark, increaseContrast: highContrast).contentBackground.uiColor
+        }
+        let lockedDelimiterAttributes: [NSAttributedString.Key: Any] = [
+            .font: boldFont,
+            .foregroundColor: lockedDelimiterColor,
+            .backgroundColor: lockedContentWash
+        ]
+        let lockedContentAttributes: [NSAttributedString.Key: Any] = [
+            .backgroundColor: lockedContentWash
+        ]
 
         let totalLength = text.length
         let fullRange = NSRange(location: 0, length: totalLength)
@@ -987,6 +1201,10 @@ enum BracketCueTextStyling {
                 text.addAttributes(emphasisAttributes, range: globalRange)
             case .headingContent:
                 text.addAttributes(headingContentAttributes, range: globalRange)
+            case .lockedDelimiter:
+                text.addAttributes(lockedDelimiterAttributes, range: globalRange)
+            case .lockedContent:
+                text.addAttributes(lockedContentAttributes, range: globalRange)
             }
         }
 

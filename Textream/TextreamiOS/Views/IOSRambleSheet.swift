@@ -81,7 +81,10 @@ struct IOSRambleSheet: View {
 
         let seeded = (previewInitialTranscript ?? initialSeedText)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let initialFormat = RambleTargetFormat(presetID: resolvedPreset)
+        let initialFormat = RambleTargetFormat(
+            presetID: resolvedPreset,
+            baselineWPM: model.calibratedBaselineWPM
+        )
         let initialOptions = RambleCleanupOptions(localeIdentifier: model.speechLocaleIdentifier)
 
         _phase = State(initialValue: seeded.isEmpty ? .idle : .review)
@@ -359,10 +362,11 @@ struct IOSRambleSheet: View {
                 Menu {
                     ForEach(CreatorPreset.all) { item in
                         Button {
-                            session.selectPreset(item.id)
+                            session.selectPreset(item.id, baselineWPM: model.calibratedBaselineWPM)
                         } label: {
+                            let effectiveWPM = model.effectiveTargetWPM(for: item)
                             Label(
-                                "\(item.name) · \(RambleTargetFormat.formattedTargetLabel(seconds: RambleTargetFormat.defaultDurationSeconds(for: item.id)))",
+                                "\(item.name) · \(RambleTargetFormat.formattedTargetLabel(seconds: RambleTargetFormat.defaultDurationSeconds(for: item.id))) @ \(effectiveWPM) WPM",
                                 systemImage: item.systemImage
                             )
                         }
