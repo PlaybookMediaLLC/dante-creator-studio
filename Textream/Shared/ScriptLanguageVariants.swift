@@ -660,7 +660,9 @@ nonisolated enum ScriptLanguageVariants {
             pageTitles: source.pageTitles,
             localeIdentifier: normalizedTarget,
             speakerVoiceAssignments: nil,
-            linkedVariantGroupID: groupID
+            linkedVariantGroupID: groupID,
+            hookVariants: source.hookVariants,
+            activeHookVariantIndex: source.clampedActiveHookVariantIndex
         )
 
         allScripts.insert(newVariant, at: 0)
