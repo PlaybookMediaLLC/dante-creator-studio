@@ -258,8 +258,9 @@ struct PhaseBiOSTests {
         #expect(textView.phoneticHintOverlay.visibleHintLabelCount == 2)
         #expect(textView.phoneticHintOverlay.visibleHintFrames.allSatisfy { $0.minY >= 80 })
 
-        // Verify read / active / unread alpha transitions via updateReadProgress
+        // Verify all 4 opacity states: classic (0.78), active (0.92), unread (0.75), and read (0.28)
         let kubeWord = prompt.words[0]
+        let pgWord = prompt.words[2]
         textView.updatePhoneticHintProgress(
             highlightedCharacterCount: 0,
             wordTracking: false,
@@ -272,10 +273,20 @@ struct PhaseBiOSTests {
             wordTracking: true,
             activeWordID: kubeWord.id
         )
-        let alphas = textView.phoneticHintOverlay.visibleHintAlphas
-        #expect(alphas.count == 2)
-        #expect(abs(alphas[0] - 0.92) < 0.02)
-        #expect(abs(alphas[1] - 0.75) < 0.02)
+        let activeAlphas = textView.phoneticHintOverlay.visibleHintAlphas
+        #expect(activeAlphas.count == 2)
+        #expect(abs(activeAlphas[0] - 0.92) < 0.02)
+        #expect(abs(activeAlphas[1] - 0.75) < 0.02)
+
+        textView.updatePhoneticHintProgress(
+            highlightedCharacterCount: pgWord.characterRange.upperBound,
+            wordTracking: true,
+            activeWordID: pgWord.id
+        )
+        let advancedAlphas = textView.phoneticHintOverlay.visibleHintAlphas
+        #expect(advancedAlphas.count == 2)
+        #expect(abs(advancedAlphas[0] - 0.28) < 0.02)
+        #expect(abs(advancedAlphas[1] - 0.92) < 0.02)
 
         let anchorWithHints = textView.characterOffsetAtAnchor(in: prompt)
 

@@ -359,7 +359,7 @@ final class PromptPhoneticHintOverlayManager {
         activeWordID: Int?
     ) -> CGFloat {
         let isActive = wordTracking && activeWordID == entry.wordID
-        let isRead = wordTracking && entry.characterRange.upperBound <= highlightedCharacterCount
+        let isRead = wordTracking && !isActive && entry.characterRange.upperBound <= highlightedCharacterCount
         return CGFloat(
             PhoneticHintTypography.opacity(
                 isRead: isRead,

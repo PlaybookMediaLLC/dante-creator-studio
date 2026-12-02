@@ -175,8 +175,8 @@ nonisolated enum PhoneticHintTypography {
     /// Subordinate opacity hierarchy matching teleprompter read/active/unread contrast.
     static func opacity(isRead: Bool, isCurrentWord: Bool, isTracking: Bool) -> Double {
         guard isTracking else { return 0.78 }
-        if isRead { return 0.28 }
         if isCurrentWord { return 0.92 }
+        if isRead { return 0.28 }
         return 0.75
     }
 
@@ -748,7 +748,9 @@ nonisolated struct PronunciationDictionary: Equatable, Codable, Sendable {
                                 break
                             }
                         }
-                        if j < k - 1 && Self.hasTrailingSentencePunctuation(w.text) {
+                        if j < k - 1
+                            && Self.hasTrailingSentencePunctuation(w.text)
+                            && !Self.hasTrailingSentencePunctuation(candidate.rawLowerTokens[j]) {
                             allMatch = false
                             break
                         }
@@ -1365,8 +1367,14 @@ final class CloudKitPronunciationSyncTransport: PronunciationSyncTransport {
                 case .failure(let itemError):
                     if Self.isZoneResetError(itemError) {
                         sawZoneReset = true
+                        if !allowZoneRetry && firstFailure == nil {
+                            firstFailure = itemError
+                        }
                     } else if Self.isLimitExceededError(itemError) {
                         sawLimitExceeded = true
+                        if (!allowSplit || batch.count <= 1) && firstFailure == nil {
+                            firstFailure = itemError
+                        }
                     } else if let ckError = itemError as? CKError,
                               ckError.code == .serverRecordChanged,
                               allowConflictRetry,

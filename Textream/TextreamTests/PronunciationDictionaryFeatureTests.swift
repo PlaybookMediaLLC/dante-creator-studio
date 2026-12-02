@@ -362,7 +362,8 @@ final class PronunciationDictionaryFeatureTests: XCTestCase {
             PronunciationEntry(term: "Apple's Keynote", displayPhoneticHint: "KEY-note", scope: .personal),
             PronunciationEntry(term: "Apple", displayPhoneticHint: "AP-uhl", scope: .personal),
             PronunciationEntry(term: "Mr. Beast", displayPhoneticHint: "MR-beest", scope: .personal),
-            PronunciationEntry(term: "Mr Rogers", displayPhoneticHint: "MR-rodj-erz", scope: .personal),
+            PronunciationEntry(term: "(Beta) First", displayPhoneticHint: "BAY-tuh-first", scope: .personal),
+            PronunciationEntry(term: "Beta Second", displayPhoneticHint: "BAY-tuh-second", scope: .personal),
             PronunciationEntry(term: "PrivateSecretName", displayPhoneticHint: "PRI-vit", asrRecognitionAliases: ["private alias"], scope: .personal),
             PronunciationEntry(term: "東京", displayPhoneticHint: "TOH-kyoh", localeIdentifier: "ja-JP", scope: .personal),
             PronunciationEntry(term: "インターナショナル", displayPhoneticHint: "in-taa-na-sho-na-ru", localeIdentifier: "ja-JP", scope: .personal)
@@ -371,7 +372,7 @@ final class PronunciationDictionaryFeatureTests: XCTestCase {
         let raw = """
         # Kubernetes Heading
 
-        [Kubernetes stage cue] Welcome to **Kubernetes'** cluster in San Jose using C# and C++. Visit New. York with Apple's iPhone and Mr. Rogers.
+        [Kubernetes stage cue] Welcome to **Kubernetes'** cluster in San Jose using C# and C++. Visit New. York with Apple's iPhone, Mr. Beast, and (Beta) Second.
         """
         let prompt = PromptScript(raw)
         let hints = dict.phoneticHints(for: prompt, scriptID: scriptID, localeIdentifier: "en-US")
@@ -393,10 +394,12 @@ final class PronunciationDictionaryFeatureTests: XCTestCase {
         XCTAssertTrue(matchedTermsAndHints.contains { $0.0.hasPrefix("C++") && $0.1 == "see-plus-PLUS" })
         // Cross-sentence "New. York" MUST NOT match "New York"
         XCTAssertFalse(matchedTermsAndHints.contains { $0.1 == "nyoo-YORK" })
+        // Multi-word abbreviation with explicit internal period matches ("Mr. Beast")
+        XCTAssertTrue(matchedTermsAndHints.contains { $0.0 == "Mr." && $0.1 == "MR-beest" })
         // Multi-bucket fallback: "Apple's Keynote" must NOT shadow "Apple" on "Apple's iPhone",
-        // and "Mr. Beast" must NOT shadow "Mr Rogers" on "Mr. Rogers".
+        // and "(Beta) First" must NOT shadow "Beta Second" on "(Beta) Second".
         XCTAssertTrue(matchedTermsAndHints.contains { $0.0 == "Apple's" && $0.1 == "AP-uhl" })
-        XCTAssertTrue(matchedTermsAndHints.contains { $0.0 == "Mr." && $0.1 == "MR-rodj-erz" })
+        XCTAssertTrue(matchedTermsAndHints.contains { $0.0 == "(Beta)" && $0.1 == "BAY-tuh-second" })
 
         // Privacy scoping: contextualStrings MUST NOT leak absent personal entries
         let contextual = dict.contextualStrings(for: prompt, scriptID: scriptID, localeIdentifier: "en-US", limit: 50)
