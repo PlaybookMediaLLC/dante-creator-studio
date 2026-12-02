@@ -1423,10 +1423,11 @@ struct WordFlowLayout: View {
                         .padding(.vertical, isTranslucentSurface ? 1 : 0)
                         .background {
                             if isTranslucentSurface {
+                                let pillOpacity = (highlightWords && isFullyLit && !isCurrentWord) ? 0.14 : 0.36
                                 Capsule()
                                     .fill(
                                         (isDarkSurface ? Color.black : Color.white)
-                                            .opacity(isFullyLit ? 0.14 : 0.36)
+                                            .opacity(pillOpacity)
                                     )
                             }
                         }
