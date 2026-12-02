@@ -277,6 +277,76 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Silence Cut Threshold")
+                            Spacer()
+                            Text(String(format: "%.1fs", model.roughCutMinSilenceSeconds))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: $model.roughCutMinSilenceSeconds,
+                            in: RoughCutOptions.uiSilenceSliderRange,
+                            step: RoughCutOptions.uiSilenceSliderStep
+                        )
+                        .tint(Color.accentColor)
+                        .accessibilityLabel("Silence Cut Threshold")
+                        .accessibilityValue(String(format: "%.1f seconds", model.roughCutMinSilenceSeconds))
+                        .accessibilityIdentifier("settingsRoughCutSilenceSlider")
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Pre-Word Breath Pad")
+                            Spacer()
+                            Text(String(format: "%.2fs", model.roughCutPrePadSeconds))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: $model.roughCutPrePadSeconds,
+                            in: RoughCutOptions.uiPadSliderRange,
+                            step: RoughCutOptions.uiPadSliderStep
+                        )
+                        .tint(Color.accentColor)
+                        .accessibilityLabel("Pre-Word Breath Pad")
+                        .accessibilityValue(String(format: "%.2f seconds", model.roughCutPrePadSeconds))
+                        .accessibilityIdentifier("settingsRoughCutPrePadSlider")
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Post-Word Breath Pad")
+                            Spacer()
+                            Text(String(format: "%.2fs", model.roughCutPostPadSeconds))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: $model.roughCutPostPadSeconds,
+                            in: RoughCutOptions.uiPadSliderRange,
+                            step: RoughCutOptions.uiPadSliderStep
+                        )
+                        .tint(Color.accentColor)
+                        .accessibilityLabel("Post-Word Breath Pad")
+                        .accessibilityValue(String(format: "%.2f seconds", model.roughCutPostPadSeconds))
+                        .accessibilityIdentifier("settingsRoughCutPostPadSlider")
+                    }
+
+                    if !model.roughCutOptions.hasDefaultTiming {
+                        Button("Reset Rough Cut Defaults") {
+                            model.resetRoughCutDefaults()
+                        }
+                        .accessibilityIdentifier("settingsRoughCutResetButton")
+                    }
+                } header: {
+                    Text("Auto-Rough-Cut Export")
+                } footer: {
+                    Text("Dead air longer than the threshold is automatically pre-cut in exported .FCPXML and .EDL timelines while preserving breath padding around spoken lines.")
+                }
+
+                Section {
                     Picker("Countdown", selection: $model.preRollCountdown) {
                         ForEach(PreRollCountdownDuration.allCases) { duration in
                             Text(duration.label)

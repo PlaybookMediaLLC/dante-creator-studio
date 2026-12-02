@@ -29,11 +29,14 @@ nonisolated struct SidecarBadgeMetadata: Equatable, Sendable {
         roughCutSummary: nil
     )
 
-    static func from(record: TakeTranscriptRecord) -> SidecarBadgeMetadata {
+    static func from(
+        record: TakeTranscriptRecord,
+        options: RoughCutOptions = .default
+    ) -> SidecarBadgeMetadata {
         let hasWords = !record.wordTimings.isEmpty
         let roughCut: RoughCutSummary?
         if hasWords {
-            let built = RoughCutBuilder.build(from: record).summary
+            let built = RoughCutBuilder.build(from: record, options: options).summary
             roughCut = built.isAvailable ? built : nil
         } else {
             roughCut = nil
@@ -233,6 +236,7 @@ final class SavedRecordingsStore {
     private(set) var isEditing = false
     private(set) var recordedAssetIdentifiers: [String]
     private(set) var sidecarMetadataByAssetID: [String: SidecarBadgeMetadata] = [:]
+    private(set) var cachedRoughCutOptions: RoughCutOptions = .default
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let defaultsKey: String
@@ -243,6 +247,7 @@ final class SavedRecordingsStore {
         qos: .utility
     )
     @ObservationIgnored private var hydrationInFlight: Set<String> = []
+    @ObservationIgnored private var hydrationEpoch: UInt64 = 0
 
     init(
         defaults: UserDefaults = .standard,
@@ -487,10 +492,21 @@ final class SavedRecordingsStore {
         }
     }
 
-    func saveTakeRecord(_ record: TakeTranscriptRecord, for assetIdentifier: String) {
+    func saveTakeRecord(
+        _ record: TakeTranscriptRecord,
+        for assetIdentifier: String,
+        options: RoughCutOptions? = nil
+    ) {
         _ = sidecarPersistence.save(record, for: assetIdentifier)
+        let resolvedOptions = options ?? cachedRoughCutOptions
+        if resolvedOptions != cachedRoughCutOptions {
+            resetSidecarCache(for: resolvedOptions)
+        }
         hydrationInFlight.remove(assetIdentifier)
-        sidecarMetadataByAssetID[assetIdentifier] = SidecarBadgeMetadata.from(record: record)
+        sidecarMetadataByAssetID[assetIdentifier] = SidecarBadgeMetadata.from(
+            record: record,
+            options: resolvedOptions
+        )
     }
 
     func takeRecord(for assetIdentifier: String) -> TakeTranscriptRecord? {
@@ -498,18 +514,36 @@ final class SavedRecordingsStore {
     }
 
     /// Pure O(1) in-memory metadata lookup with zero disk I/O (safe to call inside SwiftUI `body`).
-    func sidecarMetadata(for assetIdentifier: String) -> SidecarBadgeMetadata? {
-        sidecarMetadataByAssetID[assetIdentifier]
+    func sidecarMetadata(
+        for assetIdentifier: String,
+        options: RoughCutOptions = .default
+    ) -> SidecarBadgeMetadata? {
+        guard options == cachedRoughCutOptions else { return nil }
+        return sidecarMetadataByAssetID[assetIdentifier]
+    }
+
+    private func resetSidecarCache(for options: RoughCutOptions) {
+        cachedRoughCutOptions = options
+        hydrationEpoch &+= 1
+        sidecarMetadataByAssetID.removeAll()
+        hydrationInFlight.removeAll()
     }
 
     /// Lazily hydrates lightweight sidecar/rough-cut metadata off `@MainActor` on a dedicated serial queue
     /// so scrolling a 250-recording gallery never spawns unbounded concurrent decodes or resurrects deleted items.
-    func hydrateSidecarMetadata(for assetIdentifier: String) async {
+    func hydrateSidecarMetadata(
+        for assetIdentifier: String,
+        options: RoughCutOptions = .default
+    ) async {
+        if options != cachedRoughCutOptions {
+            resetSidecarCache(for: options)
+        }
         guard !assetIdentifier.isEmpty,
               sidecarMetadataByAssetID[assetIdentifier] == nil,
               hydrationInFlight.insert(assetIdentifier).inserted else {
             return
         }
+        let epoch = hydrationEpoch
         let persistence = sidecarPersistence
         let queue = sidecarHydrationQueue
         let loadedMetadata: SidecarBadgeMetadata = await withCheckedContinuation { continuation in
@@ -518,12 +552,13 @@ final class SavedRecordingsStore {
                     continuation.resume(returning: .missing)
                     return
                 }
-                continuation.resume(returning: SidecarBadgeMetadata.from(record: record))
+                continuation.resume(returning: SidecarBadgeMetadata.from(record: record, options: options))
             }
         }
 
-        // Discard stale results if forget(), saveTakeRecord(), or Task cancellation invalidated this request.
-        guard hydrationInFlight.remove(assetIdentifier) != nil,
+        // Discard stale results if forget(), saveTakeRecord(), option changes, or Task cancellation invalidated this request.
+        guard epoch == hydrationEpoch,
+              hydrationInFlight.remove(assetIdentifier) != nil,
               !Task.isCancelled,
               sidecarMetadataByAssetID[assetIdentifier] == nil,
               recordedAssetIdentifiers.contains(assetIdentifier)
@@ -537,17 +572,17 @@ final class SavedRecordingsStore {
         for assetIdentifier: String,
         options: RoughCutOptions = .default
     ) -> RoughCutSummary? {
-        if options == .default, let cached = sidecarMetadataByAssetID[assetIdentifier] {
+        if options == cachedRoughCutOptions, let cached = sidecarMetadataByAssetID[assetIdentifier] {
             return cached.roughCutSummary
         }
         guard let record = sidecarPersistence.load(for: assetIdentifier) else {
-            if options == .default {
+            if options == cachedRoughCutOptions {
                 sidecarMetadataByAssetID[assetIdentifier] = .missing
             }
             return nil
         }
-        if options == .default {
-            let meta = SidecarBadgeMetadata.from(record: record)
+        if options == cachedRoughCutOptions {
+            let meta = SidecarBadgeMetadata.from(record: record, options: options)
             sidecarMetadataByAssetID[assetIdentifier] = meta
             return meta.roughCutSummary
         }

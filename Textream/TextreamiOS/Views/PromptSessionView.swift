@@ -834,7 +834,10 @@ struct PromptSessionView: View {
         ) { sheet in
             switch sheet {
             case .savedRecordings:
-                SavedRecordingsGallery(store: controller.captureController.savedRecordingsStore)
+                SavedRecordingsGallery(
+                    store: controller.captureController.savedRecordingsStore,
+                    roughCutOptions: controller.configuration.roughCutOptions
+                )
             case .inlineEdit:
                 if let editContext = controller.inlineEditContext {
                     InlineScriptEditSheet(

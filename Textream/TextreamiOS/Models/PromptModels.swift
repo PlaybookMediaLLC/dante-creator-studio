@@ -323,6 +323,7 @@ struct PromptSessionConfiguration: Equatable {
     var filmAllHookVariants: Bool = false
     var showPhoneticHints: Bool = true
     var pronunciationDictionary: PronunciationDictionary = PronunciationDictionary()
+    var roughCutOptions: RoughCutOptions = .default
 
     var resolvedPages: [String] {
         pages.isEmpty ? [script] : pages
