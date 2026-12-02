@@ -396,7 +396,7 @@ private nonisolated final class LinkedFilePresenterProxy: NSObject, NSFilePresen
 /// Actor-isolated `NSFilePresenter` lifecycle handle for iOS File Providers (iCloud Drive,
 /// Obsidian Mobile, Working Copy, Dropbox) with debounced/coalesced event delivery and
 /// guaranteed `NSFileCoordinator.removeFilePresenter` cleanup on `stop()` (`0xdead10cc`-safe).
-nonisolated actor LocalFilePresenterHandle: LocalFileWatchHandling {
+actor LocalFilePresenterHandle: LocalFileWatchHandling {
     private var proxy: LinkedFilePresenterProxy?
     private var scopedURL: URL?
     private var didStartScopedAccess = false
@@ -554,7 +554,7 @@ nonisolated actor LocalFilePresenterHandle: LocalFileWatchHandling {
 
 /// Pairs local `DispatchSourceFileSystemObject` (`LocalFileWatchHandle`) with `NSFilePresenter`
 /// (`LocalFilePresenterHandle`) on iOS so both local edits and File Provider push updates work seamlessly.
-nonisolated actor CompositeLocalFileWatchHandle: LocalFileWatchHandling {
+actor CompositeLocalFileWatchHandle: LocalFileWatchHandling {
     private var children: [any LocalFileWatchHandling]
 
     init(children: [any LocalFileWatchHandling]) {
