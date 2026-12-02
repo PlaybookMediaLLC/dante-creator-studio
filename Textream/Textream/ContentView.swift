@@ -211,7 +211,11 @@ struct ContentView: View {
 
     private var activeMetrics: ScriptMetrics {
         let wpm = activeScript?.targetWPM ?? ScriptMetrics.defaultWPM
-        return ScriptMetrics.measure(pages: service.pages, wordsPerMinute: wpm)
+        return ScriptMetrics.measure(
+            activeHook: service.currentFileURL == nil ? service.activeHookText : nil,
+            pages: service.pages,
+            wordsPerMinute: wpm
+        )
     }
 
     private var activePreset: CreatorPreset? {
@@ -251,7 +255,7 @@ struct ContentView: View {
     }
 
     private var hasAnyContent: Bool {
-        service.pages.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        service.hasPlayableContent
     }
 
     private var isRecording: Bool {
@@ -893,11 +897,15 @@ struct ContentView: View {
                 service.activeScriptID = active.id
                 service.activeScriptTitle = active.displayTitle
                 service.activeTargetWPM = active.targetWPM
+                service.hookVariants = active.hookVariants
+                service.activeHookVariantIndex = active.activeHookVariantIndex
             } else if service.activeScriptID == nil && service.pages == active.pages {
                 service.pageTitles = active.pageTitles
                 service.activeScriptID = active.id
                 service.activeScriptTitle = active.displayTitle
                 service.activeTargetWPM = active.targetWPM
+                service.hookVariants = active.hookVariants
+                service.activeHookVariantIndex = active.activeHookVariantIndex
             }
         }
         service.canAutoStartPrompterFromOBS = { [self] in
@@ -2336,6 +2344,68 @@ struct ContentView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
+            if service.currentFileURL == nil {
+                HookVariantsStripView(
+                    variants: service.hookVariants,
+                    activeIndex: service.activeHookVariantIndex,
+                    targetWPM: activeScript?.targetWPM ?? ScriptMetrics.defaultWPM,
+                    filmAllHookVariants: $service.filmAllHookVariants,
+                    isDisabled: isRunning || isRecording,
+                    palette: palette,
+                    reduceMotion: reduceMotion,
+                    onSelectVariant: { index in
+                        guard service.hookVariants.indices.contains(index) else { return }
+                        service.activeHookVariantIndex = index
+                        library.updateActiveHookVariants(
+                            service.hookVariants,
+                            activeIndex: index,
+                            immediateDiskWrite: true
+                        )
+                    },
+                    onAddVariant: {
+                        guard service.hookVariants.count < DanteScript.maxHookVariantsCount else { return }
+                        service.hookVariants.append("")
+                        let newIndex = service.hookVariants.count - 1
+                        service.activeHookVariantIndex = newIndex
+                        library.updateActiveHookVariants(
+                            service.hookVariants,
+                            activeIndex: newIndex,
+                            immediateDiskWrite: true
+                        )
+                    },
+                    onUpdateVariant: { index, newValue in
+                        guard service.hookVariants.indices.contains(index) else { return }
+                        service.hookVariants[index] = newValue
+                        if service.nonEmptyHookVariantCount < 2 && service.filmAllHookVariants {
+                            service.filmAllHookVariants = false
+                        }
+                        library.updateActiveHookVariants(
+                            service.hookVariants,
+                            activeIndex: service.activeHookVariantIndex,
+                            immediateDiskWrite: false
+                        )
+                    },
+                    onRemoveVariant: { index in
+                        guard service.hookVariants.indices.contains(index) else { return }
+                        service.hookVariants.remove(at: index)
+                        if service.hookVariants.isEmpty {
+                            service.activeHookVariantIndex = 0
+                            service.filmAllHookVariants = false
+                        } else {
+                            service.activeHookVariantIndex = min(service.activeHookVariantIndex, service.hookVariants.count - 1)
+                            if service.nonEmptyHookVariantCount < 2 {
+                                service.filmAllHookVariants = false
+                            }
+                        }
+                        library.updateActiveHookVariants(
+                            service.hookVariants,
+                            activeIndex: service.activeHookVariantIndex,
+                            immediateDiskWrite: true
+                        )
+                    }
+                )
+            }
+
             ZStack {
                 HStack {
                     Spacer(minLength: 0)
@@ -2688,14 +2758,15 @@ struct ContentView: View {
             .help("Apply a Creator Format Preset")
 
             // Target duration pill (e.g., 60s Shorts target)
+            let metrics = activeMetrics
             if let targetSeconds = activePreset?.targetDurationSeconds,
-               activeMetrics.spokenWordCount > 0 {
-                let isWithinTarget = activeMetrics.estimatedSeconds <= targetSeconds
+               metrics.spokenWordCount > 0 {
+                let isWithinTarget = metrics.estimatedSeconds <= targetSeconds
                 let tint = isWithinTarget ? palette.statusSuccess : palette.statusWarningText
                 Label(
                     isWithinTarget
                         ? "Fits \(targetSeconds)s"
-                        : "+\(activeMetrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s",
+                        : "+\(metrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s",
                     systemImage: isWithinTarget ? "checkmark.circle.fill" : "clock.badge.exclamationmark"
                 )
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -2769,7 +2840,7 @@ struct ContentView: View {
             let talkingPointsDeck: TalkingPointsDeck? = settings.displayMode == .talkingPoints
                 ? TalkingPointsParser.parse(
                     service.currentPageText,
-                    targetWPM: activeMetrics.targetWPM,
+                    targetWPM: metrics.targetWPM,
                     defaultCardSeconds: settings.talkingPointsDefaultCardSeconds
                 )
                 : nil
@@ -2800,20 +2871,20 @@ struct ContentView: View {
                 } else {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 4) {
-                            Text(activeMetrics.summaryLabel)
+                            Text(metrics.summaryLabel)
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 .foregroundStyle(palette.textSecondary)
                                 .fixedSize()
-                            Text("· \(activeMetrics.targetWPM) WPM")
+                            Text("· \(metrics.targetWPM) WPM")
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(palette.textTertiary)
                                 .fixedSize()
                         }
-                        Text(activeMetrics.summaryLabel)
+                        Text(metrics.summaryLabel)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .fixedSize()
-                        Text(activeMetrics.formattedDuration)
+                        Text(metrics.formattedDuration)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .fixedSize()
@@ -2831,8 +2902,8 @@ struct ContentView: View {
             .accessibilityLabel(talkingPointsDeck != nil ? "Talking Points card count and pace" : "Speaking pace and read time")
             .accessibilityValue(
                 talkingPointsDeck.map {
-                    "\($0.cards.count) \($0.cards.count == 1 ? "card" : "cards"), estimated \($0.formattedTotalDuration), \(activeMetrics.targetWPM) words per minute"
-                } ?? "\(activeMetrics.summaryLabel), \(activeMetrics.targetWPM) words per minute"
+                    "\($0.cards.count) \($0.cards.count == 1 ? "card" : "cards"), estimated \($0.formattedTotalDuration), \(metrics.targetWPM) words per minute"
+                } ?? "\(metrics.summaryLabel), \(metrics.targetWPM) words per minute"
             )
             .popover(isPresented: $showWPMPopover, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -2840,19 +2911,19 @@ struct ContentView: View {
                         Text("Speaking Pace")
                             .font(.system(size: 12, weight: .semibold))
                         Spacer()
-                        Text("\(activeMetrics.targetWPM) WPM")
+                        Text("\(metrics.targetWPM) WPM")
                             .font(.system(size: 12, weight: .semibold, design: .monospaced))
                             .foregroundStyle(palette.accent)
                     }
                     Slider(
                         value: Binding(
-                            get: { Double(activeMetrics.targetWPM) },
+                            get: { Double(metrics.targetWPM) },
                             set: { library.updateActiveMetadata(targetWPM: Int($0.rounded())) }
                         ),
                         in: Double(ScriptMetrics.minWPM)...Double(ScriptMetrics.maxWPM),
                         step: 5
                     )
-                    Text("Estimated read time: \(activeMetrics.formattedDuration) for \(activeMetrics.spokenWordCount) spoken words.")
+                    Text("Estimated read time: \(metrics.formattedDuration) for \(metrics.spokenWordCount) spoken words.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -3984,10 +4055,16 @@ struct ContentView: View {
     }
 
     private func loadScriptIntoEditor(_ script: DanteScript, preservePageIndex: Bool = false) {
+        library.flushPendingDiskSave()
         pendingRemoteReload = false
         service.pages = script.pages
         service.pageTitles = script.pageTitles
         service.savedPages = script.pages
+        service.hookVariants = script.hookVariants
+        service.activeHookVariantIndex = script.activeHookVariantIndex
+        if !preservePageIndex || service.nonEmptyHookVariantCount < 2 {
+            service.filmAllHookVariants = false
+        }
         if preservePageIndex {
             service.currentPageIndex = min(max(0, service.currentPageIndex), max(0, script.pages.count - 1))
         } else {
@@ -4037,6 +4114,7 @@ struct ContentView: View {
             return
         }
         guard hasAnyContent else { return }
+        library.flushPendingDiskSave()
         showTakesHistory = false
         showWPMPopover = false
         showSpeakabilityPopover = false
