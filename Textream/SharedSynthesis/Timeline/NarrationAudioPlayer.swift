@@ -26,11 +26,12 @@ final class NarrationAudioPlayer {
         var configChangeObserver: NSObjectProtocol?
         var emergencyHaltToken: UUID?
         var playbackTickTask: Task<Void, Never>?
-        let engine: AVAudioEngine
+        var engine: AVAudioEngine?
         let playerNode: AVAudioPlayerNode
     }
 
-    private let engine = AVAudioEngine()
+    private var engine: AVAudioEngine?
+    private var isGraphConnected: Bool = false
     private let playerNode = AVAudioPlayerNode()
     private let outputFormat: AVAudioFormat
     private let routingCoordinator: AudioRoutingCoordinator
@@ -65,16 +66,34 @@ final class NarrationAudioPlayer {
             configChangeObserver: nil,
             emergencyHaltToken: nil,
             playbackTickTask: nil,
-            engine: engine,
+            engine: nil,
             playerNode: playerNode
         ))
 
-        engine.attach(playerNode)
-        engine.connect(playerNode, to: engine.mainMixerNode, format: outputFormat)
+        let haltToken = routingCoordinator.registerEmergencyHaltHandler { [weak self] reason in
+            self?.stopImmediately(notifyReason: reason)
+        }
+
+        teardownLock.withLockUnchecked { st in
+            st.emergencyHaltToken = haltToken
+        }
+    }
+
+    /// Lazily instantiates `AVAudioEngine` and wires `playerNode -> mainMixerNode` on first playback
+    /// so constructing `NarrationAudioPlayer` never opens CoreAudio AUHAL IPC prematurely.
+    private func ensureEnginePrepared() -> AVAudioEngine {
+        if let existing = engine, isGraphConnected {
+            return existing
+        }
+        let activeEngine = engine ?? AVAudioEngine()
+        engine = activeEngine
+        activeEngine.attach(playerNode)
+        activeEngine.connect(playerNode, to: activeEngine.mainMixerNode, format: outputFormat)
+        isGraphConnected = true
 
         let observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
-            object: engine,
+            object: activeEngine,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -82,25 +101,29 @@ final class NarrationAudioPlayer {
             }
         }
 
-        let haltToken = routingCoordinator.registerEmergencyHaltHandler { [weak self] reason in
-            self?.stopImmediately(notifyReason: reason)
-        }
-
-        teardownLock.withLockUnchecked { st in
+        let oldObserver = teardownLock.withLockUnchecked { st -> NSObjectProtocol? in
+            let prev = st.configChangeObserver
             st.configChangeObserver = observer
-            st.emergencyHaltToken = haltToken
+            st.engine = activeEngine
+            return prev
         }
+        if let oldObserver {
+            NotificationCenter.default.removeObserver(oldObserver)
+        }
+        return activeEngine
     }
 
     deinit {
-        let extracted = teardownLock.withLockUnchecked { st -> (NSObjectProtocol?, UUID?, Task<Void, Never>?, AVAudioPlayerNode, AVAudioEngine) in
+        let extracted = teardownLock.withLockUnchecked { st -> (NSObjectProtocol?, UUID?, Task<Void, Never>?, AVAudioPlayerNode, AVAudioEngine?) in
             let o = st.configChangeObserver
             let t = st.emergencyHaltToken
             let k = st.playbackTickTask
+            let e = st.engine
             st.configChangeObserver = nil
             st.emergencyHaltToken = nil
             st.playbackTickTask = nil
-            return (o, t, k, st.playerNode, st.engine)
+            st.engine = nil
+            return (o, t, k, st.playerNode, e)
         }
         if let observer = extracted.0 {
             NotificationCenter.default.removeObserver(observer)
@@ -112,8 +135,10 @@ final class NarrationAudioPlayer {
             }
         }
         extracted.2?.cancel()
-        extracted.3.stop()
-        extracted.4.stop()
+        if let activeEngine = extracted.4 {
+            extracted.3.stop()
+            activeEngine.stop()
+        }
     }
 
     /// Loads assembled canonical PCM (24 kHz mono Float32) ready for playback or seeking.
@@ -141,11 +166,12 @@ final class NarrationAudioPlayer {
         // Atomically close AudioInputGate before opening output playback (#101a)
         _ = routingCoordinator.beginSynthesisPlayback()
 
+        let activeEngine = ensureEnginePrepared()
         playerNode.stop()
         do {
-            if !engine.isRunning {
-                engine.prepare()
-                try engine.start()
+            if !activeEngine.isRunning {
+                activeEngine.prepare()
+                try activeEngine.start()
             }
         } catch {
             // Never leave AudioInputGate locked closed if engine.start() throws!
@@ -198,7 +224,9 @@ final class NarrationAudioPlayer {
         lastKnownCanonicalSampleOffset = current
         playbackGeneration &+= 1
         cancelTickTask()
-        playerNode.stop()
+        if isGraphConnected {
+            playerNode.stop()
+        }
         isPlaying = false
         isPaused = true
         isDraining = true
@@ -225,8 +253,10 @@ final class NarrationAudioPlayer {
     func stopForDrain() {
         playbackGeneration &+= 1
         cancelTickTask()
-        playerNode.stop()
-        if engine.isRunning {
+        if isGraphConnected {
+            playerNode.stop()
+        }
+        if let engine, engine.isRunning {
             engine.stop()
         }
         isPlaying = false
@@ -240,8 +270,10 @@ final class NarrationAudioPlayer {
         playbackGeneration &+= 1
         cancelTickTask()
         let wasActiveOrDraining = isPlaying || isPaused || isDraining
-        playerNode.stop()
-        if engine.isRunning {
+        if isGraphConnected {
+            playerNode.stop()
+        }
+        if let engine, engine.isRunning {
             engine.stop()
         }
         isPlaying = false

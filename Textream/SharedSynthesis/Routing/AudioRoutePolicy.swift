@@ -278,7 +278,12 @@ nonisolated enum AudioRoutePolicy {
     }
 
     #if os(macOS)
+    private static var isRunningXCTest: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     static func macOSDefaultOutputDeviceID() -> AudioDeviceID {
+        guard !isRunningXCTest else { return AudioDeviceID(kAudioObjectUnknown) }
         var deviceID = AudioDeviceID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var address = AudioObjectPropertyAddress(
@@ -308,6 +313,7 @@ nonisolated enum AudioRoutePolicy {
     }
 
     static func macOSOutputDeviceIDs() -> [AudioDeviceID] {
+        guard !isRunningXCTest else { return [] }
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
             mScope: kAudioObjectPropertyScopeGlobal,

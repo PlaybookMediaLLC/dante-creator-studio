@@ -73,35 +73,39 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             TextreamService.shared.hideMainWindow()
         }
 
-        #if !APP_STORE
-        AppUpdateController.shared.scheduleStartupIfEligible()
-        #endif
-        benchLog("launch.step", ["name": "updateCheck"])
+        let isRunningXCTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
-        // Start browser server if enabled
-        TextreamService.shared.updateBrowserServer()
-        benchLog("launch.step", ["name": "browserServer"])
+        if !isRunningXCTest {
+            #if !APP_STORE
+            AppUpdateController.shared.scheduleStartupIfEligible()
+            #endif
+            benchLog("launch.step", ["name": "updateCheck"])
 
-        // Start director server / LAN Bonjour sync bridge if enabled
-        TextreamService.shared.updateDirectorServer()
-        benchLog("launch.step", ["name": "directorServer"])
+            // Start browser server if enabled
+            TextreamService.shared.updateBrowserServer()
+            benchLog("launch.step", ["name": "browserServer"])
 
-        // Connect to OBS Studio WebSocket if enabled
-        TextreamService.shared.updateOBSConnection()
-        benchLog("launch.step", ["name": "obsWebSocket"])
+            // Start director server / LAN Bonjour sync bridge if enabled
+            TextreamService.shared.updateDirectorServer()
+            benchLog("launch.step", ["name": "directorServer"])
 
-        // Install Pillar 06 (#94 / #101a) memory/thermal watchdogs & audio route observers
-        SpeechResourceArbiter.shared.installSystemWatchdogs()
-        AudioRoutingCoordinator.shared.installSystemObservers()
-        AudioRoutingCoordinator.shared.livePrivateCuesOptIn = NotchSettings.shared.allowDirectorSpokenCues
-        AudioRoutingCoordinator.shared.screenCaptureDisclosureAccepted = NotchSettings.shared.screenCaptureCueDisclosureAccepted
-        AudioRoutingCoordinator.shared.usbLoopbackVerified = NotchSettings.shared.usbLoopbackVerified
-        AudioRoutingCoordinator.shared.selectedSecondaryCueDeviceUID = NotchSettings.shared.selectedSecondaryCueDeviceUID.isEmpty
-            ? nil
-            : NotchSettings.shared.selectedSecondaryCueDeviceUID
-        _ = RecordingCueScheduler.shared
+            // Connect to OBS Studio WebSocket if enabled
+            TextreamService.shared.updateOBSConnection()
+            benchLog("launch.step", ["name": "obsWebSocket"])
 
-        configureCloudKitPushSyncIfEligible()
+            // Install Pillar 06 (#94 / #101a) memory/thermal watchdogs & audio route observers
+            SpeechResourceArbiter.shared.installSystemWatchdogs()
+            AudioRoutingCoordinator.shared.installSystemObservers()
+            AudioRoutingCoordinator.shared.livePrivateCuesOptIn = NotchSettings.shared.allowDirectorSpokenCues
+            AudioRoutingCoordinator.shared.screenCaptureDisclosureAccepted = NotchSettings.shared.screenCaptureCueDisclosureAccepted
+            AudioRoutingCoordinator.shared.usbLoopbackVerified = NotchSettings.shared.usbLoopbackVerified
+            AudioRoutingCoordinator.shared.selectedSecondaryCueDeviceUID = NotchSettings.shared.selectedSecondaryCueDeviceUID.isEmpty
+                ? nil
+                : NotchSettings.shared.selectedSecondaryCueDeviceUID
+            _ = RecordingCueScheduler.shared
+
+            configureCloudKitPushSyncIfEligible()
+        }
 
         // Set window delegate to intercept close, disable tabs, and make titlebar seamless
         DispatchQueue.main.async {
@@ -121,6 +125,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidResignActive(_ notification: Notification) {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         AudioRoutingCoordinator.shared.handleAppSceneInactiveOrBackgrounded()
     }
 
