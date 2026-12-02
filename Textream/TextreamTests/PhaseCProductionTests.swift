@@ -479,7 +479,11 @@ final class PhaseCProductionTests: XCTestCase {
         // Recording preemption via SpeechResourceArbiter pauses batch job immediately
         let arbiter = SpeechResourceArbiter()
         let recLease = try XCTUnwrap(arbiter.acquireLease(priority: .recording, label: "live-camera"))
-        let preempted = await queue.processNextAvailable(arbiter: arbiter) { _ in tempDir }
+        let preempted = await queue.processNextAvailable(
+            arbiter: arbiter,
+            thermalStateProvider: { .nominal },
+            freeDiskBytesProvider: { 10_000_000_000 }
+        ) { _ in tempDir }
         XCTAssertEqual(preempted?.status, .paused)
         arbiter.releaseLease(recLease)
 
@@ -487,7 +491,8 @@ final class PhaseCProductionTests: XCTestCase {
         await queue.resumeQueue()
         let thermalPaused = await queue.processNextAvailable(
             arbiter: arbiter,
-            thermalStateProvider: { .serious }
+            thermalStateProvider: { .serious },
+            freeDiskBytesProvider: { 10_000_000_000 }
         ) { _ in tempDir }
         XCTAssertEqual(thermalPaused?.status, .paused)
 

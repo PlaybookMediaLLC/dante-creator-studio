@@ -209,7 +209,7 @@ struct PromptTextView: UIViewRepresentable {
         // This view intentionally uses NSLayoutManager APIs for exact glyph
         // positions. Opt in to TextKit 1 at creation time instead of making a
         // TextKit 2 text view fall back to compatibility mode at runtime.
-        let textView = PromptUITextView(usingTextLayoutManager: false)
+        let textView = PromptUITextView.makeTextKit1()
         textView.delegate = context.coordinator
         textView.isEditable = false
         textView.isSelectable = false
@@ -937,13 +937,29 @@ final class PromptUITextView: UITextView {
     }
 
     private(set) var effectiveAnchorY: CGFloat = 0
-    internal let phoneticHintOverlay = PromptPhoneticHintOverlayManager()
+    /// Lazily initialized so Obj-C `UITextView(usingTextLayoutManager: false)` factory calls never
+    /// leave a non-optional reference ivar zero-initialized (NULL) on iOS 26.
+    internal lazy var phoneticHintOverlay = PromptPhoneticHintOverlayManager()
     private var lineAnchors: [LineAnchor] = []
     private var lineAnchorTextLength = -1
     private var lineAnchorWidth: CGFloat = -1
     private var scrollAnimation: PromptScrollAnimation?
     private var scrollDisplayLink: CADisplayLink?
     private lazy var scrollDisplayLinkTarget = PromptScrollDisplayLinkTarget(textView: self)
+
+    /// Creates a TextKit 1 `PromptUITextView` through Swift's designated `init(frame:textContainer:)`
+    /// so every stored property is initialized deterministically without relying on Obj-C's
+    /// `+[UITextView textViewUsingTextLayoutManager:]` factory bypass.
+    static func makeTextKit1() -> PromptUITextView {
+        let storage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        container.heightTracksTextView = false
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        return PromptUITextView(frame: .zero, textContainer: container)
+    }
 
     func syncPhoneticHints(
         prompt: PromptScript,

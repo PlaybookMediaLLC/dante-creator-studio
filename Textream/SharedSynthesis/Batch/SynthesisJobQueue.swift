@@ -488,9 +488,18 @@ actor SynthesisJobQueue {
 
     nonisolated static func defaultFreeDiskBytes() -> UInt64 {
         let home = URL(fileURLWithPath: NSHomeDirectory())
-        if let values = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
-           let cap = values.volumeAvailableCapacityForImportantUsage, cap > 0 {
-            return UInt64(cap)
+        if let values = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]) {
+            if let cap = values.volumeAvailableCapacityForImportantUsage, cap > 0 {
+                return UInt64(cap)
+            }
+            if let regular = values.volumeAvailableCapacity, regular > 0 {
+                return UInt64(regular)
+            }
+        }
+        if let attrs = try? FileManager.default.attributesOfFileSystem(forPath: home.path),
+           let freeSize = (attrs[.systemFreeSize] as? NSNumber)?.uint64Value,
+           freeSize > 0 {
+            return freeSize
         }
         // Fail closed rather than pretending 1 GiB is available when volume capacity cannot be queried
         return 0
