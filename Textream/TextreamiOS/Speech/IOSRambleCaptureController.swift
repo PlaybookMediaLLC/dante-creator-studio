@@ -11,6 +11,7 @@
 
 @preconcurrency import AVFoundation
 import CoreGraphics
+import DanteSynthesisKit
 import Foundation
 import Observation
 import os
@@ -65,6 +66,7 @@ nonisolated final class RambleAudioTapBridge: Sendable {
         var maxRMS: CGFloat = 0
         var maxPeak: CGFloat = 0
         var anyClipping = false
+        var hasPendingSample = false
         var lastLevelPublishTime: TimeInterval = -TimeInterval.infinity
     }
 
@@ -73,11 +75,14 @@ nonisolated final class RambleAudioTapBridge: Sendable {
 
     private static let levelPublishInterval: TimeInterval = 1.0 / 20.0
 
-    /// Creates, configures, and starts an on-device recognition task while storing both
+    /// Creates, configures, and starts a speech recognition task while storing both
     /// request and task inside the mutex so non-Sendable Speech objects never cross domains.
     @discardableResult
     func startRecognitionTask(
         localeIdentifier: String,
+        requiresOnDeviceRecognition: Bool = true,
+        addsPunctuation: Bool = true,
+        taskHint: SFSpeechRecognitionTaskHint = .dictation,
         resultHandler: @escaping @Sendable (SFSpeechRecognitionResult?, Error?) -> Void
     ) -> Bool {
         speechState.withLock { s in
@@ -92,9 +97,9 @@ nonisolated final class RambleAudioTapBridge: Sendable {
             }
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
-            request.requiresOnDeviceRecognition = true
-            request.addsPunctuation = true
-            request.taskHint = .dictation
+            request.requiresOnDeviceRecognition = requiresOnDeviceRecognition
+            request.addsPunctuation = addsPunctuation
+            request.taskHint = taskHint
             let task = recognizer.recognitionTask(with: request, resultHandler: resultHandler)
             s.recognitionRequest = request
             s.recognitionTask = task
@@ -128,6 +133,7 @@ nonisolated final class RambleAudioTapBridge: Sendable {
             s.maxRMS = 0
             s.maxPeak = 0
             s.anyClipping = false
+            s.hasPendingSample = false
             s.lastLevelPublishTime = -TimeInterval.infinity
         }
     }
@@ -175,13 +181,37 @@ nonisolated final class RambleAudioTapBridge: Sendable {
         }
     }
 
+    /// Realtime-safe level accumulator drained from `@MainActor` at 20 Hz without spawning
+    /// per-tick `Task` allocations on the CoreAudio tap thread.
+    func recordLevel(rms: CGFloat, peak: CGFloat, isClipping: Bool) {
+        levelState.withLock { s in
+            s.maxRMS = max(s.maxRMS, rms)
+            s.maxPeak = max(s.maxPeak, peak)
+            s.anyClipping = s.anyClipping || isClipping
+            s.hasPendingSample = true
+        }
+    }
+
+    func drainPendingLevel() -> (rms: CGFloat, peak: CGFloat, isClipping: Bool)? {
+        levelState.withLock { s in
+            guard s.hasPendingSample else { return nil }
+            let result = (rms: s.maxRMS, peak: s.maxPeak, isClipping: s.anyClipping)
+            s.maxRMS = 0
+            s.maxPeak = 0
+            s.anyClipping = false
+            s.hasPendingSample = false
+            return result
+        }
+    }
+
     /// Installs the `AVAudioInputNode` tap from a guaranteed `nonisolated` context so
     /// Swift 6 never attaches a `@MainActor` runtime assertion to the CoreAudio callback.
     @discardableResult
     static func installTap(
         on inputNode: AVAudioInputNode,
         bridge: RambleAudioTapBridge,
-        onLevel: @escaping @Sendable (CGFloat, CGFloat, Bool) -> Void,
+        inputGate: AudioInputGate? = nil,
+        onLevel: (@Sendable (CGFloat, CGFloat, Bool) -> Void)? = nil,
         onFormatChange: @escaping @Sendable () -> Void
     ) -> Bool {
         let hwFormat = inputNode.outputFormat(forBus: 0)
@@ -196,6 +226,10 @@ nonisolated final class RambleAudioTapBridge: Sendable {
         // without crashing on Bluetooth HFP (16 kHz) or USB-C (48 kHz) routes.
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
             guard buffer.frameLength > 0 else { return }
+            if let inputGate, !inputGate.isOpen {
+                bridge.recordLevel(rms: 0, peak: 0, isClipping: false)
+                return
+            }
             let fingerprint = AudioFormatFingerprint.from(audioFormat: buffer.format)
             if bridge.consume(buffer: buffer, incomingFingerprint: fingerprint) {
                 onFormatChange()
@@ -203,14 +237,22 @@ nonisolated final class RambleAudioTapBridge: Sendable {
             }
 
             if let meter = AudioSampleLevelMeter.measure(from: buffer) {
-                let now = ProcessInfo.processInfo.systemUptime
-                if let sample = bridge.coalescedLevel(
-                    rms: meter.rmsLinear,
-                    peak: meter.peakLinear,
-                    isClipping: meter.isClipping,
-                    at: now
-                ) {
-                    onLevel(sample.rms, sample.peak, sample.isClipping)
+                if let onLevel {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if let sample = bridge.coalescedLevel(
+                        rms: meter.rmsLinear,
+                        peak: meter.peakLinear,
+                        isClipping: meter.isClipping,
+                        at: now
+                    ) {
+                        onLevel(sample.rms, sample.peak, sample.isClipping)
+                    }
+                } else {
+                    bridge.recordLevel(
+                        rms: meter.rmsLinear,
+                        peak: meter.peakLinear,
+                        isClipping: meter.isClipping
+                    )
                 }
             }
         }
@@ -220,7 +262,7 @@ nonisolated final class RambleAudioTapBridge: Sendable {
 
 // MARK: - Thread-Safe Observer & Engine Cleanup Boxes
 
-nonisolated private final class RambleObserverRegistry: Sendable {
+nonisolated final class RambleObserverRegistry: Sendable {
     private let tokens = Mutex<[NSObjectProtocol]>([])
 
     func install(
@@ -289,7 +331,7 @@ nonisolated private final class RambleObserverRegistry: Sendable {
     }
 }
 
-nonisolated private final class RambleAudioEngineBox: Sendable {
+nonisolated final class RambleAudioEngineBox: Sendable {
     nonisolated private struct State {
         var engine: AVAudioEngine?
         var ownsActiveAudioSession = false
@@ -300,7 +342,8 @@ nonisolated private final class RambleAudioEngineBox: Sendable {
     func configureAndStart(
         preferredAudioInputUID: String?,
         bridge: RambleAudioTapBridge,
-        onLevel: @escaping @Sendable (CGFloat, CGFloat, Bool) -> Void,
+        inputGate: AudioInputGate? = nil,
+        onLevel: (@Sendable (CGFloat, CGFloat, Bool) -> Void)? = nil,
         onFormatChange: @escaping @Sendable () -> Void
     ) throws -> String? {
         let session = AVAudioSession.sharedInstance()
@@ -333,6 +376,7 @@ nonisolated private final class RambleAudioEngineBox: Sendable {
             guard RambleAudioTapBridge.installTap(
                 on: inputNode,
                 bridge: bridge,
+                inputGate: inputGate,
                 onLevel: onLevel,
                 onFormatChange: onFormatChange
             ) else {

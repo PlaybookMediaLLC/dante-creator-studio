@@ -116,6 +116,7 @@ class DirectorServer {
     var onStartScript: ((UUID, Int?) -> StudioRemoteCommandResult)?
     var onRestartTake: (() -> StudioRemoteCommandResult)?
     var onSyncScripts: (([DanteScript], ObjectIdentifier) -> Result<(scripts: [DanteScript], didChange: Bool), Error>)?
+    var onSyncLibrary: (([DanteScript], [StudioSnippet]?, ObjectIdentifier) -> Result<(scripts: [DanteScript], snippets: [StudioSnippet]?, didChange: Bool), Error>)?
 
     var httpPort: UInt16 { NotchSettings.shared.directorServerPort }
     var wsPort: UInt16 { httpPort < UInt16.max ? httpPort + 1 : httpPort }
@@ -963,7 +964,7 @@ class DirectorServer {
                 return
             }
             let incoming = command.scripts ?? []
-            switch StudioRemotePayloadValidator.validateSyncScripts(incoming) {
+            switch StudioRemotePayloadValidator.validateSyncPayload(scripts: incoming, snippets: command.snippets) {
             case .failure(let validationError):
                 sendUnicast(
                     StudioRemoteCommandResult(
@@ -976,6 +977,33 @@ class DirectorServer {
                 )
                 return
             case .success(let sanitized):
+                if let onSyncLibrary {
+                    switch onSyncLibrary(sanitized.scripts, sanitized.snippets, connId) {
+                    case .success(let outcome):
+                        let reply = StudioRemoteSyncPayload(
+                            scripts: outcome.scripts,
+                            serverTimestamp: Date(),
+                            lanSyncEnabled: true,
+                            requestID: requestID,
+                            snippets: outcome.snippets
+                        )
+                        sendUnicast(reply, to: conn)
+                        if outcome.didChange {
+                            notifyScriptLibraryChanged(lanSyncEnabled: true, excluding: connId)
+                        }
+                    case .failure(let error):
+                        sendUnicast(
+                            StudioRemoteCommandResult(
+                                action: StudioRemoteAction.syncScripts.rawValue,
+                                ok: false,
+                                error: error.localizedDescription,
+                                requestID: requestID
+                            ),
+                            to: conn
+                        )
+                    }
+                    return
+                }
                 guard let onSyncScripts else {
                     sendUnicast(
                         StudioRemoteCommandResult(
@@ -988,7 +1016,7 @@ class DirectorServer {
                     )
                     return
                 }
-                switch onSyncScripts(sanitized, connId) {
+                switch onSyncScripts(sanitized.scripts, connId) {
                 case .success(let outcome):
                     let reply = StudioRemoteSyncPayload(
                         scripts: outcome.scripts,

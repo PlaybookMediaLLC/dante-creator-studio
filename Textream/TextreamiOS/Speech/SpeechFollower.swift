@@ -61,6 +61,8 @@ final class SpeechFollower {
     @ObservationIgnored private var source = PromptScript("")
     @ObservationIgnored private var matcher = PromptMatcher(source: PromptScript(""), smartRetakeEnabled: true)
     @ObservationIgnored private(set) var smartRetakeEnabled = true
+    @ObservationIgnored private(set) var activeSpeechAliases: [String: [String]] = [:]
+    @ObservationIgnored private(set) var activeContextualTerms: [String] = []
     @ObservationIgnored private var mode: FollowMode = .classic
     @ObservationIgnored private var localeIdentifier = "en-US"
     @ObservationIgnored private var fallbackLocaleIdentifier: String?
@@ -154,13 +156,21 @@ final class SpeechFollower {
         mode: FollowMode,
         localeIdentifier: String,
         fallbackGlobalLocale: String? = nil,
-        smartRetakeEnabled: Bool = true
+        smartRetakeEnabled: Bool = true,
+        speechAliases: [String: [String]] = [:],
+        contextualTerms: [String] = []
     ) async -> Bool {
         stop(resetProgress: true)
         self.recognizer = nil
         self.source = source
         self.smartRetakeEnabled = smartRetakeEnabled
-        self.matcher = PromptMatcher(source: source, smartRetakeEnabled: smartRetakeEnabled)
+        self.activeSpeechAliases = speechAliases
+        self.activeContextualTerms = contextualTerms
+        self.matcher = PromptMatcher(
+            source: source,
+            smartRetakeEnabled: smartRetakeEnabled,
+            speechAliases: speechAliases
+        )
         self.mode = mode
         let normalizedLocale = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier) ?? localeIdentifier
         self.localeIdentifier = normalizedLocale
@@ -192,7 +202,9 @@ final class SpeechFollower {
     func updateSource(
         _ newSource: PromptScript,
         preservingCharacterCount preserved: Int,
-        smartRetakeEnabled: Bool? = nil
+        smartRetakeEnabled: Bool? = nil,
+        speechAliases: [String: [String]]? = nil,
+        contextualTerms: [String]? = nil
     ) {
         let wasFollowing = shouldFollow
         cleanupRecognition()
@@ -200,8 +212,18 @@ final class SpeechFollower {
         if let smartRetakeEnabled {
             self.smartRetakeEnabled = smartRetakeEnabled
         }
+        if let speechAliases {
+            self.activeSpeechAliases = speechAliases
+        }
+        if let contextualTerms {
+            self.activeContextualTerms = contextualTerms
+        }
         let clamped = max(0, min(preserved, newSource.characterCount))
-        self.matcher = PromptMatcher(source: newSource, smartRetakeEnabled: self.smartRetakeEnabled)
+        self.matcher = PromptMatcher(
+            source: newSource,
+            smartRetakeEnabled: self.smartRetakeEnabled,
+            speechAliases: self.activeSpeechAliases
+        )
         recognizedCharacterCount = matcher.jump(to: clamped)
         lastMatchEvent = .unchanged
         spokenAnchorPrefix = ""
@@ -311,7 +333,9 @@ final class SpeechFollower {
     func stop(resetProgress: Bool = false) {
         pause()
         if resetProgress {
-            matcher.reset(source: source)
+            activeSpeechAliases = [:]
+            activeContextualTerms = []
+            matcher = PromptMatcher(source: source, smartRetakeEnabled: smartRetakeEnabled)
             recognizedCharacterCount = matcher.recognizedCharacterCount
             lastMatchEvent = .unchanged
             retakeCount = 0
@@ -321,11 +345,25 @@ final class SpeechFollower {
     }
 
     /// Switches to a new page's `PromptScript` mid-session without tearing down audio capture.
-    func updateSource(_ newSource: PromptScript) {
+    func updateSource(
+        _ newSource: PromptScript,
+        speechAliases: [String: [String]]? = nil,
+        contextualTerms: [String]? = nil
+    ) {
         let wasFollowing = shouldFollow
         cleanupRecognition()
         source = newSource
-        matcher = PromptMatcher(source: newSource, smartRetakeEnabled: smartRetakeEnabled)
+        if let speechAliases {
+            activeSpeechAliases = speechAliases
+        }
+        if let contextualTerms {
+            activeContextualTerms = contextualTerms
+        }
+        matcher = PromptMatcher(
+            source: newSource,
+            smartRetakeEnabled: smartRetakeEnabled,
+            speechAliases: activeSpeechAliases
+        )
         recognizedCharacterCount = matcher.recognizedCharacterCount
         lastMatchEvent = .unchanged
         spokenAnchorPrefix = ""
@@ -491,16 +529,7 @@ final class SpeechFollower {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
-        var seenContextual = Set<String>()
-        var contextualWords: [String] = []
-        for word in source.words where !word.isAnnotation && word.characterRange.lowerBound >= matcher.matchStartOffset {
-            let cleaned = word.text.lowercased().filter { $0.isLetter || $0.isNumber }
-            if cleaned.count >= 5, seenContextual.insert(cleaned).inserted {
-                contextualWords.append(cleaned)
-                if contextualWords.count >= 50 { break }
-            }
-        }
-        request.contextualStrings = contextualWords
+        request.contextualStrings = resolvedContextualStrings(limit: 50)
 
         requestLock.lock()
         recognitionRequest = request
@@ -537,6 +566,35 @@ final class SpeechFollower {
         isStarting = false
         isListening = true
         startPreemptiveRestartTimer()
+    }
+
+    internal func resolvedContextualStrings(limit: Int = 50) -> [String] {
+        guard limit > 0 else { return [] }
+        var seenContextual = Set<String>()
+        var contextualWords: [String] = []
+        contextualWords.reserveCapacity(limit)
+
+        for term in activeContextualTerms {
+            let cleaned = PronunciationEntryLimits.sanitizeText(
+                term,
+                maxLength: PronunciationEntryLimits.maxContextualStringLength
+            )
+            guard !cleaned.isEmpty else { continue }
+            let key = cleaned.lowercased()
+            if seenContextual.insert(key).inserted {
+                contextualWords.append(cleaned)
+                if contextualWords.count >= limit { return contextualWords }
+            }
+        }
+
+        for word in source.words where !word.isAnnotation && word.characterRange.lowerBound >= matcher.matchStartOffset {
+            let cleaned = word.text.lowercased().filter { $0.isLetter || $0.isNumber }
+            if cleaned.count >= 5, seenContextual.insert(cleaned).inserted {
+                contextualWords.append(cleaned)
+                if contextualWords.count >= limit { break }
+            }
+        }
+        return contextualWords
     }
 
     private func handleTranscript(_ fullTranscript: String) {

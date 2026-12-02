@@ -16,6 +16,17 @@ final class TakeSessionController {
     struct FinalizedTake: Equatable {
         let record: TakeTranscriptRecord
         let summary: TakeSummary
+        let roughCutSummary: RoughCutSummary?
+
+        init(
+            record: TakeTranscriptRecord,
+            summary: TakeSummary,
+            roughCutSummary: RoughCutSummary? = nil
+        ) {
+            self.record = record
+            self.summary = summary
+            self.roughCutSummary = roughCutSummary
+        }
     }
 
     @ObservationIgnored private var pacingEngine: PacingCoachEngine
@@ -67,7 +78,8 @@ final class TakeSessionController {
         anchorTimestamp: TimeInterval? = nil,
         obsAnchored: Bool = false,
         awaitingOBSStart: Bool = false,
-        awaitingPreRoll: Bool = false
+        awaitingPreRoll: Bool = false,
+        initialMarkerKind: TakeMarkerKind = .chapter
     ) {
         let safeWPM = ScriptMetrics.clampedWPM(targetWPM)
         self.scriptID = scriptID
@@ -84,7 +96,8 @@ final class TakeSessionController {
         self.timelineRecorder = TakeTimelineRecorder(
             script: script,
             initialPageIndex: pageIndex,
-            initialChapterTitle: chapterTitle
+            initialChapterTitle: chapterTitle,
+            initialMarkerKind: initialMarkerKind
         )
 
         self.paceSnapshot = nil
@@ -200,11 +213,18 @@ final class TakeSessionController {
         index: Int,
         script: PromptScript,
         chapterTitle: String? = nil,
+        markerKind: TakeMarkerKind? = nil,
         at timestamp: TimeInterval? = nil
     ) {
         let now = timestamp ?? clock()
         pacingEngine.switchToPage(index: index, script: script, at: now)
-        timelineRecorder.switchToPage(index: index, script: script, chapterTitle: chapterTitle, at: now)
+        timelineRecorder.switchToPage(
+            index: index,
+            script: script,
+            chapterTitle: chapterTitle,
+            markerKind: markerKind,
+            at: now
+        )
         completedAt = nil
         lastRecordedCharacterOffset = 0
         if timelineRecorder.hasMeaningfulContent {
@@ -315,7 +335,14 @@ final class TakeSessionController {
         didPersistLastTake = false
         #endif
 
-        let finalized = FinalizedTake(record: record, summary: summary)
+        let roughCutSummary: RoughCutSummary? = record.wordTimings.isEmpty
+            ? nil
+            : RoughCutBuilder.build(from: record).summary
+        let finalized = FinalizedTake(
+            record: record,
+            summary: summary,
+            roughCutSummary: roughCutSummary
+        )
         finalizedSnapshot = finalized
         if didPersistLastTake {
             lastPersistedTakeID = record.id

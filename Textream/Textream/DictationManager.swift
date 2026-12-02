@@ -259,6 +259,8 @@ class DictationManager {
         sessionGeneration &+= 1
         isRecording = false
         isStarting = false
+        error = nil
+        permissionSettingsURL = nil
         cleanup()
         activeLocaleIdentifier = nil
         isFinalizing = false

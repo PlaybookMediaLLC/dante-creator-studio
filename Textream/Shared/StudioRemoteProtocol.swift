@@ -22,6 +22,11 @@ nonisolated enum StudioBonjour {
     static let maxPagesPerScript = 200
     static let maxTitleBytes = 512
     static let maxSingleScriptBytes = 512 * 1024
+    static let maxSyncSnippetCount = 500
+    static let maxSnippetTriggerBytes = 32
+    static let maxSnippetTitleBytes = 512
+    static let maxSnippetBodyBytes = 16 * 1024
+    static let maxSyncSnippetsBatchBytes = 2 * 1024 * 1024
     static let maxFutureClockSkewSeconds: TimeInterval = 300
 }
 
@@ -146,6 +151,7 @@ nonisolated struct StudioRemoteCommand: Codable, Equatable, Sendable {
     let pageIndex: Int?
     let scripts: [DanteScript]?
     let requestID: String?
+    let snippets: [StudioSnippet]?
 
     init(
         type: String,
@@ -156,7 +162,8 @@ nonisolated struct StudioRemoteCommand: Codable, Equatable, Sendable {
         scriptID: UUID? = nil,
         pageIndex: Int? = nil,
         scripts: [DanteScript]? = nil,
-        requestID: String? = nil
+        requestID: String? = nil,
+        snippets: [StudioSnippet]? = nil
     ) {
         self.type = type
         self.text = text
@@ -167,6 +174,7 @@ nonisolated struct StudioRemoteCommand: Codable, Equatable, Sendable {
         self.pageIndex = pageIndex
         self.scripts = scripts
         self.requestID = requestID
+        self.snippets = snippets
     }
 
     init(
@@ -178,7 +186,8 @@ nonisolated struct StudioRemoteCommand: Codable, Equatable, Sendable {
         scriptID: UUID? = nil,
         pageIndex: Int? = nil,
         scripts: [DanteScript]? = nil,
-        requestID: String? = nil
+        requestID: String? = nil,
+        snippets: [StudioSnippet]? = nil
     ) {
         self.init(
             type: action.rawValue,
@@ -189,7 +198,8 @@ nonisolated struct StudioRemoteCommand: Codable, Equatable, Sendable {
             scriptID: scriptID,
             pageIndex: pageIndex,
             scripts: scripts,
-            requestID: requestID
+            requestID: requestID,
+            snippets: snippets
         )
     }
 
@@ -461,18 +471,21 @@ nonisolated struct StudioRemoteSyncPayload: Codable, Equatable, Sendable {
     let serverTimestamp: Date
     let lanSyncEnabled: Bool
     let requestID: String?
+    let snippets: [StudioSnippet]?
 
     init(
         scripts: [DanteScript],
         serverTimestamp: Date = Date(),
         lanSyncEnabled: Bool,
-        requestID: String? = nil
+        requestID: String? = nil,
+        snippets: [StudioSnippet]? = nil
     ) {
         self.messageType = .syncScriptsResult
         self.scripts = scripts
         self.serverTimestamp = serverTimestamp
         self.lanSyncEnabled = lanSyncEnabled
         self.requestID = requestID
+        self.snippets = snippets
     }
 }
 
@@ -580,6 +593,9 @@ nonisolated enum StudioRemoteCodec {
 
     static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
+        if let sentinelKey = DanteScript.allowHookVariantOverflowSentinelKey {
+            decoder.userInfo[sentinelKey] = true
+        }
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let string = try container.decode(String.self)
@@ -618,6 +634,11 @@ nonisolated enum StudioRemoteValidationError: Error, LocalizedError, Equatable, 
     case tooManyPages(limit: Int)
     case scriptTooLarge(limit: Int)
     case batchTooLarge(limit: Int)
+    case tooManySnippets(limit: Int)
+    case snippetTooLarge(limit: Int)
+    case snippetsBatchTooLarge(limit: Int)
+    case duplicateSnippetID
+    case invalidSnippetTrigger
 
     var errorDescription: String? {
         switch self {
@@ -631,6 +652,18 @@ nonisolated enum StudioRemoteValidationError: Error, LocalizedError, Equatable, 
             return "A script exceeds the maximum size of \(limit / 1024) KB."
         case .batchTooLarge(let limit):
             return "Total sync payload exceeds the maximum size of \(limit / (1024 * 1024)) MB."
+        case .tooManySnippets(let limit):
+            return "Sync payload exceeds maximum of \(limit) snippets."
+        case .snippetTooLarge(let limit):
+            return limit >= 1024
+                ? "A studio snippet exceeds the maximum size of \(limit / 1024) KB."
+                : "A studio snippet field exceeds the maximum size of \(limit) bytes."
+        case .snippetsBatchTooLarge(let limit):
+            return "Snippets sync payload exceeds the maximum size of \(limit / (1024 * 1024)) MB."
+        case .duplicateSnippetID:
+            return "Snippets sync payload contains duplicate snippet identifiers."
+        case .invalidSnippetTrigger:
+            return "Snippets sync payload contains an active snippet with an empty trigger."
         }
     }
 }
@@ -641,10 +674,150 @@ nonisolated enum StudioRemotePayloadValidator {
     static let maxVariantsPerGroup = ScriptLanguageVariants.maxVariantsPerGroup
     private static let uuidByteSize = 36
 
+    /// Computes the exact byte budget consumed by `scripts` under `validateSyncPayload`
+    /// so peers can bound outbound snippets to the remaining combined LAN budget.
+    static func remainingSnippetByteBudget(forScripts scripts: [DanteScript]) -> Int {
+        var scriptsBytes = 0
+        for script in scripts {
+            scriptsBytes += script.title.utf8.count
+            scriptsBytes += script.localeIdentifier?.utf8.count ?? 0
+            if let assignments = script.speakerVoiceAssignments {
+                for (role, assignment) in assignments {
+                    scriptsBytes += role.utf8.count
+                    switch assignment {
+                    case .humanRole:
+                        scriptsBytes += 8
+                    case .syntheticStockVoice(let voiceID, let displayName):
+                        scriptsBytes += voiceID.utf8.count + displayName.utf8.count
+                    }
+                }
+            }
+            for page in script.pages {
+                scriptsBytes += page.utf8.count
+            }
+            for tag in DanteScript.normalizedTags(script.tags) {
+                scriptsBytes += tag.utf8.count
+            }
+            for pageTitle in script.pageTitles.prefix(StudioBonjour.maxPagesPerScript) {
+                scriptsBytes += pageTitle.utf8.count
+            }
+        }
+        let remainingCombined = max(0, StudioBonjour.maxSyncBatchBytes - scriptsBytes)
+        return min(StudioBonjour.maxSyncSnippetsBatchBytes, remainingCombined)
+    }
+
     static func validateSyncScripts(
         _ scripts: [DanteScript],
         now: Date = Date()
     ) -> Result<[DanteScript], StudioRemoteValidationError> {
+        switch validateSyncScriptsWithByteCount(scripts, now: now) {
+        case .success(let value):
+            return .success(value.scripts)
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
+
+    static func validateSyncSnippets(
+        _ snippets: [StudioSnippet],
+        now: Date = Date()
+    ) -> Result<[StudioSnippet], StudioRemoteValidationError> {
+        switch validateSyncSnippetsWithByteCount(snippets, now: now) {
+        case .success(let value):
+            return .success(value.snippets)
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
+
+    /// Validates scripts and optional snippets together, enforcing the combined
+    /// `scriptsBytes + snippetsBytes <= StudioBonjour.maxSyncBatchBytes` frame budget.
+    static func validateSyncPayload(
+        scripts: [DanteScript],
+        snippets: [StudioSnippet]?,
+        now: Date = Date()
+    ) -> Result<(scripts: [DanteScript], snippets: [StudioSnippet]?), StudioRemoteValidationError> {
+        let scriptsResult = validateSyncScriptsWithByteCount(scripts, now: now)
+        guard case .success(let validatedScripts) = scriptsResult else {
+            if case .failure(let error) = scriptsResult { return .failure(error) }
+            return .failure(.batchTooLarge(limit: StudioBonjour.maxSyncBatchBytes))
+        }
+        guard let snippets else {
+            return .success((scripts: validatedScripts.scripts, snippets: nil))
+        }
+        let snippetsResult = validateSyncSnippetsWithByteCount(snippets, now: now)
+        guard case .success(let validatedSnippets) = snippetsResult else {
+            if case .failure(let error) = snippetsResult { return .failure(error) }
+            return .failure(.snippetsBatchTooLarge(limit: StudioBonjour.maxSyncSnippetsBatchBytes))
+        }
+        guard validatedScripts.totalBytes + validatedSnippets.totalBytes <= StudioBonjour.maxSyncBatchBytes else {
+            return .failure(.batchTooLarge(limit: StudioBonjour.maxSyncBatchBytes))
+        }
+        return .success((scripts: validatedScripts.scripts, snippets: validatedSnippets.snippets))
+    }
+
+    private static func validateSyncSnippetsWithByteCount(
+        _ snippets: [StudioSnippet],
+        now: Date
+    ) -> Result<(snippets: [StudioSnippet], totalBytes: Int), StudioRemoteValidationError> {
+        guard snippets.count <= StudioBonjour.maxSyncSnippetCount else {
+            return .failure(.tooManySnippets(limit: StudioBonjour.maxSyncSnippetCount))
+        }
+        let maxTimestamp = now.addingTimeInterval(StudioBonjour.maxFutureClockSkewSeconds)
+        var seenIDs = Set<UUID>()
+        seenIDs.reserveCapacity(snippets.count)
+        var totalBytes = 0
+        var sanitized: [StudioSnippet] = []
+        sanitized.reserveCapacity(snippets.count)
+
+        for snippet in snippets {
+            guard seenIDs.insert(snippet.id).inserted else {
+                return .failure(.duplicateSnippetID)
+            }
+            if !snippet.isDeleted && snippet.trigger.isEmpty {
+                return .failure(.invalidSnippetTrigger)
+            }
+            let triggerBytes = snippet.trigger.utf8.count
+            let titleBytes = snippet.title.utf8.count
+            let bodyBytes = snippet.body.utf8.count
+            if triggerBytes > StudioBonjour.maxSnippetTriggerBytes {
+                return .failure(.snippetTooLarge(limit: StudioBonjour.maxSnippetTriggerBytes))
+            }
+            if titleBytes > StudioBonjour.maxSnippetTitleBytes {
+                return .failure(.snippetTooLarge(limit: StudioBonjour.maxSnippetTitleBytes))
+            }
+            if bodyBytes > StudioBonjour.maxSnippetBodyBytes {
+                return .failure(.snippetTooLarge(limit: StudioBonjour.maxSnippetBodyBytes))
+            }
+            let snippetBytes = triggerBytes + titleBytes + bodyBytes
+            totalBytes += snippetBytes
+            guard totalBytes <= StudioBonjour.maxSyncSnippetsBatchBytes else {
+                return .failure(.snippetsBatchTooLarge(limit: StudioBonjour.maxSyncSnippetsBatchBytes))
+            }
+
+            let clampedCreated = min(snippet.createdAt, maxTimestamp)
+            let clampedUpdated = min(snippet.updatedAt, maxTimestamp)
+            let clampedDeleted = snippet.deletedAt.map { min($0, maxTimestamp) }
+            sanitized.append(
+                StudioSnippet(
+                    id: snippet.id,
+                    trigger: snippet.trigger,
+                    title: snippet.title,
+                    body: snippet.body,
+                    isLocked: snippet.isLocked,
+                    createdAt: clampedCreated,
+                    updatedAt: clampedUpdated,
+                    deletedAt: clampedDeleted
+                )
+            )
+        }
+        return .success((snippets: sanitized, totalBytes: totalBytes))
+    }
+
+    private static func validateSyncScriptsWithByteCount(
+        _ scripts: [DanteScript],
+        now: Date
+    ) -> Result<(scripts: [DanteScript], totalBytes: Int), StudioRemoteValidationError> {
         guard scripts.count <= StudioBonjour.maxSyncScriptCount else {
             return .failure(.tooManyScripts(limit: StudioBonjour.maxSyncScriptCount))
         }
@@ -712,12 +885,16 @@ nonisolated enum StudioRemotePayloadValidator {
                     }
                 }
             }
+            guard script.hookVariants.count <= DanteScript.maxHookVariantsCount else {
+                return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+            }
             let pagesBytes = script.pages.reduce(0) { $0 + $1.utf8.count }
+            let hookVariantsBytes = script.hookVariants.reduce(0) { $0 + $1.utf8.count }
             let normalizedTags = DanteScript.normalizedTags(script.tags)
             let boundedPageTitles = Array(script.pageTitles.prefix(StudioBonjour.maxPagesPerScript))
             let tagsBytes = normalizedTags.reduce(0) { $0 + $1.utf8.count }
             let pageTitlesBytes = boundedPageTitles.reduce(0) { $0 + $1.utf8.count }
-            let scriptBytes = titleBytes + pagesBytes + tagsBytes + pageTitlesBytes + localeBytes + groupIDBytes + assignmentsBytes
+            let scriptBytes = titleBytes + pagesBytes + hookVariantsBytes + tagsBytes + pageTitlesBytes + localeBytes + groupIDBytes + assignmentsBytes
             guard scriptBytes <= StudioBonjour.maxSingleScriptBytes else {
                 return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
             }
@@ -745,11 +922,13 @@ nonisolated enum StudioRemotePayloadValidator {
                     pageTitles: boundedPageTitles,
                     localeIdentifier: sanitizedLocale,
                     speakerVoiceAssignments: script.speakerVoiceAssignments,
-                    linkedVariantGroupID: sanitizedGroupID
+                    linkedVariantGroupID: sanitizedGroupID,
+                    hookVariants: script.hookVariants,
+                    activeHookVariantIndex: script.clampedActiveHookVariantIndex
                 )
             )
         }
-        return .success(sanitized)
+        return .success((scripts: sanitized, totalBytes: totalBytes))
     }
 }
 

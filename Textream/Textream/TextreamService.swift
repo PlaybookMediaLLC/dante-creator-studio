@@ -34,10 +34,15 @@ class TextreamService: NSObject, ObservableObject {
 
     @Published var pages: [String] = [""]
     @Published var pageTitles: [String] = []
+    @Published var hookVariants: [String] = []
+    @Published var activeHookVariantIndex: Int = 0
+    @Published var filmAllHookVariants: Bool = false
     @Published var currentPageIndex: Int = 0
     @Published var readPages: Set<Int> = []
     @Published var lastTakeRecord: TakeTranscriptRecord? = nil
     @Published var activeScriptID: UUID? = nil
+    private(set) var activeSessionPlan: HookVariantSessionPlan? = nil
+    private(set) var currentStageIndex: Int = 0
     var activeTargetWPM: Int = ScriptMetrics.defaultWPM
     var activeScriptTitle: String = "Untitled Script"
     /// Per-script speech locale override for the active library script (`#43`).
@@ -77,6 +82,32 @@ class TextreamService: NSObject, ObservableObject {
     private var savedDirectorListeningMode: ListeningMode? = nil
     private var savedDirectorDisplayMode: PrompterDisplayMode? = nil
 
+    var activeHookText: String? {
+        guard currentFileURL == nil, !hookVariants.isEmpty else { return nil }
+        let idx = DanteScript.clampedHookVariantIndex(activeHookVariantIndex, count: hookVariants.count)
+        let text = hookVariants[idx]
+        return text.contains(where: { !$0.isWhitespace }) ? text : nil
+    }
+
+    var nonEmptyHookVariantCount: Int {
+        guard currentFileURL == nil else { return 0 }
+        return hookVariants.prefix(DanteScript.maxHookVariantsCount).reduce(0) { acc, hook in
+            acc + (hook.contains(where: { !$0.isWhitespace }) ? 1 : 0)
+        }
+    }
+
+    var hasPlayableContent: Bool {
+        HookVariantSessionPlan.hasPlayableContent(
+            hookVariants: currentFileURL == nil ? hookVariants : [],
+            pages: pages
+        )
+    }
+
+    func clearActiveHookSessionPlan() {
+        activeSessionPlan = nil
+        currentStageIndex = 0
+    }
+
     var isDirectorReading: Bool { directorIsReading }
 
     var canEditCurrentLineInline: Bool {
@@ -91,6 +122,12 @@ class TextreamService: NSObject, ObservableObject {
     func requestInlineEditFromMenu() {
         guard canEditCurrentLineInline else { return }
         overlayController.beginInlineEdit()
+    }
+
+    func refreshPronunciationHintsForActiveSession() {
+        guard isPrompterActive else { return }
+        overlayController.refreshPronunciationForActiveSession()
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
     }
 
     internal init(
@@ -135,7 +172,7 @@ class TextreamService: NSObject, ObservableObject {
                 }
                 return !NotchSettings.shared.directorModeEnabled
                     && !self.directorIsReading
-                    && !self.currentPageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && self.hasPlayableContent
             },
             isPrompterActive: { [weak self] in
                 self?.overlayController.isActiveSession ?? false
@@ -242,13 +279,26 @@ class TextreamService: NSObject, ObservableObject {
     /// Explicit local user Start entry point (Play button / ⌘↩).
     /// Routes through `OBSSyncCoordinator` so two-way OBS recording only triggers on deliberate user Start.
     func startCurrentPageWithOBSSyncIfNeeded() {
-        let trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard hasPlayableContent else { return }
+        ScriptLibraryStore.shared.flushPendingDiskSave()
         activeAdHocText = nil
         obsSyncCoordinator.beginPrompterLaunch()
         if case .awaitingOBSStart = obsSyncCoordinator.state {
             postAccessibilityAnnouncement("Starting OBS recording")
         }
+    }
+
+    private func buildSessionPlanForLaunch(initialBodyPageIndex: Int) -> HookVariantSessionPlan {
+        let effectiveHooks = currentFileURL == nil ? hookVariants : []
+        let shouldFilmAll = currentFileURL == nil && filmAllHookVariants && nonEmptyHookVariantCount >= 2
+        return HookVariantSessionPlan.build(
+            hookVariants: effectiveHooks,
+            activeHookVariantIndex: activeHookVariantIndex,
+            pages: pages,
+            pageTitles: pageTitles,
+            filmAllHookVariants: shouldFilmAll,
+            initialBodyPageIndex: initialBodyPageIndex
+        )
     }
 
     @discardableResult
@@ -258,9 +308,50 @@ class TextreamService: NSObject, ObservableObject {
         awaitingOBSStart: Bool,
         bypassPreRoll: Bool = false
     ) -> Bool {
+        let plan = buildSessionPlanForLaunch(initialBodyPageIndex: currentPageIndex)
+        guard !plan.isEmpty else { return false }
+
+        activeAdHocText = nil
+        let effectiveBypassPreRoll = bypassPreRoll || obsAnchored || awaitingOBSStart
+
+        if plan.hasHooks, let firstStage = plan.stage(at: 0) {
+            let trimmed = firstStage.resolveText(hookVariants: hookVariants, pages: pages)
+            guard !trimmed.isEmpty else { return false }
+            activeSessionPlan = plan
+            currentStageIndex = 0
+            launchedExternally = false
+            hideMainWindow()
+
+            presentPrompterOverlay(
+                trimmedText: trimmed,
+                pageIndex: currentPageIndex,
+                chapterTitleOverride: firstStage.markerLabel,
+                hasNextPage: plan.hasNextStage(after: 0),
+                targetWPM: activeTargetWPM,
+                scriptID: activeScriptID,
+                scriptTitle: activeScriptTitle,
+                anchorTimestamp: anchorTimestamp,
+                obsAnchored: obsAnchored,
+                awaitingOBSStart: awaitingOBSStart,
+                invokeLocalDismissHandler: true,
+                bypassPreRoll: effectiveBypassPreRoll,
+                timelineStageIndex: firstStage.timelineSlot,
+                initialMarkerKind: firstStage.markerKind,
+                hookStageBadge: firstStage.badgeLabel,
+                hookStageCompactBadge: firstStage.compactBadgeLabel,
+                hookStageAccessibilityBadge: firstStage.accessibilityBadgeLabel,
+                isHookStageAutoAdvance: plan.shouldAutoAdvanceAfterHook(at: 0)
+            )
+            return true
+        }
+
+        clearActiveHookSessionPlan()
+        if currentPageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let firstNonEmpty = firstNonEmptyPageIndex(in: pages) {
+            currentPageIndex = firstNonEmpty
+        }
         let trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        activeAdHocText = nil
         readPages.insert(currentPageIndex)
         return readText(
             trimmed,
@@ -271,7 +362,7 @@ class TextreamService: NSObject, ObservableObject {
             anchorTimestamp: anchorTimestamp,
             obsAnchored: obsAnchored,
             awaitingOBSStart: awaitingOBSStart,
-            bypassPreRoll: bypassPreRoll || obsAnchored || awaitingOBSStart
+            bypassPreRoll: effectiveBypassPreRoll
         )
     }
 
@@ -289,6 +380,10 @@ class TextreamService: NSObject, ObservableObject {
     ) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
+
+        if isExternalLaunch {
+            clearActiveHookSessionPlan()
+        }
 
         let effectiveScriptID: UUID? = scriptIDOverride ?? activeScriptID
         let effectiveScriptTitle: String = scriptTitleOverride ?? activeScriptTitle
@@ -318,6 +413,7 @@ class TextreamService: NSObject, ObservableObject {
     private func presentPrompterOverlay(
         trimmedText: String,
         pageIndex: Int = 0,
+        chapterTitleOverride: String? = nil,
         hasNextPage: Bool,
         targetWPM: Int,
         scriptID: UUID? = nil,
@@ -327,7 +423,13 @@ class TextreamService: NSObject, ObservableObject {
         awaitingOBSStart: Bool = false,
         invokeLocalDismissHandler: Bool,
         bypassPreRoll: Bool = false,
-        speechLocaleIdentifier: String? = nil
+        speechLocaleIdentifier: String? = nil,
+        timelineStageIndex: Int? = nil,
+        initialMarkerKind: TakeMarkerKind = .chapter,
+        hookStageBadge: String? = nil,
+        hookStageCompactBadge: String? = nil,
+        hookStageAccessibilityBadge: String? = nil,
+        isHookStageAutoAdvance: Bool = false
     ) {
         DictationManager.stopAllActive()
         onBeforeRemoteScriptLaunch?()
@@ -342,7 +444,7 @@ class TextreamService: NSObject, ObservableObject {
         overlayController.show(
             text: trimmedText,
             pageIndex: isAdHocOrExternal ? 0 : pageIndex,
-            chapterTitle: isAdHocOrExternal ? nil : titleForPage(at: pageIndex),
+            chapterTitle: isAdHocOrExternal ? nil : (chapterTitleOverride ?? titleForPage(at: pageIndex)),
             hasNextPage: isAdHocOrExternal ? false : hasNextPage,
             targetWPM: targetWPM,
             scriptID: scriptID,
@@ -358,6 +460,7 @@ class TextreamService: NSObject, ObservableObject {
             onComplete: { [weak self] in
                 guard let self else { return }
                 self.isPrompterActive = false
+                self.clearActiveHookSessionPlan()
                 self.readPages.removeAll()
                 self.externalDisplayController.dismiss()
                 self.browserServer.hideContent()
@@ -367,7 +470,13 @@ class TextreamService: NSObject, ObservableObject {
                 if invokeLocalDismissHandler {
                     self.onOverlayDismissed?()
                 }
-            }
+            },
+            timelineStageIndex: isAdHocOrExternal ? 0 : timelineStageIndex,
+            initialMarkerKind: isAdHocOrExternal ? .chapter : initialMarkerKind,
+            hookStageBadge: isAdHocOrExternal ? nil : hookStageBadge,
+            hookStageCompactBadge: isAdHocOrExternal ? nil : hookStageCompactBadge,
+            hookStageAccessibilityBadge: isAdHocOrExternal ? nil : hookStageAccessibilityBadge,
+            isHookStageAutoAdvance: isAdHocOrExternal ? false : isHookStageAutoAdvance
         )
         updatePageInfo()
 
@@ -414,6 +523,59 @@ class TextreamService: NSObject, ObservableObject {
         }
     }
 
+    private func syncOverlayToMirrorTargets(rawText: String, hasNextPage: Bool, isRestart: Bool = false) {
+        let promptScript = overlayController.overlayContent.promptScript
+        let words = overlayController.overlayContent.words
+        let totalCharCount = overlayController.overlayContent.totalCharCount
+        let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
+        let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
+
+        externalDisplayController.overlayContent.words = words
+        externalDisplayController.overlayContent.promptScript = promptScript
+        externalDisplayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreaks
+        externalDisplayController.overlayContent.totalCharCount = totalCharCount
+        externalDisplayController.overlayContent.hasNextPage = hasNextPage
+        externalDisplayController.overlayContent.contentRevision = OverlayContent.allocateContentRevision()
+        if isRestart {
+            externalDisplayController.overlayContent.takeRestartRevision &+= 1
+        } else {
+            externalDisplayController.overlayContent.contentResetRevision &+= 1
+        }
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
+
+        if browserServer.isRunning {
+            if isRestart {
+                browserServer.showContent(
+                    speechRecognizer: overlayController.speechRecognizer,
+                    words: words,
+                    totalCharCount: totalCharCount,
+                    paragraphBreakBeforeWordIndices: paragraphBreaks,
+                    hasNextPage: hasNextPage,
+                    emphasizedWordIndices: emphasizedIndices,
+                    overlayContent: overlayController.overlayContent,
+                    isHolding: { [weak self] in
+                        self?.overlayController.takeSession.isAwaitingOBSStart ?? false
+                    }
+                )
+            } else {
+                browserServer.updateContent(
+                    words: words,
+                    totalCharCount: totalCharCount,
+                    paragraphBreakBeforeWordIndices: paragraphBreaks,
+                    hasNextPage: hasNextPage,
+                    emphasizedWordIndices: emphasizedIndices
+                )
+            }
+        }
+        if directorServer.isRunning {
+            directorServer.updateContent(
+                words: words,
+                totalCharCount: totalCharCount,
+                rawText: rawText
+            )
+        }
+    }
+
     func handleDisplayModeDidChange(_ newMode: PrompterDisplayMode) {
         guard !directorIsReading, overlayController.isActiveSession else { return }
         overlayController.applyDisplayModeChange(newMode)
@@ -432,6 +594,7 @@ class TextreamService: NSObject, ObservableObject {
             talkingPointsDeck: overlayController.overlayContent.talkingPointsDeck,
             targetPromptOffset: currentPromptOffset
         )
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
 
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
         if browserServer.isRunning {
@@ -468,8 +631,36 @@ class TextreamService: NSObject, ObservableObject {
         preservedPromptOffset: Int,
         preservedWordProgress: Double
     ) {
-        if launchedExternally || activeAdHocText != nil {
+        if launchedExternally || activeAdHocText != nil || directorIsReading {
             activeAdHocText = updatedRawText
+        } else if let plan = activeSessionPlan,
+                  let target = plan.inlineEditTarget(at: currentStageIndex) {
+            switch target {
+            case .hookVariant(let variantIndex):
+                if hookVariants.indices.contains(variantIndex) {
+                    let previousText = hookVariants[variantIndex]
+                    hookVariants[variantIndex] = updatedRawText
+                    if currentFileURL == nil, let scriptID = activeScriptID {
+                        _ = ScriptLibraryStore.shared.updateHookVariant(
+                            scriptID: scriptID,
+                            at: variantIndex,
+                            replacing: previousText,
+                            with: updatedRawText
+                        )
+                    }
+                }
+            case .bodyPage(let pageIndex):
+                if pages.indices.contains(pageIndex) {
+                    pages[pageIndex] = updatedRawText
+                    if currentFileURL == nil,
+                       let scriptID = activeScriptID,
+                       ScriptLibraryStore.shared.activeScript?.id == scriptID {
+                        ScriptLibraryStore.shared.updateActivePages(pages)
+                        savedPages = pages
+                    }
+                    updatePageInfo()
+                }
+            }
         } else if pages.indices.contains(currentPageIndex) {
             pages[currentPageIndex] = updatedRawText
             if currentFileURL == nil,
@@ -489,6 +680,7 @@ class TextreamService: NSObject, ObservableObject {
             talkingPointsDeck: talkingPointsDeck,
             targetPromptOffset: preservedPromptOffset
         )
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
 
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
         if browserServer.isRunning {
@@ -519,6 +711,33 @@ class TextreamService: NSObject, ObservableObject {
         )
     }
 
+    /// Synchronously advances from a completed hook stage into either the next hook (with a 2s reset cue)
+    /// or seamlessly (`0s`) into the Main Body without flashing `doneView`.
+    func handleHookStageCompleted() {
+        guard !launchedExternally,
+              !directorIsReading,
+              activeAdHocText == nil,
+              !overlayController.takeSession.isAwaitingOBSStart,
+              overlayController.isShowing,
+              !overlayController.isDismissingSession,
+              !overlayController.overlayContent.isInlineEditing,
+              let plan = activeSessionPlan,
+              let currentStage = plan.stage(at: currentStageIndex),
+              currentStage.isHook,
+              let nextIndex = plan.nextStageIndex(after: currentStageIndex) else {
+            return
+        }
+        let resetSeconds = currentStage.resetCueSecondsAfter
+        let resetNextLabel = resetSeconds > 0 ? plan.nextStageResetCueLabel(after: currentStageIndex) : nil
+        transitionToStage(
+            index: nextIndex,
+            in: plan,
+            resetCueSeconds: resetSeconds,
+            resetCueNextLabel: resetNextLabel,
+            startAtLastCard: false
+        )
+    }
+
     func advanceToNextPage() {
         guard !launchedExternally,
               !directorIsReading,
@@ -526,6 +745,13 @@ class TextreamService: NSObject, ObservableObject {
               !overlayController.takeSession.isAwaitingOBSStart,
               !overlayController.overlayContent.isPreRollActive,
               !overlayController.overlayContent.isInlineEditing else { return }
+
+        if let plan = activeSessionPlan {
+            guard let nextStage = plan.nextStageIndex(after: currentStageIndex) else { return }
+            transitionToStage(index: nextStage, in: plan, resetCueSeconds: 0, resetCueNextLabel: nil, startAtLastCard: false)
+            return
+        }
+
         // Skip empty pages
         var nextIndex = currentPageIndex + 1
         while nextIndex < pages.count {
@@ -544,6 +770,13 @@ class TextreamService: NSObject, ObservableObject {
               !overlayController.takeSession.isAwaitingOBSStart,
               !overlayController.overlayContent.isPreRollActive,
               !overlayController.overlayContent.isInlineEditing else { return }
+
+        if let plan = activeSessionPlan {
+            guard let prevStage = plan.previousStageIndex(before: currentStageIndex) else { return }
+            transitionToStage(index: prevStage, in: plan, resetCueSeconds: 0, resetCueNextLabel: nil, startAtLastCard: startAtLastCard)
+            return
+        }
+
         var prevIndex = currentPageIndex - 1
         while prevIndex >= 0 {
             let text = pages[prevIndex].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -563,6 +796,12 @@ class TextreamService: NSObject, ObservableObject {
               !overlayController.isDismissingSession,
               !overlayController.overlayContent.isPreRollActive,
               !overlayController.overlayContent.isInlineEditing else { return }
+
+        if let plan = activeSessionPlan, let mappedStage = plan.stageIndex(forBodyPageIndex: index) {
+            transitionToStage(index: mappedStage, in: plan, resetCueSeconds: 0, resetCueNextLabel: nil, startAtLastCard: startAtLastCard)
+            return
+        }
+
         guard index >= 0 && index < pages.count else { return }
         let text = pages[index].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -590,51 +829,52 @@ class TextreamService: NSObject, ObservableObject {
             startAtLastCard: startAtLastCard
         )
 
-        // Also update external display content in-place using overlayContent's display words
-        let promptScript = overlayController.overlayContent.promptScript
-        let words = overlayController.overlayContent.words
-        let totalCharCount = overlayController.overlayContent.totalCharCount
-        let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
-        let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
+        syncOverlayToMirrorTargets(rawText: trimmed, hasNextPage: hasNextPage)
+    }
 
-        externalDisplayController.overlayContent.words = words
-        externalDisplayController.overlayContent.promptScript = promptScript
-        externalDisplayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreaks
-        externalDisplayController.overlayContent.totalCharCount = totalCharCount
-        externalDisplayController.overlayContent.hasNextPage = hasNextPage
-        externalDisplayController.overlayContent.contentRevision = OverlayContent.allocateContentRevision()
-        externalDisplayController.overlayContent.contentResetRevision &+= 1
+    private func transitionToStage(
+        index targetStageIndex: Int,
+        in plan: HookVariantSessionPlan,
+        resetCueSeconds: Int,
+        resetCueNextLabel: String?,
+        startAtLastCard: Bool
+    ) {
+        guard overlayController.isShowing,
+              !overlayController.isDismissingSession,
+              let stage = plan.stage(at: targetStageIndex) else { return }
 
-        if browserServer.isRunning {
-            browserServer.updateContent(
-                words: words,
-                totalCharCount: totalCharCount,
-                paragraphBreakBeforeWordIndices: paragraphBreaks,
-                hasNextPage: hasNextPage,
-                emphasizedWordIndices: emphasizedIndices
-            )
-        }
-        if directorServer.isRunning {
-            directorServer.updateContent(
-                words: words,
-                totalCharCount: totalCharCount,
-                rawText: trimmed
-            )
+        let trimmed = stage.resolveText(hookVariants: hookVariants, pages: pages)
+        guard !trimmed.isEmpty else { return }
+
+        if overlayController.speechRecognizer.isListening {
+            overlayController.speechRecognizer.stop()
         }
 
-        // Unmute after new page content is loaded
-        if wasListening {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self,
-                      self.overlayController.isActiveSession,
-                      !self.overlayController.takeSession.isAwaitingOBSStart,
-                      !self.overlayController.overlayContent.isInlineEditing,
-                      !self.overlayController.overlayContent.isPreRollActive else { return }
-                let recognizer = self.overlayController.speechRecognizer
-                guard !recognizer.isListening, !recognizer.isStarting else { return }
-                recognizer.resume()
-            }
+        currentStageIndex = targetStageIndex
+        if let bodyPageIdx = stage.bodyPageIndex {
+            currentPageIndex = bodyPageIdx
+            readPages.insert(bodyPageIdx)
         }
+
+        let stageHasNext = plan.hasNextStage(after: targetStageIndex)
+        updatePageInfo()
+        overlayController.updateContent(
+            text: trimmed,
+            pageIndex: stage.bodyPageIndex ?? currentPageIndex,
+            chapterTitle: stage.markerLabel,
+            hasNextPage: stageHasNext,
+            startAtLastCard: startAtLastCard,
+            timelineStageIndex: stage.timelineSlot,
+            markerKind: stage.markerKind,
+            hookStageBadge: stage.badgeLabel,
+            hookStageCompactBadge: stage.compactBadgeLabel,
+            hookStageAccessibilityBadge: stage.accessibilityBadgeLabel,
+            isHookStageAutoAdvance: plan.shouldAutoAdvanceAfterHook(at: targetStageIndex),
+            hookResetCueSeconds: resetCueSeconds,
+            hookResetCueNextLabel: resetCueNextLabel
+        )
+
+        syncOverlayToMirrorTargets(rawText: trimmed, hasNextPage: stageHasNext)
     }
 
     func updatePageInfo() {
@@ -754,6 +994,10 @@ class TextreamService: NSObject, ObservableObject {
             try data.write(to: url, options: .atomic)
             currentFileURL = url
             applyActiveLibraryScript(nil)
+            hookVariants = []
+            activeHookVariantIndex = 0
+            filmAllHookVariants = false
+            clearActiveHookSessionPlan()
             let fileTitle = url.deletingPathExtension().lastPathComponent
             activeScriptTitle = fileTitle.isEmpty ? "Untitled Script" : fileTitle
             savedPages = pages
@@ -835,6 +1079,10 @@ class TextreamService: NSObject, ObservableObject {
                     )
                     self.pages = created.pages
                     self.pageTitles = created.pageTitles
+                    self.hookVariants = []
+                    self.activeHookVariantIndex = 0
+                    self.filmAllHookVariants = false
+                    self.clearActiveHookSessionPlan()
                     self.savedPages = created.pages
                     self.currentPageIndex = 0
                     self.readPages.removeAll()
@@ -925,12 +1173,17 @@ class TextreamService: NSObject, ObservableObject {
             guard !loadedPages.isEmpty else { return }
             pages = loadedPages
             pageTitles = []
+            hookVariants = []
+            activeHookVariantIndex = 0
+            filmAllHookVariants = false
+            clearActiveHookSessionPlan()
             savedPages = loadedPages
             currentPageIndex = 0
             readPages.removeAll()
             currentFileURL = url
             applyActiveLibraryScript(nil)
             activeAdHocText = nil
+            activeTargetWPM = NotchSettings.shared.effectiveBaselineWPM
             let fileTitle = url.deletingPathExtension().lastPathComponent
             activeScriptTitle = fileTitle.isEmpty ? "Untitled Script" : fileTitle
             rememberDocumentURL(url)
@@ -1038,7 +1291,7 @@ class TextreamService: NSObject, ObservableObject {
             )
         }
 
-        guard let targetPage = firstNonEmptyPageIndex(in: script.pages, preferred: pageIndex) else {
+        guard script.hasPlayableContent else {
             return StudioRemoteCommandResult(
                 action: .startScript,
                 ok: false,
@@ -1047,6 +1300,8 @@ class TextreamService: NSObject, ObservableObject {
             )
         }
 
+        let targetPage = firstNonEmptyPageIndex(in: script.pages, preferred: pageIndex) ?? 0
+
         onBeforeRemoteScriptLaunch?()
         restoreDirectorListeningModeIfNeeded()
         directorIsReading = false
@@ -1054,26 +1309,74 @@ class TextreamService: NSObject, ObservableObject {
         currentFileURL = nil
         activeAdHocText = nil
 
+        let switchingScripts = activeScriptID != script.id
         ScriptLibraryStore.shared.selectScript(script)
         applyActiveLibraryScript(script)
         pages = script.pages
         pageTitles = script.pageTitles
+        hookVariants = script.hookVariants
+        activeHookVariantIndex = script.clampedActiveHookVariantIndex
+        if switchingScripts || nonEmptyHookVariantCount < 2 {
+            filmAllHookVariants = false
+        }
         savedPages = script.pages
         currentPageIndex = targetPage
         readPages = [targetPage]
         NotchSettings.shared.hasCompletedFirstSession = true
 
-        let trimmed = pages[targetPage].trimmingCharacters(in: .whitespacesAndNewlines)
-        presentPrompterOverlay(
-            trimmedText: trimmed,
-            pageIndex: targetPage,
-            hasNextPage: hasNextPage,
-            targetWPM: script.targetWPM,
-            scriptID: script.id,
-            scriptTitle: script.displayTitle,
-            invokeLocalDismissHandler: false,
-            speechLocaleIdentifier: script.localeIdentifier
-        )
+        let plan = buildSessionPlanForLaunch(initialBodyPageIndex: pageIndex ?? 0)
+        if plan.hasHooks, let firstStage = plan.stage(at: 0) {
+            let trimmed = firstStage.resolveText(hookVariants: hookVariants, pages: pages)
+            guard !trimmed.isEmpty else {
+                clearActiveHookSessionPlan()
+                return StudioRemoteCommandResult(
+                    action: .startScript,
+                    ok: false,
+                    error: "Selected script has no readable text.",
+                    activeScriptID: script.id
+                )
+            }
+            activeSessionPlan = plan
+            currentStageIndex = 0
+            presentPrompterOverlay(
+                trimmedText: trimmed,
+                pageIndex: targetPage,
+                chapterTitleOverride: firstStage.markerLabel,
+                hasNextPage: plan.hasNextStage(after: 0),
+                targetWPM: script.targetWPM,
+                scriptID: script.id,
+                scriptTitle: script.displayTitle,
+                invokeLocalDismissHandler: false,
+                speechLocaleIdentifier: script.localeIdentifier,
+                timelineStageIndex: firstStage.timelineSlot,
+                initialMarkerKind: firstStage.markerKind,
+                hookStageBadge: firstStage.badgeLabel,
+                hookStageCompactBadge: firstStage.compactBadgeLabel,
+                hookStageAccessibilityBadge: firstStage.accessibilityBadgeLabel,
+                isHookStageAutoAdvance: plan.shouldAutoAdvanceAfterHook(at: 0)
+            )
+        } else {
+            clearActiveHookSessionPlan()
+            let trimmed = pages[targetPage].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                return StudioRemoteCommandResult(
+                    action: .startScript,
+                    ok: false,
+                    error: "Selected script has no readable text.",
+                    activeScriptID: script.id
+                )
+            }
+            presentPrompterOverlay(
+                trimmedText: trimmed,
+                pageIndex: targetPage,
+                hasNextPage: hasNextPage,
+                targetWPM: script.targetWPM,
+                scriptID: script.id,
+                scriptTitle: script.displayTitle,
+                invokeLocalDismissHandler: false,
+                speechLocaleIdentifier: script.localeIdentifier
+            )
+        }
 
         return StudioRemoteCommandResult(
             action: .startScript,
@@ -1104,16 +1407,24 @@ class TextreamService: NSObject, ObservableObject {
         if overlayController.isShowing {
             let trimmed: String
             let hasNext: Bool
+            let restartStage: HookShootStage?
             if directorIsReading {
                 let directorText = activeAdHocText ?? currentPageText
                 trimmed = directorText.trimmingCharacters(in: .whitespacesAndNewlines)
                 hasNext = false
+                restartStage = nil
             } else if let adHoc = activeAdHocText?.trimmingCharacters(in: .whitespacesAndNewlines), !adHoc.isEmpty {
                 trimmed = adHoc
                 hasNext = false
+                restartStage = nil
+            } else if let plan = activeSessionPlan, let stage0 = plan.stage(at: 0) {
+                trimmed = stage0.resolveText(hookVariants: hookVariants, pages: pages)
+                hasNext = plan.hasNextStage(after: 0)
+                restartStage = stage0
             } else {
                 trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
                 hasNext = hasNextPage
+                restartStage = nil
             }
 
             guard !trimmed.isEmpty else {
@@ -1160,49 +1471,53 @@ class TextreamService: NSObject, ObservableObject {
             }
 
             externalDisplayController.cancelPendingDismiss()
-            let restartChapterTitle: String? = (directorIsReading || launchedExternally || activeAdHocText != nil)
-                ? nil
-                : titleForPage(at: currentPageIndex)
+            let restartChapterTitle: String?
+            let restartTimelineSlot: Int?
+            let restartMarkerKind: TakeMarkerKind
+            let restartBadge: String?
+            let restartCompactBadge: String?
+            let restartA11yBadge: String?
+            let restartHookAutoAdvance: Bool
+
+            if let plan = activeSessionPlan, let stage0 = restartStage {
+                currentStageIndex = 0
+                if let bodyIdx = stage0.bodyPageIndex {
+                    currentPageIndex = bodyIdx
+                }
+                restartChapterTitle = stage0.markerLabel
+                restartTimelineSlot = stage0.timelineSlot
+                restartMarkerKind = stage0.markerKind
+                restartBadge = stage0.badgeLabel
+                restartCompactBadge = stage0.compactBadgeLabel
+                restartA11yBadge = stage0.accessibilityBadgeLabel
+                restartHookAutoAdvance = plan.shouldAutoAdvanceAfterHook(at: 0)
+            } else {
+                restartChapterTitle = (directorIsReading || launchedExternally || activeAdHocText != nil)
+                    ? nil
+                    : titleForPage(at: currentPageIndex)
+                restartTimelineSlot = nil
+                restartMarkerKind = .chapter
+                restartBadge = nil
+                restartCompactBadge = nil
+                restartA11yBadge = nil
+                restartHookAutoAdvance = false
+            }
+
             overlayController.restartCurrentPage(
                 text: trimmed,
                 hasNextPage: hasNext,
                 chapterTitle: restartChapterTitle,
                 anchorTimestamp: restartAnchorTimestamp,
-                obsAnchored: restartOBSAnchored
+                obsAnchored: restartOBSAnchored,
+                timelineStageIndex: restartTimelineSlot,
+                initialMarkerKind: restartMarkerKind,
+                hookStageBadge: restartBadge,
+                hookStageCompactBadge: restartCompactBadge,
+                hookStageAccessibilityBadge: restartA11yBadge,
+                isHookStageAutoAdvance: restartHookAutoAdvance
             )
             updatePageInfo()
-
-            let promptScript = overlayController.overlayContent.promptScript
-            let words = overlayController.overlayContent.words
-            let totalCharCount = overlayController.overlayContent.totalCharCount
-            let paragraphBreaks = overlayController.overlayContent.paragraphBreakBeforeWordIndices
-            let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
-
-            externalDisplayController.overlayContent.words = words
-            externalDisplayController.overlayContent.promptScript = promptScript
-            externalDisplayController.overlayContent.paragraphBreakBeforeWordIndices = paragraphBreaks
-            externalDisplayController.overlayContent.totalCharCount = totalCharCount
-            externalDisplayController.overlayContent.hasNextPage = hasNext
-            externalDisplayController.overlayContent.contentRevision = OverlayContent.allocateContentRevision()
-            externalDisplayController.overlayContent.takeRestartRevision &+= 1
-
-            if browserServer.isRunning {
-                browserServer.showContent(
-                    speechRecognizer: overlayController.speechRecognizer,
-                    words: words,
-                    totalCharCount: totalCharCount,
-                    paragraphBreakBeforeWordIndices: paragraphBreaks,
-                    hasNextPage: hasNext,
-                    emphasizedWordIndices: emphasizedIndices,
-                    overlayContent: overlayController.overlayContent,
-                    isHolding: { [weak self] in
-                        self?.overlayController.takeSession.isAwaitingOBSStart ?? false
-                    }
-                )
-            }
-            if directorServer.isRunning {
-                directorServer.updateContent(words: words, totalCharCount: totalCharCount, rawText: trimmed)
-            }
+            syncOverlayToMirrorTargets(rawText: trimmed, hasNextPage: hasNext, isRestart: true)
 
             return StudioRemoteCommandResult(
                 action: .restartTake,
@@ -1422,6 +1737,22 @@ class TextreamService: NSObject, ObservableObject {
                 return .success(result)
             }
         }
+        directorServer.onSyncLibrary = { remoteScripts, remoteSnippets, _ in
+            MainActor.assumeIsolated {
+                guard NotchSettings.shared.lanScriptSyncEnabled else {
+                    return .failure(NSError(
+                        domain: "DanteDirectorSync",
+                        code: 403,
+                        userInfo: [NSLocalizedDescriptionKey: "Local Wi-Fi Script Sync is off on Mac."]
+                    ))
+                }
+                let result = ScriptLibraryStore.shared.mergeLibraryFromLAN(
+                    remoteScripts: remoteScripts,
+                    remoteSnippets: remoteSnippets
+                )
+                return .success((scripts: result.scripts, snippets: result.snippets, didChange: result.didChange))
+            }
+        }
     }
 
     // MARK: - OBS Studio WebSocket v5
@@ -1452,6 +1783,7 @@ class TextreamService: NSObject, ObservableObject {
         // Force word tracking + teleprompter mode for director without clobbering the user's open script,
         // activeScriptID, or original modes across consecutive Director setText commands.
         activeAdHocText = trimmed
+        clearActiveHookSessionPlan()
         if savedDirectorListeningMode == nil {
             savedDirectorListeningMode = NotchSettings.shared.listeningMode
         }
@@ -1549,7 +1881,9 @@ class TextreamService: NSObject, ObservableObject {
 
         // Update overlay content without resetting speech progress or sessionRevision
         overlayController.overlayContent.applyScriptText(trimmed, hasNextPage: false)
+        overlayController.refreshPronunciationHintsForCurrentContent()
         externalDisplayController.overlayContent.applyScriptText(trimmed, hasNextPage: false)
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
         overlayController.updatePendingTakeText(trimmed)
 
         let promptScript = overlayController.overlayContent.promptScript
@@ -1577,7 +1911,7 @@ class TextreamService: NSObject, ObservableObject {
 
         // Update the speech recognizer with new full text once active take has begun
         if !overlayController.overlayContent.isPreRollActive {
-            overlayController.speechRecognizer.updateText(trimmed, preservingCharCount: preservedCharCount)
+            overlayController.updateSpeechRecognitionText(trimmed, preservingCharCount: preservedCharCount)
         }
 
         // Update director server
@@ -1645,7 +1979,6 @@ class TextreamService: NSObject, ObservableObject {
             resolvedTitle = record.scriptTitle
         }
         let exportRecord = record.withScriptTitle(resolvedTitle)
-        let content = format.render(record: exportRecord, frameRate: normalizedFPS)
         let suggestedName = format.suggestedFilename(
             baseTitle: resolvedTitle,
             takeNumber: takeNumber
@@ -1666,6 +1999,7 @@ class TextreamService: NSObject, ObservableObject {
 
             let handleSaveResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
                 guard response == .OK, let url = panel.url else { return }
+                let content = format.render(record: exportRecord, frameRate: normalizedFPS)
                 let didAccess = url.startAccessingSecurityScopedResource()
                 defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
                 do {

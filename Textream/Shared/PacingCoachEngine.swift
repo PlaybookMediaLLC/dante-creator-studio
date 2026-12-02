@@ -125,7 +125,33 @@ nonisolated struct TakeSummary: Equatable, Codable, Sendable {
     }
 }
 
+nonisolated struct PaceCalibrationMetrics: Equatable, Sendable {
+    let measuredWords: Int
+    let totalSpokenWords: Int
+    let activeSpeakingSeconds: TimeInterval
+    let excludedPauseCount: Int
+    let excludedPauseSeconds: TimeInterval
+    let totalProgressEvents: Int
+    let rawWPM: Double?
+    let clampedWPM: Int?
+
+    var isReadyToSave: Bool {
+        measuredWords >= PacingCoachEngine.minimumCalibrationWords
+            && activeSpeakingSeconds >= PacingCoachEngine.minimumCalibrationActiveSeconds
+            && clampedWPM != nil
+    }
+
+    var hasHighExclusionRatio: Bool {
+        totalProgressEvents >= 4 && excludedPauseCount * 2 > totalProgressEvents
+    }
+}
+
 nonisolated struct PacingCoachEngine: Sendable {
+    static let defaultCalibrationPauseThresholdSeconds: TimeInterval = 2.0
+    static let minimumCalibrationWords: Int = 15
+    static let minimumCalibrationActiveSeconds: TimeInterval = 5.0
+    private static let pauseBoundaryEpsilon: TimeInterval = 1e-9
+
     private struct WordStep: Sendable {
         let timestamp: TimeInterval
         let wordsAdded: Int
@@ -136,6 +162,7 @@ nonisolated struct PacingCoachEngine: Sendable {
     private(set) var targetWPM: Int
     private let windowSeconds: TimeInterval
     private let maxActiveGapSeconds: TimeInterval
+    private let calibrationPauseThresholdSeconds: TimeInterval
 
     private var currentPageIndex: Int
     private var visitedPages: Set<Int>
@@ -152,12 +179,23 @@ nonisolated struct PacingCoachEngine: Sendable {
     private(set) var retakeCount: Int = 0
     private var recentSteps: [WordStep] = []
 
+    // O(1) scalar accumulators for unbiased personal WPM calibration (zero targetWPM seeding).
+    private var calibrationAnchorTimestamp: TimeInterval?
+    private var calibrationAnchorWordCount: Int = 0
+    private var calibrationMaxWordCount: Int = 0
+    private var calibrationMeasuredWords: Int = 0
+    private var calibrationActiveSeconds: TimeInterval = 0
+    private var calibrationExcludedPauseCount: Int = 0
+    private var calibrationExcludedPauseSeconds: TimeInterval = 0
+    private var calibrationProgressEventCount: Int = 0
+
     init(
         script: PromptScript,
         targetWPM: Int = ScriptMetrics.defaultWPM,
         initialPageIndex: Int = 0,
         windowSeconds: TimeInterval = 15.0,
-        maxActiveGapSeconds: TimeInterval = 4.0
+        maxActiveGapSeconds: TimeInterval = 4.0,
+        calibrationPauseThresholdSeconds: TimeInterval = PacingCoachEngine.defaultCalibrationPauseThresholdSeconds
     ) {
         let offsets = script.words
             .filter { !$0.isAnnotation }
@@ -167,6 +205,9 @@ nonisolated struct PacingCoachEngine: Sendable {
         self.targetWPM = ScriptMetrics.clampedWPM(targetWPM)
         self.windowSeconds = max(5.0, windowSeconds)
         self.maxActiveGapSeconds = max(1.5, maxActiveGapSeconds)
+        self.calibrationPauseThresholdSeconds = calibrationPauseThresholdSeconds.isFinite
+            ? max(1.0, calibrationPauseThresholdSeconds)
+            : Self.defaultCalibrationPauseThresholdSeconds
         self.currentPageIndex = safePage
         self.visitedPages = [safePage]
         self.wordCountByPage = [safePage: offsets.count]
@@ -190,7 +231,8 @@ nonisolated struct PacingCoachEngine: Sendable {
                 targetWPM: nextTarget,
                 initialPageIndex: nextPage,
                 windowSeconds: windowSeconds,
-                maxActiveGapSeconds: maxActiveGapSeconds
+                maxActiveGapSeconds: maxActiveGapSeconds,
+                calibrationPauseThresholdSeconds: calibrationPauseThresholdSeconds
             )
         } else {
             self.targetWPM = nextTarget
@@ -207,6 +249,7 @@ nonisolated struct PacingCoachEngine: Sendable {
             longestPauseSeconds = 0
             retakeCount = 0
             recentSteps.removeAll(keepingCapacity: true)
+            resetCalibrationAccumulators()
         }
     }
 
@@ -238,6 +281,9 @@ nonisolated struct PacingCoachEngine: Sendable {
             maxReachedByPage[safePage] = 0
         }
         lastCharacterOffset = 0
+        calibrationAnchorTimestamp = nil
+        calibrationAnchorWordCount = 0
+        calibrationMaxWordCount = 0
         if startedAt != nil {
             lastEventAt = max(lastEventAt ?? timestamp, timestamp)
         }
@@ -255,6 +301,9 @@ nonisolated struct PacingCoachEngine: Sendable {
         lastCharacterOffset = min(lastCharacterOffset, script.characterCount)
         let currentMax = maxReachedByPage[currentPageIndex] ?? 0
         maxReachedByPage[currentPageIndex] = min(currentMax, offsets.count)
+        calibrationAnchorTimestamp = nil
+        calibrationAnchorWordCount = min(calibrationAnchorWordCount, offsets.count)
+        calibrationMaxWordCount = min(calibrationMaxWordCount, offsets.count)
     }
 
     /// Updates the active page's script in place after a mid-take inline edit, preserving
@@ -276,9 +325,18 @@ nonisolated struct PacingCoachEngine: Sendable {
         let completedAtOffset = spokenWordsCompleted(at: clamped)
         let currentMax = maxReachedByPage[currentPageIndex] ?? 0
         maxReachedByPage[currentPageIndex] = min(offsets.count, max(currentMax, completedAtOffset))
+        calibrationAnchorTimestamp = nil
+        calibrationAnchorWordCount = min(completedAtOffset, offsets.count)
+        calibrationMaxWordCount = min(offsets.count, max(calibrationMaxWordCount, completedAtOffset))
         if let timestamp, startedAt != nil {
             lastEventAt = max(lastEventAt ?? timestamp, timestamp)
         }
+    }
+
+    /// Re-anchors the calibration interval after an external interruption or audio route
+    /// change so rebuild latency is neither counted as active speaking nor as a user pause.
+    mutating func pauseCalibrationInterval() {
+        calibrationAnchorTimestamp = nil
     }
 
     @discardableResult
@@ -287,6 +345,9 @@ nonisolated struct PacingCoachEngine: Sendable {
         at timestamp: TimeInterval,
         isRetake: Bool = false
     ) -> PaceSnapshot {
+        guard timestamp.isFinite else {
+            return snapshot(at: lastEventAt ?? startedAt ?? 0)
+        }
         let clampedOffset = max(0, characterOffset)
         let currentWordCount = spokenWordsCompleted(at: clampedOffset)
 
@@ -304,17 +365,29 @@ nonisolated struct PacingCoachEngine: Sendable {
                 let seedInterval = max(0.5, Double(currentWordCount) / (Double(targetWPM) / 60.0))
                 totalActiveSpeakingSeconds = seedInterval
                 recentSteps.append(WordStep(timestamp: timestamp, wordsAdded: currentWordCount, activeInterval: seedInterval))
+                // Anchor unbiased calibration clock on first spoken word (zero targetWPM bias).
+                if timestamp.isFinite {
+                    calibrationAnchorTimestamp = timestamp
+                    calibrationAnchorWordCount = currentWordCount
+                    calibrationMaxWordCount = currentWordCount
+                }
             }
             return snapshot(at: timestamp)
         }
 
         let previousWords = spokenWordsCompleted(at: lastCharacterOffset)
-        let rawDeltaTime = max(0, timestamp - (lastEventAt ?? timestamp))
+        let rawDeltaTime = timestamp.isFinite && (lastEventAt?.isFinite ?? true)
+            ? max(0, timestamp - (lastEventAt ?? timestamp))
+            : 0
 
         if isRetake || clampedOffset < lastCharacterOffset {
             retakeCount += 1
             lastCharacterOffset = clampedOffset
-            lastEventAt = max(lastEventAt ?? timestamp, timestamp)
+            if timestamp.isFinite {
+                lastEventAt = max(lastEventAt ?? timestamp, timestamp)
+            }
+            calibrationAnchorTimestamp = nil
+            calibrationAnchorWordCount = currentWordCount
             pruneWindow(at: timestamp)
             return snapshot(at: timestamp)
         }
@@ -324,6 +397,12 @@ nonisolated struct PacingCoachEngine: Sendable {
         }
 
         let wordsDelta = currentWordCount - previousWords
+        recordCalibrationForwardProgress(
+            currentWordCount: currentWordCount,
+            previousWordCount: previousWords,
+            at: timestamp
+        )
+
         if wordsDelta > 0 {
             let activeDt = rawDeltaTime > maxActiveGapSeconds
                 ? min(maxActiveGapSeconds, Double(wordsDelta) / (Double(targetWPM) / 60.0))
@@ -333,7 +412,9 @@ nonisolated struct PacingCoachEngine: Sendable {
             maxReachedByPage[currentPageIndex] = max(maxReachedByPage[currentPageIndex] ?? 0, currentWordCount)
             recentSteps.append(WordStep(timestamp: timestamp, wordsAdded: wordsDelta, activeInterval: activeDt))
             lastCharacterOffset = clampedOffset
-            lastEventAt = max(lastEventAt ?? timestamp, timestamp)
+            if timestamp.isFinite {
+                lastEventAt = max(lastEventAt ?? timestamp, timestamp)
+            }
         } else if clampedOffset > lastCharacterOffset {
             lastCharacterOffset = clampedOffset
         }
@@ -344,8 +425,130 @@ nonisolated struct PacingCoachEngine: Sendable {
 
     mutating func recordRetake(at timestamp: TimeInterval) {
         retakeCount += 1
-        lastEventAt = max(lastEventAt ?? timestamp, timestamp)
+        if timestamp.isFinite {
+            lastEventAt = max(lastEventAt ?? timestamp, timestamp)
+        }
+        calibrationAnchorTimestamp = nil
         pruneWindow(at: timestamp)
+    }
+
+    /// Returns unbiased natural-pace calibration metrics excluding pauses strictly longer than
+    /// `calibrationPauseThresholdSeconds` (default 2.0s), retakes, and pre/post-speech silence.
+    func calibrationMetrics() -> PaceCalibrationMetrics {
+        let rawWPM: Double?
+        let clampedWPM: Int?
+        if calibrationMeasuredWords > 0,
+           calibrationActiveSeconds.isFinite,
+           calibrationActiveSeconds > 0 {
+            let computed = Double(calibrationMeasuredWords) / (calibrationActiveSeconds / 60.0)
+            if computed.isFinite && computed > 0 {
+                rawWPM = computed
+                clampedWPM = ScriptMetrics.clampedWPM(Int(computed.rounded()))
+            } else {
+                rawWPM = nil
+                clampedWPM = nil
+            }
+        } else {
+            rawWPM = nil
+            clampedWPM = nil
+        }
+
+        return PaceCalibrationMetrics(
+            measuredWords: calibrationMeasuredWords,
+            totalSpokenWords: totalSpokenWords,
+            activeSpeakingSeconds: calibrationActiveSeconds,
+            excludedPauseCount: calibrationExcludedPauseCount,
+            excludedPauseSeconds: calibrationExcludedPauseSeconds,
+            totalProgressEvents: calibrationProgressEventCount,
+            rawWPM: rawWPM,
+            clampedWPM: clampedWPM
+        )
+    }
+
+    private mutating func resetCalibrationAccumulators() {
+        calibrationAnchorTimestamp = nil
+        calibrationAnchorWordCount = 0
+        calibrationMaxWordCount = 0
+        calibrationMeasuredWords = 0
+        calibrationActiveSeconds = 0
+        calibrationExcludedPauseCount = 0
+        calibrationExcludedPauseSeconds = 0
+        calibrationProgressEventCount = 0
+    }
+
+    private mutating func recordCalibrationForwardProgress(
+        currentWordCount: Int,
+        previousWordCount: Int,
+        at timestamp: TimeInterval
+    ) {
+        guard timestamp.isFinite, currentWordCount > 0 else { return }
+
+        // Heartbeat / unchanged word count must never advance the anchor timestamp so
+        // pauses spanning multiple idle callbacks are measured in full.
+        guard currentWordCount > previousWordCount else { return }
+
+        // Re-reading previously reached words after a retake re-anchors cleanly without
+        // double-counting words toward the minimum calibration evidence gate.
+        if currentWordCount <= calibrationMaxWordCount {
+            if let anchor = calibrationAnchorTimestamp, timestamp < anchor {
+                return
+            }
+            calibrationAnchorTimestamp = timestamp
+            calibrationAnchorWordCount = currentWordCount
+            return
+        }
+
+        // If the previous anchor was below the prior high-water mark (retake + re-read)
+        // and this step straddles `calibrationMaxWordCount`, re-anchor cleanly at the
+        // new high-water mark so we never pair a partial `newUniqueWords` count with
+        // the full elapsed `dt` spanning re-read words.
+        if calibrationAnchorWordCount < calibrationMaxWordCount {
+            if let anchor = calibrationAnchorTimestamp, timestamp < anchor {
+                return
+            }
+            calibrationAnchorTimestamp = timestamp
+            calibrationAnchorWordCount = currentWordCount
+            calibrationMaxWordCount = currentWordCount
+            return
+        }
+
+        let newUniqueWords = currentWordCount - max(calibrationAnchorWordCount, calibrationMaxWordCount)
+        guard newUniqueWords > 0 else { return }
+
+        guard let anchorTimestamp = calibrationAnchorTimestamp else {
+            calibrationAnchorTimestamp = timestamp
+            calibrationAnchorWordCount = currentWordCount
+            calibrationMaxWordCount = max(calibrationMaxWordCount, currentWordCount)
+            return
+        }
+
+        // Ignore strictly out-of-order timestamps safely.
+        guard timestamp >= anchorTimestamp else { return }
+
+        let dt = timestamp - anchorTimestamp
+        guard dt.isFinite else { return }
+
+        // Duplicate timestamp (dt == 0): absorb into anchor without crediting free words.
+        if dt <= Self.pauseBoundaryEpsilon {
+            calibrationAnchorWordCount = currentWordCount
+            calibrationMaxWordCount = max(calibrationMaxWordCount, currentWordCount)
+            return
+        }
+
+        calibrationProgressEventCount += 1
+
+        if dt > calibrationPauseThresholdSeconds + Self.pauseBoundaryEpsilon {
+            // Outlier pause (> 2.0s): exclude both pause duration and boundary words, then re-anchor.
+            calibrationExcludedPauseCount += 1
+            calibrationExcludedPauseSeconds += dt
+        } else {
+            calibrationMeasuredWords += newUniqueWords
+            calibrationActiveSeconds += dt
+        }
+
+        calibrationAnchorTimestamp = timestamp
+        calibrationAnchorWordCount = currentWordCount
+        calibrationMaxWordCount = max(calibrationMaxWordCount, currentWordCount)
     }
 
     func snapshot(at timestamp: TimeInterval) -> PaceSnapshot {

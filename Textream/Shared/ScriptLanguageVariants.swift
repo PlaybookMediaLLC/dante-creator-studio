@@ -660,7 +660,9 @@ nonisolated enum ScriptLanguageVariants {
             pageTitles: source.pageTitles,
             localeIdentifier: normalizedTarget,
             speakerVoiceAssignments: nil,
-            linkedVariantGroupID: groupID
+            linkedVariantGroupID: groupID,
+            hookVariants: source.hookVariants,
+            activeHookVariantIndex: source.clampedActiveHookVariantIndex
         )
 
         allScripts.insert(newVariant, at: 0)
@@ -747,7 +749,9 @@ nonisolated enum ScriptLanguageVariants {
             pageTitles: existing.pageTitles,
             localeIdentifier: existing.localeIdentifier,
             speakerVoiceAssignments: existing.speakerVoiceAssignments,
-            linkedVariantGroupID: nil
+            linkedVariantGroupID: nil,
+            hookVariants: existing.hookVariants,
+            activeHookVariantIndex: existing.clampedActiveHookVariantIndex
         )
     }
 
