@@ -1248,6 +1248,15 @@ struct StudioRemoteView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                if let locale = item.localeIdentifier {
+                    Text(ScriptLanguageVariants.compactBadge(for: locale))
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(palette.accentText)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(palette.accentSubtle, in: Capsule())
+                        .accessibilityLabel(ScriptLanguageVariants.localizedDisplayName(for: locale))
+                }
                 if isLiveOnMac {
                     Text("LIVE")
                         .font(.caption2.weight(.bold))

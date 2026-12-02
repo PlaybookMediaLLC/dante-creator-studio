@@ -50,14 +50,6 @@ struct ScriptLibrarySheet: View {
         return result
     }
 
-    private var pinnedScripts: [DanteScript] {
-        filteredScripts.filter(\.isPinned)
-    }
-
-    private var unpinnedScripts: [DanteScript] {
-        filteredScripts.filter { !$0.isPinned }
-    }
-
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -66,7 +58,7 @@ struct ScriptLibrarySheet: View {
                 activeFiltersStrip
 
                 ScrollView {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         syncStatusStrip
                             .padding(.horizontal, 16)
                             .padding(.bottom, 10)
@@ -569,23 +561,24 @@ struct ScriptLibrarySheet: View {
     @ViewBuilder
     private var scriptListSections: some View {
         if segment != .templates {
-            if !pinnedScripts.isEmpty {
-                DanteSectionHeaderBand(title: "Pinned", count: pinnedScripts.count, palette: palette)
-                ForEach(pinnedScripts) { script in
-                    scriptRow(script)
+            let grouped = model.groupedSections(matchedScripts: filteredScripts)
+            if !grouped.pinned.isEmpty {
+                DanteSectionHeaderBand(title: "Pinned", count: grouped.pinned.count, palette: palette)
+                ForEach(grouped.pinned) { group in
+                    scriptRow(group)
                 }
             }
 
             if segment == .all {
-                DanteSectionHeaderBand(title: "Active Scripts", count: unpinnedScripts.count, palette: palette)
-                if unpinnedScripts.isEmpty {
+                DanteSectionHeaderBand(title: "Active Scripts", count: grouped.unpinned.count, palette: palette)
+                if grouped.unpinned.isEmpty {
                     emptyRow
                 } else {
-                    ForEach(unpinnedScripts) { script in
-                        scriptRow(script)
+                    ForEach(grouped.unpinned) { group in
+                        scriptRow(group)
                     }
                 }
-            } else if pinnedScripts.isEmpty {
+            } else if grouped.pinned.isEmpty {
                 emptyRow
             }
         }
@@ -646,106 +639,161 @@ struct ScriptLibrarySheet: View {
         .buttonStyle(.plain)
     }
 
-    private func scriptRow(_ script: DanteScript) -> some View {
-        let isSelected = script.id == model.selectedScriptID
+    private func scriptRow(_ group: ScriptLibraryVariantGroup) -> some View {
+        let script = group.representative
+        let isSelected = group.variants.contains(where: { $0.id == model.selectedScriptID })
         let preset = script.presetID.map { CreatorPreset.preset(for: $0) }
         let folder = model.folder(for: script)
+        let activeBadge = group.badge(for: script.id, fallbackLocale: model.speechLocaleIdentifier)
 
-        return Button {
-            model.selectScript(script)
-            dismiss()
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: preset?.systemImage ?? "doc.text")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
-                    .frame(width: 20)
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                model.selectScript(script)
+                dismiss()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: preset?.systemImage ?? "doc.text")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
+                        .frame(width: 20)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        if script.isPinned {
-                            Image(systemName: "pin.fill")
-                                .font(.caption2)
-                                .foregroundStyle(palette.accent)
-                        }
-                        Text(script.displayTitle)
-                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1)
-                        if script.pages.count > 1 {
-                            Text("\(script.pages.count)p")
-                                .font(.caption2.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(palette.textTertiary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(palette.surfaceHover, in: Capsule())
-                        }
-                    }
-
-                    if folder != nil || !script.tags.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            if let folder {
-                                HStack(spacing: 3) {
-                                    Circle()
-                                        .fill(folder.colorToken.resolvedColor(colorScheme: colorScheme))
-                                        .frame(width: 6, height: 6)
-                                    Text(folder.name)
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(palette.textSecondary)
+                            if group.isPinned {
+                                Image(systemName: "pin.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.accent)
+                            }
+                            Text(script.displayTitle)
+                                .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                            if script.pages.count > 1 {
+                                Text("\(script.pages.count)p")
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(palette.textTertiary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(palette.surfaceHover, in: Capsule())
+                            }
+                            if !group.isGrouped, let explicitLocale = script.localeIdentifier {
+                                Text(ScriptLanguageVariants.compactBadge(for: explicitLocale, fallbackLocale: model.speechLocaleIdentifier))
+                                    .font(.caption2.monospaced().weight(.semibold))
+                                    .foregroundStyle(palette.accentText)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(palette.accentSubtle, in: Capsule())
+                            }
+                        }
+
+                        if folder != nil || !script.tags.isEmpty {
+                            HStack(spacing: 6) {
+                                if let folder {
+                                    HStack(spacing: 3) {
+                                        Circle()
+                                            .fill(folder.colorToken.resolvedColor(colorScheme: colorScheme))
+                                            .frame(width: 6, height: 6)
+                                        Text(folder.name)
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(palette.textSecondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                ForEach(script.tags.prefix(2), id: \.self) { tag in
+                                    Text("#\(tag)")
+                                        .font(.caption2)
+                                        .foregroundStyle(palette.textTertiary)
                                         .lineLimit(1)
                                 }
                             }
-                            ForEach(script.tags.prefix(2), id: \.self) { tag in
-                                Text("#\(tag)")
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.textTertiary)
-                                    .lineLimit(1)
-                            }
+                        } else {
+                            Text(script.previewSnippet)
+                                .font(.caption)
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
                         }
-                    } else {
-                        Text(script.previewSnippet)
-                            .font(.caption)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    let metrics = script.metrics
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text(metrics.formattedDuration)
+                            .font(.caption.monospacedDigit().weight(.medium))
                             .foregroundStyle(palette.textSecondary)
-                            .lineLimit(1)
+                        Text("\(metrics.spokenWordCount)w")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(palette.textTertiary)
+                    }
+
+                    if isSelected {
+                        Circle()
+                            .fill(palette.accent)
+                            .frame(width: 7, height: 7)
                     }
                 }
-
-                Spacer(minLength: 8)
-
-                let metrics = script.metrics
-                VStack(alignment: .trailing, spacing: 3) {
-                    Text(metrics.formattedDuration)
-                        .font(.caption.monospacedDigit().weight(.medium))
-                        .foregroundStyle(palette.textSecondary)
-                    Text("\(metrics.spokenWordCount)w")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(palette.textTertiary)
-                }
-
-                if isSelected {
-                    Circle()
-                        .fill(palette.accent)
-                        .frame(width: 7, height: 7)
-                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
-            .background(isSelected ? palette.surface : Color.clear)
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(palette.borderSubtle).frame(height: 1)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open \(script.displayTitle)")
+
+            if group.isGrouped {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    ScriptVariantBadgesStrip(
+                        group: group,
+                        selectedScriptID: model.selectedScriptID,
+                        globalSpeechLocale: model.speechLocaleIdentifier,
+                        palette: palette,
+                        onSelectVariant: { variant in
+                            model.selectScript(variant)
+                            dismiss()
+                        }
+                    )
+                }
+                .padding(.leading, 30)
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .background(isSelected ? palette.surface : Color.clear)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.borderSubtle).frame(height: 1)
+        }
+        .accessibilityElement(children: .contain)
         .contextMenu {
+            ScriptLanguageVariantContextMenuContent(
+                script: script,
+                variants: group.variants,
+                globalSpeechLocale: model.speechLocaleIdentifier,
+                onSelectVariant: { variant in
+                    model.selectScript(variant)
+                    dismiss()
+                },
+                onAddVariant: { locale in
+                    _ = model.createLanguageVariant(from: script.id, localeIdentifier: locale)
+                    dismiss()
+                },
+                onUnlinkVariant: {
+                    model.unlinkLanguageVariant(scriptID: script.id)
+                }
+            )
+            Divider()
             Button {
-                model.togglePin(scriptID: script.id)
+                if group.isGrouped {
+                    model.togglePinForGroup(representativeID: script.id, targetPinned: !group.isPinned)
+                } else {
+                    model.togglePin(scriptID: script.id)
+                }
             } label: {
-                Label(script.isPinned ? "Unpin" : "Pin Script", systemImage: script.isPinned ? "pin.slash" : "pin")
+                Label(group.isPinned ? "Unpin" : "Pin Script", systemImage: group.isPinned ? "pin.slash" : "pin")
             }
             Menu {
                 Button {
-                    model.moveScript(scriptID: script.id, toFolderID: nil)
+                    if group.isGrouped {
+                        model.moveGroupToFolder(representativeID: script.id, toFolderID: nil)
+                    } else {
+                        model.moveScript(scriptID: script.id, toFolderID: nil)
+                    }
                 } label: {
                     Label("Unfiled", systemImage: model.folder(for: script) == nil ? "checkmark" : "tray")
                 }
@@ -753,7 +801,11 @@ struct ScriptLibrarySheet: View {
                     Divider()
                     ForEach(model.folders) { folder in
                         Button {
-                            model.moveScript(scriptID: script.id, toFolderID: folder.id)
+                            if group.isGrouped {
+                                model.moveGroupToFolder(representativeID: script.id, toFolderID: folder.id)
+                            } else {
+                                model.moveScript(scriptID: script.id, toFolderID: folder.id)
+                            }
                         } label: {
                             Label(folder.name, systemImage: script.folderID == folder.id ? "checkmark" : folder.iconName)
                         }
@@ -783,7 +835,10 @@ struct ScriptLibrarySheet: View {
                 Button(role: .destructive) {
                     model.deleteScript(scriptID: script.id)
                 } label: {
-                    Label("Delete", systemImage: "trash")
+                    Label(
+                        group.isGrouped ? "Delete \(activeBadge) Variant" : "Delete",
+                        systemImage: "trash"
+                    )
                 }
             }
         }

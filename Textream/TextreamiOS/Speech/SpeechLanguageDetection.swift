@@ -225,6 +225,15 @@ final class SpeechLanguageSuggestionCoordinator {
         self.suggestion = nil
     }
 
+    func ignoreLanguage(_ languageIdentifier: String) {
+        let trimmed = languageIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        ignoredLanguageIdentifier = trimmed
+        if suggestion?.detectedLanguageIdentifier == trimmed || suggestion?.languageCode == trimmed {
+            suggestion = nil
+        }
+    }
+
     func reset(text: String, currentLocaleIdentifier: String) {
         ignoredLanguageIdentifier = nil
         schedule(text: text, currentLocaleIdentifier: currentLocaleIdentifier)
