@@ -764,38 +764,48 @@ nonisolated enum NLEMarkerExporter {
 
     private static func chapterPriority(for kind: TakeMarkerKind) -> Int {
         switch kind {
-        case .chapter:       return 3
-        case .pageBreak:     return 2
-        case .goodTakeStart: return 1
-        default:             return 0
+        case .hookVariant, .mainBodyStart: return 4
+        case .chapter:                     return 3
+        case .pageBreak:                   return 2
+        case .goodTakeStart:               return 1
+        default:                           return 0
         }
     }
 
     /// Legacy integer-FPS FCPXML overload preserving exact `TakeExportTests` compatibility.
     static func exportFCPXML(from record: TakeTranscriptRecord, frameRate: Int = 30) -> String {
         let fps = TakeExportFormat.normalizedFrameRate(frameRate)
-        let sortedMarkers = record.markers.sorted { lhs, rhs in
-            if lhs.timestampSeconds != rhs.timestampSeconds {
-                return lhs.timestampSeconds < rhs.timestampSeconds
+        let prepared = record.markers.enumerated().map { idx, marker in
+            (
+                marker: marker,
+                startFrames: safeFrameIndex(marker.timestampSeconds, fps: fps),
+                priority: chapterPriority(for: marker.kind),
+                order: idx
+            )
+        }.sorted { lhs, rhs in
+            if lhs.marker.timestampSeconds != rhs.marker.timestampSeconds {
+                return lhs.marker.timestampSeconds < rhs.marker.timestampSeconds
             }
-            return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
+            if lhs.priority != rhs.priority {
+                return lhs.priority > rhs.priority
+            }
+            return lhs.order < rhs.order
         }
 
         // Determine the single winning chapter-marker per quantized start frame
-        // (priority: .chapter > .pageBreak > .goodTakeStart) so FCP never receives duplicate chapter-markers at 0s.
+        // (priority: .hookVariant/.mainBodyStart > .chapter > .pageBreak > .goodTakeStart)
+        // so FCP never receives duplicate chapter-markers at 0s.
         var winningChapterIDByFrame: [Int: UUID] = [:]
         var winningPriorityByFrame: [Int: Int] = [:]
         var maxMarkerEndFrames = 0
 
-        for marker in sortedMarkers {
-            let startFrames = safeFrameIndex(marker.timestampSeconds, fps: fps)
-            maxMarkerEndFrames = max(maxMarkerEndFrames, startFrames + 1)
-            let prio = chapterPriority(for: marker.kind)
-            if prio > 0 {
-                let existingPrio = winningPriorityByFrame[startFrames] ?? 0
-                if prio > existingPrio {
-                    winningPriorityByFrame[startFrames] = prio
-                    winningChapterIDByFrame[startFrames] = marker.id
+        for item in prepared {
+            maxMarkerEndFrames = max(maxMarkerEndFrames, item.startFrames + 1)
+            if item.priority > 0 {
+                let existingPrio = winningPriorityByFrame[item.startFrames] ?? 0
+                if item.priority > existingPrio {
+                    winningPriorityByFrame[item.startFrames] = item.priority
+                    winningChapterIDByFrame[item.startFrames] = item.marker.id
                 }
             }
         }
@@ -805,18 +815,18 @@ nonisolated enum NLEMarkerExporter {
         let titleEscaped = xmlEscape(record.scriptTitle)
 
         var markerLines: [String] = []
-        for marker in sortedMarkers {
-            let startFrames = safeFrameIndex(marker.timestampSeconds, fps: fps)
-            let valueEscaped = xmlEscape(marker.label)
-            let noteEscaped = xmlEscape(marker.kind.displayLabel)
-            let isWinningChapter = winningChapterIDByFrame[startFrames] == marker.id
+        markerLines.reserveCapacity(prepared.count)
+        for item in prepared {
+            let valueEscaped = xmlEscape(item.marker.label)
+            let noteEscaped = xmlEscape(item.marker.kind.displayLabel)
+            let isWinningChapter = winningChapterIDByFrame[item.startFrames] == item.marker.id
             if isWinningChapter {
                 markerLines.append(
-                    "                    <chapter-marker start=\"\(startFrames)/\(fps)s\" duration=\"1/\(fps)s\" value=\"\(valueEscaped)\" posterOffset=\"0s\" note=\"\(noteEscaped)\"/>"
+                    "                    <chapter-marker start=\"\(item.startFrames)/\(fps)s\" duration=\"1/\(fps)s\" value=\"\(valueEscaped)\" posterOffset=\"0s\" note=\"\(noteEscaped)\"/>"
                 )
             } else {
                 markerLines.append(
-                    "                    <marker start=\"\(startFrames)/\(fps)s\" duration=\"1/\(fps)s\" value=\"\(valueEscaped)\" note=\"\(noteEscaped)\"/>"
+                    "                    <marker start=\"\(item.startFrames)/\(fps)s\" duration=\"1/\(fps)s\" value=\"\(valueEscaped)\" note=\"\(noteEscaped)\"/>"
                 )
             }
         }
@@ -886,36 +896,45 @@ nonisolated enum NLEMarkerExporter {
             )
         }
 
-        let sortedMarkers = record.markers.sorted { lhs, rhs in
-            if lhs.timestampSeconds != rhs.timestampSeconds {
-                return lhs.timestampSeconds < rhs.timestampSeconds
+        let maxStartFrame = max(0, totalFrames - 1)
+        let prepared = record.markers.enumerated().map { idx, marker in
+            (
+                marker: marker,
+                clampedStart: min(maxStartFrame, timebase.snappedFrameCount(seconds: marker.timestampSeconds)),
+                priority: chapterPriority(for: marker.kind),
+                order: idx
+            )
+        }.sorted { lhs, rhs in
+            if lhs.marker.timestampSeconds != rhs.marker.timestampSeconds {
+                return lhs.marker.timestampSeconds < rhs.marker.timestampSeconds
             }
-            return chapterPriority(for: lhs.kind) > chapterPriority(for: rhs.kind)
+            if lhs.priority != rhs.priority {
+                return lhs.priority > rhs.priority
+            }
+            return lhs.order < rhs.order
         }
 
-        // Single winning chapter-marker per quantized start frame (.chapter > .pageBreak > .goodTakeStart)
+        // Single winning chapter-marker per quantized start frame (.hookVariant/.mainBodyStart > .chapter > .pageBreak > .goodTakeStart)
         var winningChapterIDByFrame: [Int64: UUID] = [:]
         var winningPriorityByFrame: [Int64: Int] = [:]
-        for marker in sortedMarkers {
-            let clampedStart = min(max(0, totalFrames - 1), timebase.snappedFrameCount(seconds: marker.timestampSeconds))
-            let prio = chapterPriority(for: marker.kind)
-            if prio > 0 {
-                let existingPrio = winningPriorityByFrame[clampedStart] ?? 0
-                if prio > existingPrio {
-                    winningPriorityByFrame[clampedStart] = prio
-                    winningChapterIDByFrame[clampedStart] = marker.id
+        for item in prepared {
+            if item.priority > 0 {
+                let existingPrio = winningPriorityByFrame[item.clampedStart] ?? 0
+                if item.priority > existingPrio {
+                    winningPriorityByFrame[item.clampedStart] = item.priority
+                    winningChapterIDByFrame[item.clampedStart] = item.marker.id
                 }
             }
         }
 
         var markerLines: [String] = []
+        markerLines.reserveCapacity(prepared.count + shotMarkers.count)
         let oneFrameStr = timebase.fcpxmlTime(forFrameCount: 1)
-        for marker in sortedMarkers {
-            let clampedStart = min(max(0, totalFrames - 1), timebase.snappedFrameCount(seconds: marker.timestampSeconds))
-            let startStr = timebase.fcpxmlTime(forFrameCount: clampedStart)
-            let valueEscaped = xmlEscape(marker.label)
-            let noteEscaped = xmlEscape(marker.kind.displayLabel)
-            if winningChapterIDByFrame[clampedStart] == marker.id {
+        for item in prepared {
+            let startStr = timebase.fcpxmlTime(forFrameCount: item.clampedStart)
+            let valueEscaped = xmlEscape(item.marker.label)
+            let noteEscaped = xmlEscape(item.marker.kind.displayLabel)
+            if winningChapterIDByFrame[item.clampedStart] == item.marker.id {
                 markerLines.append(
                     "                    <chapter-marker start=\"\(startStr)\" duration=\"\(oneFrameStr)\" value=\"\(valueEscaped)\" posterOffset=\"0s\" note=\"\(noteEscaped)\"/>"
                 )
@@ -987,27 +1006,44 @@ nonisolated enum NLEMarkerExporter {
             "FCM: \(fcm)",
             ""
         ]
+        lines.reserveCapacity(3 + min(record.markers.count, 999) * 3)
 
-        // Sort chronologically and deduplicate colliding markers at the same quantized frame (highest priority wins)
-        let sortedMarkers = record.markers.sorted { lhs, rhs in
-            let lhsFrame = Int(timebase.snappedFrameCount(seconds: lhs.timestampSeconds))
-            let rhsFrame = Int(timebase.snappedFrameCount(seconds: rhs.timestampSeconds))
-            if lhsFrame != rhsFrame {
-                return lhsFrame < rhsFrame
+        // Precompute snapped frames once before sorting to avoid O(M log M) recomputation.
+        let prepared = record.markers.enumerated().map { idx, marker in
+            (
+                marker: marker,
+                frame: Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds)),
+                priority: chapterPriority(for: marker.kind),
+                order: idx
+            )
+        }.sorted { lhs, rhs in
+            if lhs.frame != rhs.frame {
+                return lhs.frame < rhs.frame
             }
-            let lhsPriority = chapterPriority(for: lhs.kind)
-            let rhsPriority = chapterPriority(for: rhs.kind)
-            if lhsPriority != rhsPriority {
-                return lhsPriority > rhsPriority
+            if lhs.priority != rhs.priority {
+                return lhs.priority > rhs.priority
             }
-            return lhs.timestampSeconds < rhs.timestampSeconds
+            if lhs.marker.timestampSeconds != rhs.marker.timestampSeconds {
+                return lhs.marker.timestampSeconds < rhs.marker.timestampSeconds
+            }
+            return lhs.order < rhs.order
         }
+
         var emittedFrames = Set<Int>()
         var eventIndex = 0
 
-        for marker in sortedMarkers {
-            let inFrame = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
-            guard emittedFrames.insert(inFrame).inserted else { continue }
+        for item in prepared {
+            let marker = item.marker
+            var inFrame = item.frame
+            if marker.kind == .hookVariant || marker.kind == .mainBodyStart {
+                // Never silently drop a filmed hook or Main Body marker when two transitions
+                // quantize to the same frame (e.g., instant manual skip or 24fps rounding).
+                while !emittedFrames.insert(inFrame).inserted {
+                    inFrame += 1
+                }
+            } else {
+                guard emittedFrames.insert(inFrame).inserted else { continue }
+            }
             eventIndex += 1
             if eventIndex > 999 { break }
 
@@ -1022,8 +1058,11 @@ nonisolated enum NLEMarkerExporter {
             case .pageBreak:     color = "ResolveColorBlue"
             case .stageCue:      color = "ResolveColorYellow"
             case .manual:        color = "ResolveColorCyan"
+            case .hookVariant:   color = "ResolveColorPurple"
+            case .mainBodyStart: color = "ResolveColorGreen"
             }
-            let safeLabel = sanitizeEDLField(marker.label, maxLength: 120)
+            let sanitized = sanitizeEDLField(marker.label, maxLength: 120)
+            let safeLabel = sanitized.isEmpty ? marker.kind.displayLabel : sanitized
             lines.append("\(eventNum)  001      V     C        \(tcIn) \(tcOut) \(tcIn) \(tcOut)")
             lines.append(" |C:\(color) |M:\(safeLabel) |D:1")
             lines.append("")
@@ -1037,13 +1076,29 @@ nonisolated enum NLEMarkerExporter {
 
     static func exportPremiereCSV(from record: TakeTranscriptRecord, timebase: VideoTimebase) -> String {
         var lines: [String] = ["Marker Name,Description,In,Out,Duration,Marker Type"]
+        lines.reserveCapacity(1 + record.markers.count)
         let zeroTC = timebase.isDropFrame ? "00:00:00;00" : "00:00:00:00"
-        for marker in record.markers.sorted(by: { $0.timestampSeconds < $1.timestampSeconds }) {
+        let sorted = record.markers.enumerated().sorted { lhs, rhs in
+            if lhs.element.timestampSeconds != rhs.element.timestampSeconds {
+                return lhs.element.timestampSeconds < rhs.element.timestampSeconds
+            }
+            let lhsPrio = chapterPriority(for: lhs.element.kind)
+            let rhsPrio = chapterPriority(for: rhs.element.kind)
+            if lhsPrio != rhsPrio {
+                return lhsPrio > rhsPrio
+            }
+            return lhs.offset < rhs.offset
+        }
+        for (_, marker) in sorted {
             let frameNum = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
             let tc = formatSMPTE(frameNumber: frameNum, timebase: timebase)
             let name = csvEscape(marker.label)
             let desc = csvEscape(marker.kind.displayLabel)
-            let markerType = (marker.kind == .chapter || marker.kind == .pageBreak) ? "Chapter" : "Comment"
+            let isChapterLike = marker.kind == .chapter
+                || marker.kind == .pageBreak
+                || marker.kind == .hookVariant
+                || marker.kind == .mainBodyStart
+            let markerType = isChapterLike ? "Chapter" : "Comment"
             lines.append("\(name),\(desc),\(tc),\(tc),\(zeroTC),\(markerType)")
         }
         return lines.joined(separator: "\n") + "\n"

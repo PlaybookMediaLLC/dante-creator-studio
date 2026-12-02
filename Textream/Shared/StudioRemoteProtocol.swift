@@ -628,12 +628,16 @@ nonisolated enum StudioRemotePayloadValidator {
                     }
                 }
             }
+            guard script.hookVariants.count <= DanteScript.maxHookVariantsCount else {
+                return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+            }
             let pagesBytes = script.pages.reduce(0) { $0 + $1.utf8.count }
+            let hookVariantsBytes = script.hookVariants.reduce(0) { $0 + $1.utf8.count }
             let normalizedTags = DanteScript.normalizedTags(script.tags)
             let boundedPageTitles = Array(script.pageTitles.prefix(StudioBonjour.maxPagesPerScript))
             let tagsBytes = normalizedTags.reduce(0) { $0 + $1.utf8.count }
             let pageTitlesBytes = boundedPageTitles.reduce(0) { $0 + $1.utf8.count }
-            let scriptBytes = titleBytes + pagesBytes + tagsBytes + pageTitlesBytes + localeBytes + assignmentsBytes
+            let scriptBytes = titleBytes + pagesBytes + hookVariantsBytes + tagsBytes + pageTitlesBytes + localeBytes + assignmentsBytes
             guard scriptBytes <= StudioBonjour.maxSingleScriptBytes else {
                 return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
             }
@@ -660,7 +664,9 @@ nonisolated enum StudioRemotePayloadValidator {
                     tags: normalizedTags,
                     pageTitles: boundedPageTitles,
                     localeIdentifier: script.localeIdentifier,
-                    speakerVoiceAssignments: script.speakerVoiceAssignments
+                    speakerVoiceAssignments: script.speakerVoiceAssignments,
+                    hookVariants: script.hookVariants,
+                    activeHookVariantIndex: script.clampedActiveHookVariantIndex
                 )
             )
         }

@@ -27,12 +27,74 @@ nonisolated struct ScriptMetrics: Equatable, Sendable {
         return "\(spokenWordCount) \(wordUnit) · ~\(formattedDuration)"
     }
 
+    /// Compact per-hook readout formatted as `0:06 · 16 words`.
+    nonisolated var compactDurationWordLabel: String {
+        let wordUnit = spokenWordCount == 1 ? "word" : "words"
+        return "\(formattedDuration) · \(spokenWordCount) \(wordUnit)"
+    }
+
     static func clampedWPM(_ wpm: Int) -> Int {
         min(max(wpm, minWPM), maxWPM)
     }
 
     nonisolated static func measure(text: String, wordsPerMinute: Int = defaultWPM) -> ScriptMetrics {
         let safeWPM = clampedWPM(wordsPerMinute)
+        let stats = accumulateMetrics(for: text)
+        return makeMetrics(
+            spokenCount: stats.spokenCount,
+            effectiveWordEquivalents: stats.effectiveWordEquivalents,
+            characterCount: stats.characterCount,
+            wordsPerMinute: safeWPM
+        )
+    }
+
+    nonisolated static func measure(pages: [String], wordsPerMinute: Int = defaultWPM) -> ScriptMetrics {
+        measure(activeHook: nil, pages: pages, wordsPerMinute: wordsPerMinute)
+    }
+
+    /// Measures total runtime using ONLY the optional active hook plus body pages,
+    /// avoiding joined-string allocations and adding zero characters when `activeHook` is empty.
+    nonisolated static func measure(
+        activeHook: String?,
+        pages: [String],
+        wordsPerMinute: Int = defaultWPM
+    ) -> ScriptMetrics {
+        let safeWPM = clampedWPM(wordsPerMinute)
+        var totalSpoken = 0
+        var totalEquivalents = 0.0
+        var totalCharacters = 0
+        var segmentCount = 0
+
+        if let activeHook, activeHook.contains(where: { !$0.isWhitespace }) {
+            let hookStats = accumulateMetrics(for: activeHook)
+            totalSpoken += hookStats.spokenCount
+            totalEquivalents += hookStats.effectiveWordEquivalents
+            totalCharacters += hookStats.characterCount
+            segmentCount += 1
+        }
+
+        for page in pages {
+            let pageStats = accumulateMetrics(for: page)
+            totalSpoken += pageStats.spokenCount
+            totalEquivalents += pageStats.effectiveWordEquivalents
+            totalCharacters += pageStats.characterCount
+            segmentCount += 1
+        }
+
+        if segmentCount > 1 {
+            totalCharacters += (segmentCount - 1) * 2 // matches "\n\n" separator count without allocating
+        }
+
+        return makeMetrics(
+            spokenCount: totalSpoken,
+            effectiveWordEquivalents: totalEquivalents,
+            characterCount: totalCharacters,
+            wordsPerMinute: safeWPM
+        )
+    }
+
+    private nonisolated static func accumulateMetrics(for text: String) -> (spokenCount: Int, effectiveWordEquivalents: Double, characterCount: Int) {
+        guard !text.isEmpty else { return (0, 0.0, 0) }
         let prompt = PromptScript(text)
         var spokenCount = 0
         var effectiveWordEquivalents = 0.0
@@ -45,6 +107,15 @@ nonisolated struct ScriptMetrics: Equatable, Sendable {
                 effectiveWordEquivalents += 1.0
             }
         }
+        return (spokenCount, effectiveWordEquivalents, text.count)
+    }
+
+    private nonisolated static func makeMetrics(
+        spokenCount: Int,
+        effectiveWordEquivalents: Double,
+        characterCount: Int,
+        wordsPerMinute safeWPM: Int
+    ) -> ScriptMetrics {
         let seconds: Int
         if spokenCount == 0 {
             seconds = 0
@@ -53,14 +124,10 @@ nonisolated struct ScriptMetrics: Equatable, Sendable {
         }
         return ScriptMetrics(
             spokenWordCount: spokenCount,
-            characterCount: text.count,
+            characterCount: characterCount,
             estimatedSeconds: seconds,
             targetWPM: safeWPM
         )
-    }
-
-    nonisolated static func measure(pages: [String], wordsPerMinute: Int = defaultWPM) -> ScriptMetrics {
-        measure(text: pages.joined(separator: "\n\n"), wordsPerMinute: wordsPerMinute)
     }
 
     static func formattedDuration(seconds: Int) -> String {
@@ -279,9 +346,12 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     var pageTitles: [String]
     var localeIdentifier: String?
     var speakerVoiceAssignments: [String: SpeakerVoiceAssignment]?
+    var hookVariants: [String]
+    var activeHookVariantIndex: Int
 
     nonisolated static let maxTagsCount = 20
     nonisolated static let maxTagLength = 40
+    nonisolated static let maxHookVariantsCount = HookVariantLabels.maxCount
     nonisolated static let syncDateToleranceSeconds: TimeInterval = 0.002
 
     nonisolated init(
@@ -298,7 +368,9 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         tags: [String] = [],
         pageTitles: [String] = [],
         localeIdentifier: String? = nil,
-        speakerVoiceAssignments: [String: SpeakerVoiceAssignment]? = nil
+        speakerVoiceAssignments: [String: SpeakerVoiceAssignment]? = nil,
+        hookVariants: [String] = [],
+        activeHookVariantIndex: Int = 0
     ) {
         self.id = id
         self.title = title
@@ -314,6 +386,8 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         self.pageTitles = pageTitles
         self.localeIdentifier = localeIdentifier
         self.speakerVoiceAssignments = speakerVoiceAssignments
+        self.hookVariants = hookVariants
+        self.activeHookVariantIndex = Self.clampedHookVariantIndex(activeHookVariantIndex, count: hookVariants.count)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -321,6 +395,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         case createdAt, updatedAt, deletedAt
         case folderID, tags, pageTitles
         case localeIdentifier, speakerVoiceAssignments
+        case hookVariants, activeHookVariantIndex
     }
 
     nonisolated init(from decoder: Decoder) throws {
@@ -342,6 +417,24 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         let localeIdentifier = try? container.decodeIfPresent(String.self, forKey: .localeIdentifier)
         let speakerVoiceAssignments = try? container.decodeIfPresent([String: SpeakerVoiceAssignment].self, forKey: .speakerVoiceAssignments)
 
+        // Cap untrusted JSON decode work at `maxHookVariantsCount + 1` so oversized arrays cannot
+        // exhaust memory while still allowing `StudioRemotePayloadValidator` to reject `> 5`.
+        var hookVariants: [String] = []
+        if container.contains(.hookVariants),
+           var hooksContainer = try? container.nestedUnkeyedContainer(forKey: .hookVariants) {
+            let decodeLimit = Self.maxHookVariantsCount + 1
+            while !hooksContainer.isAtEnd && hookVariants.count < decodeLimit {
+                let before = hooksContainer.currentIndex
+                if let value = try? hooksContainer.decode(String.self) {
+                    hookVariants.append(value)
+                } else {
+                    _ = try? hooksContainer.decode(AnyDecodableElement.self)
+                }
+                if hooksContainer.currentIndex == before { break }
+            }
+        }
+        let activeHookVariantIndex = (try? container.decodeIfPresent(Int.self, forKey: .activeHookVariantIndex)) ?? 0
+
         self.init(
             id: id,
             title: title,
@@ -356,8 +449,76 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             tags: tags,
             pageTitles: pageTitles,
             localeIdentifier: localeIdentifier,
-            speakerVoiceAssignments: speakerVoiceAssignments
+            speakerVoiceAssignments: speakerVoiceAssignments,
+            hookVariants: hookVariants,
+            activeHookVariantIndex: activeHookVariantIndex
         )
+    }
+
+    nonisolated static func clampedHookVariantIndex(_ index: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return min(max(0, index), count - 1)
+    }
+
+    nonisolated var clampedActiveHookVariantIndex: Int {
+        Self.clampedHookVariantIndex(activeHookVariantIndex, count: hookVariants.count)
+    }
+
+    /// Returns the currently selected hook variant text if non-whitespace, otherwise `nil`.
+    nonisolated var activeHookText: String? {
+        guard !hookVariants.isEmpty else { return nil }
+        let text = hookVariants[clampedActiveHookVariantIndex]
+        return text.contains(where: { !$0.isWhitespace }) ? text : nil
+    }
+
+    /// Count of non-whitespace hook variants (capped to `maxHookVariantsCount`).
+    nonisolated var nonEmptyHookVariantCount: Int {
+        hookVariants.prefix(Self.maxHookVariantsCount).reduce(0) { acc, hook in
+            acc + (hook.contains(where: { !$0.isWhitespace }) ? 1 : 0)
+        }
+    }
+
+    nonisolated var hasPlayableContent: Bool {
+        HookVariantSessionPlan.hasPlayableContent(hookVariants: hookVariants, pages: pages)
+    }
+
+    @discardableResult
+    nonisolated mutating func addHookVariant(_ text: String = "") -> Int? {
+        guard hookVariants.count < Self.maxHookVariantsCount else { return nil }
+        hookVariants.append(text)
+        let newIndex = hookVariants.count - 1
+        activeHookVariantIndex = newIndex
+        return newIndex
+    }
+
+    @discardableResult
+    nonisolated mutating func updateHookVariant(at index: Int, text: String) -> Bool {
+        guard index >= 0 && index < hookVariants.count else { return false }
+        guard hookVariants[index] != text else { return false }
+        hookVariants[index] = text
+        return true
+    }
+
+    @discardableResult
+    nonisolated mutating func removeHookVariant(at index: Int) -> Bool {
+        guard index >= 0 && index < hookVariants.count else { return false }
+        hookVariants.remove(at: index)
+        if hookVariants.isEmpty {
+            activeHookVariantIndex = 0
+        } else if activeHookVariantIndex > index {
+            activeHookVariantIndex -= 1
+        } else {
+            activeHookVariantIndex = Self.clampedHookVariantIndex(activeHookVariantIndex, count: hookVariants.count)
+        }
+        return true
+    }
+
+    @discardableResult
+    nonisolated mutating func selectHookVariant(at index: Int) -> Bool {
+        guard index >= 0 && index < hookVariants.count else { return false }
+        guard activeHookVariantIndex != index else { return false }
+        activeHookVariantIndex = index
+        return true
     }
 
     nonisolated static func normalizedTags(_ rawTags: [String]) -> [String] {
@@ -408,7 +569,9 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
               tags == other.tags,
               pageTitles == other.pageTitles,
               localeIdentifier == other.localeIdentifier,
-              speakerVoiceAssignments == other.speakerVoiceAssignments else {
+              speakerVoiceAssignments == other.speakerVoiceAssignments,
+              hookVariants == other.hookVariants,
+              clampedActiveHookVariantIndex == other.clampedActiveHookVariantIndex else {
             return false
         }
         let tol = Self.syncDateToleranceSeconds
@@ -436,6 +599,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
 
     /// Canonical tie-breaker and content-digest key ensuring `DanteScript.merge(local: a, remote: b)`
     /// and `SyncedScriptFingerprint` stay strictly deterministic and in parity across all synced fields.
+    /// Preserves exact legacy digest for hookless scripts so upgrades never trigger full-library CloudKit push storms.
     nonisolated var canonicalTieBreakerKey: String {
         let joinedPages = pages.joined(separator: "\u{1F}")
         let joinedTags = tags.joined(separator: "\u{1F}")
@@ -451,7 +615,10 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
                 }
             }
             .joined(separator: "\u{1F}")
-        return "\(title)\u{1E}\(joinedPages)\u{1E}\(targetWPM)\u{1E}\(isPinned ? "1" : "0")\u{1E}\(presetID?.rawValue ?? "")\u{1E}\(folderID?.uuidString ?? "")\u{1E}\(joinedTags)\u{1E}\(joinedTitles)\u{1E}\(localeIdentifier ?? "")\u{1E}\(assignmentsKey)"
+        let base = "\(title)\u{1E}\(joinedPages)\u{1E}\(targetWPM)\u{1E}\(isPinned ? "1" : "0")\u{1E}\(presetID?.rawValue ?? "")\u{1E}\(folderID?.uuidString ?? "")\u{1E}\(joinedTags)\u{1E}\(joinedTitles)\u{1E}\(localeIdentifier ?? "")\u{1E}\(assignmentsKey)"
+        guard !hookVariants.isEmpty else { return base }
+        let joinedHooks = hookVariants.joined(separator: "\u{1F}")
+        return "\(base)\u{1E}\(joinedHooks)\u{1E}\(clampedActiveHookVariantIndex)"
     }
 
     /// Deterministically and commutatively merges local and remote script snapshots using LWW
@@ -496,7 +663,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     }
 
     nonisolated var metrics: ScriptMetrics {
-        ScriptMetrics.measure(pages: pages, wordsPerMinute: targetWPM)
+        ScriptMetrics.measure(activeHook: activeHookText, pages: pages, wordsPerMinute: targetWPM)
     }
 
     nonisolated var displayTitle: String {

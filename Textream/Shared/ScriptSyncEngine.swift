@@ -901,7 +901,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         cachedSystemFieldsByID[id] = archiver.encodedData
     }
 
-    private static func applyFields(from script: DanteScript, onto record: CKRecord) {
+    internal static func applyFields(from script: DanteScript, onto record: CKRecord) {
         record["title"] = script.title as CKRecordValue
         if let pagesData = try? JSONEncoder().encode(script.pages),
            let pagesJSON = String(data: pagesData, encoding: .utf8) {
@@ -919,6 +919,14 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         } else {
             record["speakerVoiceAssignmentsJSON"] = nil
         }
+        if !script.hookVariants.isEmpty,
+           let hooksData = try? JSONEncoder().encode(Array(script.hookVariants.prefix(DanteScript.maxHookVariantsCount))),
+           let hooksJSON = String(data: hooksData, encoding: .utf8) {
+            record["hookVariantsJSON"] = hooksJSON as CKRecordValue
+        } else {
+            record["hookVariantsJSON"] = nil
+        }
+        record["activeHookVariantIndex"] = NSNumber(value: script.clampedActiveHookVariantIndex)
         if let tagsData = try? JSONEncoder().encode(script.tags),
            let tagsJSON = String(data: tagsData, encoding: .utf8) {
             record["tagsJSON"] = tagsJSON as CKRecordValue
@@ -932,7 +940,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         record["deletedAt"] = script.deletedAt as CKRecordValue?
     }
 
-    private static func script(from record: CKRecord) -> DanteScript? {
+    internal static func script(from record: CKRecord) -> DanteScript? {
         guard let id = UUID(uuidString: record.recordID.recordName) else { return nil }
         let title = record["title"] as? String ?? ""
         let pages: [String]
@@ -957,6 +965,15 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         } else {
             speakerAssignments = nil
         }
+        let hookVariants: [String]
+        if let hooksJSON = record["hookVariantsJSON"] as? String,
+           let data = hooksJSON.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            hookVariants = Array(decoded.prefix(DanteScript.maxHookVariantsCount))
+        } else {
+            hookVariants = []
+        }
+        let activeHookVariantIndex = (record["activeHookVariantIndex"] as? NSNumber)?.intValue ?? 0
         let tags: [String]
         if let tagsJSON = record["tagsJSON"] as? String,
            let data = tagsJSON.data(using: .utf8),
@@ -990,7 +1007,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             tags: tags,
             pageTitles: pageTitles,
             localeIdentifier: localeIdentifier,
-            speakerVoiceAssignments: speakerAssignments
+            speakerVoiceAssignments: speakerAssignments,
+            hookVariants: hookVariants,
+            activeHookVariantIndex: activeHookVariantIndex
         )
     }
 
@@ -1149,7 +1168,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         return false
     }
 
-    private static func chunkScriptsForCloudKit(_ scripts: [DanteScript]) -> [[DanteScript]] {
+    internal static func chunkScriptsForCloudKit(_ scripts: [DanteScript]) -> [[DanteScript]] {
         var chunks: [[DanteScript]] = []
         var current: [DanteScript] = []
         var currentBytes = 0
@@ -1157,6 +1176,9 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         for script in scripts {
             let estimatedBytes = script.title.utf8.count
                 + script.pages.reduce(0) { $0 + $1.utf8.count }
+                + script.hookVariants.reduce(0) { $0 + $1.utf8.count }
+                + script.pageTitles.reduce(0) { $0 + $1.utf8.count }
+                + script.tags.reduce(0) { $0 + $1.utf8.count }
                 + 256
             if !current.isEmpty,
                (current.count >= maxBatchRecordCount || currentBytes + estimatedBytes > maxBatchByteSize) {
