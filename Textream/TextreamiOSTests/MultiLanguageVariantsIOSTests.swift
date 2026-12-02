@@ -89,7 +89,7 @@ struct MultiLanguageVariantsIOSTests {
         #expect(model.speechLocaleIdentifier == "en-US")
 
         let grouped = model.groupedSections(matchedScripts: model.scripts)
-        let projectCard = grouped.all.first(where: { $0.id == source.id })
+        let projectCard = grouped.all.first(where: { $0.id == .group(source.id) })
         #expect(projectCard?.isGrouped == true)
         #expect(projectCard?.variants.count == 3)
 
@@ -146,14 +146,90 @@ struct MultiLanguageVariantsIOSTests {
         #expect(ready)
         #expect(follower.activeLocaleIdentifier == "fr-FR")
 
-        // Cross-device closest-supported locale resolution handles regional/script variants gracefully
-        let resolved = SpeechFollower.makeSpeechRecognizer(
-            for: "es-419",
-            supportedLocalesProvider: { [Locale(identifier: "es-MX"), Locale(identifier: "es-ES")] }
+        // Unconditional closest-supported locale resolution check (`PR-7`)
+        let closestSpanish = SpeechLocaleSupport.closestSupportedLocale(
+            for: Locale.Language(identifier: "es-419"),
+            preferredRegion: Locale.Region("MX"),
+            supportedLocales: [Locale(identifier: "es-MX"), Locale(identifier: "es-ES")]
         )
-        if let resolved {
-            #expect(ScriptLanguageVariants.primaryLanguageCode(resolved.resolvedLocale) == "es")
+        #expect(closestSpanish?.identifier == "es-MX")
+
+        // Cross-device fallback parity when synced Whisper-only locale isn't supported by Apple Speech (`RC-5`)
+        let fallbackResolved = SpeechFollower.makeSpeechRecognizer(
+            for: "zz-ZZ",
+            fallbackGlobalLocale: "en-US",
+            supportedLocalesProvider: { [Locale(identifier: "en-US")] }
+        )
+        if let fallbackResolved {
+            #expect(ScriptLanguageVariants.primaryLanguageCode(fallbackResolved.resolvedLocale) == "en")
         }
+    }
+
+    @Test
+    @MainActor
+    func scaffoldSuppressionSurvivesLocaleTransitionAndUnlinkMaintainsUniqueCardIDs() async {
+        let suiteName = "dante.ios.issue43.suppress.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-ios-43-sup-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let model = AppModel(
+            defaults: defaults,
+            filePersistence: ScriptLibraryPersistence(fileURL: tempDir.appendingPathComponent("scripts.json"))
+        )
+        model.speechLocaleIdentifier = "en-US"
+        let en = model.createNewScript(
+            title: "Launch",
+            pages: ["Welcome back everyone to another episode of our creator studio walkthrough."]
+        )
+        let outcome = model.createLanguageVariant(from: en.id, localeIdentifier: "es-ES")
+        guard case .created(let es, _) = outcome else {
+            Issue.record("Expected es-ES variant")
+            return
+        }
+
+        // AppModel seeds pending suppression for the newly created variant (covering both RootView & ScriptLibrarySheet)
+        let preserved = model.consumePendingSuppressedLanguage(for: es.id)
+        #expect(preserved == "en")
+        #expect(model.consumePendingSuppressedLanguage(for: es.id) == nil)
+
+        // SpeechLanguageSuggestionCoordinator preserves suppression across reset and matches zh -> zh-Hans/zh-Hant
+        let coordinator = SpeechLanguageSuggestionCoordinator(
+            debounceDuration: .milliseconds(5),
+            detector: { _, _ in
+                SpeechLanguageSuggestion(
+                    detectedLanguageIdentifier: "zh-Hans",
+                    languageCode: "zh",
+                    localeIdentifier: "zh-Hans-CN",
+                    confidence: 0.95
+                )
+            }
+        )
+        coordinator.reset(text: "你好世界这是一个测试脚本用于验证中文检测抑制功能", currentLocaleIdentifier: "en-US", preserveIgnoredLanguage: "zh")
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(coordinator.suggestion == nil)
+
+        // Unlinking original source from 3-variant group keeps unique ScriptLibraryCardIDs & avoids re-absorption
+        _ = model.createLanguageVariant(from: en.id, localeIdentifier: "fr-FR")
+        #expect(model.unlinkLanguageVariant(scriptID: en.id))
+        let sections = model.groupedSections(matchedScripts: model.scripts)
+        #expect(Set(sections.all.map(\.id)).count == sections.all.count)
+
+        let freshOutcome = model.createLanguageVariant(from: en.id, localeIdentifier: "es-ES")
+        guard case .created(let freshES, _) = freshOutcome else {
+            Issue.record("Expected fresh es-ES variant on unlinked source")
+            return
+        }
+        #expect(freshES.linkedVariantGroupID != es.linkedVariantGroupID)
+
+        // Group pin & folder move update all siblings together
+        let folder = model.createFolder(name: "Multilingual")
+        model.togglePinForGroup(representativeID: es.id, targetPinned: true)
+        model.moveGroupToFolder(representativeID: es.id, toFolderID: folder.id)
+        let esGroup = model.linkedVariants(for: es)
+        #expect(esGroup.count == 2)
+        #expect(esGroup.allSatisfy { $0.isPinned })
+        #expect(esGroup.allSatisfy { $0.folderID == folder.id })
     }
 
     @Test

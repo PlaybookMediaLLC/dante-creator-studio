@@ -301,6 +301,7 @@ struct PromptSessionConfiguration: Equatable {
     let cueBrightness: CueBrightness
     let overlayOpacity: Double
     let speechLocaleIdentifier: String
+    var fallbackSpeechLocaleIdentifier: String? = nil
     var targetWPM: Int = ScriptMetrics.defaultWPM
     var scriptTitle: String = "Untitled Take"
     var pages: [String] = []

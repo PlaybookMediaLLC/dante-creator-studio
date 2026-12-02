@@ -63,6 +63,7 @@ final class SpeechFollower {
     @ObservationIgnored private(set) var smartRetakeEnabled = true
     @ObservationIgnored private var mode: FollowMode = .classic
     @ObservationIgnored private var localeIdentifier = "en-US"
+    @ObservationIgnored private var fallbackLocaleIdentifier: String?
     @ObservationIgnored private(set) var activeLocaleIdentifier = "en-US"
     @ObservationIgnored private var recognizer: SFSpeechRecognizer?
     @ObservationIgnored private var recognitionTask: SFSpeechRecognitionTask?
@@ -103,10 +104,11 @@ final class SpeechFollower {
     }
 
     /// Resolves an Apple `SFSpeechRecognizer` for `localeIdentifier`, trying direct O(1) initialization
-    /// first and falling back to the closest supported locale (preserving script/region) for cross-device
-    /// synced variants (`#43`).
+    /// first, then closest supported same-language locale (preserving script/region), and finally
+    /// optional `fallbackGlobalLocale` (mirroring macOS parity for synced Whisper-only locales `#43`).
     internal static func makeSpeechRecognizer(
         for localeIdentifier: String,
+        fallbackGlobalLocale: String? = nil,
         supportedLocalesProvider: () -> [Locale] = {
             SFSpeechRecognizer.supportedLocales().sorted { $0.identifier < $1.identifier }
         }
@@ -115,15 +117,34 @@ final class SpeechFollower {
         if let direct = SFSpeechRecognizer(locale: Locale(identifier: normalized)) {
             return (direct, direct.locale.identifier)
         }
+        let supported = supportedLocalesProvider()
         let targetLanguage = Locale.Language(identifier: normalized)
         let preferredRegion = Locale(identifier: normalized).region ?? Locale.current.region
         if let closest = SpeechLocaleSupport.closestSupportedLocale(
             for: targetLanguage,
             preferredRegion: preferredRegion,
-            supportedLocales: supportedLocalesProvider()
+            supportedLocales: supported
         ),
         let resolved = SFSpeechRecognizer(locale: closest) {
             return (resolved, resolved.locale.identifier)
+        }
+        if let fallbackGlobalLocale {
+            let normalizedFallback = ScriptLanguageVariants.normalizeLocaleIdentifier(fallbackGlobalLocale) ?? fallbackGlobalLocale
+            if normalizedFallback.caseInsensitiveCompare(normalized) != .orderedSame {
+                if let fallbackDirect = SFSpeechRecognizer(locale: Locale(identifier: normalizedFallback)) {
+                    return (fallbackDirect, fallbackDirect.locale.identifier)
+                }
+                let fallbackLanguage = Locale.Language(identifier: normalizedFallback)
+                let fallbackRegion = Locale(identifier: normalizedFallback).region ?? Locale.current.region
+                if let fallbackClosest = SpeechLocaleSupport.closestSupportedLocale(
+                    for: fallbackLanguage,
+                    preferredRegion: fallbackRegion,
+                    supportedLocales: supported
+                ),
+                let fallbackResolved = SFSpeechRecognizer(locale: fallbackClosest) {
+                    return (fallbackResolved, fallbackResolved.locale.identifier)
+                }
+            }
         }
         return nil
     }
@@ -132,15 +153,18 @@ final class SpeechFollower {
         source: PromptScript,
         mode: FollowMode,
         localeIdentifier: String,
+        fallbackGlobalLocale: String? = nil,
         smartRetakeEnabled: Bool = true
     ) async -> Bool {
         stop(resetProgress: true)
+        self.recognizer = nil
         self.source = source
         self.smartRetakeEnabled = smartRetakeEnabled
         self.matcher = PromptMatcher(source: source, smartRetakeEnabled: smartRetakeEnabled)
         self.mode = mode
         let normalizedLocale = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier) ?? localeIdentifier
         self.localeIdentifier = normalizedLocale
+        self.fallbackLocaleIdentifier = fallbackGlobalLocale
         self.activeLocaleIdentifier = normalizedLocale
         recognizedCharacterCount = matcher.recognizedCharacterCount
         lastMatchEvent = .unchanged
@@ -153,7 +177,10 @@ final class SpeechFollower {
             errorMessage = "Speech Recognition access is required for Word Tracking."
             return false
         }
-        guard let resolved = Self.makeSpeechRecognizer(for: normalizedLocale) else {
+        guard let resolved = Self.makeSpeechRecognizer(
+            for: normalizedLocale,
+            fallbackGlobalLocale: fallbackGlobalLocale
+        ) else {
             errorMessage = "Speech recognition is not supported for the selected language."
             return false
         }
@@ -448,7 +475,8 @@ final class SpeechFollower {
         isStarting = true
         isListening = false
 
-        let resolvedPair = recognizer.map { ($0, activeLocaleIdentifier) } ?? Self.makeSpeechRecognizer(for: localeIdentifier)
+        let resolvedPair = recognizer.map { ($0, activeLocaleIdentifier) }
+            ?? Self.makeSpeechRecognizer(for: localeIdentifier, fallbackGlobalLocale: fallbackLocaleIdentifier)
         guard let (activeRecognizer, resolvedLocale) = resolvedPair else {
             fail("Speech recognition is not supported for the selected language.")
             return

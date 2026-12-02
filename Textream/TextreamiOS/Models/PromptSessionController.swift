@@ -509,6 +509,7 @@ final class PromptSessionController {
             source: prompt,
             mode: configuration.followMode,
             localeIdentifier: configuration.speechLocaleIdentifier,
+            fallbackGlobalLocale: configuration.fallbackSpeechLocaleIdentifier,
             smartRetakeEnabled: !isTalkingPoints
         )
 

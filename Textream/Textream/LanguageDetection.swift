@@ -2,7 +2,7 @@ import Foundation
 import NaturalLanguage
 import Speech
 
-struct SpeechLanguageSuggestion: Equatable {
+nonisolated struct SpeechLanguageSuggestion: Equatable, Sendable {
     let detectedLanguageIdentifier: String
     let languageCode: String
     let localeIdentifier: String
@@ -19,7 +19,7 @@ struct SpeechLanguageSuggestion: Equatable {
     }
 }
 
-enum SpeechLocaleSupport {
+nonisolated enum SpeechLocaleSupport {
     static let supportedLocales = SFSpeechRecognizer.supportedLocales()
         .sorted { $0.identifier < $1.identifier }
 
@@ -68,9 +68,10 @@ enum SpeechLocaleSupport {
 
     /// Resolves an Apple `SFSpeechRecognizer` for a session locale without blocking MainActor
     /// on `SFSpeechRecognizer.supportedLocales()` in the common O(1) direct-match path (`#43`).
+    /// Pass `fallbackGlobalLocale: nil` when querying strict support for a locale (e.g., offline status).
     static func makeSpeechRecognizer(
         forSessionLocale sessionLocale: String,
-        fallbackGlobalLocale: String
+        fallbackGlobalLocale: String? = nil
     ) -> (recognizer: SFSpeechRecognizer, resolvedLocale: String)? {
         let normalizedSession = ScriptLanguageVariants.normalizeLocaleIdentifier(sessionLocale) ?? sessionLocale
         if let direct = SFSpeechRecognizer(locale: Locale(identifier: normalizedSession)) {
@@ -80,14 +81,16 @@ enum SpeechLocaleSupport {
            let resolved = SFSpeechRecognizer(locale: closest) {
             return (resolved, resolved.locale.identifier)
         }
-        let normalizedGlobal = ScriptLanguageVariants.normalizeLocaleIdentifier(fallbackGlobalLocale) ?? fallbackGlobalLocale
-        if normalizedGlobal.caseInsensitiveCompare(normalizedSession) != .orderedSame {
-            if let fallbackDirect = SFSpeechRecognizer(locale: Locale(identifier: normalizedGlobal)) {
-                return (fallbackDirect, fallbackDirect.locale.identifier)
-            }
-            if let fallbackClosest = closestSupportedLocale(to: normalizedGlobal),
-               let fallbackResolved = SFSpeechRecognizer(locale: fallbackClosest) {
-                return (fallbackResolved, fallbackResolved.locale.identifier)
+        if let fallbackGlobalLocale {
+            let normalizedGlobal = ScriptLanguageVariants.normalizeLocaleIdentifier(fallbackGlobalLocale) ?? fallbackGlobalLocale
+            if normalizedGlobal.caseInsensitiveCompare(normalizedSession) != .orderedSame {
+                if let fallbackDirect = SFSpeechRecognizer(locale: Locale(identifier: normalizedGlobal)) {
+                    return (fallbackDirect, fallbackDirect.locale.identifier)
+                }
+                if let fallbackClosest = closestSupportedLocale(to: normalizedGlobal),
+                   let fallbackResolved = SFSpeechRecognizer(locale: fallbackClosest) {
+                    return (fallbackResolved, fallbackResolved.locale.identifier)
+                }
             }
         }
         return nil
@@ -130,7 +133,7 @@ enum SpeechLocaleSupport {
     }
 }
 
-enum SpeechLanguageDetector {
+nonisolated enum SpeechLanguageDetector {
     static func suggestion(
         for text: String,
         currentLocaleIdentifier: String

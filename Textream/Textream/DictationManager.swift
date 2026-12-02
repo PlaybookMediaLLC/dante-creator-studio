@@ -64,7 +64,7 @@ class DictationManager {
         )
         let appleSupportsOnDevice = SpeechLocaleSupport.makeSpeechRecognizer(
             forSessionLocale: locale,
-            fallbackGlobalLocale: settings.speechLocale
+            fallbackGlobalLocale: nil
         )?.recognizer.supportsOnDeviceRecognition ?? false
 
         let selectedFilename = settings.localModelFilename
@@ -425,6 +425,7 @@ class DictationManager {
         shouldRecord = false
         isRecording = false
         isStarting = false
+        activeLocaleIdentifier = nil
         error = message
         permissionSettingsURL = settingsURL
         cleanup()

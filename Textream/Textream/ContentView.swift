@@ -52,7 +52,7 @@ struct ContentView: View {
     @State private var isPinnedSectionExpanded = true
     @State private var isAllSectionExpanded = true
     @State private var isTemplatesSectionExpanded = true
-    @State private var hoveredScriptID: UUID? = nil
+    @State private var hoveredScriptID: ScriptLibraryCardID? = nil
 
     @State private var pendingRemoteReload = false
     @State private var dictation = DictationManager()
@@ -111,6 +111,7 @@ struct ContentView: View {
     @State private var importGeneration: UInt64 = 0
     @State private var languageSuggestion: SpeechLanguageSuggestion?
     @State private var ignoredLanguageIdentifier: String?
+    @State private var pendingSuppressedLanguageForScript: (scriptID: UUID, languageCode: String)?
     @State private var languageDetectionTask: Task<Void, Never>?
     @State private var speakabilityReport: SpeakabilityReport = .empty()
     @State private var speakabilityAnalysisTask: Task<Void, Never>?
@@ -785,6 +786,10 @@ struct ContentView: View {
                     speakabilityFormatRequest = nil
                 } else if !isRecording && pendingRemoteReload {
                     applyRemoteReloadIfNeeded()
+                } else if service.currentFileURL == nil,
+                          let activeScript = library.activeScript,
+                          service.activeScriptID == activeScript.id {
+                    service.activeScriptLocaleIdentifier = activeScript.localeIdentifier
                 }
             }
             .onChange(of: library.remoteReloadRevision) { _, _ in
@@ -850,7 +855,12 @@ struct ContentView: View {
                 if isRecording {
                     stopRecording()
                 }
-                ignoredLanguageIdentifier = nil
+                if let pending = pendingSuppressedLanguageForScript {
+                    pendingSuppressedLanguageForScript = nil
+                    ignoredLanguageIdentifier = pending.scriptID == library.selectedScriptID ? pending.languageCode : nil
+                } else {
+                    ignoredLanguageIdentifier = nil
+                }
                 scheduleLanguageDetection(for: service.currentPageText)
             }
             .onChange(of: settings.speakabilityMaxWordsPerSentence) { _, _ in
@@ -1282,8 +1292,9 @@ struct ContentView: View {
                             let isSelected = workspaceView == .editor && group.variants.contains(where: { $0.id == library.selectedScriptID })
                             let activeBadge = group.badge(for: script.id, fallbackLocale: settings.speechLocale)
                             Button {
-                                selectScript(script)
-                                workspaceView = .editor
+                                if selectScript(script) {
+                                    workspaceView = .editor
+                                }
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: group.isPinned ? "pin.fill" : "doc.text")
@@ -1305,6 +1316,7 @@ struct ContentView: View {
                                                 isSelected ? palette.accentSubtle : palette.surface,
                                                 in: Capsule()
                                             )
+                                            .accessibilityHidden(true)
                                     } else if isSelected {
                                         Circle()
                                             .fill(palette.accent)
@@ -2187,10 +2199,11 @@ struct ContentView: View {
         let folder = library.folder(for: script)
         let takeCount = takeHistoryStore.takeCount(forScriptID: script.id)
 
-        return HStack(spacing: 10) {
+        return VStack(alignment: .leading, spacing: 6) {
             Button {
-                selectScript(script)
-                workspaceView = .editor
+                if selectScript(script) {
+                    workspaceView = .editor
+                }
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: preset?.systemImage ?? "doc.text")
@@ -2242,14 +2255,71 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .layoutPriority(-1)
+                    .layoutPriority(1)
 
                     Spacer(minLength: 8)
+
+                    if !group.isGrouped, let explicitLocale = script.localeIdentifier {
+                        Text(ScriptLanguageVariants.compactBadge(for: explicitLocale, fallbackLocale: settings.speechLocale))
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(palette.accentText)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 2)
+                            .background(palette.accentSubtle, in: Capsule())
+                            .fixedSize()
+                            .accessibilityLabel("Language \(ScriptLanguageVariants.localizedDisplayName(for: explicitLocale))")
+                    }
+
+                    if takeCount > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 9.5, weight: .medium))
+                            Text("\(takeCount)")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        }
+                        .foregroundStyle(palette.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(palette.surface, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                        .fixedSize()
+                        .accessibilityLabel("\(takeCount) saved \(takeCount == 1 ? "take" : "takes")")
+                    }
+
+                    if let preset {
+                        Text(preset.shortName)
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(palette.surface, in: Capsule())
+                            .fixedSize()
+                    }
+
+                    Text(script.metrics.summaryLabel)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(palette.textTertiary)
+                        .frame(minWidth: 96, alignment: .trailing)
+
+                    Text(relativeDateLabel(for: script.updatedAt))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(palette.textTertiary)
+                        .frame(width: 44, alignment: .trailing)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Open \(script.displayTitle)")
+            .accessibilityLabel(
+                group.isGrouped
+                    ? "\(script.displayTitle), \(group.variants.count) linked language tracks, \(script.metrics.summaryLabel)"
+                    : "\(script.displayTitle), \(script.metrics.summaryLabel)"
+            )
+            .accessibilityAddTraits(isActive ? .isSelected : [])
+            .accessibilityHint("Opens script in editor")
 
             if group.isGrouped {
                 ScriptVariantBadgesStrip(
@@ -2258,63 +2328,16 @@ struct ContentView: View {
                     globalSpeechLocale: settings.speechLocale,
                     palette: palette,
                     onSelectVariant: { variant in
-                        selectScript(variant)
-                        workspaceView = .editor
+                        if switchToLanguageVariant(variant) {
+                            workspaceView = .editor
+                        }
                     }
                 )
-            } else if let explicitLocale = script.localeIdentifier {
-                Text(ScriptLanguageVariants.compactBadge(for: explicitLocale, fallbackLocale: settings.speechLocale))
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(palette.accentText)
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 2)
-                    .background(palette.accentSubtle, in: Capsule())
-                    .fixedSize()
-                    .accessibilityLabel("Language \(ScriptLanguageVariants.localizedDisplayName(for: explicitLocale))")
+                .padding(.leading, 62)
             }
-
-            if takeCount > 0 {
-                HStack(spacing: 3) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 9.5, weight: .medium))
-                    Text("\(takeCount)")
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                }
-                .foregroundStyle(palette.textSecondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2.5)
-                .background(palette.surface, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-                .fixedSize()
-                .accessibilityLabel("\(takeCount) saved \(takeCount == 1 ? "take" : "takes")")
-            }
-
-            if let preset {
-                Text(preset.shortName)
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(palette.surface, in: Capsule())
-                    .fixedSize()
-            }
-
-            Text(script.metrics.summaryLabel)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(palette.textTertiary)
-                .frame(minWidth: 110, alignment: .trailing)
-
-            Text(relativeDateLabel(for: script.updatedAt))
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(palette.textTertiary)
-                .frame(width: 44, alignment: .trailing)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
         .frame(minHeight: 44)
         .background(
             isHovered ? palette.surface : Color.clear,
@@ -2457,7 +2480,7 @@ struct ContentView: View {
 
             if let languageSuggestion {
                 languageSuggestionBanner(languageSuggestion)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
 
             if breakdown.shouldDisplayBar {
@@ -2767,7 +2790,13 @@ struct ContentView: View {
                     },
                     onUnlinkVariant: {
                         guard !service.isPrompterActive else { return }
-                        library.unlinkLanguageVariant(id: script.id)
+                        if library.unlinkLanguageVariant(id: script.id) {
+                            let fullName = ScriptLanguageVariants.localizedDisplayName(
+                                for: script.localeIdentifier,
+                                fallbackLocale: settings.speechLocale
+                            )
+                            postAccessibilityAnnouncement("Unlinked \(fullName) variant into a standalone script.")
+                        }
                     }
                 )
             }
@@ -2804,20 +2833,30 @@ struct ContentView: View {
                         Label("New Project…", systemImage: "folder.badge.plus")
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: currentFolder?.iconName ?? "folder")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(currentFolder?.colorToken.resolvedColor(colorScheme: colorScheme) ?? palette.textTertiary)
-                        Text(currentFolder?.name ?? "Unfiled")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(1)
-                            .frame(maxWidth: 96, alignment: .leading)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(palette.textTertiary)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 5) {
+                            Image(systemName: currentFolder?.iconName ?? "folder")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(currentFolder?.colorToken.resolvedColor(colorScheme: colorScheme) ?? palette.textTertiary)
+                            Text(currentFolder?.name ?? "Unfiled")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                                .frame(maxWidth: 84, alignment: .leading)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(palette.textTertiary)
+                        }
+                        HStack(spacing: 3) {
+                            Image(systemName: currentFolder?.iconName ?? "folder")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(currentFolder?.colorToken.resolvedColor(colorScheme: colorScheme) ?? palette.textTertiary)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(palette.textTertiary)
+                        }
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 4)
                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay(
@@ -2826,7 +2865,8 @@ struct ContentView: View {
                     )
                 }
                 .menuStyle(.borderlessButton)
-                .fixedSize()
+                .menuIndicator(.hidden)
+                .accessibilityLabel("Project folder: \(currentFolder?.name ?? "Unfiled")")
                 .help("Assign script to a project folder")
             }
 
@@ -2840,18 +2880,29 @@ struct ContentView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: activePreset?.systemImage ?? "sparkles")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                    Text(activePreset?.shortName ?? "Preset")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.textPrimary)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(palette.textTertiary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        Image(systemName: activePreset?.systemImage ?? "sparkles")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                        Text(activePreset?.shortName ?? "Preset")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .fixedSize()
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(palette.textTertiary)
+                    }
+                    HStack(spacing: 3) {
+                        Image(systemName: activePreset?.systemImage ?? "sparkles")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(palette.textTertiary)
+                    }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 7)
                 .padding(.vertical, 4)
                 .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(
@@ -2860,7 +2911,8 @@ struct ContentView: View {
                 )
             }
             .menuStyle(.borderlessButton)
-            .fixedSize()
+            .menuIndicator(.hidden)
+            .accessibilityLabel("Creator preset: \(activePreset?.name ?? "None")")
             .help("Apply a Creator Format Preset")
 
             // Target duration pill (e.g., 60s Shorts target)
@@ -3769,8 +3821,9 @@ struct ContentView: View {
         let script = group.representative
         let activeBadge = group.badge(for: script.id, fallbackLocale: settings.speechLocale)
         Button {
-            selectScript(script)
-            workspaceView = .editor
+            if selectScript(script) {
+                workspaceView = .editor
+            }
         } label: {
             Label("Open in Editor", systemImage: "doc.text")
         }
@@ -3779,16 +3832,24 @@ struct ContentView: View {
             variants: group.variants,
             globalSpeechLocale: settings.speechLocale,
             onSelectVariant: { variant in
-                switchToLanguageVariant(variant)
-                workspaceView = .editor
+                if switchToLanguageVariant(variant) {
+                    workspaceView = .editor
+                }
             },
             onAddVariant: { locale in
-                addLanguageVariant(localeIdentifier: locale, from: script)
-                workspaceView = .editor
+                if addLanguageVariant(localeIdentifier: locale, from: script) {
+                    workspaceView = .editor
+                }
             },
             onUnlinkVariant: {
                 guard !service.isPrompterActive else { return }
-                library.unlinkLanguageVariant(id: script.id)
+                if library.unlinkLanguageVariant(id: script.id) {
+                    let fullName = ScriptLanguageVariants.localizedDisplayName(
+                        for: script.localeIdentifier,
+                        fallbackLocale: settings.speechLocale
+                    )
+                    postAccessibilityAnnouncement("Unlinked \(fullName) variant into a standalone script.")
+                }
             }
         )
         Divider()
@@ -3888,12 +3949,11 @@ struct ContentView: View {
 
     private func matchingSiblingVariant(for suggestion: SpeechLanguageSuggestion) -> DanteScript? {
         guard service.currentFileURL == nil, let active = activeScript else { return nil }
-        let targetLang = ScriptLanguageVariants.primaryLanguageCode(suggestion.localeIdentifier)
-        guard !targetLang.isEmpty else { return nil }
-        return library.linkedVariants(for: active).first { sibling in
-            sibling.id != active.id
-                && ScriptLanguageVariants.primaryLanguageCode(sibling.localeIdentifier) == targetLang
-        }
+        return ScriptLanguageVariants.matchingSiblingVariant(
+            for: active,
+            detectedLocaleIdentifier: suggestion.localeIdentifier,
+            in: library.linkedVariants(for: active)
+        )
     }
 
     private func languageSuggestionBanner(_ suggestion: SpeechLanguageSuggestion) -> some View {
@@ -4083,6 +4143,7 @@ struct ContentView: View {
     private func scheduleLanguageDetection(for text: String) {
         languageDetectionTask?.cancel()
         languageSuggestion = nil
+        guard service.currentFileURL == nil else { return }
         let pageIndex = service.currentPageIndex
         let localeIdentifier = effectiveSpeechLocaleIdentifier
 
@@ -4093,6 +4154,7 @@ struct ContentView: View {
                 return
             }
             guard !Task.isCancelled,
+                  service.currentFileURL == nil,
                   service.currentPageIndex == pageIndex,
                   service.currentPageText == text,
                   effectiveSpeechLocaleIdentifier == localeIdentifier else { return }
@@ -4104,10 +4166,18 @@ struct ContentView: View {
                 )
             }.value
             guard !Task.isCancelled,
+                  service.currentFileURL == nil,
                   service.currentPageIndex == pageIndex,
                   service.currentPageText == text,
-                  effectiveSpeechLocaleIdentifier == localeIdentifier,
-                  suggestion?.detectedLanguageIdentifier != ignoredLanguageIdentifier else { return }
+                  effectiveSpeechLocaleIdentifier == localeIdentifier else { return }
+            if let suggestion,
+               ScriptLanguageVariants.matchesSuppressedLanguage(
+                ignoredLanguageIdentifier,
+                detectedIdentifier: suggestion.detectedLanguageIdentifier,
+                languageCode: suggestion.languageCode
+               ) {
+                return
+            }
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                 languageSuggestion = suggestion
             }
@@ -4157,9 +4227,10 @@ struct ContentView: View {
                 DispatchQueue.main.async { dictationHighlightRange = nil }
             }
         }
+        // Pass only explicit per-script locale overrides (`nil` preserves Whisper auto-detect on standalone/external scripts).
         dictation.start(
             engine: settings.speechEngine,
-            localeIdentifier: effectiveSpeechLocaleIdentifier
+            localeIdentifier: fileURL == nil ? library.activeScript?.localeIdentifier : nil
         )
     }
 
@@ -4225,13 +4296,14 @@ struct ContentView: View {
         }
     }
 
-    private func selectScript(_ script: DanteScript) {
-        guard !service.isPrompterActive else { return }
+    @discardableResult
+    private func selectScript(_ script: DanteScript) -> Bool {
+        guard !service.isPrompterActive else { return false }
         guard script.id != library.selectedScriptID
                 || service.activeScriptID != script.id
-                || service.currentFileURL != nil else { return }
+                || service.currentFileURL != nil else { return true }
         if service.currentFileURL != nil && service.hasUnsavedChanges {
-            guard service.confirmDiscardIfNeeded() else { return }
+            guard service.confirmDiscardIfNeeded() else { return false }
         }
         tableRead.stop()
         if isRecording {
@@ -4239,24 +4311,31 @@ struct ContentView: View {
                 library.selectScript(script)
                 loadScriptIntoEditor(script)
             }
-            return
+            return true
         }
         library.selectScript(script)
         loadScriptIntoEditor(script)
+        return true
     }
 
-    private func switchToLanguageVariant(_ variant: DanteScript) {
-        guard !service.isPrompterActive else { return }
-        selectScript(variant)
+    @discardableResult
+    private func switchToLanguageVariant(_ variant: DanteScript) -> Bool {
+        guard !service.isPrompterActive else { return false }
+        guard selectScript(variant) else { return false }
         let fullName = ScriptLanguageVariants.localizedDisplayName(
             for: variant.localeIdentifier,
             fallbackLocale: settings.speechLocale
         )
         postAccessibilityAnnouncement("Switched to \(fullName). Word Tracking set to \(fullName).")
+        return true
     }
 
-    private func addLanguageVariant(localeIdentifier: String, from source: DanteScript) {
-        guard !service.isPrompterActive else { return }
+    @discardableResult
+    private func addLanguageVariant(localeIdentifier: String, from source: DanteScript) -> Bool {
+        guard !service.isPrompterActive else { return false }
+        if service.currentFileURL != nil && service.hasUnsavedChanges {
+            guard service.confirmDiscardIfNeeded() else { return false }
+        }
         tableRead.stop()
         let performCreate = {
             let outcome = library.createLanguageVariant(
@@ -4266,10 +4345,14 @@ struct ContentView: View {
             )
             switch outcome {
             case .created(let variant, let sourceStampedLocale):
-                loadScriptIntoEditor(variant)
-                // Suppress false-positive banner on copied source-language scaffold (`#43`).
-                ignoredLanguageIdentifier = ScriptLanguageVariants.primaryLanguageCode(sourceStampedLocale)
+                // Preserve suppression across the synchronous effectiveSpeechLocaleIdentifier transition (`#43`).
+                let suppressedCode = ScriptLanguageVariants.primaryLanguageCode(sourceStampedLocale)
+                if !suppressedCode.isEmpty {
+                    pendingSuppressedLanguageForScript = (variant.id, suppressedCode)
+                    ignoredLanguageIdentifier = suppressedCode
+                }
                 languageSuggestion = nil
+                loadScriptIntoEditor(variant)
                 let fullName = ScriptLanguageVariants.localizedDisplayName(
                     for: variant.localeIdentifier,
                     fallbackLocale: settings.speechLocale
@@ -4293,14 +4376,28 @@ struct ContentView: View {
         } else {
             performCreate()
         }
+        return true
     }
 
     private func setActiveScriptLocale(_ localeIdentifier: String?) {
         guard !service.isPrompterActive, let active = activeScript else { return }
         tableRead.stop()
         let outcome = library.setLocaleIdentifier(localeIdentifier, for: active.id)
-        if case .conflictingSibling(let sibling) = outcome {
+        switch outcome {
+        case .updated(let updated):
+            let fullName = ScriptLanguageVariants.localizedDisplayName(
+                for: updated.localeIdentifier,
+                fallbackLocale: settings.speechLocale
+            )
+            postAccessibilityAnnouncement(
+                updated.localeIdentifier != nil
+                    ? "Script language set to \(fullName)."
+                    : "Script language reset to global default, \(fullName)."
+            )
+        case .conflictingSibling(let sibling):
             switchToLanguageVariant(sibling)
+        case .unchanged, .invalidLocale, .scriptNotFound:
+            break
         }
     }
 
@@ -4336,7 +4433,7 @@ struct ContentView: View {
         tableRead.stop()
         _ = RehearsalSessionStore().deleteSessions(forScriptID: script.id)
         library.deleteScript(id: script.id)
-        if let active = library.activeScript {
+        if service.currentFileURL == nil, let active = library.activeScript {
             loadScriptIntoEditor(active)
         }
     }

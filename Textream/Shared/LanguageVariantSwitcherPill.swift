@@ -69,14 +69,45 @@ struct LanguageVariantSwitcherPill: View {
     }
 
     private var existingCanonicalKeys: Set<String> {
+        Self.canonicalKeys(for: orderedVariants, globalSpeechLocale: globalSpeechLocale)
+    }
+
+    static func canonicalKeys(for variants: [DanteScript], globalSpeechLocale: String) -> Set<String> {
         var keys = Set<String>()
-        for variant in orderedVariants {
+        for variant in variants {
             let effective = variant.localeIdentifier ?? globalSpeechLocale
             if let key = ScriptLanguageVariants.canonicalDeduplicationKey(for: effective) {
                 keys.insert(key)
             }
         }
         return keys
+    }
+
+    @ViewBuilder
+    static func addVariantSubmenu(
+        existingKeys: Set<String>,
+        canAddMoreVariants: Bool,
+        onAddVariant: @escaping (String) -> Void
+    ) -> some View {
+        Menu {
+            ForEach(ScriptLanguageVariants.curatedPresets) { preset in
+                let key = ScriptLanguageVariants.canonicalDeduplicationKey(for: preset.localeIdentifier)
+                let alreadyExists = key.map { existingKeys.contains($0) } ?? false
+                Button {
+                    onAddVariant(preset.localeIdentifier)
+                } label: {
+                    HStack {
+                        Text("\(preset.shortCode) · \(preset.displayName)")
+                        if alreadyExists {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                .disabled(!canAddMoreVariants && !alreadyExists)
+            }
+        } label: {
+            Label("Add Language Variant…", systemImage: "plus.circle")
+        }
     }
 
     private var canAddMoreVariants: Bool {
@@ -109,10 +140,11 @@ struct LanguageVariantSwitcherPill: View {
     }
 
     private var inlineSegmentedControl: some View {
-        HStack(spacing: 3) {
+        let labels = badgeLabels
+        return HStack(spacing: 3) {
             ForEach(orderedVariants) { variant in
                 let isSelected = variant.id == activeScript.id
-                let badge = badgeLabels[variant.id]
+                let badge = labels[variant.id]
                     ?? ScriptLanguageVariants.compactBadge(for: variant.localeIdentifier, fallbackLocale: globalSpeechLocale)
                 let fullName = ScriptLanguageVariants.localizedDisplayName(
                     for: variant.localeIdentifier,
@@ -149,6 +181,21 @@ struct LanguageVariantSwitcherPill: View {
 
             addOrManageMenuButton
         }
+        #if os(iOS)
+        .padding(.horizontal, 4)
+        .background {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(palette.canvasBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(
+                            increasedContrast ? palette.borderStrong : palette.borderSubtle,
+                            lineWidth: strokeWidth
+                        )
+                )
+                .frame(height: 32)
+        }
+        #else
         .padding(.horizontal, 4)
         .padding(.vertical, 2)
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -159,6 +206,7 @@ struct LanguageVariantSwitcherPill: View {
                     lineWidth: strokeWidth
                 )
         )
+        #endif
         .fixedSize()
     }
 
@@ -223,6 +271,7 @@ struct LanguageVariantSwitcherPill: View {
         }
         #if os(macOS)
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
         .help("Add or manage language variants")
         #endif
         .fixedSize()
@@ -230,12 +279,13 @@ struct LanguageVariantSwitcherPill: View {
     }
 
     private var dropdownMenuPill: some View {
-        Menu {
+        let labels = badgeLabels
+        return Menu {
             if isMultiVariant {
                 Section("Language Tracks") {
                     ForEach(orderedVariants) { variant in
                         let isSelected = variant.id == activeScript.id
-                        let badge = badgeLabels[variant.id]
+                        let badge = labels[variant.id]
                             ?? ScriptLanguageVariants.compactBadge(for: variant.localeIdentifier, fallbackLocale: globalSpeechLocale)
                         let fullName = ScriptLanguageVariants.localizedDisplayName(
                             for: variant.localeIdentifier,
@@ -263,6 +313,7 @@ struct LanguageVariantSwitcherPill: View {
         }
         #if os(macOS)
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
         .help(
             isMultiVariant
                 ? "Switch language track (\(activeLocalizedName)) or add a language variant"
@@ -303,7 +354,7 @@ struct LanguageVariantSwitcherPill: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
         .background(
-            isHighlighted ? palette.accentSubtle : palette.surface,
+            isHighlighted ? palette.accentSubtle : palette.canvasBackground,
             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
         )
         .overlay(
@@ -349,26 +400,11 @@ struct LanguageVariantSwitcherPill: View {
 
     @ViewBuilder
     private var manageVariantsMenuContent: some View {
-        let existingKeys = existingCanonicalKeys
-        Menu {
-            ForEach(ScriptLanguageVariants.curatedPresets) { preset in
-                let key = ScriptLanguageVariants.canonicalDeduplicationKey(for: preset.localeIdentifier)
-                let alreadyExists = key.map { existingKeys.contains($0) } ?? false
-                Button {
-                    onAddVariant(preset.localeIdentifier)
-                } label: {
-                    HStack {
-                        Text("\(preset.shortCode) · \(preset.displayName)")
-                        if alreadyExists {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-                .disabled(!canAddMoreVariants && !alreadyExists)
-            }
-        } label: {
-            Label("Add Language Variant…", systemImage: "plus.circle")
-        }
+        Self.addVariantSubmenu(
+            existingKeys: existingCanonicalKeys,
+            canAddMoreVariants: canAddMoreVariants,
+            onAddVariant: onAddVariant
+        )
 
         Menu {
             if !isMultiVariant {
@@ -457,7 +493,7 @@ struct ScriptVariantBadgesStrip: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(
-                            isSelected ? palette.accentSubtle : palette.surface,
+                            isSelected ? palette.accentSubtle : palette.canvasBackground,
                             in: Capsule()
                         )
                         .overlay(
@@ -501,13 +537,37 @@ struct ScriptVariantBadgesStrip: View {
             }
 
             if overflowCount > 0 {
+                #if os(iOS)
+                Text("+\(overflowCount)")
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(palette.canvasBackground, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                increasedContrast ? palette.borderStrong : palette.borderSubtle,
+                                lineWidth: increasedContrast ? 1.5 : 1
+                            )
+                    )
+                    .accessibilityLabel("\(overflowCount) more language variants")
+                #else
                 Text("+\(overflowCount)")
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(palette.textSecondary)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(palette.surface, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                increasedContrast ? palette.borderStrong : palette.borderSubtle,
+                                lineWidth: increasedContrast ? 1.5 : 1
+                            )
+                    )
                     .accessibilityLabel("\(overflowCount) more language variants")
+                #endif
             }
         }
         .fixedSize()
@@ -523,8 +583,12 @@ struct ScriptLanguageVariantContextMenuContent: View {
     let onAddVariant: (String) -> Void
     let onUnlinkVariant: () -> Void
 
+    private var orderedVariants: [DanteScript] {
+        variants.isEmpty ? [script] : variants
+    }
+
     private var badgeLabels: [UUID: String] {
-        ScriptLanguageVariants.badgeLabels(for: variants.isEmpty ? [script] : variants, fallbackLocale: globalSpeechLocale)
+        ScriptLanguageVariants.badgeLabels(for: orderedVariants, fallbackLocale: globalSpeechLocale)
     }
 
     private var activeBadge: String {
@@ -533,10 +597,17 @@ struct ScriptLanguageVariantContextMenuContent: View {
     }
 
     var body: some View {
-        if variants.count > 1 {
+        let labels = badgeLabels
+        let existingKeys = LanguageVariantSwitcherPill.canonicalKeys(
+            for: orderedVariants,
+            globalSpeechLocale: globalSpeechLocale
+        )
+        let canAddMoreVariants = orderedVariants.count < ScriptLanguageVariants.maxVariantsPerGroup
+
+        if orderedVariants.count > 1 {
             Menu {
-                ForEach(variants) { variant in
-                    let badge = badgeLabels[variant.id]
+                ForEach(orderedVariants) { variant in
+                    let badge = labels[variant.id]
                         ?? ScriptLanguageVariants.compactBadge(for: variant.localeIdentifier, fallbackLocale: globalSpeechLocale)
                     let fullName = ScriptLanguageVariants.localizedDisplayName(
                         for: variant.localeIdentifier,
@@ -558,19 +629,13 @@ struct ScriptLanguageVariantContextMenuContent: View {
             }
         }
 
-        Menu {
-            ForEach(ScriptLanguageVariants.curatedPresets) { preset in
-                Button {
-                    onAddVariant(preset.localeIdentifier)
-                } label: {
-                    Text("\(preset.shortCode) · \(preset.displayName)")
-                }
-            }
-        } label: {
-            Label("Add Language Variant…", systemImage: "globe.badge.chevron.backward")
-        }
+        LanguageVariantSwitcherPill.addVariantSubmenu(
+            existingKeys: existingKeys,
+            canAddMoreVariants: canAddMoreVariants,
+            onAddVariant: onAddVariant
+        )
 
-        if variants.count > 1 {
+        if orderedVariants.count > 1 {
             Button {
                 onUnlinkVariant()
             } label: {

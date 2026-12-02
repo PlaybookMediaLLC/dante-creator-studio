@@ -732,10 +732,17 @@ struct ScriptLibrarySheet: View {
                             .frame(width: 7, height: 7)
                     }
                 }
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Open \(script.displayTitle)")
+            .accessibilityLabel(
+                group.isGrouped
+                    ? "\(script.displayTitle), \(group.variants.count) linked language tracks, \(script.metrics.spokenWordCount) words, \(script.metrics.formattedDuration)"
+                    : "\(script.displayTitle)\(script.localeIdentifier.map { ", \(ScriptLanguageVariants.localizedDisplayName(for: $0))" } ?? ""), \(script.metrics.spokenWordCount) words, \(script.metrics.formattedDuration)"
+            )
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityHint("Opens script in editor")
 
             if group.isGrouped {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -770,8 +777,10 @@ struct ScriptLibrarySheet: View {
                     dismiss()
                 },
                 onAddVariant: { locale in
-                    _ = model.createLanguageVariant(from: script.id, localeIdentifier: locale)
-                    dismiss()
+                    let outcome = model.createLanguageVariant(from: script.id, localeIdentifier: locale)
+                    if outcome.script != nil {
+                        dismiss()
+                    }
                 },
                 onUnlinkVariant: {
                     model.unlinkLanguageVariant(scriptID: script.id)

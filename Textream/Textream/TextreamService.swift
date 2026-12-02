@@ -333,9 +333,10 @@ class TextreamService: NSObject, ObservableObject {
         onBeforeRemoteScriptLaunch?()
         isPrompterActive = true
         let isAdHocOrExternal = launchedExternally || activeAdHocText != nil
-        let resolvedSessionLocale: String? = isAdHocOrExternal
+        let isNonLibrarySession = isAdHocOrExternal || currentFileURL != nil || directorIsReading
+        let resolvedSessionLocale: String? = isNonLibrarySession
             ? nil
-            : (speechLocaleIdentifier ?? (currentFileURL == nil && !directorIsReading && scriptID != nil ? activeScriptLocaleIdentifier : nil))
+            : (speechLocaleIdentifier ?? (scriptID != nil ? activeScriptLocaleIdentifier : nil))
         // Populate or clear page metadata BEFORE show() so overlay chrome matches the launched session.
         updatePageInfo()
         overlayController.show(

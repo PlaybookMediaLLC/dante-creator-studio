@@ -356,6 +356,48 @@ nonisolated struct StudioRemoteScriptSummary: Identifiable, Codable, Equatable, 
         self.linkedVariantGroupID = ScriptLanguageVariants.validatedGroupID(linkedVariantGroupID)
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, title, previewSnippet, pageCount, spokenWordCount, estimatedSeconds
+        case targetWPM, presetID, isPinned, updatedAt, localeIdentifier, linkedVariantGroupID
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decode(UUID.self, forKey: .id)
+        let title = try container.decode(String.self, forKey: .title)
+        let previewSnippet = try container.decode(String.self, forKey: .previewSnippet)
+        let pageCount = try container.decode(Int.self, forKey: .pageCount)
+        let spokenWordCount = try container.decode(Int.self, forKey: .spokenWordCount)
+        let estimatedSeconds = try container.decode(Int.self, forKey: .estimatedSeconds)
+        let targetWPM = try container.decode(Int.self, forKey: .targetWPM)
+        let presetID = try container.decodeIfPresent(CreatorPresetID.self, forKey: .presetID)
+        let isPinned = try container.decode(Bool.self, forKey: .isPinned)
+        let updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        let rawLocale = try? container.decodeIfPresent(String.self, forKey: .localeIdentifier)
+        let rawGroupID: UUID?
+        if let decodedUUID = try? container.decodeIfPresent(UUID.self, forKey: .linkedVariantGroupID) {
+            rawGroupID = decodedUUID
+        } else if let rawString = try? container.decodeIfPresent(String.self, forKey: .linkedVariantGroupID) {
+            rawGroupID = UUID(uuidString: rawString)
+        } else {
+            rawGroupID = nil
+        }
+        self.init(
+            id: id,
+            title: title,
+            previewSnippet: previewSnippet,
+            pageCount: pageCount,
+            spokenWordCount: spokenWordCount,
+            estimatedSeconds: estimatedSeconds,
+            targetWPM: targetWPM,
+            presetID: presetID,
+            isPinned: isPinned,
+            updatedAt: updatedAt,
+            localeIdentifier: rawLocale,
+            linkedVariantGroupID: rawGroupID
+        )
+    }
+
     var formattedDuration: String {
         let clamped = max(0, estimatedSeconds)
         let hours = clamped / 3600
@@ -608,7 +650,6 @@ nonisolated enum StudioRemotePayloadValidator {
         }
         let maxTimestamp = now.addingTimeInterval(StudioBonjour.maxFutureClockSkewSeconds)
         var totalBytes = 0
-        var groupCounts: [UUID: Int] = [:]
         var sanitized: [DanteScript] = []
         sanitized.reserveCapacity(scripts.count)
 
@@ -621,6 +662,7 @@ nonisolated enum StudioRemotePayloadValidator {
                 return .failure(.tooManyPages(limit: StudioBonjour.maxPagesPerScript))
             }
 
+            // Defense-in-depth for programmatic/untrusted payloads (wire JSON decode also coerces malformed values).
             let sanitizedLocale: String?
             if let rawLocale = script.localeIdentifier {
                 let rawBytes = rawLocale.utf8.count
@@ -640,17 +682,14 @@ nonisolated enum StudioRemotePayloadValidator {
             }
             let localeBytes = sanitizedLocale?.utf8.count ?? 0
 
+            // Note: Do NOT hard-reject >maxVariantsPerGroup during LAN sync; offline multi-device merges
+            // can legitimately exceed 24 scripts in a group and would permanently deadlock sync.
+            // Creation enforces `maxVariantsPerGroup`, and `ScriptLanguageVariants.groupedSections`
+            // safely renders overflow scripts standalone so zero scripts are ever lost.
             let sanitizedGroupID: UUID?
             if let rawGroupID = script.linkedVariantGroupID {
                 guard ScriptLanguageVariants.isValidGroupID(rawGroupID) else {
                     return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
-                }
-                if !script.isDeleted {
-                    let count = (groupCounts[rawGroupID] ?? 0) + 1
-                    guard count <= maxVariantsPerGroup else {
-                        return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
-                    }
-                    groupCounts[rawGroupID] = count
                 }
                 sanitizedGroupID = rawGroupID
             } else {

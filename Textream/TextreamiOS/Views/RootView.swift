@@ -241,9 +241,11 @@ struct RootView: View {
             .onChange(of: model.effectiveSpeechLocaleIdentifier) { _, localeIdentifier in
                 tableRead.stop()
                 guard !isShowingExpandedScriptEditor else { return }
+                let preserved = model.consumePendingSuppressedLanguage(for: model.selectedScriptID)
                 languageSuggestions.reset(
                     text: model.script,
-                    currentLocaleIdentifier: localeIdentifier
+                    currentLocaleIdentifier: localeIdentifier,
+                    preserveIgnoredLanguage: preserved
                 )
             }
             .onAppear {
@@ -732,7 +734,16 @@ struct RootView: View {
                                 setActiveScriptLocale(locale)
                             },
                             onUnlinkVariant: {
-                                model.unlinkLanguageVariant(scriptID: activeScript.id)
+                                if model.unlinkLanguageVariant(scriptID: activeScript.id) {
+                                    let fullName = ScriptLanguageVariants.localizedDisplayName(
+                                        for: activeScript.localeIdentifier,
+                                        fallbackLocale: model.speechLocaleIdentifier
+                                    )
+                                    UIAccessibility.post(
+                                        notification: .announcement,
+                                        argument: "Unlinked \(fullName) variant into a standalone script."
+                                    )
+                                }
                             }
                         )
                     }
@@ -799,6 +810,7 @@ struct RootView: View {
                     suggestion: suggestion,
                     currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier,
                     actionLabel: existingSibling != nil ? "Switch to \(suggestion.languageName) Variant" : nil,
+                    actionHint: existingSibling != nil ? "Switches to the linked \(suggestion.languageName) variant" : nil,
                     onUse: useSuggestedLanguage,
                     onDismiss: { languageSuggestions.dismiss(suggestion) }
                 )
@@ -1438,13 +1450,7 @@ struct RootView: View {
     }
 
     private func matchingSiblingVariant(for suggestion: SpeechLanguageSuggestion) -> DanteScript? {
-        guard let active = model.activeScript else { return nil }
-        let targetLang = ScriptLanguageVariants.primaryLanguageCode(suggestion.localeIdentifier)
-        guard !targetLang.isEmpty else { return nil }
-        return model.linkedVariants(for: active).first { sibling in
-            sibling.id != active.id
-                && ScriptLanguageVariants.primaryLanguageCode(sibling.localeIdentifier) == targetLang
-        }
+        model.matchingSiblingVariant(for: suggestion.localeIdentifier)
     }
 
     private func switchToLanguageVariant(_ variant: DanteScript) {
@@ -1491,8 +1497,22 @@ struct RootView: View {
     private func setActiveScriptLocale(_ localeIdentifier: String?) {
         tableRead.stop()
         let outcome = model.setActiveLocaleIdentifier(localeIdentifier)
-        if case .conflictingSibling(let sibling) = outcome {
+        switch outcome {
+        case .updated(let updated):
+            let fullName = ScriptLanguageVariants.localizedDisplayName(
+                for: updated.localeIdentifier,
+                fallbackLocale: model.speechLocaleIdentifier
+            )
+            UIAccessibility.post(
+                notification: .announcement,
+                argument: updated.localeIdentifier != nil
+                    ? "Script language set to \(fullName)."
+                    : "Script language reset to global default, \(fullName)."
+            )
+        case .conflictingSibling(let sibling):
             switchToLanguageVariant(sibling)
+        case .unchanged, .invalidLocale, .scriptNotFound:
+            break
         }
     }
 
@@ -2102,9 +2122,12 @@ private struct ExpandedScriptEditor: View {
                     .frame(height: 1)
 
                 if let suggestion = languageSuggestions.suggestion {
+                    let existingSibling = model.matchingSiblingVariant(for: suggestion.localeIdentifier)
                     LanguageSuggestionBanner(
                         suggestion: suggestion,
                         currentLocaleIdentifier: model.effectiveSpeechLocaleIdentifier,
+                        actionLabel: existingSibling != nil ? "Switch to \(suggestion.languageName) Variant" : nil,
+                        actionHint: existingSibling != nil ? "Switches to the linked \(suggestion.languageName) variant" : nil,
                         onUse: useSuggestedLanguage,
                         onDismiss: { languageSuggestions.dismiss(suggestion) }
                     )
@@ -2291,9 +2314,11 @@ private struct ExpandedScriptEditor: View {
             }
         }
         .onChange(of: model.effectiveSpeechLocaleIdentifier) { _, localeIdentifier in
+            let preserved = model.consumePendingSuppressedLanguage(for: model.selectedScriptID)
             languageSuggestions.reset(
                 text: draft,
-                currentLocaleIdentifier: localeIdentifier
+                currentLocaleIdentifier: localeIdentifier,
+                preserveIgnoredLanguage: preserved
             )
         }
         .onChange(of: model.speakabilityMaxWordsPerSentence) { _, _ in
@@ -2301,11 +2326,20 @@ private struct ExpandedScriptEditor: View {
         }
         .onChange(of: model.selectedScriptID) { _, newScriptID in
             guard newScriptID != editingScriptID else { return }
-            // Remote sync deleted or switched the open script: never overwrite the newly selected script with stale draft (`#43`).
+            // Remote sync or variant switch changed the open script: clear stale overlays & never overwrite new script (`#43`).
             editingScriptID = newScriptID
             hasLocalEdits = false
             initialScriptSnapshot = model.script
             draft = model.script
+            inspectedDiagnostic = nil
+            isShowingSpeakabilitySheet = false
+            speakabilityFormatRequest = nil
+            speakabilityFocusRequest = nil
+            speakabilityUndoRequestID = nil
+            editorHasSelection = false
+            capturedSelectionRange = nil
+            dismissFormatUndoBanner()
+            scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
         }
         .onDisappear {
             speakabilityAnalysisTask?.cancel()
@@ -2409,8 +2443,36 @@ private struct ExpandedScriptEditor: View {
     }
 
     private func useSuggestedLanguage() {
+        let existingSibling = languageSuggestions.suggestion.flatMap {
+            model.matchingSiblingVariant(for: $0.localeIdentifier)
+        }
         guard let localeIdentifier = languageSuggestions.useSuggestedLocale() else { return }
-        _ = model.setActiveLocaleIdentifier(localeIdentifier)
+        if let existingSibling {
+            commitDraft()
+            model.selectScript(existingSibling)
+            let fullName = ScriptLanguageVariants.localizedDisplayName(
+                for: existingSibling.localeIdentifier,
+                fallbackLocale: model.speechLocaleIdentifier
+            )
+            UIAccessibility.post(
+                notification: .announcement,
+                argument: "Switched to \(fullName). Word Tracking set to \(fullName)."
+            )
+            return
+        }
+        let outcome = model.setActiveLocaleIdentifier(localeIdentifier)
+        if case .conflictingSibling(let sibling) = outcome {
+            commitDraft()
+            model.selectScript(sibling)
+            let fullName = ScriptLanguageVariants.localizedDisplayName(
+                for: sibling.localeIdentifier,
+                fallbackLocale: model.speechLocaleIdentifier
+            )
+            UIAccessibility.post(
+                notification: .announcement,
+                argument: "Switched to \(fullName). Word Tracking set to \(fullName)."
+            )
+        }
     }
 }
 

@@ -6,6 +6,7 @@ struct LanguageSuggestionBanner: View {
     let suggestion: SpeechLanguageSuggestion
     let currentLocaleIdentifier: String
     var actionLabel: String? = nil
+    var actionHint: String? = nil
     let onUse: () -> Void
     let onDismiss: () -> Void
 
@@ -42,7 +43,9 @@ struct LanguageSuggestionBanner: View {
                 .buttonStyle(.glassProminent)
                 .tint(palette.accent)
                 .controlSize(.small)
-                .accessibilityHint("Changes Word Tracking to \(suggestion.localeName)")
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .accessibilityHint(actionHint ?? "Changes Word Tracking to \(suggestion.localeName)")
         }
         .padding(12)
         .background(palette.elevatedSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

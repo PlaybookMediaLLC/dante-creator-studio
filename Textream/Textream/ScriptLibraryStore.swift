@@ -411,9 +411,14 @@ final class ScriptLibraryStore {
             if notifyService,
                TextreamService.shared.currentFileURL == nil,
                !TextreamService.shared.directorIsReading,
-               !TextreamService.shared.isPrompterActive,
                TextreamService.shared.activeScriptID == active.id {
-                syncActiveScriptToService(active)
+                if !TextreamService.shared.isPrompterActive {
+                    syncActiveScriptToService(active)
+                } else if previousActive?.localeIdentifier != active.localeIdentifier {
+                    // Safe to update stored metadata while prompter is running:
+                    // NotchOverlayController snapshots activeSessionSpeechLocaleIdentifier at show().
+                    TextreamService.shared.activeScriptLocaleIdentifier = active.localeIdentifier
+                }
             }
             if previousActive?.pages != active.pages
                 || previousActive?.pageTitles != active.pageTitles
@@ -541,59 +546,89 @@ final class ScriptLibraryStore {
         tags: [String]? = nil
     ) {
         guard let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) else { return }
+        var didMutate = false
         if let title {
-            allScripts[idx].title = title
+            if allScripts[idx].title != title {
+                allScripts[idx].title = title
+                didMutate = true
+            }
             if notifyService && TextreamService.shared.activeScriptID == selectedScriptID {
                 TextreamService.shared.activeScriptTitle = allScripts[idx].displayTitle
             }
         }
         if let targetWPM {
             let clamped = ScriptMetrics.clampedWPM(targetWPM)
-            allScripts[idx].targetWPM = clamped
+            if allScripts[idx].targetWPM != clamped {
+                allScripts[idx].targetWPM = clamped
+                didMutate = true
+            }
             if notifyService && TextreamService.shared.activeScriptID == selectedScriptID {
                 TextreamService.shared.activeTargetWPM = clamped
             }
         }
         if let presetID {
-            allScripts[idx].presetID = presetID
+            if allScripts[idx].presetID != presetID {
+                allScripts[idx].presetID = presetID
+                didMutate = true
+            }
         }
         if let localeIdentifier {
             let normalizedLocale: String?
+            var localeInputIsValid = true
             if let raw = localeIdentifier {
-                normalizedLocale = ScriptLanguageVariants.normalizeLocaleIdentifier(raw)
+                if let clean = ScriptLanguageVariants.normalizeLocaleIdentifier(raw) {
+                    normalizedLocale = clean
+                } else {
+                    // Reject invalid non-nil locale strings without wiping an existing valid locale.
+                    normalizedLocale = nil
+                    localeInputIsValid = false
+                }
             } else {
                 normalizedLocale = nil
             }
-            let collidesWithSibling: Bool = {
-                guard let normalizedLocale,
-                      let key = ScriptLanguageVariants.canonicalDeduplicationKey(for: normalizedLocale),
-                      let groupID = ScriptLanguageVariants.validatedGroupID(allScripts[idx].linkedVariantGroupID) else {
-                    return false
-                }
-                return allScripts.contains {
-                    $0.id != selectedScriptID
-                        && !$0.isDeleted
-                        && ScriptLanguageVariants.validatedGroupID($0.linkedVariantGroupID) == groupID
-                        && ScriptLanguageVariants.canonicalDeduplicationKey(for: $0.localeIdentifier) == key
-                }
-            }()
-            if !collidesWithSibling {
-                allScripts[idx].localeIdentifier = normalizedLocale
-                if notifyService && TextreamService.shared.activeScriptID == selectedScriptID {
-                    TextreamService.shared.activeScriptLocaleIdentifier = normalizedLocale
+            if localeInputIsValid {
+                let collidesWithSibling: Bool = {
+                    guard let normalizedLocale,
+                          let key = ScriptLanguageVariants.canonicalDeduplicationKey(for: normalizedLocale),
+                          let groupID = ScriptLanguageVariants.validatedGroupID(allScripts[idx].linkedVariantGroupID) else {
+                        return false
+                    }
+                    return allScripts.contains {
+                        $0.id != selectedScriptID
+                            && !$0.isDeleted
+                            && ScriptLanguageVariants.validatedGroupID($0.linkedVariantGroupID) == groupID
+                            && ScriptLanguageVariants.canonicalDeduplicationKey(for: $0.localeIdentifier) == key
+                    }
+                }()
+                if !collidesWithSibling && allScripts[idx].localeIdentifier != normalizedLocale {
+                    allScripts[idx].localeIdentifier = normalizedLocale
+                    didMutate = true
+                    if notifyService && TextreamService.shared.activeScriptID == selectedScriptID {
+                        TextreamService.shared.activeScriptLocaleIdentifier = normalizedLocale
+                    }
                 }
             }
         }
         if let folderID {
+            let resolvedFolder: UUID?
             if let target = folderID, validFolderIDs.contains(target) {
-                allScripts[idx].folderID = target
+                resolvedFolder = target
             } else {
-                allScripts[idx].folderID = nil
+                resolvedFolder = nil
+            }
+            if allScripts[idx].folderID != resolvedFolder {
+                allScripts[idx].folderID = resolvedFolder
+                didMutate = true
             }
         }
         if let tags {
-            allScripts[idx].tags = DanteScript.normalizedTags(tags)
+            let normalizedTags = DanteScript.normalizedTags(tags)
+            if allScripts[idx].tags != normalizedTags {
+                allScripts[idx].tags = normalizedTags
+                didMutate = true
+            }
         }
+        guard didMutate else { return }
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         refreshDerivedVisibleScripts()

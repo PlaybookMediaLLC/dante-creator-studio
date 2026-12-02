@@ -318,7 +318,7 @@ final class MultiLanguageVariantsTests: XCTestCase {
         )
         XCTAssertEqual(fullSections.pinned.count, 1)
         XCTAssertEqual(fullSections.unpinned.count, 1)
-        XCTAssertEqual(fullSections.pinned[0].id, groupID)
+        XCTAssertEqual(fullSections.pinned[0].id, .group(groupID))
         XCTAssertEqual(fullSections.pinned[0].representative.id, esUnpinned.id) // prefers selectedScriptID
         XCTAssertEqual(fullSections.pinned[0].variants.map(\.id), [enPinned.id, esUnpinned.id])
         XCTAssertFalse(fullSections.unpinned[0].isGrouped) // 1-member orphan renders standalone
@@ -483,10 +483,174 @@ final class MultiLanguageVariantsTests: XCTestCase {
         XCTAssertNil(service.activeScriptLocaleIdentifier)
         XCTAssertEqual(service.effectiveSpeechLocaleIdentifier, "en-US")
 
-        // Deep link URL parsing must never mutate global speechLocale
+        // Deep link URL parsing invokes real TextreamService.allowedVisualReadText and ignores locale query param
         let url = URL(string: "dante://read?text=Hello%20World&locale=es-ES")!
-        XCTAssertEqual(url.scheme, "dante")
+        XCTAssertEqual(TextreamService.allowedVisualReadText(from: url), "Hello World")
         XCTAssertEqual(settings.speechLocale, "en-US")
+
+        // Strict Apple Speech lookup with fallbackGlobalLocale: nil never falls back across languages (`SPEECH-5`)
+        XCTAssertNil(
+            SpeechLocaleSupport.makeSpeechRecognizer(
+                forSessionLocale: "zz-ZZ",
+                fallbackGlobalLocale: nil
+            )
+        )
+    }
+
+    @MainActor
+    func testUnlinkSourceProducesUniqueCardIDsAndNeverReabsorbsIntoFormerGroup() {
+        var scripts: [DanteScript] = [
+            DanteScript(title: "Global Launch", pages: ["Hello world"], localeIdentifier: "en-US")
+        ]
+        let sourceID = scripts[0].id
+
+        guard case .created(let es, _) = ScriptLanguageVariants.createVariant(
+            in: &scripts,
+            sourceID: sourceID,
+            localeIdentifier: "es-ES",
+            fallbackSourceLocale: "en-US",
+            validFolderIDs: []
+        ),
+        case .created(let fr, _) = ScriptLanguageVariants.createVariant(
+            in: &scripts,
+            sourceID: sourceID,
+            localeIdentifier: "fr-FR",
+            fallbackSourceLocale: "en-US",
+            validFolderIDs: []
+        ) else {
+            return XCTFail("Expected es-ES and fr-FR variants to be created")
+        }
+
+        let originalGroupID = es.linkedVariantGroupID
+        XCTAssertEqual(originalGroupID, sourceID)
+        XCTAssertEqual(fr.linkedVariantGroupID, originalGroupID)
+
+        // Unlink original source S -> [ES, FR] keeps groupID == S.id, while S is standalone
+        XCTAssertTrue(ScriptLanguageVariants.unlinkVariant(id: sourceID, in: &scripts))
+
+        let sections = ScriptLanguageVariants.groupedSections(
+            matchedScripts: scripts,
+            allActiveScripts: scripts,
+            selectedScriptID: sourceID,
+            fallbackLocale: "en-US"
+        )
+        XCTAssertEqual(sections.all.count, 2)
+        // Namespaced ScriptLibraryCardID guarantees unique ForEach IDs (never collides on S.id == groupID)
+        XCTAssertEqual(Set(sections.all.map(\.id)).count, sections.all.count)
+
+        // Later adding a new es-ES variant to unlinked S must mint a fresh groupID and NEVER re-join [ES, FR]
+        guard case .created(let newES, _) = ScriptLanguageVariants.createVariant(
+            in: &scripts,
+            sourceID: sourceID,
+            localeIdentifier: "es-ES",
+            fallbackSourceLocale: "en-US",
+            validFolderIDs: []
+        ) else {
+            return XCTFail("Expected fresh es-ES variant on unlinked source")
+        }
+        XCTAssertNotEqual(newES.linkedVariantGroupID, originalGroupID)
+        let unlinkedSource = scripts.first(where: { $0.id == sourceID })
+        XCTAssertEqual(unlinkedSource?.linkedVariantGroupID, newES.linkedVariantGroupID)
+        XCTAssertEqual(
+            ScriptLanguageVariants.linkedVariants(for: es, in: scripts).map(\.id).sorted(),
+            [es.id, fr.id].sorted()
+        )
+    }
+
+    func testOverflowVariantsBeyond24RenderStandaloneWithoutLosingScripts() {
+        let groupID = UUID()
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let scripts = (0..<26).map { i in
+            DanteScript(
+                title: "Variant \(i)",
+                pages: ["Body \(i)"],
+                createdAt: now.addingTimeInterval(TimeInterval(i)),
+                updatedAt: now.addingTimeInterval(TimeInterval(i)),
+                localeIdentifier: "en-US",
+                linkedVariantGroupID: groupID
+            )
+        }
+        let sections = ScriptLanguageVariants.groupedSections(
+            matchedScripts: scripts,
+            allActiveScripts: scripts,
+            selectedScriptID: scripts.last?.id,
+            fallbackLocale: "en-US"
+        )
+        // 1 grouped card (first 24) + 2 standalone overflow cards (25, 26) -> all 26 scripts visible
+        XCTAssertEqual(sections.all.count, 3)
+        XCTAssertEqual(Set(sections.all.map(\.id)).count, 3)
+        let representedCount = sections.all.reduce(0) { $0 + $1.variants.count }
+        XCTAssertEqual(representedCount, 26)
+
+        let overflowScript = scripts[25]
+        let overflowLinked = ScriptLanguageVariants.linkedVariants(for: overflowScript, in: scripts)
+        XCTAssertEqual(overflowLinked.map(\.id), [overflowScript.id])
+    }
+
+    func testMacOSSpeechLanguageDetectorIsNonisolatedOffMainActor() async {
+        let suggestion = await Task.detached(priority: .utility) {
+            SpeechLanguageDetector.suggestion(
+                for: "Bonjour tout le monde, voici le nouveau script pour la video de cette semaine sur notre chaine.",
+                currentLocaleIdentifier: "en-US"
+            )
+        }.value
+        XCTAssertEqual(suggestion?.languageCode, "fr")
+        XCTAssertTrue(
+            ScriptLanguageVariants.matchesSuppressedLanguage(
+                "zh",
+                detectedIdentifier: "zh-Hans",
+                languageCode: "zh"
+            )
+        )
+        XCTAssertTrue(
+            ScriptLanguageVariants.matchesSuppressedLanguage(
+                "zh",
+                detectedIdentifier: "zh-Hant",
+                languageCode: "zh"
+            )
+        )
+        XCTAssertFalse(
+            ScriptLanguageVariants.matchesSuppressedLanguage(
+                "en",
+                detectedIdentifier: "fr",
+                languageCode: "fr"
+            )
+        )
+    }
+
+    @MainActor
+    func testScriptLibraryStoreMetadataValidationAndGroupPinFolderOperations() {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-store-meta-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let persistence = ScriptLibraryPersistence(fileURL: tempDir.appendingPathComponent("scripts.json"))
+        let store = ScriptLibraryStore(
+            persistence: persistence,
+            syncCoordinator: ScriptSyncCoordinator(transport: InMemoryScriptSyncTransport()),
+            notifyService: false
+        )
+        let folder = store.createFolder(name: "Dubbing")
+        let en = store.createScript(title: "Series", pages: ["English"])
+        guard case .created(let es, _) = store.createLanguageVariant(from: en.id, localeIdentifier: "es-ES") else {
+            return XCTFail("Expected es-ES")
+        }
+
+        // Invalid non-nil locale must NOT wipe existing valid locale or bump updatedAt
+        let updatedAtBeforeInvalid = store.activeScript?.updatedAt
+        store.updateActiveMetadata(localeIdentifier: .some("bad\u{202E}locale"))
+        XCTAssertEqual(store.activeScript?.localeIdentifier, "es-ES")
+        XCTAssertEqual(store.activeScript?.updatedAt, updatedAtBeforeInvalid)
+
+        // Sibling collision must NOT bump updatedAt or overwrite locale
+        store.updateActiveMetadata(localeIdentifier: .some("en-US"))
+        XCTAssertEqual(store.activeScript?.localeIdentifier, "es-ES")
+        XCTAssertEqual(store.activeScript?.updatedAt, updatedAtBeforeInvalid)
+
+        // Group pin and group folder move apply atomically to all linked siblings
+        store.togglePinForGroup(representativeID: es.id, targetPinned: true)
+        XCTAssertTrue(store.scripts.filter { $0.linkedVariantGroupID == es.linkedVariantGroupID }.allSatisfy(\.isPinned))
+        store.moveGroupToFolder(representativeID: es.id, toFolderID: folder.id)
+        XCTAssertTrue(store.scripts.filter { $0.linkedVariantGroupID == es.linkedVariantGroupID }.allSatisfy { $0.folderID == folder.id })
     }
 
     // MARK: - AC-3: Backward Compatibility, SyncedScriptFingerprint Continuity, CKRecord & LAN Sync
@@ -683,15 +847,35 @@ final class MultiLanguageVariantsTests: XCTestCase {
             XCTFail("Expected sentinel nilUUID linkedVariantGroupID to be rejected")
         }
 
-        // Exceeding maxVariantsPerGroup (24) in one batch fails validation
-        let oversizedGroup = (0...ScriptLanguageVariants.maxVariantsPerGroup).map { i in
+        // Multi-device LAN merges exceeding 24 variants in one group must NOT deadlock sync (`RC-2`)
+        let oversizedGroup = (0..<26).map { i in
             DanteScript(title: "V\(i)", pages: ["Body"], localeIdentifier: "en-US", linkedVariantGroupID: groupID)
         }
-        if case .failure(.scriptTooLarge) = StudioRemotePayloadValidator.validateSyncScripts(oversizedGroup) {
-            // expected
-        } else {
-            XCTFail("Expected group exceeding maxVariantsPerGroup to be rejected")
+        let mergedValidated = try StudioRemotePayloadValidator.validateSyncScripts(oversizedGroup).get()
+        XCTAssertEqual(mergedValidated.count, 26)
+
+        // Resilient StudioRemoteScriptSummary wire decode coerces malformed UUID & invalid locale to nil (`PR-3`)
+        let maliciousSummaryJSON = """
+        {
+          "id": "11111111-2222-4333-8444-555555555555",
+          "title": "Remote Script",
+          "previewSnippet": "Hello",
+          "pageCount": 1,
+          "spokenWordCount": 1,
+          "estimatedSeconds": 1,
+          "targetWPM": 150,
+          "isPinned": false,
+          "updatedAt": "2026-01-01T00:00:00Z",
+          "localeIdentifier": "es-ES\\u202Ebad",
+          "linkedVariantGroupID": "not-a-uuid"
         }
+        """
+        let decodedMalicious = try StudioRemoteCodec.makeDecoder().decode(
+            StudioRemoteScriptSummary.self,
+            from: Data(maliciousSummaryJSON.utf8)
+        )
+        XCTAssertNil(decodedMalicious.localeIdentifier)
+        XCTAssertNil(decodedMalicious.linkedVariantGroupID)
 
         // StudioRemoteScriptSummary carries additive localeIdentifier & linkedVariantGroupID cleanly
         let summary = StudioRemoteScriptSummary(

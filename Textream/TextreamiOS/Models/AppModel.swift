@@ -78,6 +78,7 @@ final class AppModel {
     private(set) var scripts: [DanteScript]
     private(set) var folders: [DanteFolder]
     @ObservationIgnored private var variantGroupIndex: [UUID: [DanteScript]] = [:]
+    @ObservationIgnored private var pendingSuppressedLanguageForScript: (scriptID: UUID, languageCode: String)?
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
     private(set) var lastLANSyncAt: Date?
     private(set) var isSyncingLAN = false
@@ -1170,7 +1171,11 @@ final class AppModel {
             validFolderIDs: validFolderIDs
         )
         switch outcome {
-        case .created(let variant, _):
+        case .created(let variant, let sourceStampedLocale):
+            let suppressedCode = ScriptLanguageVariants.primaryLanguageCode(sourceStampedLocale)
+            if !suppressedCode.isEmpty {
+                pendingSuppressedLanguageForScript = (variant.id, suppressedCode)
+            }
             refreshVisibleScripts()
             selectScript(variant)
             persistLibrary()
@@ -1180,6 +1185,24 @@ final class AppModel {
             break
         }
         return outcome
+    }
+
+    /// Consumes a one-shot scaffold language suppression seeded when creating a linked variant,
+    /// ensuring `.onChange(of: effectiveSpeechLocaleIdentifier)` does not wipe it immediately (`#43`).
+    func consumePendingSuppressedLanguage(for scriptID: UUID) -> String? {
+        guard let pending = pendingSuppressedLanguageForScript else { return nil }
+        pendingSuppressedLanguageForScript = nil
+        return pending.scriptID == scriptID ? pending.languageCode : nil
+    }
+
+    /// Finds a linked sibling variant matching `detectedLocaleIdentifier` on the active script (`#43`).
+    func matchingSiblingVariant(for detectedLocaleIdentifier: String) -> DanteScript? {
+        guard let active = activeScript else { return nil }
+        return ScriptLanguageVariants.matchingSiblingVariant(
+            for: active,
+            detectedLocaleIdentifier: detectedLocaleIdentifier,
+            in: linkedVariants(for: active)
+        )
     }
 
     /// Detaches a script from its `linkedVariantGroupID` without mutating siblings.
@@ -1441,6 +1464,7 @@ final class AppModel {
             cueBrightness: cueBrightness,
             overlayOpacity: overlayOpacity,
             speechLocaleIdentifier: effectiveSpeechLocaleIdentifier,
+            fallbackSpeechLocaleIdentifier: speechLocaleIdentifier,
             targetWPM: activeTargetWPM,
             scriptTitle: activeScript?.displayTitle ?? "Untitled Take",
             pages: pages,

@@ -214,8 +214,15 @@ final class SpeechLanguageSuggestionCoordinator {
             let detected = await detector(text, currentLocaleIdentifier)
             guard !Task.isCancelled,
                   let self,
-                  self.generation == requestedGeneration,
-                  detected?.detectedLanguageIdentifier != self.ignoredLanguageIdentifier else { return }
+                  self.generation == requestedGeneration else { return }
+            if let detected,
+               ScriptLanguageVariants.matchesSuppressedLanguage(
+                self.ignoredLanguageIdentifier,
+                detectedIdentifier: detected.detectedLanguageIdentifier,
+                languageCode: detected.languageCode
+               ) {
+                return
+            }
             self.suggestion = detected
         }
     }
@@ -229,13 +236,23 @@ final class SpeechLanguageSuggestionCoordinator {
         let trimmed = languageIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         ignoredLanguageIdentifier = trimmed
-        if suggestion?.detectedLanguageIdentifier == trimmed || suggestion?.languageCode == trimmed {
+        if let current = suggestion,
+           ScriptLanguageVariants.matchesSuppressedLanguage(
+            trimmed,
+            detectedIdentifier: current.detectedLanguageIdentifier,
+            languageCode: current.languageCode
+           ) {
             suggestion = nil
         }
     }
 
-    func reset(text: String, currentLocaleIdentifier: String) {
-        ignoredLanguageIdentifier = nil
+    func reset(
+        text: String,
+        currentLocaleIdentifier: String,
+        preserveIgnoredLanguage: String? = nil
+    ) {
+        let preserved = preserveIgnoredLanguage?.trimmingCharacters(in: .whitespacesAndNewlines)
+        ignoredLanguageIdentifier = (preserved?.isEmpty == false) ? preserved : nil
         schedule(text: text, currentLocaleIdentifier: currentLocaleIdentifier)
     }
 

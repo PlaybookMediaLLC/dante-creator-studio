@@ -21,8 +21,13 @@ nonisolated struct ScriptLanguagePreset: Identifiable, Equatable, Hashable, Send
     var id: String { localeIdentifier }
 }
 
+nonisolated enum ScriptLibraryCardID: Hashable, Sendable {
+    case group(UUID)
+    case single(UUID)
+}
+
 nonisolated struct ScriptLibraryVariantGroup: Identifiable, Equatable, Sendable {
-    let id: UUID
+    let id: ScriptLibraryCardID
     let representative: DanteScript
     let variants: [DanteScript]
     let badgeLabelsByID: [UUID: String]
@@ -185,7 +190,7 @@ nonisolated enum ScriptLanguageVariants {
     }
 
     private static func parseLocaleTag(_ raw: String?) -> ParsedLocaleTag? {
-        guard let raw else { return nil }
+        guard let raw, raw.utf8.count <= maxLocaleIdentifierBytes * 2 else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf8.count <= maxLocaleIdentifierBytes else { return nil }
 
@@ -410,6 +415,7 @@ nonisolated enum ScriptLanguageVariants {
     }
 
     /// Returns ordered active siblings for `script` using an optional prebuilt index for O(1) lookup.
+    /// Overflow scripts beyond `maxVariantsPerGroup` behave as standalone so no script is hidden.
     static func linkedVariants(
         for script: DanteScript?,
         in activeScripts: [DanteScript],
@@ -418,14 +424,66 @@ nonisolated enum ScriptLanguageVariants {
         guard let script, !script.isDeleted else { return [] }
         guard let groupID = validatedGroupID(script.linkedVariantGroupID) else { return [script] }
         if let prebuiltIndex, let indexed = prebuiltIndex[groupID], !indexed.isEmpty {
-            return indexed
+            return indexed.contains(where: { $0.id == script.id }) ? indexed : [script]
         }
         let matching = activeScripts.filter {
             !$0.isDeleted && validatedGroupID($0.linkedVariantGroupID) == groupID
         }
         guard !matching.isEmpty else { return [script] }
         let sorted = orderedVariants(matching)
-        return sorted.count > maxVariantsPerGroup ? Array(sorted.prefix(maxVariantsPerGroup)) : sorted
+        let capped = sorted.count > maxVariantsPerGroup ? Array(sorted.prefix(maxVariantsPerGroup)) : sorted
+        return capped.contains(where: { $0.id == script.id }) ? capped : [script]
+    }
+
+    /// Finds a linked sibling matching `detectedLocaleIdentifier`, preferring exact script/region
+    /// match (e.g. `zh-Hans` vs `zh-Hant`) before falling back to primary language match.
+    static func matchingSiblingVariant(
+        for activeScript: DanteScript,
+        detectedLocaleIdentifier: String,
+        in linkedVariants: [DanteScript]
+    ) -> DanteScript? {
+        let siblings = linkedVariants.filter { $0.id != activeScript.id && !$0.isDeleted }
+        guard !siblings.isEmpty else { return nil }
+        if let targetKey = canonicalDeduplicationKey(for: detectedLocaleIdentifier),
+           let exact = siblings.first(where: { canonicalDeduplicationKey(for: $0.localeIdentifier) == targetKey }) {
+            return exact
+        }
+        guard let targetParsed = parseLocaleTag(detectedLocaleIdentifier) else { return nil }
+        if let targetScript = targetParsed.script {
+            let scriptToken = "-\(targetScript.lowercased())"
+            if let scriptMatch = siblings.first(where: { sibling in
+                guard let parsed = parseLocaleTag(sibling.localeIdentifier) else { return false }
+                return parsed.language == targetParsed.language
+                    && (parsed.script == targetScript
+                        || canonicalDeduplicationKey(for: sibling.localeIdentifier)?.contains(scriptToken) == true)
+            }) {
+                return scriptMatch
+            }
+        }
+        return siblings.first { primaryLanguageCode($0.localeIdentifier) == targetParsed.language }
+    }
+
+    /// Returns `true` when `suppressedLanguage` (e.g. `"en"`, `"zh"`, `"zh-Hans"`) suppresses
+    /// a language-detection suggestion with `detectedIdentifier` and `languageCode`.
+    static func matchesSuppressedLanguage(
+        _ suppressedLanguage: String?,
+        detectedIdentifier: String,
+        languageCode: String
+    ) -> Bool {
+        guard let suppressed = suppressedLanguage?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !suppressed.isEmpty else { return false }
+        if suppressed.caseInsensitiveCompare(detectedIdentifier) == .orderedSame
+            || suppressed.caseInsensitiveCompare(languageCode) == .orderedSame {
+            return true
+        }
+        let suppressedPrimary = primaryLanguageCode(suppressed)
+        if !suppressedPrimary.isEmpty {
+            let detectedPrimary = primaryLanguageCode(detectedIdentifier)
+            if suppressedPrimary == languageCode.lowercased() || suppressedPrimary == detectedPrimary {
+                return true
+            }
+        }
+        return false
     }
 
     /// Single-pass O(N) grouping of `matchedScripts` into deduplicated project cards, partitioned
@@ -435,6 +493,9 @@ nonisolated enum ScriptLanguageVariants {
     ///   otherwise the first (highest-sorted) matched script in that group.
     /// - Sibling badges come from `allActiveScripts` (via `prebuiltIndex`) so searching Spanish text
     ///   still displays all linked tracks (`EN` | `ES` | `FR`) on the grouped project card.
+    /// - Uses namespaced `ScriptLibraryCardID` (`.group(groupID)` vs `.single(script.id)`) so
+    ///   unlinking an original source script never collides with its former group's `ForEach` ID.
+    /// - Overflow scripts beyond `maxVariantsPerGroup` render as standalone cards so none disappear.
     static func groupedSections(
         matchedScripts: [DanteScript],
         allActiveScripts: [DanteScript],
@@ -448,7 +509,9 @@ nonisolated enum ScriptLanguageVariants {
         var selectedMatchByGroup: [UUID: DanteScript] = [:]
         if let selectedScriptID {
             for script in matchedScripts where !script.isDeleted && script.id == selectedScriptID {
-                if let groupID = validatedGroupID(script.linkedVariantGroupID) {
+                if let groupID = validatedGroupID(script.linkedVariantGroupID),
+                   let siblings = index[groupID],
+                   siblings.contains(where: { $0.id == script.id }) {
                     selectedMatchByGroup[groupID] = script
                 }
                 break
@@ -465,13 +528,14 @@ nonisolated enum ScriptLanguageVariants {
         for script in matchedScripts where !script.isDeleted {
             if let groupID = validatedGroupID(script.linkedVariantGroupID),
                let siblings = index[groupID],
-               siblings.count > 1 {
+               siblings.count > 1,
+               siblings.contains(where: { $0.id == script.id }) {
                 guard seenGroups.insert(groupID).inserted else { continue }
                 let representative = selectedMatchByGroup[groupID] ?? script
                 let badges = badgeLabels(for: siblings, fallbackLocale: fallbackLocale)
                 let isGroupPinned = siblings.contains(where: \.isPinned)
                 let group = ScriptLibraryVariantGroup(
-                    id: groupID,
+                    id: .group(groupID),
                     representative: representative,
                     variants: siblings,
                     badgeLabelsByID: badges,
@@ -486,7 +550,7 @@ nonisolated enum ScriptLanguageVariants {
             } else {
                 let badge = compactBadge(for: script.localeIdentifier, fallbackLocale: fallbackLocale)
                 let group = ScriptLibraryVariantGroup(
-                    id: script.id,
+                    id: .single(script.id),
                     representative: script,
                     variants: [script],
                     badgeLabelsByID: [script.id: badge],
@@ -557,7 +621,17 @@ nonisolated enum ScriptLanguageVariants {
             }
         }
 
-        let groupID = resolvedGroupID(forSourceID: source.id, existingGroupID: source.linkedVariantGroupID)
+        let groupID: UUID
+        if let existingGroupID = validatedGroupID(source.linkedVariantGroupID) {
+            groupID = existingGroupID
+        } else if isValidGroupID(source.id),
+                  !allScripts.contains(where: { !$0.isDeleted && validatedGroupID($0.linkedVariantGroupID) == source.id }) {
+            groupID = source.id
+        } else {
+            // Former group still owns `source.id` after unlink (or source has a sentinel ID):
+            // mint a fresh group ID so creating a new variant never silently re-absorbs into the old group.
+            groupID = UUID()
+        }
 
         // Stamp source with groupID and explicit localeIdentifier if missing.
         var latestTimestamp = now
