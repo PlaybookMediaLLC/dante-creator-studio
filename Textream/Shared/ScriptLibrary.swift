@@ -33,26 +33,14 @@ nonisolated struct ScriptMetrics: Equatable, Sendable {
 
     nonisolated static func measure(text: String, wordsPerMinute: Int = defaultWPM) -> ScriptMetrics {
         let safeWPM = clampedWPM(wordsPerMinute)
-        let prompt = PromptScript(text)
-        var spokenCount = 0
-        var effectiveWordEquivalents = 0.0
-        for word in prompt.words where !word.isAnnotation {
-            spokenCount += 1
-            if word.text.count == 1, word.text.unicodeScalars.first?.isPromptCJK == true {
-                // CJK speech averages ~300 characters/min (~0.5 word-equivalents at 150 WPM) (#99)
-                effectiveWordEquivalents += 0.5
-            } else {
-                effectiveWordEquivalents += 1.0
-            }
-        }
-        let seconds: Int
-        if spokenCount == 0 {
-            seconds = 0
-        } else {
-            seconds = max(1, Int((effectiveWordEquivalents / Double(safeWPM) * 60.0).rounded()))
-        }
+        let stats = SectionRuntimeScanner.measureSpokenWords(in: text)
+        let seconds = SectionRuntimeScanner.estimatedSeconds(
+            spokenWordCount: stats.spokenWordCount,
+            effectiveWordEquivalents: stats.effectiveWordEquivalents,
+            wordsPerMinute: safeWPM
+        )
         return ScriptMetrics(
-            spokenWordCount: spokenCount,
+            spokenWordCount: stats.spokenWordCount,
             characterCount: text.count,
             estimatedSeconds: seconds,
             targetWPM: safeWPM
@@ -60,7 +48,38 @@ nonisolated struct ScriptMetrics: Equatable, Sendable {
     }
 
     nonisolated static func measure(pages: [String], wordsPerMinute: Int = defaultWPM) -> ScriptMetrics {
-        measure(text: pages.joined(separator: "\n\n"), wordsPerMinute: wordsPerMinute)
+        let safeWPM = clampedWPM(wordsPerMinute)
+        guard !pages.isEmpty else {
+            return ScriptMetrics(
+                spokenWordCount: 0,
+                characterCount: 0,
+                estimatedSeconds: 0,
+                targetWPM: safeWPM
+            )
+        }
+        var totalWords = 0
+        var totalEquiv = 0.0
+        var totalChars = 0
+        for page in pages {
+            let stats = SectionRuntimeScanner.measureSpokenWords(in: page)
+            totalWords += stats.spokenWordCount
+            totalEquiv += stats.effectiveWordEquivalents
+            totalChars += page.count
+        }
+        if pages.count > 1 {
+            totalChars += (pages.count - 1) * 2
+        }
+        let seconds = SectionRuntimeScanner.estimatedSeconds(
+            spokenWordCount: totalWords,
+            effectiveWordEquivalents: totalEquiv,
+            wordsPerMinute: safeWPM
+        )
+        return ScriptMetrics(
+            spokenWordCount: totalWords,
+            characterCount: totalChars,
+            estimatedSeconds: seconds,
+            targetWPM: safeWPM
+        )
     }
 
     static func formattedDuration(seconds: Int) -> String {
