@@ -529,6 +529,14 @@ class SwiftPMResolutionTests(unittest.TestCase):
         self.assertIn("refusing to overwrite Sparkle feed history", release_text)
 
         ci_apple_text = (ROOT / ".github/workflows/ci-apple.yml").read_text()
+        macos_ci_block = ci_apple_text.split("  macos-ci:", 1)[1].split("  ios-ci:", 1)[0]
+        self.assertIn("runs-on: macos-26", macos_ci_block)
+        self.assertIn(
+            "python3 -B -m unittest tests/test_release_signing.py tests/test_spm_resolution.py "
+            "tests/test_appcast_generator.py tests/test_bundle_compliance.py "
+            "tests/test_synthesis_catalog_sync.py -v",
+            macos_ci_block,
+        )
         self.assertIn("scripts/verify_bundle_compliance.py", ci_apple_text)
         self.assertIn("ARCHS=x86_64", ci_apple_text)
         self.assertIn("--package-path Textream/Vendor/DanteSynthesisKit", ci_apple_text)
