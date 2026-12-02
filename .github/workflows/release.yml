@@ -460,15 +460,37 @@ jobs:
           PY
           )
           echo "Using iOS Simulator UDID: $SIM_UDID"
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          rm -rf build/ci/ios-tests.xcresult
+          mkdir -p build/ci
+          set +e
           xcodebuild test \
             -project Textream.xcodeproj \
             -scheme TextreamiOS \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -only-testing:TextreamiOSTests \
+            -parallel-testing-enabled NO \
+            -resultBundlePath build/ci/ios-tests.xcresult \
             -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
             CODE_SIGN_IDENTITY=- \
             DEVELOPMENT_TEAM="" \
             CODE_SIGN_STYLE=Manual
+          TEST_EXIT=$?
+          set -e
+          if [ "$TEST_EXIT" -ne 0 ]; then
+            echo "::group::iOS Test Failure Diagnostics"
+            xcrun xcresulttool get test-results summary --path build/ci/ios-tests.xcresult || true
+            xcrun xcresulttool get test-results activities --path build/ci/ios-tests.xcresult 2>/dev/null | head -n 120 || true
+            ls -lt ~/Library/Logs/DiagnosticReports/ | head -n 15 || true
+            LATEST_IPS=$(ls -t ~/Library/Logs/DiagnosticReports/*Dante*.ips ~/Library/Logs/DiagnosticReports/*Textream*.ips 2>/dev/null | head -n 1 || true)
+            if [ -n "$LATEST_IPS" ]; then
+              echo "=== Crash report: $LATEST_IPS ==="
+              head -n 120 "$LATEST_IPS" || true
+            fi
+            echo "::endgroup::"
+            exit "$TEST_EXIT"
+          fi
 
       - name: Archive iOS AppStore configuration (unsigned CI archive)
         working-directory: Textream
