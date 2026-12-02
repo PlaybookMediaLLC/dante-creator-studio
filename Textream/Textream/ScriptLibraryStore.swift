@@ -229,9 +229,13 @@ final class ScriptLibraryStore {
                 notifyLANPeers: true
             )
             let localFolderEdited = applyMergedFolders(merged.folders)
+            let pronBeforeSync = pronunciationStore.dictionary
             let localPronunciationEdited = await pronunciationStore.syncWithCloud(
                 enabled: NotchSettings.shared.iCloudSyncEnabled
             )
+            if notifyService && pronunciationStore.dictionary != pronBeforeSync {
+                TextreamService.shared.refreshPronunciationHintsForActiveSession()
+            }
             if (localFolderEdited || localPronunciationEdited || (scriptsChanged && merged.scripts != allScripts))
                 && NotchSettings.shared.iCloudSyncEnabled {
                 needsFollowUpSync = true
@@ -239,8 +243,9 @@ final class ScriptLibraryStore {
         } while needsFollowUpSync
     }
 
-    func handleRemoteCloudKitNotification() async {
-        guard NotchSettings.shared.iCloudSyncEnabled else { return }
+    @discardableResult
+    func handleRemoteCloudKitNotification() async -> BackgroundPullResult {
+        guard NotchSettings.shared.iCloudSyncEnabled else { return .noData }
         lastCloudSyncAttemptAt = Date()
         let outcome = await syncCoordinator.pullRemoteChanges(
             snapshotProvider: { [weak self] in self?.allScripts ?? [] },
@@ -253,7 +258,18 @@ final class ScriptLibraryStore {
             triggerCloudSync: false,
             notifyLANPeers: true
         )
-        _ = await pronunciationStore.pullRemoteChanges(enabled: true)
+        let pronBeforePull = pronunciationStore.dictionary
+        let pronResult = await pronunciationStore.pullRemoteChanges(enabled: true)
+        if notifyService && pronunciationStore.dictionary != pronBeforePull {
+            TextreamService.shared.refreshPronunciationHintsForActiveSession()
+        }
+        if outcome.result == .newData || pronResult == .newData {
+            return .newData
+        }
+        if outcome.result == .failed || pronResult == .failed {
+            return .failed
+        }
+        return .noData
     }
 
     func handleCloudAccountChanged() async {

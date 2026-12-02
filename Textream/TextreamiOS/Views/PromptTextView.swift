@@ -76,7 +76,8 @@ struct PromptReadingAnchorLayout {
         lineHeight: CGFloat,
         position: PromptReadingPosition,
         topOverlayClearance: CGFloat,
-        bottomOverlayClearance: CGFloat
+        bottomOverlayClearance: CGFloat,
+        rubyTopClearance: CGFloat = 0
     ) -> CGFloat {
         let safeViewportHeight = max(0, viewportHeight)
         let halfLineHeight = max(0, lineHeight * 0.5)
@@ -84,7 +85,7 @@ struct PromptReadingAnchorLayout {
         let maximumLineCenter = max(minimumLineCenter, safeViewportHeight - minimumLineCenter)
         let lowerBound = max(
             minimumLineCenter,
-            max(0, topOverlayClearance) + overlayGap + halfLineHeight
+            max(0, topOverlayClearance) + max(0, rubyTopClearance) + overlayGap + halfLineHeight
         )
         let upperBound = min(
             maximumLineCenter,
@@ -184,6 +185,23 @@ struct PromptTextView: UIViewRepresentable {
     var phoneticHints: [Int: String] = [:]
     var phoneticHintsRevision: Int = 0
     var isCameraBackdrop: Bool = false
+
+    static func resolvedLineSpacing(
+        lineSpacingOverride: CGFloat?,
+        lineSpacingMultiplier: Double,
+        fontPointSize: CGFloat,
+        hasPhoneticHints: Bool
+    ) -> CGFloat {
+        let resolvedBase = lineSpacingOverride.flatMap { $0.isFinite ? max(0, $0) : nil }
+            ?? ReadingErgonomicsLayout.iOSLineSpacing(
+                fontPointSize: fontPointSize,
+                multiplier: lineSpacingMultiplier
+            )
+        let rubyFloor: CGFloat = hasPhoneticHints
+            ? PhoneticHintTypography.headroom(forBodyPointSize: fontPointSize)
+            : 0
+        return max(resolvedBase, rubyFloor)
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -527,15 +545,12 @@ struct PromptTextView: UIViewRepresentable {
             paragraph.baseWritingDirection = parent.prompt.direction == .rightToLeft
                 ? .rightToLeft
                 : .leftToRight
-            let resolvedBaseLineSpacing = parent.lineSpacingOverride.flatMap { $0.isFinite ? max(0, $0) : nil }
-                ?? ReadingErgonomicsLayout.iOSLineSpacing(
-                    fontPointSize: parent.font.pointSize,
-                    multiplier: parent.lineSpacingMultiplier
-                )
-            let rubyLineSpacingFloor: CGFloat = parent.phoneticHints.isEmpty
-                ? 0
-                : PhoneticHintTypography.headroom(forBodyPointSize: parent.font.pointSize)
-            paragraph.lineSpacing = max(resolvedBaseLineSpacing, rubyLineSpacingFloor)
+            paragraph.lineSpacing = PromptTextView.resolvedLineSpacing(
+                lineSpacingOverride: parent.lineSpacingOverride,
+                lineSpacingMultiplier: parent.lineSpacingMultiplier,
+                fontPointSize: parent.font.pointSize,
+                hasPhoneticHints: !parent.phoneticHints.isEmpty
+            )
             paragraph.paragraphSpacing = parent.paragraphSpacingOverride.flatMap { $0.isFinite ? max(0, $0) : nil }
                 ?? (parent.font.pointSize * 0.22)
             paragraph.hyphenationFactor = 0
@@ -829,16 +844,13 @@ final class PromptUITextView: UITextView {
         // space, rather than SwiftUI view padding, lets the first and final
         // lines reach a readable anchor without clipping the scrolling canvas.
         let halfLineHeight = lineHeight * 0.5
-        let effectiveTopClearance = max(
-            topOverlayClearance,
-            phoneticHintOverlay.requiredLineZeroTopClearance(in: self)
-        )
         effectiveAnchorY = PromptReadingAnchorLayout.effectiveAnchorY(
             viewportHeight: bounds.height,
             lineHeight: lineHeight,
             position: readingPosition,
-            topOverlayClearance: effectiveTopClearance,
-            bottomOverlayClearance: bottomOverlayClearance
+            topOverlayClearance: topOverlayClearance,
+            bottomOverlayClearance: bottomOverlayClearance,
+            rubyTopClearance: phoneticHintOverlay.topClearanceForRuby
         )
         let topPadding = max(0, effectiveAnchorY - halfLineHeight)
         let bottomPadding = max(0, bounds.height - effectiveAnchorY + halfLineHeight)

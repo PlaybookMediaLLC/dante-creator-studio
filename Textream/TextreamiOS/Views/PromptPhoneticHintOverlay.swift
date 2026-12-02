@@ -23,6 +23,7 @@ final class PromptPhoneticHintOverlayManager {
     private var lastHintsCount: Int = 0
     private var bodyFontPointSize: CGFloat = 34
     private var isCameraBackdrop: Bool = false
+    private var isRightToLeft: Bool = false
 
     private var labelPool: [UILabel] = []
     private var activeLabels: [(entry: HintEntry, label: UILabel)] = []
@@ -44,8 +45,22 @@ final class PromptPhoneticHintOverlayManager {
         labelPool.count
     }
 
+    internal var visibleHintFrames: [CGRect] {
+        activeLabels.map(\.label.frame)
+    }
+
+    internal var visibleHintAlphas: [CGFloat] {
+        activeLabels.map(\.label.alpha)
+    }
+
     internal var hasHints: Bool {
         !entries.isEmpty
+    }
+
+    /// O(1) top headroom shared with `PromptReadingAnchorLayout` and `EyeLineGuideOverlay`
+    /// so Line 0 ruby guides never collide with the top HUD or Smart Text Fit safe-zone mask.
+    internal var topClearanceForRuby: CGFloat {
+        entries.isEmpty ? 0 : PhoneticHintTypography.headroom(forBodyPointSize: bodyFontPointSize)
     }
 
     func configure(
@@ -58,12 +73,15 @@ final class PromptPhoneticHintOverlayManager {
     ) {
         let fontChanged = abs(self.bodyFontPointSize - bodyFontPointSize) > 0.25
         let backdropChanged = self.isCameraBackdrop != isCameraBackdrop
+        let rtl = prompt.direction == .rightToLeft
+        let directionChanged = self.isRightToLeft != rtl
         let hintsChanged = lastPromptRawText != prompt.rawText
             || lastHintsRevision != revision
             || lastHintsCount != hints.count
 
         self.bodyFontPointSize = bodyFontPointSize
         self.isCameraBackdrop = isCameraBackdrop
+        self.isRightToLeft = rtl
 
         if hintsChanged {
             self.lastPromptRawText = prompt.rawText
@@ -71,7 +89,7 @@ final class PromptPhoneticHintOverlayManager {
             self.lastHintsCount = hints.count
             self.entries = Self.buildSortedEntries(prompt: prompt, hints: hints)
             self.needsRelayout = true
-        } else if fontChanged || backdropChanged {
+        } else if fontChanged || backdropChanged || directionChanged {
             self.needsRelayout = true
         }
 
@@ -91,36 +109,6 @@ final class PromptPhoneticHintOverlayManager {
     func invalidateLayout() {
         needsRelayout = true
         lastCullOffsetY = -.greatestFiniteMagnitude
-    }
-
-    func requiredLineZeroTopClearance(in textView: UITextView) -> CGFloat {
-        guard hasLineZeroHint(in: textView) else { return 0 }
-        return PhoneticHintTypography.headroom(forBodyPointSize: bodyFontPointSize) + 4
-    }
-
-    func hasLineZeroHint(in textView: UITextView) -> Bool {
-        guard let first = entries.first,
-              textView.textStorage.length > 0,
-              first.utf16Range.location < textView.textStorage.length else {
-            return false
-        }
-        let layoutManager = textView.layoutManager
-        let textContainer = textView.textContainer
-        let probeRect = CGRect(
-            x: 0,
-            y: 0,
-            width: max(1, textView.bounds.width),
-            height: max(48, bodyFontPointSize * 3)
-        )
-        layoutManager.ensureLayout(forBoundingRect: probeRect, in: textContainer)
-        guard layoutManager.numberOfGlyphs > 0 else { return false }
-        var firstLineGlyphRange = NSRange(location: 0, length: 0)
-        _ = layoutManager.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: &firstLineGlyphRange)
-        let firstLineCharRange = layoutManager.characterRange(
-            forGlyphRange: firstLineGlyphRange,
-            actualGlyphRange: nil
-        )
-        return first.utf16Range.location < NSMaxRange(firstLineCharRange)
     }
 
     func updateVisibleHints(in textView: UITextView, force: Bool = false) {
@@ -185,7 +173,9 @@ final class PromptPhoneticHintOverlayManager {
         }
 
         let hintFont = resolvedHintFont()
-        let labelHeight = ceil(hintFont.lineHeight)
+        let verticalPadding: CGFloat = isCameraBackdrop ? 2 : 0
+        let horizontalPadding: CGFloat = isCameraBackdrop ? 10 : 4
+        let labelHeight = ceil(hintFont.lineHeight) + verticalPadding
         let verticalGap: CGFloat = 2
         let storageLength = textView.textStorage.length
 
@@ -229,7 +219,7 @@ final class PromptPhoneticHintOverlayManager {
                 availableWidth,
                 min(availableWidth * 0.65, max(wordRect.width * 1.8, 120))
             )
-            let labelWidth = min(max(16, ceil(measuredSize.width) + 4), maxAllowedWidth)
+            let labelWidth = min(max(16, ceil(measuredSize.width) + horizontalPadding), maxAllowedWidth)
 
             let minAllowedX = containerOriginX
             let maxAllowedX = containerOriginX + max(0, availableWidth - labelWidth)
@@ -252,28 +242,49 @@ final class PromptPhoneticHintOverlayManager {
 
         let minHorizontalSpacing: CGFloat = 6
         let minReadableHintWidth: CGFloat = 28
+        let minLeftEdge = containerOriginX
         let maxRightEdge = containerOriginX + availableWidth
         var resolvedPlacements: [PlacedHint] = []
         resolvedPlacements.reserveCapacity(16)
 
         for bucket in orderedLineBuckets {
             guard var row = candidatesByLine[bucket] else { continue }
-            row.sort { $0.frame.minX < $1.frame.minX }
-            var previousMaxX: CGFloat = -.greatestFiniteMagnitude
-            for var item in row {
-                if item.frame.minX < previousMaxX + minHorizontalSpacing {
-                    let shiftedMinX = previousMaxX + minHorizontalSpacing
-                    let remainingWidth = maxRightEdge - shiftedMinX
-                    guard remainingWidth >= minReadableHintWidth else {
-                        continue
+            if isRightToLeft {
+                row.sort { $0.frame.maxX > $1.frame.maxX }
+                var previousMinX: CGFloat = .greatestFiniteMagnitude
+                for var item in row {
+                    if item.frame.maxX > previousMinX - minHorizontalSpacing {
+                        let shiftedMaxX = previousMinX - minHorizontalSpacing
+                        let remainingWidth = shiftedMaxX - minLeftEdge
+                        guard remainingWidth >= minReadableHintWidth else {
+                            continue
+                        }
+                        if item.frame.width > remainingWidth {
+                            item.frame.size.width = remainingWidth
+                        }
+                        item.frame.origin.x = shiftedMaxX - item.frame.width
                     }
-                    item.frame.origin.x = shiftedMinX
-                    if item.frame.width > remainingWidth {
-                        item.frame.size.width = remainingWidth
-                    }
+                    previousMinX = item.frame.minX
+                    resolvedPlacements.append(item)
                 }
-                previousMaxX = item.frame.maxX
-                resolvedPlacements.append(item)
+            } else {
+                row.sort { $0.frame.minX < $1.frame.minX }
+                var previousMaxX: CGFloat = -.greatestFiniteMagnitude
+                for var item in row {
+                    if item.frame.minX < previousMaxX + minHorizontalSpacing {
+                        let shiftedMinX = previousMaxX + minHorizontalSpacing
+                        let remainingWidth = maxRightEdge - shiftedMinX
+                        guard remainingWidth >= minReadableHintWidth else {
+                            continue
+                        }
+                        item.frame.origin.x = shiftedMinX
+                        if item.frame.width > remainingWidth {
+                            item.frame.size.width = remainingWidth
+                        }
+                    }
+                    previousMaxX = item.frame.maxX
+                    resolvedPlacements.append(item)
+                }
             }
         }
 
@@ -281,12 +292,26 @@ final class PromptPhoneticHintOverlayManager {
         activeLabels.removeAll(keepingCapacity: true)
 
         for (index, placement) in resolvedPlacements.enumerated() {
-            let label = dequeueLabel(at: index, in: textView, font: hintFont, textColor: baseColor)
+            let label = dequeueLabel(
+                at: index,
+                in: textView,
+                font: hintFont,
+                textColor: baseColor,
+                labelHeight: placement.frame.height
+            )
             if label.text != placement.entry.hint {
                 label.text = placement.entry.hint
             }
             if label.frame != placement.frame {
                 label.frame = placement.frame
+            }
+            if isCameraBackdrop {
+                let targetRadius = placement.frame.height * 0.5
+                if abs(label.layer.cornerRadius - targetRadius) > 0.25 {
+                    label.layer.cornerRadius = targetRadius
+                }
+            } else if label.layer.cornerRadius != 0 {
+                label.layer.cornerRadius = 0
             }
             label.alpha = alphaForEntry(
                 placement.entry,
@@ -333,12 +358,15 @@ final class PromptPhoneticHintOverlayManager {
         wordTracking: Bool,
         activeWordID: Int?
     ) -> CGFloat {
-        guard wordTracking else {
-            return PhoneticHintTypography.unreadOpacity
-        }
-        let isActive = activeWordID == entry.wordID
-        let isRead = entry.characterRange.upperBound <= highlightedCharacterCount
-        return PhoneticHintTypography.opacity(isRead: isRead, isActive: isActive)
+        let isActive = wordTracking && activeWordID == entry.wordID
+        let isRead = wordTracking && entry.characterRange.upperBound <= highlightedCharacterCount
+        return CGFloat(
+            PhoneticHintTypography.opacity(
+                isRead: isRead,
+                isCurrentWord: isActive,
+                isTracking: wordTracking
+            )
+        )
     }
 
     private func hideAllLabels() {
@@ -352,7 +380,8 @@ final class PromptPhoneticHintOverlayManager {
         at index: Int,
         in textView: UITextView,
         font: UIFont,
-        textColor: UIColor
+        textColor: UIColor,
+        labelHeight: CGFloat
     ) -> UILabel {
         if index < labelPool.count {
             let label = labelPool[index]
@@ -375,8 +404,7 @@ final class PromptPhoneticHintOverlayManager {
         label.lineBreakMode = .byTruncatingTail
         label.textAlignment = .center
         label.adjustsFontSizeToFitWidth = false
-        label.backgroundColor = .clear
-        applyStyle(to: label, font: font, textColor: textColor)
+        applyStyle(to: label, font: font, textColor: textColor, labelHeight: labelHeight)
         textView.addSubview(label)
         labelPool.append(label)
         return label
@@ -385,23 +413,25 @@ final class PromptPhoneticHintOverlayManager {
     private func applyStyleToPool() {
         let font = resolvedHintFont()
         let color = resolvedHintUIColor()
+        let labelHeight = ceil(font.lineHeight) + (isCameraBackdrop ? 2 : 0)
         for label in labelPool {
-            applyStyle(to: label, font: font, textColor: color)
+            applyStyle(to: label, font: font, textColor: color, labelHeight: labelHeight)
         }
     }
 
-    private func applyStyle(to label: UILabel, font: UIFont, textColor: UIColor) {
+    private func applyStyle(to label: UILabel, font: UIFont, textColor: UIColor, labelHeight: CGFloat) {
         label.font = font
         label.textColor = textColor
         if isCameraBackdrop {
-            label.layer.shadowColor = UIColor.black.cgColor
-            label.layer.shadowOpacity = 0.88
-            label.layer.shadowRadius = 2.0
-            label.layer.shadowOffset = CGSize(width: 0, height: 1)
+            // Translucent dark capsule backing preserves contrast over bright live camera video
+            // without triggering offscreen CALayer shadow passes or UILabel clipsToBounds clipping.
+            label.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+            label.layer.cornerRadius = labelHeight * 0.5
+            label.clipsToBounds = true
         } else {
-            label.layer.shadowOpacity = 0
-            label.layer.shadowRadius = 0
-            label.layer.shadowOffset = .zero
+            label.backgroundColor = .clear
+            label.layer.cornerRadius = 0
+            label.clipsToBounds = true
         }
     }
 

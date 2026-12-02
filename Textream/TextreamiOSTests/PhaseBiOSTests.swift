@@ -111,8 +111,8 @@ struct PhaseBiOSTests {
         model.upsertPronunciationEntry(
             PronunciationEntry(
                 term: "Kubernetes",
-                asrRecognitionAliases: ["kuber net ease"],
-                displayPhoneticHint: "koo-ber-NET-eez"
+                displayPhoneticHint: "koo-ber-NET-eez",
+                asrRecognitionAliases: ["kuber net ease"]
             )
         )
         #expect(model.pronunciationDictionary.activeEntries.count == 1)
@@ -140,8 +140,8 @@ struct PhaseBiOSTests {
         // Pull-only APNs notification fetches remote pronunciation without pushing back
         let remoteEntry = PronunciationEntry(
             term: "Nginx",
-            asrRecognitionAliases: ["engine x"],
-            displayPhoneticHint: "EN-jin-ex"
+            displayPhoneticHint: "EN-jin-ex",
+            asrRecognitionAliases: ["engine x"]
         )
         pronTransport.seedRemote([remoteEntry])
         let pushesBefore = pronTransport.pushCallCount
@@ -193,8 +193,8 @@ struct PhaseBiOSTests {
 
     @Test
     @MainActor
-    func promptUITextViewRubyOverlayFloorTextStorageInvarianceAndToggle() {
-        let prompt = PromptScript("Welcome to Kubernetes and PostgreSQL inside Dante studio.")
+    func promptUITextViewRubyOverlayFloorClearanceAlphasTextStorageInvarianceAndToggle() {
+        let prompt = PromptScript("Kubernetes and PostgreSQL inside Dante studio.")
         let dict = PronunciationDictionary(entries: [
             PronunciationEntry(term: "Kubernetes", displayPhoneticHint: "koo-ber-NET-eez"),
             PronunciationEntry(term: "PostgreSQL", displayPhoneticHint: "POST-gres-Q-L")
@@ -203,14 +203,31 @@ struct PhaseBiOSTests {
         #expect(hints.count == 2)
 
         let font = PromptFontFamily.sans.uiFont(size: 34, weight: .semibold)
+        // Production lineSpacing helper enforces ruby headroom floor even when Smart Text Fit overrides to 0
+        let spacedWithHints = PromptTextView.resolvedLineSpacing(
+            lineSpacingOverride: 0,
+            lineSpacingMultiplier: ReadingErgonomicsBounds.defaultLineSpacing,
+            fontPointSize: font.pointSize,
+            hasPhoneticHints: true
+        )
+        let spacedWithoutHints = PromptTextView.resolvedLineSpacing(
+            lineSpacingOverride: 0,
+            lineSpacingMultiplier: ReadingErgonomicsBounds.defaultLineSpacing,
+            fontPointSize: font.pointSize,
+            hasPhoneticHints: false
+        )
+        #expect(spacedWithHints >= PhoneticHintTypography.headroom(forBodyPointSize: font.pointSize))
+        #expect(spacedWithoutHints == 0)
+
         let textView = PromptUITextView(usingTextLayoutManager: false)
         textView.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
         textView.textContainer.lineFragmentPadding = 0
         textView.baseLineHeight = font.lineHeight
+        textView.readingPosition = .nearCamera
+        textView.topOverlayClearance = 80
 
         let paragraph = NSMutableParagraphStyle()
-        // Simulate Smart Text Fit lineSpacingOverride = 0 with ruby headroom floor applied
-        paragraph.lineSpacing = max(0, PhoneticHintTypography.headroom(forBodyPointSize: font.pointSize))
+        paragraph.lineSpacing = spacedWithHints
         let attributed = NSAttributedString(
             string: prompt.text,
             attributes: [.font: font, .paragraphStyle: paragraph]
@@ -223,13 +240,43 @@ struct PhaseBiOSTests {
             hints: hints,
             revision: 1,
             bodyFontPointSize: font.pointSize,
-            isCameraBackdrop: false
+            isCameraBackdrop: true
         )
         textView.layoutIfNeeded()
 
+        // Unified Eye-Line Guide anchor equals PromptUITextView.effectiveAnchorY and clears Line-0 ruby above top HUD
+        let expectedAnchorY = PromptReadingAnchorLayout.effectiveAnchorY(
+            viewportHeight: 600,
+            lineHeight: font.lineHeight,
+            position: .nearCamera,
+            topOverlayClearance: 80,
+            bottomOverlayClearance: 0,
+            rubyTopClearance: PhoneticHintTypography.headroom(forBodyPointSize: font.pointSize)
+        )
+        #expect(abs(textView.effectiveAnchorY - expectedAnchorY) < 0.5)
         #expect(lengthWithHints == (prompt.text as NSString).length)
-        #expect(paragraph.lineSpacing >= PhoneticHintTypography.headroom(forBodyPointSize: font.pointSize))
         #expect(textView.phoneticHintOverlay.visibleHintLabelCount == 2)
+        #expect(textView.phoneticHintOverlay.visibleHintFrames.allSatisfy { $0.minY >= 80 })
+
+        // Verify read / active / unread alpha transitions via updateReadProgress
+        let kubeWord = prompt.words[0]
+        textView.updatePhoneticHintProgress(
+            highlightedCharacterCount: 0,
+            wordTracking: false,
+            activeWordID: nil
+        )
+        #expect(textView.phoneticHintOverlay.visibleHintAlphas.allSatisfy { abs($0 - 0.78) < 0.02 })
+
+        textView.updatePhoneticHintProgress(
+            highlightedCharacterCount: kubeWord.characterRange.upperBound,
+            wordTracking: true,
+            activeWordID: kubeWord.id
+        )
+        let alphas = textView.phoneticHintOverlay.visibleHintAlphas
+        #expect(alphas.count == 2)
+        #expect(abs(alphas[0] - 0.92) < 0.02)
+        #expect(abs(alphas[1] - 0.75) < 0.02)
+
         let anchorWithHints = textView.characterOffsetAtAnchor(in: prompt)
 
         // Toggle off -> zero visible hint labels and textStorage length unchanged
@@ -248,11 +295,11 @@ struct PhaseBiOSTests {
 
     @Test
     @MainActor
-    func speechFollowerPreservesAliasesAcrossUpdateSourceOverloadsAndPrioritizesContextualStrings() async {
+    func speechFollowerPreservesAliasesAcrossUpdateSourceClearsOnResetStopAndSanitizesContextualStrings() async {
         let (follower, _) = SpeechFollower.makeIsolatedForTesting()
         let script1 = PromptScript("Deploy Kubernetes and k8s in production.")
         let aliases = ["Kubernetes": ["kuber net ease"], "k8s": ["kates"]]
-        let contextual = ["Kubernetes", "kuber net ease", "k8s"]
+        let contextual = ["Kubernetes\u{202E}\n", "kuber net ease", "k8s"]
 
         _ = await follower.prepare(
             source: script1,
@@ -263,7 +310,7 @@ struct PhaseBiOSTests {
             contextualTerms: contextual
         )
         #expect(follower.activeSpeechAliases == aliases)
-        #expect(Array(follower.resolvedContextualStrings(limit: 50).prefix(3)) == contextual)
+        #expect(Array(follower.resolvedContextualStrings(limit: 50).prefix(3)) == ["Kubernetes", "kuber net ease", "k8s"])
 
         // Page-switch overload preserves aliases when omitted
         let script2 = PromptScript("Scale Kubernetes replicas smoothly.")
@@ -275,5 +322,12 @@ struct PhaseBiOSTests {
         follower.updateSource(script2, preservingCharacterCount: 5, contextualTerms: ["Kubernetes"])
         #expect(follower.activeSpeechAliases == aliases)
         #expect(follower.activeContextualTerms == ["Kubernetes"])
+
+        // pause preserves aliases; stop(resetProgress: true) clears session-scoped aliases
+        follower.pause()
+        #expect(follower.activeSpeechAliases == aliases)
+        follower.stop(resetProgress: true)
+        #expect(follower.activeSpeechAliases.isEmpty)
+        #expect(follower.activeContextualTerms.isEmpty)
     }
 }

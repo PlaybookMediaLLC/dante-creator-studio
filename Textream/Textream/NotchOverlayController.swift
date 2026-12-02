@@ -367,12 +367,36 @@ class NotchOverlayController: NSObject {
         )
     }
 
+    func refreshPronunciationForActiveSession() {
+        refreshPronunciationHintsForCurrentContent()
+        guard !overlayContent.isPreRollActive,
+              NotchSettings.shared.listeningMode != .classic else { return }
+        let recognitionText: String
+        if let deck = overlayContent.talkingPointsDeck {
+            recognitionText = deck.spokenPromptScript.rawText
+        } else {
+            recognitionText = activePromptText
+        }
+        guard !recognitionText.isEmpty else { return }
+        updateSpeechRecognitionText(
+            recognitionText,
+            preservingCharCount: speechRecognizer.recognizedCharCount
+        )
+    }
+
+    private func resolvedPromptScriptForRecognition(_ text: String) -> PromptScript {
+        if overlayContent.promptScript.rawText == text {
+            return overlayContent.promptScript
+        }
+        return PromptScript(text)
+    }
+
     private func startSpeechRecognition(with text: String) {
         let dictionary = dictionaryProvider()
         let locale = resolvedSpeechLocale
         let aliases = dictionary.asrAliasMap(for: activeScriptID, localeIdentifier: locale)
         let contextualTerms = dictionary.contextualStrings(
-            for: PromptScript(text),
+            for: resolvedPromptScriptForRecognition(text),
             scriptID: activeScriptID,
             localeIdentifier: locale,
             limit: 50
@@ -389,7 +413,7 @@ class NotchOverlayController: NSObject {
         let locale = resolvedSpeechLocale
         let aliases = dictionary.asrAliasMap(for: activeScriptID, localeIdentifier: locale)
         let contextualTerms = dictionary.contextualStrings(
-            for: PromptScript(text),
+            for: resolvedPromptScriptForRecognition(text),
             scriptID: activeScriptID,
             localeIdentifier: locale,
             limit: 50

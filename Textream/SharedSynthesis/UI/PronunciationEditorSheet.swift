@@ -31,6 +31,7 @@ struct PronunciationEditorSheet: View {
     @State private var isProjectScoped: Bool = false
     @State private var showTTSOverrides: Bool = false
     @State private var validationError: String?
+    @State private var scrollToFormRevision: Int = 0
     @State private var speakabilityReport: SpeakabilityReport = SpeakabilityReport(
         issues: [],
         totalSpokenWords: 0,
@@ -48,15 +49,23 @@ struct PronunciationEditorSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if !speakabilityReport.issues.isEmpty {
-                        speakabilityCard
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if !speakabilityReport.issues.isEmpty {
+                            speakabilityCard
+                        }
+                        entryFormCard
+                            .id("entryFormCard")
+                        existingEntriesCard
                     }
-                    entryFormCard
-                    existingEntriesCard
+                    .padding(20)
                 }
-                .padding(20)
+                .onChange(of: scrollToFormRevision) { _, _ in
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo("entryFormCard", anchor: .top)
+                    }
+                }
             }
             .background(palette.canvasBackground)
             .navigationTitle("Pronunciations & Speakability")
@@ -152,10 +161,14 @@ struct PronunciationEditorSheet: View {
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
                 if editingEntry != nil {
-                    Button("Cancel Edit") {
+                    Button {
                         resetForm()
+                    } label: {
+                        Text("Cancel Edit")
+                            .font(.caption.weight(.medium))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .font(.caption.weight(.medium))
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Cancel editing pronunciation")
                 }
@@ -164,7 +177,7 @@ struct PronunciationEditorSheet: View {
             if let editingEntry {
                 HStack(spacing: 6) {
                     Image(systemName: "pencil.circle.fill")
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.accentText)
                     Text("Editing “\(editingEntry.term)”")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.textSecondary)
@@ -203,10 +216,10 @@ struct PronunciationEditorSheet: View {
                         .foregroundStyle(palette.textSecondary)
                     VStack(spacing: 1) {
                         Text(trimmedHint)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.accent)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accentText)
                         Text(trimmedTerm)
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(.headline.weight(.semibold))
                             .foregroundStyle(palette.textPrimary)
                     }
                     .padding(.horizontal, 12)
@@ -261,7 +274,7 @@ struct PronunciationEditorSheet: View {
             if let validationError {
                 Label(validationError, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(palette.statusDanger)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Validation error: \(validationError)")
             }
@@ -339,7 +352,7 @@ struct PronunciationEditorSheet: View {
             if let hint = entry.displayPhoneticHint, !hint.isEmpty {
                 Text(hint)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.accentText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !entry.asrRecognitionAliases.isEmpty {
@@ -395,6 +408,7 @@ struct PronunciationEditorSheet: View {
         isProjectScoped = (entry.scope != .personal)
         showTTSOverrides = (entry.synthesisSpokenAlias != nil || entry.synthesisIPA != nil)
         validationError = nil
+        scrollToFormRevision &+= 1
     }
 
     private func configureTermFromSpeakability(_ suggestedTerm: String) {
@@ -405,6 +419,7 @@ struct PronunciationEditorSheet: View {
         } else {
             resetForm()
             term = suggestedTerm
+            scrollToFormRevision &+= 1
         }
     }
 

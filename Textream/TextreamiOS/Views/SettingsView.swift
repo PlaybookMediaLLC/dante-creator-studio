@@ -191,8 +191,10 @@ struct SettingsView: View {
                             Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
                         }
                     }
+                    .accessibilityValue("\(model.pronunciationDictionary.activeEntries.count) entries")
                     .accessibilityIdentifier("settingsPronunciationDictionaryButton")
                 } header: {
                     Text("Pronunciation Dictionary")

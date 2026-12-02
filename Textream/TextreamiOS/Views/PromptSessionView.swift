@@ -183,12 +183,16 @@ struct PromptSessionView: View {
                 weight: .semibold
             )
 
+            let activeRubyTopClearance: CGFloat = (displaySettings.showPhoneticHints && !controller.phoneticHints.isEmpty)
+                ? PhoneticHintTypography.headroom(forBodyPointSize: effectiveFontPt)
+                : 0
             let rawAnchorY = PromptReadingAnchorLayout.effectiveAnchorY(
                 viewportHeight: fullViewportHeight,
                 lineHeight: activePromptFont.lineHeight,
                 position: displaySettings.readingPosition,
                 topOverlayClearance: textTopClearance,
-                bottomOverlayClearance: textBottomClearance
+                bottomOverlayClearance: textBottomClearance,
+                rubyTopClearance: activeRubyTopClearance
             )
             let guideAnchorY = isFlippedY
                 ? max(0, fullViewportHeight - rawAnchorY)

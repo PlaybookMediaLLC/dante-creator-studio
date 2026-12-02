@@ -25,12 +25,15 @@ import CryptoKit
 nonisolated enum PronunciationEntryLimits {
     static let maxTermLength = 120
     static let maxTermWords = 8
+    static let maxSplitTermTokens = 24
     static let maxDisplayPhoneticHintLength = 80
     static let maxSynthesisSpokenAliasLength = 200
     static let maxSynthesisIPALength = 200
     static let maxAliasesPerEntry = 20
     static let maxAliasLength = 120
     static let maxAliasTokens = 8
+    static let maxSyllablesPerField = 32
+    static let maxSyllableLength = 32
     static let maxLocaleIdentifierLength = 32
     static let maxDictionaryEntries = 2_000
     static let maxEntryEncodedBytes = 32 * 1024
@@ -39,9 +42,11 @@ nonisolated enum PronunciationEntryLimits {
     static let maxContextualStringLength = 64
 
     /// Strips ASCII/Unicode control characters, line/paragraph separators, bidi overrides/isolates,
-    /// private-use, surrogates, and unassigned scalars while preserving combining marks (IPA/accents/furigana).
+    /// private-use, surrogates, and unassigned scalars while preserving legitimate combining marks
+    /// (IPA/accents/furigana) and capping Unicode scalar amplification.
     static func sanitizeText(_ raw: String, maxLength: Int) -> String {
         guard !raw.isEmpty, maxLength > 0 else { return "" }
+        let maxScalars = maxLength * 4
         var scalars = String.UnicodeScalarView()
         scalars.reserveCapacity(min(raw.unicodeScalars.count, maxLength * 2))
         var pendingSpace = false
@@ -74,9 +79,11 @@ nonisolated enum PronunciationEntryLimits {
                 continue
             }
             if pendingSpace {
+                guard scalars.count < maxScalars else { break }
                 scalars.append(" ")
                 pendingSpace = false
             }
+            guard scalars.count < maxScalars else { break }
             scalars.append(scalar)
         }
         let cleaned = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -90,6 +97,23 @@ nonisolated enum PronunciationEntryLimits {
         let words = cleaned.split(whereSeparator: \.isWhitespace)
         guard words.count > maxTermWords else { return cleaned }
         return words.prefix(maxTermWords).joined(separator: " ")
+    }
+
+    static func sanitizeSyllableList(
+        _ raw: [String]?,
+        maxCount: Int = maxSyllablesPerField,
+        maxItemLength: Int = maxSyllableLength
+    ) -> [String]? {
+        guard let raw, !raw.isEmpty else { return nil }
+        var result: [String] = []
+        result.reserveCapacity(min(raw.count, maxCount))
+        for item in raw {
+            let cleaned = sanitizeText(item, maxLength: maxItemLength)
+            guard !cleaned.isEmpty else { continue }
+            result.append(cleaned)
+            if result.count >= maxCount { break }
+        }
+        return result.isEmpty ? nil : result
     }
 
     static func sanitizeAliases(_ raw: [String]) -> [String] {
@@ -237,8 +261,8 @@ nonisolated struct PronunciationEntry: Identifiable, Equatable, Hashable, Codabl
             PronunciationEntryLimits.sanitizeText($0, maxLength: PronunciationEntryLimits.maxSynthesisIPALength)
         }
         self.synthesisIPA = (cleanedIPA?.isEmpty == false) ? cleanedIPA : nil
-        self.mandarinPinyin = mandarinPinyin
-        self.mandarinBopomofo = mandarinBopomofo
+        self.mandarinPinyin = PronunciationEntryLimits.sanitizeSyllableList(mandarinPinyin)
+        self.mandarinBopomofo = PronunciationEntryLimits.sanitizeSyllableList(mandarinBopomofo)
         self.localeIdentifier = PronunciationEntryLimits.sanitizeLocale(localeIdentifier)
         self.scope = scope
         self.updatedAt = updatedAt
@@ -441,14 +465,33 @@ nonisolated struct PronunciationDictionary: Equatable, Codable, Sendable {
         entries[idx].updatedAt = ts
     }
 
+    static func canonicalBounded(_ rawEntries: [PronunciationEntry]) -> [PronunciationEntry] {
+        let bounded: [PronunciationEntry]
+        if rawEntries.count <= PronunciationEntryLimits.maxDictionaryEntries {
+            bounded = rawEntries
+        } else {
+            let order: (PronunciationEntry, PronunciationEntry) -> Bool = { lhs, rhs in
+                if lhs.syncTimestamp != rhs.syncTimestamp {
+                    return lhs.syncTimestamp > rhs.syncTimestamp
+                }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+            let active = rawEntries.filter { !$0.isDeleted }.sorted(by: order)
+            let tombstones = rawEntries.filter(\.isDeleted).sorted(by: order)
+            let keptActive = Array(active.prefix(PronunciationEntryLimits.maxDictionaryEntries))
+            let remaining = max(0, PronunciationEntryLimits.maxDictionaryEntries - keptActive.count)
+            bounded = keptActive + Array(tombstones.prefix(remaining))
+        }
+        return bounded.sorted { lhs, rhs in
+            if lhs.normalizedTermKey != rhs.normalizedTermKey {
+                return lhs.normalizedTermKey < rhs.normalizedTermKey
+            }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+    }
+
     private mutating func enforceEntryBound() {
-        guard entries.count > PronunciationEntryLimits.maxDictionaryEntries else { return }
-        let active = entries.filter { !$0.isDeleted }.sorted { $0.syncTimestamp > $1.syncTimestamp }
-        let tombstones = entries.filter(\.isDeleted).sorted { $0.syncTimestamp > $1.syncTimestamp }
-        let keptActive = Array(active.prefix(PronunciationEntryLimits.maxDictionaryEntries))
-        let remaining = max(0, PronunciationEntryLimits.maxDictionaryEntries - keptActive.count)
-        entries = (keptActive + Array(tombstones.prefix(remaining)))
-            .sorted { $0.normalizedTermKey < $1.normalizedTermKey }
+        entries = Self.canonicalBounded(entries)
     }
 
     /// Resolves effective entries for a given `(scriptID, localeIdentifier)` where project-scoped
@@ -588,7 +631,7 @@ nonisolated struct PronunciationDictionary: Equatable, Codable, Sendable {
                 guard let hint = entry.displayPhoneticHint, !hint.isEmpty else { continue }
             }
             let rawTermWords = PromptMarkupParser.splitWordsWithRanges(entry.term).map(\.word)
-            guard !rawTermWords.isEmpty, rawTermWords.count <= PronunciationEntryLimits.maxTermWords else { continue }
+            guard !rawTermWords.isEmpty, rawTermWords.count <= PronunciationEntryLimits.maxSplitTermTokens else { continue }
             let rawLower = rawTermWords.map { $0.lowercased() }
             let normTokens = rawTermWords.map { word -> String in
                 let norm = Self.normalizedHintToken(word)
@@ -668,63 +711,76 @@ nonisolated struct PronunciationDictionary: Equatable, Codable, Sendable {
                 ? String(firstNorm.dropLast(2))
                 : nil
 
-            let bucket: [IndexedTermCandidate]?
-            if let exact = bucketsByFirstToken[firstRaw] {
-                bucket = exact
-            } else if !firstNorm.isEmpty, let byNorm = bucketsByFirstToken[firstNorm] {
-                bucket = byNorm
-            } else if let stem = possessiveStem, !stem.isEmpty, let byStem = bucketsByFirstToken[stem] {
-                bucket = byStem
-            } else {
-                bucket = nil
+            // Check every distinct bucket among raw, normalized, and possessive stem so a
+            // non-matching multi-word entry in `firstRaw` never shadows a valid entry in `firstNorm`/`stem`.
+            var lookupKeys: [String] = []
+            lookupKeys.reserveCapacity(3)
+            if !firstRaw.isEmpty { lookupKeys.append(firstRaw) }
+            if !firstNorm.isEmpty && firstNorm != firstRaw { lookupKeys.append(firstNorm) }
+            if let stem = possessiveStem, !stem.isEmpty, stem != firstRaw, stem != firstNorm {
+                lookupKeys.append(stem)
             }
-            guard let candidates = bucket else { continue }
 
-            for candidate in candidates {
-                let k = candidate.normalizedTokens.count
-                guard i + k <= wordCount else { continue }
-
-                var allMatch = true
-                for j in 0..<k {
-                    let wordIdx = i + j
-                    let w = words[wordIdx]
-                    if w.isAnnotation {
-                        allMatch = false
-                        break
+            var bestCandidate: IndexedTermCandidate? = nil
+            for key in lookupKeys {
+                guard let candidates = bucketsByFirstToken[key] else { continue }
+                for candidate in candidates {
+                    let k = candidate.normalizedTokens.count
+                    if let currentBest = bestCandidate {
+                        if k < currentBest.normalizedTokens.count { break }
+                        if k == currentBest.normalizedTokens.count && candidate.termLength <= currentBest.termLength {
+                            continue
+                        }
                     }
-                    if j > 0 {
-                        if paragraphBreaks.contains(w.id) || Self.hasLeadingOpeningPunctuation(w.text) {
+                    guard i + k <= wordCount else { continue }
+
+                    var allMatch = true
+                    for j in 0..<k {
+                        let wordIdx = i + j
+                        let w = words[wordIdx]
+                        if w.isAnnotation {
+                            allMatch = false
+                            break
+                        }
+                        if j > 0 {
+                            if paragraphBreaks.contains(w.id) || Self.hasLeadingOpeningPunctuation(w.text) {
+                                allMatch = false
+                                break
+                            }
+                        }
+                        if j < k - 1 && Self.hasTrailingSentencePunctuation(w.text) {
+                            allMatch = false
+                            break
+                        }
+                        if !tokenMatches(
+                            at: wordIdx,
+                            expectedNorm: candidate.normalizedTokens[j],
+                            expectedRawLower: candidate.rawLowerTokens[j]
+                        ) {
                             allMatch = false
                             break
                         }
                     }
-                    if j < k - 1 && Self.hasTrailingSentencePunctuation(w.text) {
-                        allMatch = false
-                        break
-                    }
-                    if !tokenMatches(
-                        at: wordIdx,
-                        expectedNorm: candidate.normalizedTokens[j],
-                        expectedRawLower: candidate.rawLowerTokens[j]
-                    ) {
-                        allMatch = false
-                        break
-                    }
-                }
 
-                if allMatch {
-                    rawMatches.append(
-                        MatchedTermSpan(
-                            startWordIndex: i,
-                            tokenCount: k,
-                            termLength: candidate.termLength,
-                            startWordID: startWord.id,
-                            term: candidate.term,
-                            hint: candidate.hint
-                        )
-                    )
-                    break // Longest candidate at index `i` wins at `i`
+                    if allMatch {
+                        bestCandidate = candidate
+                        break
+                    }
                 }
+            }
+
+            if let matched = bestCandidate {
+                let k = matched.normalizedTokens.count
+                rawMatches.append(
+                    MatchedTermSpan(
+                        startWordIndex: i,
+                        tokenCount: k,
+                        termLength: matched.termLength,
+                        startWordID: startWord.id,
+                        term: matched.term,
+                        hint: matched.hint
+                    )
+                )
             }
         }
 
@@ -877,28 +933,11 @@ nonisolated struct PronunciationDictionary: Equatable, Codable, Sendable {
             }
         }
         let cutoff = now.addingTimeInterval(-Double(max(1, tombstoneRetentionDays)) * 86_400)
-        let filtered = byID.values.filter { entry in
+        let filtered = Array(byID.values.filter { entry in
             guard let deletedAt = entry.deletedAt else { return true }
             return deletedAt >= cutoff
-        }
-        if filtered.count <= PronunciationEntryLimits.maxDictionaryEntries {
-            return filtered.sorted { lhs, rhs in
-                if lhs.normalizedTermKey != rhs.normalizedTermKey {
-                    return lhs.normalizedTermKey < rhs.normalizedTermKey
-                }
-                return lhs.id.uuidString < rhs.id.uuidString
-            }
-        }
-        let active = filtered.filter { !$0.isDeleted }.sorted { $0.syncTimestamp > $1.syncTimestamp }
-        let tombstones = filtered.filter(\.isDeleted).sorted { $0.syncTimestamp > $1.syncTimestamp }
-        let keptActive = Array(active.prefix(PronunciationEntryLimits.maxDictionaryEntries))
-        let remaining = max(0, PronunciationEntryLimits.maxDictionaryEntries - keptActive.count)
-        return (keptActive + Array(tombstones.prefix(remaining))).sorted { lhs, rhs in
-            if lhs.normalizedTermKey != rhs.normalizedTermKey {
-                return lhs.normalizedTermKey < rhs.normalizedTermKey
-            }
-            return lhs.id.uuidString < rhs.id.uuidString
-        }
+        })
+        return Self.canonicalBounded(filtered)
     }
 
     private static func preferredEntry(_ a: PronunciationEntry, _ b: PronunciationEntry) -> PronunciationEntry {
@@ -911,11 +950,24 @@ nonisolated struct PronunciationDictionary: Equatable, Codable, Sendable {
         return a.canonicalTieBreakerKey >= b.canonicalTieBreakerKey ? a : b
     }
 
+    private static func isCJKScalar(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        return (0x3040...0x30FF).contains(v)
+            || (0x3400...0x4DBF).contains(v)
+            || (0x4E00...0x9FFF).contains(v)
+            || (0xF900...0xFAFF).contains(v)
+            || (0xFF66...0xFF9F).contains(v)
+    }
+
     static func containsWholeTerm(_ term: String, in text: String) -> Bool {
         guard !term.isEmpty, term.utf8.count <= 256 else { return false }
         guard text.localizedCaseInsensitiveContains(term) else { return false }
         let escaped = NSRegularExpression.escapedPattern(for: term)
-        let pattern = "(?<![\\p{L}\\p{N}_])\(escaped)(?![\\p{L}\\p{N}_])"
+        let leadingIsCJK = term.unicodeScalars.first.map(Self.isCJKScalar) ?? false
+        let trailingIsCJK = term.unicodeScalars.last.map(Self.isCJKScalar) ?? false
+        let leadingBoundary = leadingIsCJK ? "" : "(?<![\\p{L}\\p{N}_])"
+        let trailingBoundary = trailingIsCJK ? "" : "(?![\\p{L}\\p{N}_])"
+        let pattern = "\(leadingBoundary)\(escaped)\(trailingBoundary)"
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
             return false // Fail closed on malformed/uncompilable pattern
         }
@@ -987,21 +1039,26 @@ nonisolated struct PronunciationDictionaryPersistence: Sendable {
         guard fm.fileExists(atPath: fileURL.path) else {
             return PronunciationDictionary()
         }
-        if let attrs = try? fileURL.resourceValues(forKeys: [.fileSizeKey]),
-           let size = attrs.fileSize,
-           size > PronunciationEntryLimits.maxPersistenceFileBytes {
-            quarantineCorruptFile()
-            return PronunciationDictionary()
+        if let attrs = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey]) {
+            if attrs.isSymbolicLink == true {
+                quarantineCorruptFile()
+                return PronunciationDictionary()
+            }
+            if let size = attrs.fileSize, size > PronunciationEntryLimits.maxPersistenceFileBytes {
+                quarantineCorruptFile()
+                return PronunciationDictionary()
+            }
         }
         guard let data = try? Data(contentsOf: fileURL) else {
             return PronunciationDictionary()
         }
+        guard data.count <= PronunciationEntryLimits.maxPersistenceFileBytes else {
+            quarantineCorruptFile()
+            return PronunciationDictionary()
+        }
         let decoder = ScriptLibraryJSONCodec.makeDecoder()
         if let decoded = try? decoder.decode(LossyPronunciationDictionaryPayload.self, from: data) {
-            return PronunciationDictionary(entries: decoded.entries)
-        }
-        if let decoded = try? decoder.decode(PronunciationDictionary.self, from: data) {
-            return PronunciationDictionary(entries: decoded.entries.map { $0.sanitized() })
+            return PronunciationDictionary(entries: PronunciationDictionary.canonicalBounded(decoded.entries))
         }
         // Top-level JSON corrupted: preserve a backup instead of silently wiping on next save.
         quarantineCorruptFile()
@@ -1018,8 +1075,15 @@ nonisolated struct PronunciationDictionaryPersistence: Sendable {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            let bounded = PronunciationDictionary(
+                entries: PronunciationDictionary.canonicalBounded(dictionary.entries.map { $0.sanitized() })
+            )
             let encoder = ScriptLibraryJSONCodec.makeEncoder()
-            let data = try encoder.encode(dictionary)
+            let data = try encoder.encode(bounded)
+            guard data.count <= PronunciationEntryLimits.maxPersistenceFileBytes else {
+                return false
+            }
             try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
             return true
@@ -1153,6 +1217,7 @@ final class CloudKitPronunciationSyncTransport: PronunciationSyncTransport {
 
     private var cachedContainer: CKContainer?
     private var hasVerifiedZoneThisLaunch = false
+    private var recordSystemFieldsByID: [UUID: Data] = [:]
 
     private func containerIfEntitled() -> CKContainer? {
         guard !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment(),
@@ -1198,12 +1263,14 @@ final class CloudKitPronunciationSyncTransport: PronunciationSyncTransport {
                         guard record.recordType == Self.recordType,
                               let entry = Self.entry(from: record) else { continue }
                         entriesByID[entry.id] = entry
+                        recordSystemFieldsByID[entry.id] = Self.encodeSystemFields(of: record)
                     }
                 }
                 for deletion in page.deletions {
                     if deletion.recordType == Self.recordType,
                        let id = UUID(uuidString: deletion.recordID.recordName) {
                         entriesByID.removeValue(forKey: id)
+                        recordSystemFieldsByID.removeValue(forKey: id)
                     }
                 }
                 let nextToken = page.changeToken
@@ -1214,13 +1281,14 @@ final class CloudKitPronunciationSyncTransport: PronunciationSyncTransport {
                 }
             }
             return Array(entriesByID.values)
-        } catch let ckError as CKError {
-            if ckError.code == .zoneNotFound || ckError.code == .userDeletedZone || ckError.code == .unknownItem {
+        } catch {
+            if Self.isZoneResetError(error) || (error as? CKError)?.code == .unknownItem {
                 hasVerifiedZoneThisLaunch = false
+                recordSystemFieldsByID.removeAll()
                 try await ensureZoneExists(in: db)
                 return []
             }
-            throw ckError
+            throw error
         }
     }
 
@@ -1231,7 +1299,7 @@ final class CloudKitPronunciationSyncTransport: PronunciationSyncTransport {
 
         let batches = Self.chunkEntriesForCloudKit(entries)
         for batch in batches {
-            try await pushBatch(batch, in: db, allowSplit: true, allowZoneRetry: true)
+            try await pushBatch(batch, in: db, allowSplit: true, allowZoneRetry: true, allowConflictRetry: true)
         }
     }
 
@@ -1244,6 +1312,9 @@ final class CloudKitPronunciationSyncTransport: PronunciationSyncTransport {
             let end = min(offset + Self.maxBatchRecordCount, recordIDs.count)
             let slice = Array(recordIDs[offset..<end])
             _ = try? await db.modifyRecords(saving: [], deleting: slice, atomically: false)
+            for id in ids[offset..<end] {
+                recordSystemFieldsByID.removeValue(forKey: id)
+            }
             offset = end
         }
     }
@@ -1251,20 +1322,24 @@ final class CloudKitPronunciationSyncTransport: PronunciationSyncTransport {
     func resetAccountState() async {
         hasVerifiedZoneThisLaunch = false
         cachedContainer = nil
+        recordSystemFieldsByID.removeAll()
     }
 
     private func pushBatch(
         _ batch: [(entry: PronunciationEntry, payload: Data)],
         in db: CKDatabase,
         allowSplit: Bool,
-        allowZoneRetry: Bool
+        allowZoneRetry: Bool,
+        allowConflictRetry: Bool
     ) async throws {
         guard !batch.isEmpty else { return }
-        // Persist tombstones (`entry.deletedAt != nil`) as records so deletes propagate across devices
-        // without resurrecting on merge, using `.allKeys` + `atomically: false`.
+        let itemsByRecordID = Dictionary(
+            batch.map { (CKRecord.ID(recordName: $0.entry.id.uuidString, zoneID: Self.zoneID), $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
         let recordsToSave: [CKRecord] = batch.map { item in
             let recordID = CKRecord.ID(recordName: item.entry.id.uuidString, zoneID: Self.zoneID)
-            let record = CKRecord(recordType: Self.recordType, recordID: recordID)
+            let record = makeRecord(for: item.entry.id, recordID: recordID)
             record["payloadJSON"] = item.payload as CKRecordValue
             record["updatedAt"] = item.entry.syncTimestamp as CKRecordValue
             return record
@@ -1273,37 +1348,123 @@ final class CloudKitPronunciationSyncTransport: PronunciationSyncTransport {
             let result = try await db.modifyRecords(
                 saving: recordsToSave,
                 deleting: [],
-                savePolicy: .allKeys,
+                savePolicy: .ifServerRecordUnchanged,
                 atomically: false
             )
-            var failedCount = 0
-            for (_, outcome) in result.saveResults {
-                if case .failure = outcome {
-                    failedCount += 1
+            var conflictRetries: [(entry: PronunciationEntry, payload: Data)] = []
+            var sawZoneReset = false
+            var sawLimitExceeded = false
+            var firstFailure: Error? = nil
+
+            for (recordID, outcome) in result.saveResults {
+                switch outcome {
+                case .success(let savedRecord):
+                    if let id = UUID(uuidString: recordID.recordName) {
+                        recordSystemFieldsByID[id] = Self.encodeSystemFields(of: savedRecord)
+                    }
+                case .failure(let itemError):
+                    if Self.isZoneResetError(itemError) {
+                        sawZoneReset = true
+                    } else if Self.isLimitExceededError(itemError) {
+                        sawLimitExceeded = true
+                    } else if let ckError = itemError as? CKError,
+                              ckError.code == .serverRecordChanged,
+                              allowConflictRetry,
+                              let serverRecord = ckError.serverRecord,
+                              let localItem = itemsByRecordID[recordID] {
+                        recordSystemFieldsByID[localItem.entry.id] = Self.encodeSystemFields(of: serverRecord)
+                        if let serverEntry = Self.entry(from: serverRecord) {
+                            let merged = PronunciationDictionary.merge(local: [localItem.entry], remote: [serverEntry])
+                            if let winner = merged.first, !winner.isSyncEquivalent(to: serverEntry),
+                               let encoded = try? ScriptLibraryJSONCodec.makeEncoder().encode(winner),
+                               encoded.count <= PronunciationEntryLimits.maxEntryEncodedBytes {
+                                conflictRetries.append((winner, encoded))
+                            }
+                        } else {
+                            conflictRetries.append(localItem)
+                        }
+                    } else if firstFailure == nil {
+                        firstFailure = itemError
+                    }
                 }
             }
-            if failedCount == recordsToSave.count && failedCount > 0 {
-                throw NSError(
-                    domain: "DantePronunciationSync",
-                    code: 3,
-                    userInfo: [NSLocalizedDescriptionKey: "All pronunciation records in batch failed to save."]
-                )
-            }
-        } catch let ckError as CKError {
-            if ckError.code == .limitExceeded, allowSplit, batch.count > 1 {
+
+            if sawLimitExceeded, allowSplit, batch.count > 1 {
                 let mid = batch.count / 2
-                try await pushBatch(Array(batch[..<mid]), in: db, allowSplit: true, allowZoneRetry: allowZoneRetry)
-                try await pushBatch(Array(batch[mid...]), in: db, allowSplit: true, allowZoneRetry: allowZoneRetry)
+                try await pushBatch(Array(batch[..<mid]), in: db, allowSplit: true, allowZoneRetry: allowZoneRetry, allowConflictRetry: allowConflictRetry)
+                try await pushBatch(Array(batch[mid...]), in: db, allowSplit: true, allowZoneRetry: allowZoneRetry, allowConflictRetry: allowConflictRetry)
                 return
             }
-            if (ckError.code == .zoneNotFound || ckError.code == .userDeletedZone), allowZoneRetry {
+            if sawZoneReset, allowZoneRetry {
                 hasVerifiedZoneThisLaunch = false
+                recordSystemFieldsByID.removeAll()
                 try await ensureZoneExists(in: db)
-                try await pushBatch(batch, in: db, allowSplit: false, allowZoneRetry: false)
+                try await pushBatch(batch, in: db, allowSplit: false, allowZoneRetry: false, allowConflictRetry: allowConflictRetry)
                 return
             }
-            throw ckError
+            if !conflictRetries.isEmpty, allowConflictRetry {
+                try await pushBatch(conflictRetries, in: db, allowSplit: allowSplit, allowZoneRetry: allowZoneRetry, allowConflictRetry: false)
+            }
+            if let firstFailure {
+                throw firstFailure
+            }
+        } catch {
+            if Self.isLimitExceededError(error), allowSplit, batch.count > 1 {
+                let mid = batch.count / 2
+                try await pushBatch(Array(batch[..<mid]), in: db, allowSplit: true, allowZoneRetry: allowZoneRetry, allowConflictRetry: allowConflictRetry)
+                try await pushBatch(Array(batch[mid...]), in: db, allowSplit: true, allowZoneRetry: allowZoneRetry, allowConflictRetry: allowConflictRetry)
+                return
+            }
+            if Self.isZoneResetError(error), allowZoneRetry {
+                hasVerifiedZoneThisLaunch = false
+                recordSystemFieldsByID.removeAll()
+                try await ensureZoneExists(in: db)
+                try await pushBatch(batch, in: db, allowSplit: false, allowZoneRetry: false, allowConflictRetry: allowConflictRetry)
+                return
+            }
+            throw error
         }
+    }
+
+    private func makeRecord(for id: UUID, recordID: CKRecord.ID) -> CKRecord {
+        if let systemFields = recordSystemFieldsByID[id],
+           let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: systemFields) {
+            unarchiver.requiresSecureCoding = true
+            defer { unarchiver.finishDecoding() }
+            if let restored = CKRecord(coder: unarchiver), restored.recordID == recordID {
+                return restored
+            }
+        }
+        return CKRecord(recordType: Self.recordType, recordID: recordID)
+    }
+
+    private static func encodeSystemFields(of record: CKRecord) -> Data {
+        let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+        record.encodeSystemFields(with: archiver)
+        archiver.finishEncoding()
+        return archiver.encodedData
+    }
+
+    private static func isZoneResetError(_ error: Error) -> Bool {
+        guard let ckError = error as? CKError else { return false }
+        if ckError.code == .zoneNotFound || ckError.code == .userDeletedZone {
+            return true
+        }
+        if ckError.code == .partialFailure,
+           let partial = ckError.userInfo[CKPartialErrorsByItemIDKey] as? [AnyHashable: Error] {
+            return partial.values.contains { isZoneResetError($0) }
+        }
+        return false
+    }
+
+    private static func isLimitExceededError(_ error: Error) -> Bool {
+        guard let ckError = error as? CKError else { return false }
+        if ckError.code == .limitExceeded { return true }
+        if ckError.code == .partialFailure,
+           let partial = ckError.userInfo[CKPartialErrorsByItemIDKey] as? [AnyHashable: Error] {
+            return partial.values.contains { isLimitExceededError($0) }
+        }
+        return false
     }
 
     private static func chunkEntriesForCloudKit(
@@ -1353,7 +1514,10 @@ final class CloudKitPronunciationSyncTransport: PronunciationSyncTransport {
     private func ensureZoneExists(in db: CKDatabase) async throws {
         guard !hasVerifiedZoneThisLaunch else { return }
         let zone = CKRecordZone(zoneID: Self.zoneID)
-        _ = try await db.modifyRecordZones(saving: [zone], deleting: [])
+        let result = try await db.modifyRecordZones(saving: [zone], deleting: [])
+        if let saveOutcome = result.saveResults[Self.zoneID] {
+            _ = try saveOutcome.get()
+        }
         hasVerifiedZoneThisLaunch = true
     }
 }
@@ -1369,8 +1533,14 @@ final class PronunciationSyncCoordinator {
         case failed
     }
 
+    private struct SyncPassOutcome {
+        let dictionary: PronunciationDictionary
+        let status: SyncPassStatus
+        let hasUnpushedLocalEdits: Bool
+    }
+
     private let transport: any PronunciationSyncTransport
-    private var activeTask: Task<(dictionary: PronunciationDictionary, status: SyncPassStatus), Never>?
+    private var activeTask: Task<SyncPassOutcome, Never>?
     private var queuedSnapshotProvider: (@MainActor () -> PronunciationDictionary)?
     private var queuedEnabled: Bool = true
     private var queuedPullOnly: Bool = true
@@ -1403,13 +1573,14 @@ final class PronunciationSyncCoordinator {
         return outcome.dictionary
     }
 
-    /// Single-flight bidirectional sync returning both merged dictionary and whether network I/O succeeded.
+    /// Single-flight bidirectional sync returning merged dictionary, network success flag, and
+    /// whether local edits arrived mid-push requiring an immediate follow-up pass.
     func synchronizeWithOutcome(
         snapshotProvider: @escaping @MainActor () -> PronunciationDictionary,
         enabled: Bool
-    ) async -> (dictionary: PronunciationDictionary, didSucceed: Bool) {
+    ) async -> (dictionary: PronunciationDictionary, didSucceed: Bool, hasUnpushedLocalEdits: Bool) {
         let outcome = await enqueueAndAwait(snapshotProvider: snapshotProvider, enabled: enabled, pullOnly: false)
-        return (outcome.dictionary, outcome.status == .succeeded)
+        return (outcome.dictionary, outcome.status == .succeeded, outcome.hasUnpushedLocalEdits)
     }
 
     /// Pull-only remote fetch invoked by APNs silent push notifications (zero pushes back -> no push echo loop).
@@ -1420,7 +1591,7 @@ final class PronunciationSyncCoordinator {
         guard enabled else {
             return (snapshotProvider(), .noData)
         }
-        let before = snapshotProvider()
+        let before = PronunciationDictionary(entries: PronunciationDictionary.canonicalBounded(snapshotProvider().entries))
         let outcome = await enqueueAndAwait(snapshotProvider: snapshotProvider, enabled: enabled, pullOnly: true)
         switch outcome.status {
         case .failed:
@@ -1436,7 +1607,11 @@ final class PronunciationSyncCoordinator {
     func handleAccountChanged() async {
         if let inFlight = activeTask {
             queuedSnapshotProvider = nil
+            queuedPullOnly = true
             _ = await inFlight.value
+        } else {
+            queuedSnapshotProvider = nil
+            queuedPullOnly = true
         }
         await transport.resetAccountState()
     }
@@ -1445,7 +1620,7 @@ final class PronunciationSyncCoordinator {
         snapshotProvider: @escaping @MainActor () -> PronunciationDictionary,
         enabled: Bool,
         pullOnly: Bool
-    ) async -> (dictionary: PronunciationDictionary, status: SyncPassStatus) {
+    ) async -> SyncPassOutcome {
         if let existingTask = activeTask {
             queuedSnapshotProvider = snapshotProvider
             queuedEnabled = enabled
@@ -1453,13 +1628,15 @@ final class PronunciationSyncCoordinator {
             return await existingTask.value
         }
 
-        let task = Task { @MainActor [weak self] () -> (dictionary: PronunciationDictionary, status: SyncPassStatus) in
-            guard let self else { return (snapshotProvider(), .failed) }
+        let task = Task { @MainActor [weak self] () -> SyncPassOutcome in
+            guard let self else {
+                return SyncPassOutcome(dictionary: snapshotProvider(), status: .failed, hasUnpushedLocalEdits: false)
+            }
             var currentProvider = snapshotProvider
             var currentEnabled = enabled
             var currentPullOnly = pullOnly
             var carryover: PronunciationDictionary? = nil
-            var latestResult: (dictionary: PronunciationDictionary, status: SyncPassStatus) = (currentProvider(), .succeeded)
+            var latestResult = SyncPassOutcome(dictionary: currentProvider(), status: .succeeded, hasUnpushedLocalEdits: false)
 
             while true {
                 latestResult = await self.performSyncPass(
@@ -1484,11 +1661,11 @@ final class PronunciationSyncCoordinator {
     }
 
     private func performSyncPass(
-        snapshotProvider: @MainActor () -> PronunciationDictionary,
+        snapshotProvider: @escaping @MainActor () -> PronunciationDictionary,
         carryover: PronunciationDictionary?,
         enabled: Bool,
         pullOnly: Bool
-    ) async -> (dictionary: PronunciationDictionary, status: SyncPassStatus) {
+    ) async -> SyncPassOutcome {
         let baseEntries: [PronunciationEntry]
         if let carryover {
             baseEntries = PronunciationDictionary.merge(
@@ -1496,12 +1673,12 @@ final class PronunciationSyncCoordinator {
                 remote: carryover.entries
             )
         } else {
-            baseEntries = snapshotProvider().entries
+            baseEntries = PronunciationDictionary.canonicalBounded(snapshotProvider().entries)
         }
         let baseDictionary = PronunciationDictionary(entries: baseEntries)
 
         guard enabled, await transport.isAvailable() else {
-            return (baseDictionary, .unavailable)
+            return SyncPassOutcome(dictionary: baseDictionary, status: .unavailable, hasUnpushedLocalEdits: false)
         }
 
         var fetchedMerged: [PronunciationEntry]? = nil
@@ -1526,11 +1703,14 @@ final class PronunciationSyncCoordinator {
                     try await transport.push(entries: dirtyEntries)
                 }
 
-                // Prune expired (>30d) tombstones from CloudKit during foreground sync.
+                // Prune expired (>30d) tombstones from CloudKit ONLY when that UUID did NOT survive
+                // merge (preventing hard-deletion of a freshly revived live entry reusing that UUID).
                 let cutoff = Date().addingTimeInterval(-30.0 * 86_400)
+                let survivingIDs = Set(merged.map(\.id))
                 let expiredRemoteIDs = remote
                     .filter { entry in
-                        guard let deletedAt = entry.deletedAt else { return false }
+                        guard !survivingIDs.contains(entry.id),
+                              let deletedAt = entry.deletedAt else { return false }
                         return deletedAt < cutoff
                     }
                     .map(\.id)
@@ -1539,15 +1719,29 @@ final class PronunciationSyncCoordinator {
                 }
             }
 
-            // Re-merge against live snapshot after push await so concurrent edits during push are preserved.
+            // Re-merge against live snapshot after push await so concurrent edits during push are preserved,
+            // and detect whether any local edit won over `merged` (requiring an immediate follow-up push).
             let finalMerged = PronunciationDictionary.merge(local: snapshotProvider().entries, remote: merged)
-            return (PronunciationDictionary(entries: finalMerged), .succeeded)
+            let pushedByID = Dictionary(merged.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            let hasUnpushedLocalEdits = !pullOnly && finalMerged.contains { item in
+                guard let pushed = pushedByID[item.id] else { return true }
+                return !pushed.isSyncEquivalent(to: item)
+            }
+            return SyncPassOutcome(
+                dictionary: PronunciationDictionary(entries: finalMerged),
+                status: .succeeded,
+                hasUnpushedLocalEdits: hasUnpushedLocalEdits
+            )
         } catch {
             if let fetchedMerged {
                 let preserved = PronunciationDictionary.merge(local: snapshotProvider().entries, remote: fetchedMerged)
-                return (PronunciationDictionary(entries: preserved), .failed)
+                return SyncPassOutcome(
+                    dictionary: PronunciationDictionary(entries: preserved),
+                    status: .failed,
+                    hasUnpushedLocalEdits: false
+                )
             }
-            return (baseDictionary, .failed)
+            return SyncPassOutcome(dictionary: baseDictionary, status: .failed, hasUnpushedLocalEdits: false)
         }
     }
 }
@@ -1577,22 +1771,18 @@ final class PronunciationDictionaryStore {
         if let persistence {
             self.dictionary = persistence.load()
         } else if let defaultsFallback,
-                  let data = defaultsFallback.data(forKey: defaultsFallbackKey) {
-            let decoder = ScriptLibraryJSONCodec.makeDecoder()
-            if let payload = try? decoder.decode(LossyPronunciationDictionaryPayload.self, from: data) {
-                self.dictionary = PronunciationDictionary(entries: payload.entries)
-            } else if let decoded = try? decoder.decode(PronunciationDictionary.self, from: data) {
-                self.dictionary = PronunciationDictionary(entries: decoded.entries.map { $0.sanitized() })
-            } else {
-                self.dictionary = PronunciationDictionary()
-            }
+                  let data = defaultsFallback.data(forKey: defaultsFallbackKey),
+                  let payload = try? ScriptLibraryJSONCodec.makeDecoder().decode(LossyPronunciationDictionaryPayload.self, from: data) {
+            self.dictionary = PronunciationDictionary(entries: PronunciationDictionary.canonicalBounded(payload.entries))
         } else {
             self.dictionary = PronunciationDictionary()
         }
     }
 
     func save(_ updated: PronunciationDictionary) {
-        let sanitized = PronunciationDictionary(entries: updated.entries.map { $0.sanitized() })
+        let sanitized = PronunciationDictionary(
+            entries: PronunciationDictionary.canonicalBounded(updated.entries.map { $0.sanitized() })
+        )
         dictionary = sanitized
         persistSynchronously(sanitized)
     }
@@ -1614,7 +1804,7 @@ final class PronunciationDictionaryStore {
     }
 
     /// Synchronizes with iCloud and re-merges against live local state post-`await`.
-    /// Returns `true` ONLY when sync succeeded AND a live local edit won over the synced snapshot
+    /// Returns `true` ONLY when sync succeeded AND a live local edit arrived during fetch/push
     /// (signaling the caller to schedule one follow-up pass, never spinning offline).
     func syncWithCloud(enabled: Bool) async -> Bool {
         let outcome = await syncCoordinator.synchronizeWithOutcome(
@@ -1622,7 +1812,7 @@ final class PronunciationDictionaryStore {
             enabled: enabled
         )
         let localWon = applyMerged(outcome.dictionary)
-        return outcome.didSucceed && localWon
+        return outcome.didSucceed && (outcome.hasUnpushedLocalEdits || localWon)
     }
 
     func pullRemoteChanges(enabled: Bool) async -> BackgroundPullResult {

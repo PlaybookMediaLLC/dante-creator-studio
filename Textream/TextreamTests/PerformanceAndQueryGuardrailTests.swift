@@ -400,8 +400,8 @@ final class PerformanceAndQueryGuardrailTests: XCTestCase {
             let term = i % 5 == 0 ? "teleprompter" : (i % 7 == 0 ? "studio lighting" : "customterm\(i)")
             return PronunciationEntry(
                 term: term,
-                asrRecognitionAliases: ["alias\(i)"],
-                displayPhoneticHint: "hint-\(i)"
+                displayPhoneticHint: "hint-\(i)",
+                asrRecognitionAliases: ["alias\(i)"]
             )
         }
         let dictionary = PronunciationDictionary(entries: entries)

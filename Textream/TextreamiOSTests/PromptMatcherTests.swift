@@ -218,9 +218,9 @@ struct PromptMatcherTests {
     }
 
     @Test
-    func speechAliasesMatchSingleShortMultiWordAndPossessiveTermsWithoutFalseStartsOver() {
+    func speechAliasesMatchSingleShortMultiWordOneToThreePlusAndPossessiveTermsWithSmartRetake() {
         let aliasScript = PromptScript(
-            "Today we deploy k8s and Kubernetes's clusters with PostgreSQL, API, and San Jose edge nodes. "
+            "Today we deploy k8s and Kubernetes's clusters with PostgreSQL, API and API's gateway, plus San Jose's edge nodes in New York City. "
             + "Then we check SQL queries before launch."
         )
         let aliases: [String: [String]] = [
@@ -229,10 +229,11 @@ struct PromptMatcherTests {
             "PostgreSQL": ["postgres"],
             "API": ["a p i"],
             "San Jose": ["sanhosay"],
+            "New York City": ["nyc"],
             "SQL": ["sequel"]
         ]
-        var matcher = PromptMatcher(source: aliasScript, speechAliases: aliases)
-        let spoken = "today we deploy kates and kuber net ease clusters with postgres a p i and sanhosay edge nodes "
+        var matcher = PromptMatcher(source: aliasScript, smartRetakeEnabled: true, speechAliases: aliases)
+        let spoken = "today we deploy kates and kuber net ease clusters with postgres a p i and a p i gateway plus sanhosay edge nodes in nyc "
             + "then we check sequel queries before launch"
 
         // Feed word-by-word partials to verify partial alias prefixes ("kuber", "kuber net", "kuber net ease")
@@ -240,15 +241,22 @@ struct PromptMatcherTests {
         let reached = speak(spoken, into: &matcher)
         #expect(reached >= aliasScript.characterCount - 2)
 
-        // Smart Retake & Far Jump with aliases
-        let retake = speak("deploy kates and kuber net ease clusters", into: &matcher, after: spoken)
-        #expect(retake < reached)
-        #expect(retake > 10)
+        // Real Smart Retake event via matchWithEvent
+        var sawRetake = false
+        var retakeTranscript = spoken
+        for word in ["today", "we", "deploy", "kates", "and", "kuber", "net", "ease", "clusters"] {
+            retakeTranscript += " \(word)"
+            if matcher.matchWithEvent(transcript: retakeTranscript).isRetake {
+                sawRetake = true
+            }
+        }
+        #expect(sawRetake)
+        #expect(matcher.recognizedCharacterCount < reached)
 
         let jumped = speak(
             "then we check sequel queries before launch",
             into: &matcher,
-            after: spoken + " deploy kates and kuber net ease clusters"
+            after: retakeTranscript
         )
         #expect(jumped >= aliasScript.characterCount - 2)
 
@@ -260,7 +268,7 @@ struct PromptMatcherTests {
     }
 
     @Test
-    func speechAliasesRespectLiteralCollisionAndScriptAbsenceNonInterference() {
+    func speechAliasesRespectLiteralCollisionSharedAliasNoBleedAndScriptAbsenceNonInterference() {
         let literalScript = PromptScript("Watch the sequel before writing SQL queries.")
         var matcher = PromptMatcher(source: literalScript, speechAliases: ["SQL": ["sequel"]])
         let afterLiteral = speak("watch the sequel", into: &matcher)
@@ -269,6 +277,20 @@ struct PromptMatcherTests {
         }!
         #expect(afterLiteral > 8)
         #expect(afterLiteral <= beforeOffset + 1)
+
+        // Shared multi-token alias must not bleed literal "alpha" onto "beta"
+        let sharedScript = PromptScript("Start with Alpha then speak Beta clearly.")
+        var sharedMatcher = PromptMatcher(
+            source: sharedScript,
+            speechAliases: ["Alpha": ["al pha"], "Beta": ["al pha"]]
+        )
+        let afterAlpha = speak("start with alpha", into: &sharedMatcher)
+        let betaOffset = sharedScript.text.range(of: "Beta").map {
+            sharedScript.text.distance(from: sharedScript.text.startIndex, to: $0.lowerBound)
+        }!
+        #expect(afterAlpha < betaOffset)
+        let afterShared = speak("then speak al pha clearly", into: &sharedMatcher, after: "start with alpha")
+        #expect(afterShared >= sharedScript.characterCount - 1)
 
         // Unrelated script must not be disrupted by aliases for absent terms
         let plain = PromptScript("Welcome back to our creator studio today.")

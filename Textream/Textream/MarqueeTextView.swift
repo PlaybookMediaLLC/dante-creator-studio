@@ -194,6 +194,7 @@ struct SpeechScrollView: View {
     @State private var containerHeight: CGFloat = 0
     @State private var isUserScrolling: Bool = false
     @State private var stableTopLineCenter: CGFloat?
+    @State private var stableLineZeroRubyOffset: CGFloat = 0
     @State private var stableLineAdvance: CGFloat?
     @State private var allowsNextBackwardTrackingUpdate = false
     @State private var hasAppliedTrackingTarget = false
@@ -707,8 +708,9 @@ struct SpeechScrollView: View {
             return rowHeight * 0.5 + fallbackAdvance
         }
 
-        return (stableTopLineCenter ?? rowHeight * 0.5)
-            + (stableLineAdvance ?? fallbackAdvance)
+        let baseTop = (stableTopLineCenter ?? rowHeight * 0.5)
+            - (stableTopLineCenter != nil ? stableLineZeroRubyOffset : 0)
+        return baseTop + (stableLineAdvance ?? fallbackAdvance)
     }
 
     /// Capture actual row geometry only when word 0 is visible so mid-script culled lines
@@ -732,7 +734,8 @@ struct SpeechScrollView: View {
             : PhoneticHintTypography.headroom(forBodyPointSize: font.pointSize)
         if stableTopLineCenter == nil, firstLine.wordIDs.contains(0) {
             let firstHasRuby = !phoneticHints.isEmpty && firstLine.wordIDs.contains { phoneticHints[$0] != nil }
-            stableTopLineCenter = firstLine.y - (firstHasRuby ? rubyHeadroom : 0)
+            stableTopLineCenter = firstLine.y
+            stableLineZeroRubyOffset = firstHasRuby ? rubyHeadroom : 0
         }
         if stableLineAdvance == nil, measuredLines.count > 1 {
             for index in 1..<measuredLines.count {
@@ -908,6 +911,7 @@ struct WordFlowLayout: View {
         let headingCount: Int
         let phoneticHintsCount: Int
         let phoneticHintsRevision: Int
+        let isTranslucentSurface: Bool
     }
 
     private final class LayoutCacheEntry {
@@ -958,7 +962,8 @@ struct WordFlowLayout: View {
             emphasisCount: currentEmphasisRanges.count,
             headingCount: currentChapterHeadings.count,
             phoneticHintsCount: phoneticHints.count,
-            phoneticHintsRevision: phoneticHintsRevision
+            phoneticHintsRevision: phoneticHintsRevision,
+            isTranslucentSurface: isTranslucentSurface
         )
 
         if let hitIndex = Self._cacheLRU.firstIndex(where: { entry in
@@ -1246,12 +1251,12 @@ struct WordFlowLayout: View {
                 isTracking: highlightWords
             )
             let hintColor = Color(red: rgb.red, green: rgb.green, blue: rgb.blue).opacity(opacity)
-            let maxHintWidth = max(reservedWidth ?? 0, min(containerWidth * 0.45, 260))
+            let maxHintWidth = min(containerWidth, max(reservedWidth ?? 0, min(containerWidth * 0.45, 260)))
 
             anchoredWord
                 .frame(
                     minWidth: reservedWidth,
-                    alignment: isRightToLeft ? .trailing : .leading
+                    alignment: .center
                 )
                 .overlay(alignment: .top) {
                     Text(hint)
@@ -1272,7 +1277,7 @@ struct WordFlowLayout: View {
                             }
                         }
                         .frame(maxWidth: maxHintWidth)
-                        .fixedSize(horizontal: true, vertical: true)
+                        .fixedSize(horizontal: false, vertical: true)
                         .offset(y: -(rubyHeadroom - 1))
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -1433,8 +1438,12 @@ struct WordFlowLayout: View {
 
         let hasHints = !phoneticHints.isEmpty
         let rubyAttrs: [NSAttributedString.Key: Any] = hasHints
-            ? [.font: NSFont.systemFont(ofSize: rubyFontSize, weight: .medium)]
+            ? [
+                .font: NSFont.systemFont(ofSize: rubyFontSize, weight: .medium),
+                .kern: rubyFontSize * 0.02
+            ]
             : [:]
+        let pillExtraPadding: CGFloat = isTranslucentSurface ? 10 : 0
         var rubyWidths: [String: CGFloat] = [:]
         var reservedHintWidths: [Int: CGFloat] = [:]
 
@@ -1475,8 +1484,8 @@ struct WordFlowLayout: View {
                     rubyWidths[hint] = w
                     measuredHint = w
                 }
-                let desired = measuredHint + PhoneticHintTypography.horizontalGutter
-                let maxReserved = max(wordWidth * 1.5, containerWidth * 0.45)
+                let desired = measuredHint + pillExtraPadding + PhoneticHintTypography.horizontalGutter
+                let maxReserved = min(containerWidth, max(wordWidth * 1.5, containerWidth * 0.45))
                 let capped = min(desired, maxReserved)
                 if capped > wordWidth {
                     layoutWidth = capped

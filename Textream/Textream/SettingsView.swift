@@ -2092,7 +2092,7 @@ struct SettingsView: View {
                 SettingsToggleRow(
                     title: "Show phonetic guides on teleprompter",
                     subtitle: "Display subtle phonetic pronunciation guides above matched custom dictionary terms.",
-                    icon: "character.phonetic",
+                    icon: "character.book.closed",
                     isOn: $settings.showPhoneticHints,
                     palette: palette
                 )

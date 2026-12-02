@@ -276,7 +276,9 @@ final class SpeechFollower {
     func stop(resetProgress: Bool = false) {
         pause()
         if resetProgress {
-            matcher.reset(source: source)
+            activeSpeechAliases = [:]
+            activeContextualTerms = []
+            matcher = PromptMatcher(source: source, smartRetakeEnabled: smartRetakeEnabled)
             recognizedCharacterCount = matcher.recognizedCharacterCount
             lastMatchEvent = .unchanged
             retakeCount = 0
@@ -514,11 +516,14 @@ final class SpeechFollower {
         contextualWords.reserveCapacity(limit)
 
         for term in activeContextualTerms {
-            let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let key = trimmed.lowercased()
+            let cleaned = PronunciationEntryLimits.sanitizeText(
+                term,
+                maxLength: PronunciationEntryLimits.maxContextualStringLength
+            )
+            guard !cleaned.isEmpty else { continue }
+            let key = cleaned.lowercased()
             if seenContextual.insert(key).inserted {
-                contextualWords.append(trimmed)
+                contextualWords.append(cleaned)
                 if contextualWords.count >= limit { return contextualWords }
             }
         }

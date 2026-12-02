@@ -64,7 +64,7 @@ class TextreamService: NSObject, ObservableObject {
 
     func refreshPronunciationHintsForActiveSession() {
         guard isPrompterActive else { return }
-        overlayController.refreshPronunciationHintsForCurrentContent()
+        overlayController.refreshPronunciationForActiveSession()
         externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
     }
 
