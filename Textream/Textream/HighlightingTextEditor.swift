@@ -314,6 +314,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
         coordinator.lastFont = font
 
         if documentChanged {
+            if textView.hasMarkedText() {
+                textView.unmarkText()
+            }
             coordinator.lastDocumentIdentity = documentIdentity
             coordinator.editorUndoManager.removeAllActions()
             coordinator.clearHoverAndBump(on: textView)
@@ -1182,16 +1185,56 @@ struct HighlightingTextEditor: NSViewRepresentable {
             showFindIndicator: Bool
         ) {
             defer { parent.onConsumeFocusRequest?(request.id) }
-            guard let textStorage = textView.textStorage, textStorage.length > 0 else { return }
-            guard let clamped = Self.clampedRange(request.utf16Range, length: textStorage.length) else { return }
+            if let expectedDoc = request.documentIdentity, expectedDoc != parent.documentIdentity {
+                return
+            }
+            guard !textView.hasMarkedText() else { return }
+            guard let textStorage = textView.textStorage else { return }
+            guard let resolved = SectionFocusTargetResolver.resolve(
+                utf16Range: request.utf16Range,
+                textLength: textStorage.length,
+                selectRange: request.selectRange
+            ) else {
+                return
+            }
+
+            let finalSelection: NSRange
+            if request.selectRange {
+                finalSelection = resolved.selectionRange
+            } else {
+                let snappedLoc = SectionFocusTargetResolver.snappedCaretLocation(
+                    resolved.selectionRange.location,
+                    in: textStorage.string as NSString
+                )
+                finalSelection = NSRange(location: snappedLoc, length: 0)
+            }
 
             textView.window?.makeFirstResponder(textView)
-            textView.setSelectedRange(clamped)
-            textView.scrollRangeToVisible(clamped)
-            if showFindIndicator {
-                textView.showFindIndicator(for: clamped)
+            if textStorage.length > 0 {
+                let scrollRange = resolved.scrollRange
+                textView.layoutManager?.ensureLayout(forCharacterRange: scrollRange)
+                textView.setSelectedRange(finalSelection)
+                textView.scrollRangeToVisible(scrollRange)
+                if showFindIndicator,
+                   let indicator = resolved.indicatorRange,
+                   indicator.length > 0,
+                   SpeakabilityUTF16Range.isValid(indicator, withinUTF16Length: textStorage.length) {
+                    textView.showFindIndicator(for: indicator)
+                }
+            } else {
+                textView.setSelectedRange(NSRange(location: 0, length: 0))
+                textView.scrollToBeginningOfDocument(nil)
             }
-            reportSelectionHasTextIfNeeded(clamped.length > 0)
+
+            let caretLoc = finalSelection.location
+            if parent.editorCaretPosition != caretLoc {
+                DispatchQueue.main.async { [weak self, weak textView] in
+                    guard let self else { return }
+                    guard textView == nil || textView?.selectedRange().location == caretLoc else { return }
+                    self.parent.editorCaretPosition = caretLoc
+                }
+            }
+            reportSelectionHasTextIfNeeded(resolved.hasSelection)
         }
 
         // MARK: - Styling & Range Helpers

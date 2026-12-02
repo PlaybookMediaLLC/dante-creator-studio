@@ -173,6 +173,9 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
             let documentChanged = lastDocumentIdentity != parent.documentIdentity
             if documentChanged {
+                if textView.markedTextRange != nil {
+                    textView.unmarkText()
+                }
                 lastDocumentIdentity = parent.documentIdentity
                 textView.undoManager?.removeAllActions()
                 fallbackUndoSnapshot = nil
@@ -582,18 +585,44 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
         func performFocus(_ request: SpeakabilityFocusRequest, on textView: UITextView) {
             defer { parent.onConsumeFocusRequest?(request.id) }
-            guard textView.markedTextRange == nil, textView.textStorage.length > 0 else { return }
-            let clamped = SpeakabilityUTF16Range.clamped(
-                request.utf16Range,
-                withinUTF16Length: textView.textStorage.length
-            )
-            guard clamped.length > 0 else { return }
+            if let expectedDoc = request.documentIdentity, expectedDoc != parent.documentIdentity {
+                return
+            }
+            guard textView.markedTextRange == nil else { return }
+            let storageLength = textView.textStorage.length
+            guard let resolved = SectionFocusTargetResolver.resolve(
+                utf16Range: request.utf16Range,
+                textLength: storageLength,
+                selectRange: request.selectRange
+            ) else {
+                return
+            }
+
+            let finalSelection: NSRange
+            if request.selectRange {
+                finalSelection = resolved.selectionRange
+            } else {
+                let snappedLoc = SectionFocusTargetResolver.snappedCaretLocation(
+                    resolved.selectionRange.location,
+                    in: textView.textStorage.string as NSString
+                )
+                finalSelection = NSRange(location: snappedLoc, length: 0)
+            }
+
             // Never call becomeFirstResponder() here so keyboard focus policy stays intact.
             isUpdatingFromSwiftUI = true
-            textView.selectedRange = clamped
-            textView.scrollRangeToVisible(clamped)
+            textView.layoutIfNeeded()
+            textView.selectedRange = finalSelection
+            if storageLength > 0 {
+                textView.scrollRangeToVisible(resolved.scrollRange)
+            } else {
+                textView.setContentOffset(.zero, animated: false)
+            }
             isUpdatingFromSwiftUI = false
-            reportSelectionState(hasSelection: true, selectionRange: clamped)
+            reportSelectionState(
+                hasSelection: resolved.hasSelection,
+                selectionRange: resolved.hasSelection ? finalSelection : nil
+            )
         }
 
         // MARK: - Focus & Highlighting Internals
