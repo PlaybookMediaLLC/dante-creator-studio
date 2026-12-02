@@ -399,6 +399,18 @@ class EntitlementAndManifestTests(unittest.TestCase):
             reasons = set(file_ts_entry.get("NSPrivacyAccessedAPITypeReasons", []))
             self.assertTrue({"C617.1", "3B52.1", "DDA9.1"}.issubset(reasons), f"Missing required reasons in {rel}: {reasons}")
 
+    def test_release_workflow_permissions_support_semantic_release_dry_run_and_publish(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertIn("permissions:\n  contents: read\n", workflow)
+        plan_block = workflow.split("  plan-release:\n", 1)[1].split("\n  build-macos:\n", 1)[0]
+        self.assertIn(
+            "    permissions:\n      contents: write\n",
+            plan_block,
+            "plan-release runs semantic-release --dry-run (git push --dry-run) and requires contents: write",
+        )
+        publish_block = workflow.split("  semantic-release:\n", 1)[1]
+        self.assertIn("    permissions:\n      contents: write\n      issues: write\n      pull-requests: write\n", publish_block)
+
 
 if __name__ == "__main__":
     unittest.main()
