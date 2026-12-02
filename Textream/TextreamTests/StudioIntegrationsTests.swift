@@ -658,7 +658,7 @@ final class StudioIntegrationsTests: XCTestCase {
         transport.enqueueString("""
         {"op":0,"d":{"obsWebSocketVersion":"5.3.0","rpcVersion":1}}
         """)
-        await yieldMainActor(cycles: 6)
+        await waitUntil { transport.sentMessages.count >= 1 }
         XCTAssertEqual(transport.sentMessages.count, 1)
         XCTAssertTrue(transport.sentMessages[0].contains("\"op\":1"))
 
@@ -666,7 +666,7 @@ final class StudioIntegrationsTests: XCTestCase {
         transport.enqueueString("""
         {"op":2,"d":{"negotiatedRpcVersion":1}}
         """)
-        await yieldMainActor(cycles: 8)
+        await waitUntil { client.state == .connected("127.0.0.1") && transport.sentMessages.count >= 2 }
         XCTAssertEqual(client.state, .connected("127.0.0.1"))
         XCTAssertEqual(transport.sentMessages.count, 2)
         let getStatusReqId = extractRequestID(from: transport.sentMessages[1])
@@ -677,7 +677,7 @@ final class StudioIntegrationsTests: XCTestCase {
         transport.enqueueString("""
         {"op":5,"d":{"eventType":"RecordStateChanged","eventData":{"outputActive":true,"outputState":"OBS_WEBSOCKET_OUTPUT_STARTED"}}}
         """)
-        await yieldMainActor(cycles: 5)
+        await waitUntil { client.isOBSRecording && startedTimestamps == [125.0] }
         XCTAssertTrue(client.isOBSRecording)
         XCTAssertEqual(startedTimestamps, [125.0])
 
@@ -691,7 +691,7 @@ final class StudioIntegrationsTests: XCTestCase {
         let stopTask = Task { @MainActor in
             try await client.stopRecord()
         }
-        await yieldMainActor(cycles: 4)
+        await waitUntil { transport.sentMessages.contains(where: { $0.contains("\"StopRecord\"") }) }
         let stopMessage = try XCTUnwrap(transport.sentMessages.last(where: { $0.contains("\"StopRecord\"") }))
         let stopReqId = try XCTUnwrap(extractRequestID(from: stopMessage))
         transport.enqueueString("""
@@ -706,7 +706,7 @@ final class StudioIntegrationsTests: XCTestCase {
         let authClient = OBSWebSocketClient(transportFactory: { _ in authTransport })
         authClient.connect(host: "127.0.0.1", port: 4455, password: "wrong")
         authTransport.failNextReceive(URLError(.networkConnectionLost))
-        await yieldMainActor(cycles: 8)
+        await waitUntil { authClient.state == .error("Authentication failed") }
         XCTAssertEqual(authClient.state, .error("Authentication failed"))
 
         client.disconnect()
@@ -1034,6 +1034,16 @@ final class StudioIntegrationsTests: XCTestCase {
     private func yieldMainActor(cycles: Int) async {
         for _ in 0..<cycles {
             await Task.yield()
+        }
+    }
+
+    @MainActor
+    private func waitUntil(timeoutSeconds: Double = 2.0, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while !condition() && Date() < deadline {
+            await Task.yield()
+            if condition() { break }
+            try? await Task.sleep(nanoseconds: 5_000_000)
         }
     }
 

@@ -60,7 +60,7 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
     }
 
     private struct LockState: @unchecked Sendable {
-        var synthesizer: AVSpeechSynthesizer = AVSpeechSynthesizer()
+        var synthesizer: AVSpeechSynthesizer?
         var activeRequestID: UUID?
         var activeRenderHandle: ActiveRenderHandle?
         var cancelledRequestIDs: Set<UUID> = []
@@ -77,15 +77,13 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
     public init(renderTimeoutSeconds: TimeInterval = AppleSpeechEngine.defaultRenderTimeoutSeconds) {
         self.renderTimeoutSeconds = renderTimeoutSeconds
         super.init()
-        lock.withLockUnchecked { st in
-            st.synthesizer.delegate = self
-        }
     }
 
     deinit {
-        let cleanup = lock.withLockUnchecked { st -> (AVSpeechSynthesizer, ActiveRenderHandle?, CheckedContinuation<Void, Error>?) in
+        let cleanup = lock.withLockUnchecked { st -> (AVSpeechSynthesizer?, ActiveRenderHandle?, CheckedContinuation<Void, Error>?) in
             let synth = st.synthesizer
-            synth.delegate = nil
+            synth?.delegate = nil
+            st.synthesizer = nil
             let render = st.activeRenderHandle
             let live = st.liveContinuation
             st.activeRenderHandle = nil
@@ -94,7 +92,7 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
             st.activeLiveUtteranceID = nil
             return (synth, render, live)
         }
-        cleanup.0.stopSpeaking(at: .immediate)
+        cleanup.0?.stopSpeaking(at: .immediate)
         cleanup.1?.finish(.failure(SpeechSynthesisError.cancelled))
         cleanup.2?.resume(throwing: SpeechSynthesisError.cancelled)
     }
@@ -202,10 +200,8 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
             let render = st.activeRenderHandle
             st.activeRenderHandle = nil
             let oldSynth = st.synthesizer
-            oldSynth.delegate = nil
-            let fresh = AVSpeechSynthesizer()
-            fresh.delegate = self
-            st.synthesizer = fresh
+            oldSynth?.delegate = nil
+            st.synthesizer = nil
             return (oldSynth, render)
         }
         extracted.0?.stopSpeaking(at: .immediate)
@@ -213,7 +209,7 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
     }
 
     public nonisolated func preempt(reason: PreemptionReason) {
-        let extracted = lock.withLockUnchecked { st -> (AVSpeechSynthesizer, ActiveRenderHandle?, CheckedContinuation<Void, Error>?) in
+        let extracted = lock.withLockUnchecked { st -> (AVSpeechSynthesizer?, ActiveRenderHandle?, CheckedContinuation<Void, Error>?) in
             st.generation &+= 1
             st.activeRequestID = nil
             let render = st.activeRenderHandle
@@ -223,13 +219,11 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
             st.liveWordCallback = nil
             st.activeLiveUtteranceID = nil
             let oldSynth = st.synthesizer
-            oldSynth.delegate = nil
-            let fresh = AVSpeechSynthesizer()
-            fresh.delegate = self
-            st.synthesizer = fresh
+            oldSynth?.delegate = nil
+            st.synthesizer = nil
             return (oldSynth, render, live)
         }
-        extracted.0.stopSpeaking(at: .immediate)
+        extracted.0?.stopSpeaking(at: .immediate)
         extracted.1?.finish(.failure(SpeechSynthesisError.resourcePreempted(reason)))
         extracted.2?.resume(throwing: SpeechSynthesisError.resourcePreempted(reason))
     }
@@ -251,10 +245,10 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
 
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let (oldSynth, freshSynth, prevCont) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer, AVSpeechSynthesizer, CheckedContinuation<Void, Error>?) in
+                let (oldSynth, freshSynth, prevCont) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer?, AVSpeechSynthesizer, CheckedContinuation<Void, Error>?) in
                     let prev = st.liveContinuation
                     let prevSynth = st.synthesizer
-                    prevSynth.delegate = nil
+                    prevSynth?.delegate = nil
 
                     let fresh = AVSpeechSynthesizer()
                     fresh.delegate = self
@@ -265,7 +259,7 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
                     return (prevSynth, fresh, prev)
                 }
                 // Strictly outside OSAllocatedUnfairLock to avoid re-entrant delegate deadlock
-                oldSynth.stopSpeaking(at: .immediate)
+                oldSynth?.stopSpeaking(at: .immediate)
                 prevCont?.resume(throwing: SpeechSynthesisError.cancelled)
                 freshSynth.speak(utterance)
             }
@@ -275,19 +269,17 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
     }
 
     public nonisolated func stopLivePlayback() {
-        let (oldSynth, cont) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer, CheckedContinuation<Void, Error>?) in
+        let (oldSynth, cont) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer?, CheckedContinuation<Void, Error>?) in
             let prev = st.liveContinuation
             st.liveContinuation = nil
             st.liveWordCallback = nil
             st.activeLiveUtteranceID = nil
             let old = st.synthesizer
-            old.delegate = nil
-            let fresh = AVSpeechSynthesizer()
-            fresh.delegate = self
-            st.synthesizer = fresh
+            old?.delegate = nil
+            st.synthesizer = nil
             return (old, prev)
         }
-        oldSynth.stopSpeaking(at: .immediate)
+        oldSynth?.stopSpeaking(at: .immediate)
         cont?.resume(throwing: SpeechSynthesisError.cancelled)
     }
 
@@ -528,16 +520,25 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
                 }
                 handle.attach(continuation: continuation, timeoutTask: timeoutTask)
 
-                let (synth, generation, alreadyCancelled) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer, UInt64, Bool) in
+                let (synth, generation, alreadyCancelled) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer?, UInt64, Bool) in
                     if st.cancelledRequestIDs.remove(requestID) != nil || Task.isCancelled {
-                        return (st.synthesizer, st.generation, true)
+                        return (nil, st.generation, true)
+                    }
+                    let activeSynth: AVSpeechSynthesizer
+                    if let existing = st.synthesizer {
+                        activeSynth = existing
+                    } else {
+                        let created = AVSpeechSynthesizer()
+                        created.delegate = self
+                        st.synthesizer = created
+                        activeSynth = created
                     }
                     st.activeRequestID = requestID
                     st.activeRenderHandle = handle
-                    return (st.synthesizer, st.generation, false)
+                    return (activeSynth, st.generation, false)
                 }
 
-                if alreadyCancelled {
+                guard !alreadyCancelled, let synth else {
                     handle.finish(.failure(SpeechSynthesisError.cancelled))
                     return
                 }
