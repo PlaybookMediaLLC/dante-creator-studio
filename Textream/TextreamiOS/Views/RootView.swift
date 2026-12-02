@@ -21,7 +21,6 @@ struct RootView: View {
     @State private var languageSuggestions = SpeechLanguageSuggestionCoordinator()
     @State private var foldLayout: PromptFoldLayout?
     @State private var tableRead = TableReadController()
-    @State private var pronunciationDictionary = PronunciationDictionaryPersistence().load()
 
     // View-local Speakability state (independent from ExpandedScriptEditor)
     @State private var speakabilityReport: SpeakabilityReport = .empty()
@@ -29,6 +28,8 @@ struct RootView: View {
     @State private var speakabilityFormatRequest: SpeakabilityFormatCommand?
     @State private var speakabilityUndoRequestID: UUID?
     @State private var speakabilityFocusRequest: SpeakabilityFocusRequest?
+    @State private var sectionBreakdownCache = SectionBreakdownCacheBox()
+    @State private var lastSelectedSectionID: String?
     @State private var inspectedDiagnostic: SpeakabilityDiagnostic?
     @State private var editorHasSelection = false
     @State private var capturedSelectionRange: NSRange?
@@ -38,6 +39,8 @@ struct RootView: View {
     @State private var formatUndoCanUndo = false
     @State private var formatUndoTask: Task<Void, Never>?
     @State private var lastFormattedScript: String?
+    @State private var slashSession = SlashCommandSessionState()
+    @State private var snippetDraftTrigger: String? = nil
 
     init(model: AppModel, initialShowSpeakabilitySheet: Bool = false) {
         self.model = model
@@ -214,6 +217,7 @@ struct RootView: View {
                         model.lineSpacingMultiplier = settings.lineSpacingMultiplier
                         model.eyeLineIndicatorStyle = settings.eyeLineIndicatorStyle
                         model.smartTextFit = settings.smartTextFit
+                        model.showPhoneticHints = settings.showPhoneticHints
                     },
                     onCaptureSettingsChanged: { rigSettings in
                         model.applyCaptureRigSettings(rigSettings)
@@ -260,12 +264,9 @@ struct RootView: View {
                     scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
                     pages: model.activePages,
                     targetWPM: model.activeTargetWPM,
-                    dictionary: pronunciationDictionary,
+                    dictionary: model.pronunciationDictionary,
                     onAddPronunciationAlias: { entry in
-                        var updated = pronunciationDictionary
-                        updated.upsert(entry, mergeAliasesOnly: true)
-                        pronunciationDictionary = updated
-                        PronunciationDictionaryPersistence().save(updated)
+                        model.upsertPronunciationEntry(entry, mergeAliasesOnly: true)
                     },
                     onStartProductionShoot: { handoff in
                         model.setActiveTargetWPM(handoff.targetWPM)
@@ -279,9 +280,12 @@ struct RootView: View {
                     scriptID: model.selectedScriptID,
                     rawScriptText: model.activePages.joined(separator: "\n\n"),
                     localeIdentifier: model.effectiveSpeechLocaleIdentifier,
-                    dictionary: $pronunciationDictionary,
+                    dictionary: Binding(
+                        get: { model.pronunciationDictionary },
+                        set: { _ in }
+                    ),
                     onSave: { updated in
-                        PronunciationDictionaryPersistence().save(updated)
+                        model.savePronunciationDictionary(updated)
                     }
                 )
                 .preferredColorScheme(model.appAppearance.colorScheme)
@@ -292,12 +296,27 @@ struct RootView: View {
                     scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
                     pages: model.activePages,
                     localeIdentifier: model.effectiveSpeechLocaleIdentifier,
-                    dictionary: pronunciationDictionary,
+                    dictionary: model.pronunciationDictionary,
                     speakerAssignments: model.activeScript?.speakerVoiceAssignments,
                     installedModelRevision: "kokoro-v3",
                     onExportCompleted: nil
                 )
                 .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $model.isShowingSnippetsSheet, onDismiss: {
+                snippetDraftTrigger = nil
+            }) {
+                StudioSnippetsSheet(
+                    model: model,
+                    initialCreateTrigger: snippetDraftTrigger,
+                    onInsertSnippet: { snippet in
+                        appendSnippetToInlineScript(snippet)
+                    }
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .onChange(of: editorDocumentIdentity) { _, _ in
+                slashSession.resetForDocumentChange()
             }
             .onChange(of: tableRead.activePageIndex) { _, pageIndex in
                 guard tableRead.isPlaying, pageIndex != model.currentPageIndex else { return }
@@ -358,16 +377,20 @@ struct RootView: View {
                 speakabilityFormatRequest = nil
                 speakabilityUndoRequestID = nil
                 speakabilityFocusRequest = nil
+                lastSelectedSectionID = nil
                 editorHasSelection = false
                 capturedSelectionRange = nil
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
             }
-            .onChange(of: model.selectedPageIndex) { _, _ in
+            .onChange(of: model.selectedPageIndex) { _, newIndex in
                 inspectedDiagnostic = nil
                 dismissFormatUndoBanner()
                 speakabilityFormatRequest = nil
                 speakabilityUndoRequestID = nil
-                speakabilityFocusRequest = nil
+                if speakabilityFocusRequest?.targetPageIndex != newIndex {
+                    speakabilityFocusRequest = nil
+                    lastSelectedSectionID = nil
+                }
                 editorHasSelection = false
                 capturedSelectionRange = nil
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
@@ -599,8 +622,44 @@ struct RootView: View {
         .accessibilityIdentifier("settingsButton")
     }
 
+    private func jumpToSection(_ segment: SectionDurationSegment) {
+        guard model.activePages.indices.contains(segment.pageIndex) else { return }
+        if segment.pageIndex != model.selectedPageIndex, model.activeScript == nil {
+            return
+        }
+        tableRead.stop()
+        lastSelectedSectionID = segment.id
+        let targetDocIdentity = "\(model.selectedScriptID.uuidString)#\(segment.pageIndex)"
+        speakabilityFocusRequest = SpeakabilityFocusRequest(
+            utf16Range: segment.utf16Range,
+            diagnosticHeadline: segment.title,
+            selectRange: false,
+            targetPageIndex: segment.pageIndex,
+            documentIdentity: targetDocIdentity
+        )
+        if model.selectedPageIndex != segment.pageIndex {
+            model.selectPage(at: segment.pageIndex)
+        }
+        let pageClause = model.activePages.count > 1 ? ", page \(segment.pageIndex + 1)" : ""
+        let announcement = "Jumped to \(segment.title)\(pageClause), \(segment.spokenAccessibilityDuration)"
+        UIAccessibility.post(notification: .announcement, argument: announcement)
+    }
+
     private var editorPanel: some View {
-        let metrics = model.scriptMetrics
+        let breakdown = sectionBreakdownCache.breakdown(
+            pages: model.activePages,
+            pageTitles: model.activePageTitles,
+            wordsPerMinute: model.activeTargetWPM,
+            targetDurationSeconds: model.activePreset?.targetDurationSeconds
+        )
+        let metrics = breakdown.aggregateMetrics
+        let activeSegID: String? = {
+            if let lastID = lastSelectedSectionID,
+               breakdown.segments.contains(where: { $0.id == lastID && $0.pageIndex == model.selectedPageIndex }) {
+                return lastID
+            }
+            return breakdown.activeSegmentID(pageIndex: model.selectedPageIndex, caretUTF16Offset: nil)
+        }()
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Button {
@@ -734,6 +793,19 @@ struct RootView: View {
                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
 
+            if breakdown.shouldDisplayBar {
+                SectionRuntimeBudgetBar(
+                    breakdown: breakdown,
+                    activeSegmentID: activeSegID,
+                    showOverBudgetBadge: false,
+                    compact: true,
+                    onSelectSegment: { segment in
+                        jumpToSection(segment)
+                    }
+                )
+                .equatable()
+            }
+
             ZStack(alignment: .bottom) {
                 BracketHighlightingTextEditor(
                     text: $model.script,
@@ -783,12 +855,55 @@ struct RootView: View {
                         inspectedDiagnostic = nil
                         isInlineScriptEditorFocused = false
                         isShowingSpeakabilitySheet = true
+                    },
+                    isSlashMenuOpen: !model.isShowingSnippetsSheet
+                        && (slashSession.activeMatch.map { !model.filteredSnippets(query: $0.query).isEmpty } ?? false),
+                    slashInsertRequest: slashSession.pendingInsertCommand,
+                    onSlashMatchChanged: { match in
+                        slashSession.updateMatch(match)
+                        if let active = slashSession.activeMatch {
+                            slashSession.clampSelection(matchCount: model.filteredSnippets(query: active.query).count)
+                        }
+                    },
+                    onSlashKeyCommand: { event in
+                        handleInlineSlashKeyCommand(event)
+                    },
+                    onConsumeSlashInsertRequest: { id in
+                        if slashSession.pendingInsertCommand?.id == id {
+                            slashSession.pendingInsertCommand = nil
+                        }
+                    },
+                    onAccessibilityInsertSnippet: {
+                        snippetDraftTrigger = nil
+                        isInlineScriptEditorFocused = false
+                        model.isShowingSnippetsSheet = true
                     }
                 )
                 .padding(2)
                 .frame(maxWidth: .infinity, minHeight: 110, maxHeight: .infinity)
 
-                if let summary = formatUndoSummary {
+                if let activeMatch = slashSession.activeMatch, !model.isShowingSnippetsSheet {
+                    let matches = model.filteredSnippets(query: activeMatch.query)
+                    SlashCommandTrayView(
+                        query: activeMatch.query,
+                        matches: matches,
+                        selectedIndex: min(slashSession.selectedIndex, max(0, matches.count - 1)),
+                        onSelect: { snippet in
+                            slashSession.requestInsertion(of: snippet, documentIdentity: editorDocumentIdentity)
+                        },
+                        onCreateWithTrigger: { query in
+                            slashSession.dismiss(suppressCurrentToken: false)
+                            snippetDraftTrigger = query
+                            isInlineScriptEditorFocused = false
+                            model.isShowingSnippetsSheet = true
+                        },
+                        onDismiss: {
+                            slashSession.dismiss()
+                        }
+                    )
+                    .padding(.bottom, 4)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                } else if let summary = formatUndoSummary {
                     SpeakabilityEditorOverlayPill(
                         content: .formatUndo(summary: summary, canUndo: formatUndoCanUndo),
                         onInspectAll: nil,
@@ -817,6 +932,7 @@ struct RootView: View {
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: inspectedDiagnostic?.id)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatUndoSummary)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: slashSession.isOpen)
 
             editorBottomUtilityBar
         }
@@ -830,6 +946,41 @@ struct RootView: View {
         .onDrop(of: ScriptImportFormat.allowedContentTypes, isTargeted: $isDroppingDocument) { providers in
             handleDroppedDocumentProviders(providers)
         }
+    }
+
+    private func handleInlineSlashKeyCommand(_ event: SlashCommandKeyEvent) -> Bool {
+        guard let activeMatch = slashSession.activeMatch else { return false }
+        let matches = model.filteredSnippets(query: activeMatch.query)
+        switch event {
+        case .moveUp:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: -1, matchCount: matches.count)
+            return true
+        case .moveDown:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: 1, matchCount: matches.count)
+            return true
+        case .confirm:
+            guard !matches.isEmpty else {
+                slashSession.dismiss(suppressCurrentToken: false)
+                return false
+            }
+            let idx = min(slashSession.selectedIndex, matches.count - 1)
+            slashSession.requestInsertion(of: matches[idx], documentIdentity: editorDocumentIdentity)
+            return true
+        case .dismiss:
+            slashSession.dismiss()
+            return true
+        }
+    }
+
+    private func appendSnippetToInlineScript(_ snippet: StudioSnippet) {
+        guard !snippet.insertionText.isEmpty else { return }
+        slashSession.dismiss(suppressCurrentToken: false)
+        slashSession.pendingInsertCommand = SlashSnippetInsertCommand(
+            documentIdentity: editorDocumentIdentity,
+            snippet: snippet
+        )
     }
 
     private func handleDroppedDocumentProviders(_ providers: [NSItemProvider]) -> Bool {
@@ -924,7 +1075,7 @@ struct RootView: View {
         tableRead.startTableRead(
             scriptID: model.selectedScriptID,
             pages: model.activePages,
-            dictionary: pronunciationDictionary
+            dictionary: model.pronunciationDictionary
         )
         UIAccessibility.post(notification: .announcement, argument: "Started Table Read")
     }
@@ -1040,12 +1191,45 @@ struct RootView: View {
         .accessibilityIdentifier("iosAudioStudioMenuButton")
     }
 
+    private func iosSnippetsButton(compact: Bool, allowWrapping: Bool = false) -> some View {
+        Button {
+            snippetDraftTrigger = nil
+            isInlineScriptEditorFocused = false
+            model.isShowingSnippetsSheet = true
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "text.badge.plus")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                if !compact {
+                    Text("Snippets")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(allowWrapping ? nil : 1)
+                        .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
+                }
+            }
+            .padding(.horizontal, compact ? 10 : 10)
+            .padding(.vertical, allowWrapping ? 8 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Studio Snippets")
+        .accessibilityIdentifier("iosSnippetsButton")
+    }
+
     @ViewBuilder
     private var editorBottomUtilityBar: some View {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 8) {
                 if !canFormatScript {
-                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                    Text("Use [cues], **bold**, # chapters, and / snippets. Cues and chapter headers are skipped while following your voice.")
                         .font(.caption2)
                         .foregroundStyle(palette.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1057,6 +1241,7 @@ struct RootView: View {
                     rambleButton(allowWrapping: true)
                     formatForTeleprompterButton(compact: false, allowWrapping: true)
                 }
+                iosSnippetsButton(compact: false, allowWrapping: true)
                 iosTableReadButton(compact: false, allowWrapping: true)
                 iosAudioStudioMenu(compact: false, allowWrapping: true)
             }
@@ -1064,23 +1249,25 @@ struct RootView: View {
         } else if !canFormatScript {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                    Text("Use [cues], **bold**, # chapters, and / snippets. Cues and chapter headers are skipped while following your voice.")
                         .font(.caption2)
                         .foregroundStyle(palette.textTertiary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
+                    iosSnippetsButton(compact: true)
                     iosTableReadButton(compact: true)
                     iosAudioStudioMenu(compact: false)
                     rambleButton(allowWrapping: false)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Use [cues], **bold**, and # chapters. Cues and chapter headers are skipped while following your voice.")
+                    Text("Use [cues], **bold**, # chapters, and / snippets. Cues and chapter headers are skipped while following your voice.")
                         .font(.caption2)
                         .foregroundStyle(palette.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
+                        iosSnippetsButton(compact: false)
                         iosTableReadButton(compact: false)
                         iosAudioStudioMenu(compact: false)
                         Spacer(minLength: 4)
@@ -1095,13 +1282,14 @@ struct RootView: View {
                     if model.speakabilityLinterEnabled {
                         speakabilityPillButton(compact: false)
                     } else {
-                        Text("Use [cues], **bold**, # chapters")
+                        Text("Use [cues], **bold**, # chapters, / snippets")
                             .font(.caption2)
                             .foregroundStyle(palette.textTertiary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     Spacer(minLength: 4)
+                    iosSnippetsButton(compact: false)
                     iosTableReadButton(compact: true)
                     iosAudioStudioMenu(compact: false)
                     rambleButton(allowWrapping: false)
@@ -1114,6 +1302,7 @@ struct RootView: View {
                         speakabilityPillButton(compact: true)
                     }
                     Spacer(minLength: 4)
+                    iosSnippetsButton(compact: true)
                     iosTableReadButton(compact: true)
                     iosAudioStudioMenu(compact: true)
                     rambleButton(allowWrapping: false)
@@ -1726,6 +1915,8 @@ private struct ExpandedScriptEditor: View {
     @State private var speakabilityFormatRequest: SpeakabilityFormatCommand?
     @State private var speakabilityUndoRequestID: UUID?
     @State private var speakabilityFocusRequest: SpeakabilityFocusRequest?
+    @State private var sectionBreakdownCache = SectionBreakdownCacheBox()
+    @State private var lastSelectedSectionID: String?
     @State private var inspectedDiagnostic: SpeakabilityDiagnostic?
     @State private var editorHasSelection = false
     @State private var capturedSelectionRange: NSRange?
@@ -1734,6 +1925,9 @@ private struct ExpandedScriptEditor: View {
     @State private var formatUndoCanUndo = false
     @State private var formatUndoTask: Task<Void, Never>?
     @State private var lastFormattedDraft: String?
+    @State private var slashSession = SlashCommandSessionState()
+    @State private var isShowingSnippetsSheet = false
+    @State private var snippetDraftTrigger: String? = nil
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -1831,28 +2025,92 @@ private struct ExpandedScriptEditor: View {
         .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
     }
 
+    private func jumpToSection(_ segment: SectionDurationSegment) {
+        lastSelectedSectionID = segment.id
+        speakabilityFocusRequest = SpeakabilityFocusRequest(
+            utf16Range: segment.utf16Range,
+            diagnosticHeadline: segment.title,
+            selectRange: false,
+            targetPageIndex: model.selectedPageIndex,
+            documentIdentity: editorDocumentIdentity
+        )
+        let announcement = "Jumped to \(segment.title), \(segment.spokenAccessibilityDuration)"
+        UIAccessibility.post(notification: .announcement, argument: announcement)
+    }
+
     var body: some View {
-        let metrics = ScriptMetrics.measure(text: draft, wordsPerMinute: model.activeTargetWPM)
+        let activePageTitle = model.titleForActivePage(at: model.selectedPageIndex).map { [$0] } ?? []
+        let breakdown = sectionBreakdownCache.breakdown(
+            pages: [draft],
+            pageTitles: activePageTitle,
+            wordsPerMinute: model.activeTargetWPM,
+            targetDurationSeconds: model.activePreset?.targetDurationSeconds
+        )
+        let metrics = breakdown.aggregateMetrics
+        let multiPageOverrunLabel: String? = {
+            guard model.activePages.count > 1,
+                  let target = model.activePreset?.targetDurationSeconds,
+                  target > 0 else {
+                return nil
+            }
+            var combinedPages = model.activePages
+            if combinedPages.indices.contains(model.selectedPageIndex) {
+                combinedPages[model.selectedPageIndex] = draft
+            }
+            let totalMetrics = ScriptMetrics.measure(pages: combinedPages, wordsPerMinute: model.activeTargetWPM)
+            guard totalMetrics.estimatedSeconds > target else { return nil }
+            let over = totalMetrics.estimatedSeconds - target
+            return "All pages: +\(over)s over \(ScriptMetrics.formattedDuration(seconds: target))"
+        }()
+        let headerSummaryText: String = {
+            if model.activePages.count > 1 {
+                let pageNum = min(model.selectedPageIndex + 1, model.activePages.count)
+                return "P\(pageNum)/\(model.activePages.count) · \(metrics.summaryLabel)"
+            }
+            return metrics.summaryLabel
+        }()
+        let activeSegID: String? = {
+            if let lastID = lastSelectedSectionID,
+               breakdown.segments.contains(where: { $0.id == lastID }) {
+                return lastID
+            }
+            return breakdown.segments.first?.id
+        }()
         NavigationStack {
             VStack(spacing: 8) {
                 Group {
                     if dynamicTypeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(metrics.summaryLabel)
+                            Text(headerSummaryText)
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(palette.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
+                            if let multiPageOverrunLabel {
+                                Text(multiPageOverrunLabel)
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(palette.statusDanger)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             expandedUtilityButtons
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 8) {
-                                Text(metrics.summaryLabel)
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(palette.textSecondary)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(headerSummaryText)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    if let multiPageOverrunLabel {
+                                        Text(multiPageOverrunLabel)
+                                            .font(.caption2.monospacedDigit().weight(.semibold))
+                                            .foregroundStyle(palette.statusDanger)
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                    }
+                                }
 
                                 Spacer(minLength: 4)
 
@@ -1860,10 +2118,16 @@ private struct ExpandedScriptEditor: View {
                             }
 
                             VStack(alignment: .leading, spacing: 8) {
-                                Text(metrics.summaryLabel)
+                                Text(headerSummaryText)
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(palette.textSecondary)
                                     .lineLimit(1)
+                                if let multiPageOverrunLabel {
+                                    Text(multiPageOverrunLabel)
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(palette.statusDanger)
+                                        .lineLimit(1)
+                                }
                                 HStack(spacing: 8) {
                                     expandedUtilityButtons
                                     Spacer(minLength: 0)
@@ -1888,6 +2152,20 @@ private struct ExpandedScriptEditor: View {
                     )
                     .padding(.horizontal, 12)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                }
+
+                if breakdown.shouldDisplayBar {
+                    SectionRuntimeBudgetBar(
+                        breakdown: breakdown,
+                        activeSegmentID: activeSegID,
+                        showOverBudgetBadge: true,
+                        compact: true,
+                        onSelectSegment: { segment in
+                            jumpToSection(segment)
+                        }
+                    )
+                    .equatable()
+                    .padding(.horizontal, 14)
                 }
 
                 ZStack(alignment: .bottom) {
@@ -1938,6 +2216,28 @@ private struct ExpandedScriptEditor: View {
                             inspectedDiagnostic = nil
                             isEditorFocused = false
                             isShowingSpeakabilitySheet = true
+                        },
+                        isSlashMenuOpen: !isShowingSnippetsSheet
+                            && (slashSession.activeMatch.map { !model.filteredSnippets(query: $0.query).isEmpty } ?? false),
+                        slashInsertRequest: slashSession.pendingInsertCommand,
+                        onSlashMatchChanged: { match in
+                            slashSession.updateMatch(match)
+                            if let active = slashSession.activeMatch {
+                                slashSession.clampSelection(matchCount: model.filteredSnippets(query: active.query).count)
+                            }
+                        },
+                        onSlashKeyCommand: { event in
+                            handleExpandedSlashKeyCommand(event)
+                        },
+                        onConsumeSlashInsertRequest: { id in
+                            if slashSession.pendingInsertCommand?.id == id {
+                                slashSession.pendingInsertCommand = nil
+                            }
+                        },
+                        onAccessibilityInsertSnippet: {
+                            snippetDraftTrigger = nil
+                            isEditorFocused = false
+                            isShowingSnippetsSheet = true
                         }
                     )
                     .scrollDismissesKeyboard(.interactively)
@@ -1945,7 +2245,29 @@ private struct ExpandedScriptEditor: View {
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    if let summary = formatUndoSummary {
+                    if let activeMatch = slashSession.activeMatch, !isShowingSnippetsSheet {
+                        let matches = model.filteredSnippets(query: activeMatch.query)
+                        SlashCommandTrayView(
+                            query: activeMatch.query,
+                            matches: matches,
+                            selectedIndex: min(slashSession.selectedIndex, max(0, matches.count - 1)),
+                            onSelect: { snippet in
+                                slashSession.requestInsertion(of: snippet, documentIdentity: editorDocumentIdentity)
+                            },
+                            onCreateWithTrigger: { query in
+                                slashSession.dismiss(suppressCurrentToken: false)
+                                snippetDraftTrigger = query
+                                isEditorFocused = false
+                                isShowingSnippetsSheet = true
+                            },
+                            onDismiss: {
+                                slashSession.dismiss()
+                            }
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    } else if let summary = formatUndoSummary {
                         SpeakabilityEditorOverlayPill(
                             content: .formatUndo(summary: summary, canUndo: formatUndoCanUndo),
                             onInspectAll: nil,
@@ -1977,6 +2299,7 @@ private struct ExpandedScriptEditor: View {
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: inspectedDiagnostic?.id)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatUndoSummary)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: slashSession.isOpen)
             }
             .background(AppBackground().ignoresSafeArea())
             .navigationTitle(model.activeScript?.displayTitle ?? "Edit Script")
@@ -1991,6 +2314,13 @@ private struct ExpandedScriptEditor: View {
                 }
 
                 ToolbarItemGroup(placement: .keyboard) {
+                    Button {
+                        snippetDraftTrigger = nil
+                        isEditorFocused = false
+                        isShowingSnippetsSheet = true
+                    } label: {
+                        Label("Snippets", systemImage: "text.badge.plus")
+                    }
                     Button {
                         triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
                     } label: {
@@ -2025,6 +2355,18 @@ private struct ExpandedScriptEditor: View {
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $isShowingSnippetsSheet, onDismiss: {
+                snippetDraftTrigger = nil
+            }) {
+                StudioSnippetsSheet(
+                    model: model,
+                    initialCreateTrigger: snippetDraftTrigger,
+                    onInsertSnippet: { snippet in
+                        appendSnippetToExpandedDraft(snippet)
+                    }
+                )
                 .preferredColorScheme(model.appAppearance.colorScheme)
             }
         }
@@ -2068,6 +2410,42 @@ private struct ExpandedScriptEditor: View {
             formatUndoTask?.cancel()
             commitDraft()
         }
+    }
+
+    private func handleExpandedSlashKeyCommand(_ event: SlashCommandKeyEvent) -> Bool {
+        guard let activeMatch = slashSession.activeMatch else { return false }
+        let matches = model.filteredSnippets(query: activeMatch.query)
+        switch event {
+        case .moveUp:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: -1, matchCount: matches.count)
+            return true
+        case .moveDown:
+            guard !matches.isEmpty else { return false }
+            slashSession.moveSelection(delta: 1, matchCount: matches.count)
+            return true
+        case .confirm:
+            guard !matches.isEmpty else {
+                slashSession.dismiss(suppressCurrentToken: false)
+                return false
+            }
+            let idx = min(slashSession.selectedIndex, matches.count - 1)
+            slashSession.requestInsertion(of: matches[idx], documentIdentity: editorDocumentIdentity)
+            return true
+        case .dismiss:
+            slashSession.dismiss()
+            return true
+        }
+    }
+
+    private func appendSnippetToExpandedDraft(_ snippet: StudioSnippet) {
+        guard !snippet.insertionText.isEmpty else { return }
+        slashSession.dismiss(suppressCurrentToken: false)
+        slashSession.pendingInsertCommand = SlashSnippetInsertCommand(
+            documentIdentity: editorDocumentIdentity,
+            snippet: snippet
+        )
+        hasLocalEdits = true
     }
 
     private func commitDraft() {

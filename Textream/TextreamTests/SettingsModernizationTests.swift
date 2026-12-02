@@ -104,6 +104,10 @@ final class SettingsModernizationTests: XCTestCase {
         let pronunciationResults = SettingsSearchIndex.search("pronunciation hints")
         XCTAssertTrue(pronunciationResults.contains(where: { $0.id == "reading.pronunciationHints" }))
 
+        let phoneticGuideResults = SettingsSearchIndex.search("phonetic ruby guides dictionary")
+        XCTAssertTrue(phoneticGuideResults.contains(where: { $0.id == "reading.showPhoneticHints" && $0.tab == .reading }))
+        XCTAssertNotEqual("reading.showPhoneticHints", "reading.pronunciationHints")
+
         let formatShortcutResults = SettingsSearchIndex.search("format teleprompter")
         XCTAssertTrue(formatShortcutResults.contains(where: { $0.id == "shortcuts.formatTeleprompter" }))
 
@@ -268,6 +272,7 @@ final class SettingsModernizationTests: XCTestCase {
         settings.speakabilityLinterEnabled = false
         settings.speakabilityMaxWordsPerSentence = 30
         settings.speakabilityIncludePronunciationHints = true
+        settings.showPhoneticHints = false
         settings.displayMode = .talkingPoints
         settings.talkingPointsDefaultCardSeconds = 45
         settings.talkingPointsShowNextPreview = false
@@ -290,6 +295,7 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertFalse(reloadedBeforeReset.speakabilityLinterEnabled)
         XCTAssertEqual(reloadedBeforeReset.speakabilityMaxWordsPerSentence, 30)
         XCTAssertTrue(reloadedBeforeReset.speakabilityIncludePronunciationHints)
+        XCTAssertFalse(reloadedBeforeReset.showPhoneticHints)
         XCTAssertEqual(reloadedBeforeReset.displayMode, .talkingPoints)
         XCTAssertEqual(reloadedBeforeReset.talkingPointsDefaultCardSeconds, 45)
         XCTAssertFalse(reloadedBeforeReset.talkingPointsShowNextPreview)
@@ -367,6 +373,7 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(settings.speakabilityLinterEnabled)
         XCTAssertEqual(settings.speakabilityMaxWordsPerSentence, SpeakabilityConfiguration.defaultMaxWordsPerSentence)
         XCTAssertFalse(settings.speakabilityIncludePronunciationHints)
+        XCTAssertTrue(settings.showPhoneticHints)
         XCTAssertEqual(settings.displayMode, .teleprompter)
         XCTAssertEqual(settings.talkingPointsDefaultCardSeconds, 20)
         XCTAssertTrue(settings.talkingPointsShowNextPreview)
@@ -668,5 +675,147 @@ final class SettingsModernizationTests: XCTestCase {
 
         XCTAssertTrue(SettingsSearchIndex.search("two-way").contains(where: { $0.id == "obs.twoWaySync" }))
         XCTAssertTrue(SettingsSearchIndex.search("takes history").contains(where: { $0.tab == .shortcuts }))
+    }
+
+    func testSettingsPhoneticPreviewSampleResolvesFallbackOverridesAndToggles() {
+        let inlineScript = SettingsInlinePrompterPreview.previewScript
+        let notchScript = NotchPreviewContent.previewScript
+
+        // Anchor-word invariants ensure active-word ruby guides sit at the intended tracked words.
+        XCTAssertEqual(inlineScript.words[3].text, "Dante")
+        XCTAssertEqual(notchScript.words[18].text, "Dante:")
+
+        // Creator's custom dictionary with personal override, extra personal match, project entry, and tombstone.
+        let projectID = UUID()
+        let customDict = PronunciationDictionary(entries: [
+            PronunciationEntry(term: "Dante", displayPhoneticHint: "DAHN-teh", scope: .personal),
+            PronunciationEntry(term: "delivery", displayPhoneticHint: "dih-LIV-er-ee", scope: .personal),
+            PronunciationEntry(term: "begins", displayPhoneticHint: "bih-GINZ", scope: .project(projectID)),
+            PronunciationEntry(
+                term: "Clear",
+                displayPhoneticHint: "KLEER",
+                scope: .personal,
+                deletedAt: Date()
+            )
+        ])
+
+        // Disabled toggle clears both fallback and custom creator entries immediately.
+        XCTAssertTrue(
+            SettingsPhoneticPreviewSample.resolvedHints(
+                for: inlineScript,
+                showPhoneticHints: false,
+                userDictionary: customDict
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            SettingsPhoneticPreviewSample.resolvedHints(
+                for: notchScript,
+                showPhoneticHints: false,
+                userDictionary: customDict
+            ).isEmpty
+        )
+
+        // Enabled toggle resolves fallback sample hints across both inline and notch preview scripts.
+        let inlineFallback = SettingsPhoneticPreviewSample.resolvedHints(
+            for: inlineScript,
+            showPhoneticHints: true
+        )
+        XCTAssertEqual(inlineFallback[3], "DAHN-tay")
+
+        let notchFallback = SettingsPhoneticPreviewSample.resolvedHints(
+            for: notchScript,
+            showPhoneticHints: true
+        )
+        XCTAssertEqual(notchFallback[18], "DAHN-tay")
+        let daVinciWordID = notchScript.words.first { $0.text == "DaVinci" }?.id
+        XCTAssertNotNil(daVinciWordID)
+        XCTAssertEqual(daVinciWordID.flatMap { notchFallback[$0] }, "duh-VIN-chee")
+
+        // Non-English locale still preserves English sample preview guides.
+        let frenchLocaleFallback = SettingsPhoneticPreviewSample.resolvedHints(
+            for: inlineScript,
+            showPhoneticHints: true,
+            localeIdentifier: "fr-FR"
+        )
+        XCTAssertEqual(frenchLocaleFallback[3], "DAHN-tay")
+
+        // Custom dictionary overrides "Dante", augments "delivery", ignores .project(projectID) and tombstones.
+        let merged = SettingsPhoneticPreviewSample.resolvedHints(
+            for: inlineScript,
+            showPhoneticHints: true,
+            userDictionary: customDict
+        )
+        XCTAssertEqual(merged[3], "DAHN-teh")
+        XCTAssertEqual(merged[1], "dih-LIV-er-ee")
+        XCTAssertNil(merged[4], "Project-scoped entries must not leak into global Settings previews")
+        XCTAssertNil(merged[0], "Deleted/tombstoned user entries must not appear in Settings previews")
+
+        // Single-pass overlap resolution: multi-word user term "in Dante" wins cleanly without colliding with "Dante".
+        let overlapDict = PronunciationDictionary(entries: [
+            PronunciationEntry(term: "in Dante", displayPhoneticHint: "in DAHN-teh", scope: .personal),
+            PronunciationEntry(term: "Resolve", displayPhoneticHint: "ree-ZOLV", scope: .personal)
+        ])
+        let inlineOverlap = SettingsPhoneticPreviewSample.resolvedHints(
+            for: inlineScript,
+            showPhoneticHints: true,
+            userDictionary: overlapDict
+        )
+        XCTAssertEqual(inlineOverlap[2], "in DAHN-teh")
+        XCTAssertNil(inlineOverlap[3], "Fallback 'Dante' must not collide inside matched span 'in Dante'")
+
+        let notchOverlap = SettingsPhoneticPreviewSample.resolvedHints(
+            for: notchScript,
+            showPhoneticHints: true,
+            userDictionary: overlapDict
+        )
+        let resolveWordID = notchScript.words.first { $0.text == "Resolve" }?.id
+        XCTAssertEqual(daVinciWordID.flatMap { notchOverlap[$0] }, "duh-VIN-chee")
+        XCTAssertNil(
+            resolveWordID.flatMap { notchOverlap[$0] },
+            "Single-word 'Resolve' must not collide inside longer fallback span 'DaVinci Resolve'"
+        )
+
+        // Verify WordFlowLayout rubyPrefixCounts, active word tracking, and same-count cache invalidation (contentRevision == 0).
+        let font = FontFamilyPreset.sans.font(size: 20, weight: .semibold)
+        let words = inlineScript.words.map(\.text)
+        let flowOn = WordFlowLayout(
+            words: words,
+            highlightedCharCount: inlineScript.words[3].characterRange.lowerBound,
+            font: font,
+            containerWidth: 420,
+            promptScript: inlineScript,
+            phoneticHints: inlineFallback
+        )
+        let layoutOn = flowOn.cachedLayout()
+        XCTAssertGreaterThan(layoutOn.rubyPrefixCounts.count, 1)
+        XCTAssertGreaterThan(layoutOn.rubyPrefixCounts[1], 0, "Line 0 should report ruby headroom for EyeLineGuideOverlay alignment")
+        XCTAssertEqual(flowOn.nextWordIndex(items: layoutOn.items), SettingsInlinePrompterPreview.activeWordIndex)
+
+        let widerSameCountHints: [Int: String] = [3: "VERY-LONG-CUSTOM-PHONETIC-GUIDE"]
+        let flowEditedSameCount = WordFlowLayout(
+            words: words,
+            highlightedCharCount: inlineScript.words[3].characterRange.lowerBound,
+            font: font,
+            containerWidth: 420,
+            promptScript: inlineScript,
+            phoneticHints: widerSameCountHints
+        )
+        let layoutEdited = flowEditedSameCount.cachedLayout()
+        XCTAssertGreaterThan(
+            layoutEdited.reservedHintWidths[3] ?? 0,
+            layoutOn.reservedHintWidths[3] ?? 0,
+            "Same-count hint text mutation must invalidate WordFlowLayout cache when contentRevision == 0"
+        )
+
+        let flowOff = WordFlowLayout(
+            words: words,
+            highlightedCharCount: inlineScript.words[3].characterRange.lowerBound,
+            font: font,
+            containerWidth: 420,
+            promptScript: inlineScript,
+            phoneticHints: [:]
+        )
+        let layoutOff = flowOff.cachedLayout()
+        XCTAssertTrue(layoutOff.rubyPrefixCounts.isEmpty)
     }
 }

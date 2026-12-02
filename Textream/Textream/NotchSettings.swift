@@ -556,6 +556,11 @@ class NotchSettings {
         didSet { defaults.set(showLastSpokenWords, forKey: "showLastSpokenWords") }
     }
 
+    /// Displays subtle phonetic pronunciation guides above matched dictionary terms in teleprompter overlays (`#39`).
+    var showPhoneticHints: Bool {
+        didSet { defaults.set(showPhoneticHints, forKey: "dante.mac.showPhoneticHints") }
+    }
+
     var selectedMicUID: String {
         didSet { defaults.set(selectedMicUID, forKey: "selectedMicUID") }
     }
@@ -1273,6 +1278,7 @@ class NotchSettings {
         self.readingPosition = ReadingPosition(rawValue: defaults.string(forKey: "readingPosition") ?? "") ?? .centered
         self.showParagraphDividers = defaults.object(forKey: "showParagraphDividers") as? Bool ?? false
         self.showLastSpokenWords = defaults.object(forKey: "showLastSpokenWords") as? Bool ?? true
+        self.showPhoneticHints = defaults.object(forKey: "dante.mac.showPhoneticHints") as? Bool ?? true
         self.selectedMicUID = defaults.string(forKey: "selectedMicUID") ?? ""
         self.autoNextPage = defaults.object(forKey: "autoNextPage") as? Bool ?? false
         let savedDelay = defaults.integer(forKey: "autoNextPageDelay")
@@ -1439,6 +1445,7 @@ class NotchSettings {
         readingPosition = .centered
         showParagraphDividers = false
         showLastSpokenWords = true
+        showPhoneticHints = true
         selectedMicUID = ""
         autoNextPage = false
         autoNextPageDelay = 3

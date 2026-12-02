@@ -60,15 +60,21 @@ final class AppModel {
         static let speakabilityIncludePronunciationHints = "ios.speakabilityIncludePronunciationHints"
         static let calibratedBaselineWPM = "ios.calibratedBaselineWPM"
         static let calibratedBaselineUpdatedAt = "ios.calibratedBaselineUpdatedAt"
+        static let showPhoneticHints = "ios.showPhoneticHints"
+        static let pronunciationDictionary = "ios.pronunciationDictionary"
+        static let snippetLibrary = "ios.snippetLibrary"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let filePersistence: ScriptLibraryPersistence?
     @ObservationIgnored private let syncCoordinator: ScriptSyncCoordinator
     @ObservationIgnored private let paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator
+    @ObservationIgnored private let pronunciationStore: PronunciationDictionaryStore
     @ObservationIgnored private let lanSyncBridge: any LANScriptSyncBridge
     @ObservationIgnored private var allScripts: [DanteScript]
     @ObservationIgnored private var allFolders: [DanteFolder]
+    @ObservationIgnored private var allSnippets: [StudioSnippet]
+    @ObservationIgnored private var snippetsDeferredDueToUnreadableStorage = false
     @ObservationIgnored private var isSynchronizingLibrary = false
     @ObservationIgnored private var isApplyingSyncedCalibration = false
     @ObservationIgnored private var syncTask: Task<Void, Never>?
@@ -81,6 +87,7 @@ final class AppModel {
     let studioRemoteClient = StudioRemoteClient()
     private(set) var scripts: [DanteScript]
     private(set) var folders: [DanteFolder]
+    private(set) var snippets: [StudioSnippet]
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
     private(set) var lastLANSyncAt: Date?
     private(set) var isSyncingLAN = false
@@ -181,6 +188,12 @@ final class AppModel {
     }
     var speakabilityIncludePronunciationHints: Bool {
         didSet { defaults.set(speakabilityIncludePronunciationHints, forKey: Key.speakabilityIncludePronunciationHints) }
+    }
+    var showPhoneticHints: Bool {
+        didSet { defaults.set(showPhoneticHints, forKey: Key.showPhoneticHints) }
+    }
+    var pronunciationDictionary: PronunciationDictionary {
+        pronunciationStore.dictionary
     }
     var speakabilityConfiguration: SpeakabilityConfiguration {
         SpeakabilityConfiguration(
@@ -308,13 +321,16 @@ final class AppModel {
     var isShowingPronunciationEditor = false
     var isShowingVoiceoverStudio = false
     var isShowingRambleSheet = false
+    var isShowingSnippetsSheet = false
 
     init(
         defaults: UserDefaults = .standard,
         filePersistence: ScriptLibraryPersistence? = nil,
         syncCoordinator: ScriptSyncCoordinator? = nil,
         lanSyncBridge: (any LANScriptSyncBridge)? = nil,
-        paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator? = nil
+        paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator? = nil,
+        pronunciationPersistence: PronunciationDictionaryPersistence? = nil,
+        pronunciationSyncCoordinator: PronunciationSyncCoordinator? = nil
     ) {
         self.defaults = defaults
         let resolvedPersistence: ScriptLibraryPersistence? =
@@ -324,6 +340,38 @@ final class AppModel {
         self.syncCoordinator = coordinator
         self.paceCalibrationSyncCoordinator = paceCalibrationSyncCoordinator
             ?? PaceCalibrationSyncCoordinator.makeDefault()
+
+        let resolvedPronunciationPersistence: PronunciationDictionaryPersistence?
+        if let pronunciationPersistence {
+            resolvedPronunciationPersistence = pronunciationPersistence
+        } else if let filePersistence {
+            let siblingURL = filePersistence.fileURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("pronunciations.json")
+            resolvedPronunciationPersistence = PronunciationDictionaryPersistence(fileURL: siblingURL)
+        } else if resolvedPersistence != nil {
+            resolvedPronunciationPersistence = PronunciationDictionaryPersistence()
+        } else {
+            resolvedPronunciationPersistence = nil
+        }
+
+        let resolvedPronunciationSync: PronunciationSyncCoordinator
+        if let pronunciationSyncCoordinator {
+            resolvedPronunciationSync = pronunciationSyncCoordinator
+        } else if syncCoordinator != nil || resolvedPersistence == nil {
+            resolvedPronunciationSync = PronunciationSyncCoordinator(
+                transport: InMemoryPronunciationSyncTransport(available: false)
+            )
+        } else {
+            resolvedPronunciationSync = PronunciationSyncCoordinator.makeDefault()
+        }
+
+        self.pronunciationStore = PronunciationDictionaryStore(
+            persistence: resolvedPronunciationPersistence,
+            defaultsFallback: resolvedPronunciationPersistence == nil ? defaults : nil,
+            defaultsFallbackKey: Key.pronunciationDictionary,
+            syncCoordinator: resolvedPronunciationSync
+        )
         self.lanSyncBridge = lanSyncBridge ?? self.studioRemoteClient
 
         let loadedFolders = Self.loadInitialFolders(
@@ -332,6 +380,21 @@ final class AppModel {
         )
         self.allFolders = loadedFolders
         self.folders = loadedFolders.filter { !$0.isDeleted }
+
+        let initialSnippets = Self.loadInitialSnippets(
+            defaults: defaults,
+            filePersistence: resolvedPersistence
+        )
+        self.snippetsDeferredDueToUnreadableStorage = initialSnippets.isUnreadable
+        self.allSnippets = initialSnippets.all
+        self.snippets = StudioSnippetLibrary.visible(initialSnippets.all)
+        if initialSnippets.shouldPersist {
+            if let resolvedPersistence {
+                resolvedPersistence.saveSnippets(initialSnippets.all)
+            } else if let encoded = try? ScriptLibraryJSONCodec.encode(initialSnippets.all) {
+                defaults.set(encoded, forKey: Key.snippetLibrary)
+            }
+        }
 
         let loadedAll = Self.loadInitialScripts(
             defaults: defaults,
@@ -425,6 +488,7 @@ final class AppModel {
             speakabilityMaxWordsPerSentence = SpeakabilityConfiguration.defaultMaxWordsPerSentence
         }
         speakabilityIncludePronunciationHints = defaults.object(forKey: Key.speakabilityIncludePronunciationHints) as? Bool ?? false
+        showPhoneticHints = defaults.object(forKey: Key.showPhoneticHints) as? Bool ?? true
         iCloudSyncEnabled = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
         lanSyncEnabled = defaults.object(forKey: Key.lanSyncEnabled) as? Bool ?? true
         preRollCountdown = PreRollCountdownDuration(
@@ -802,6 +866,37 @@ final class AppModel {
         showRuleOfThirdsGrid = settings.showRuleOfThirdsGrid
     }
 
+    // MARK: - Pronunciation Dictionary CRUD & Sync
+
+    func savePronunciationDictionary(_ updated: PronunciationDictionary) {
+        pronunciationStore.save(updated)
+        if iCloudSyncEnabled {
+            scheduleSync()
+        }
+    }
+
+    func upsertPronunciationEntry(
+        _ entry: PronunciationEntry,
+        replacingID: UUID? = nil,
+        mergeAliasesOnly: Bool = false
+    ) {
+        pronunciationStore.upsert(
+            entry,
+            replacingID: replacingID,
+            mergeAliasesOnly: mergeAliasesOnly
+        )
+        if iCloudSyncEnabled {
+            scheduleSync()
+        }
+    }
+
+    func deletePronunciationEntry(id: UUID) {
+        pronunciationStore.deleteEntry(id: id)
+        if iCloudSyncEnabled {
+            scheduleSync()
+        }
+    }
+
     // MARK: - Composite CloudKit & Bonjour LAN Sync
 
     func startCloudSyncOnLaunch() async {
@@ -818,10 +913,25 @@ final class AppModel {
             lastLANSyncError = nil
             defer { isSyncingLAN = false }
             do {
-                let rawMerged = try await lanSyncBridge.syncScripts(localScripts: allScripts)
-                switch StudioRemotePayloadValidator.validateSyncScripts(rawMerged) {
+                let snippetBudget = StudioRemotePayloadValidator.remainingSnippetByteBudget(forScripts: allScripts)
+                let boundedSnippets = StudioSnippetLibrary.lanOutboundSnapshot(
+                    from: allSnippets,
+                    maxCount: StudioBonjour.maxSyncSnippetCount,
+                    maxBytes: snippetBudget
+                )
+                let rawMerged = try await lanSyncBridge.syncLibrary(
+                    localScripts: allScripts,
+                    localSnippets: boundedSnippets
+                )
+                switch StudioRemotePayloadValidator.validateSyncPayload(
+                    scripts: rawMerged.scripts,
+                    snippets: rawMerged.snippets
+                ) {
                 case .success(let sanitized):
-                    _ = applyMergedScripts(sanitized, hardDeletedIDs: [])
+                    _ = applyMergedScripts(sanitized.scripts, hardDeletedIDs: [])
+                    if let remoteSnippets = sanitized.snippets {
+                        _ = applyMergedSnippets(remoteSnippets, enforceLANBounds: true)
+                    }
                     lastLANSyncAt = Date()
                 case .failure(let validationError):
                     lastLANSyncError = validationError.localizedDescription
@@ -854,8 +964,9 @@ final class AppModel {
                 _ = applySyncedPaceCalibration(syncedPace)
             }
             let merged = await syncCoordinator.synchronize(
-                localScripts: allScripts,
-                localFolders: allFolders,
+                scriptsProvider: { [weak self] in self?.allScripts ?? [] },
+                foldersProvider: { [weak self] in self?.allFolders ?? [] },
+                snippetsProvider: { [weak self] in self?.allSnippets ?? [] },
                 enabled: iCloudSyncEnabled
             )
             let scriptsChanged = applyMergedScripts(
@@ -863,7 +974,9 @@ final class AppModel {
                 hardDeletedIDs: syncCoordinator.lastHardDeletedIDs
             )
             let localFolderEdited = applyMergedFolders(merged.folders)
-            if (localFolderEdited || (scriptsChanged && merged.scripts != allScripts))
+            let pronunciationLocalWon = await pronunciationStore.syncWithCloud(enabled: iCloudSyncEnabled)
+            let snippetOutcome = applyMergedSnippets(merged.snippets, enforceLANBounds: false)
+            if (localFolderEdited || snippetOutcome.localWon || (scriptsChanged && merged.scripts != allScripts) || pronunciationLocalWon)
                 && iCloudSyncEnabled {
                 needsFollowUpSync = true
             }
@@ -884,19 +997,125 @@ final class AppModel {
             snapshotProvider: { [weak self] in self?.allScripts ?? [] },
             enabled: true
         )
-        let didChange = applyMergedScripts(
+        let scriptsChanged = applyMergedScripts(
             outcome.scripts,
             hardDeletedIDs: syncCoordinator.lastHardDeletedIDs
         )
+        let pronResult = await pronunciationStore.pullRemoteChanges(enabled: true)
+        let remoteSnippets = await syncCoordinator.fetchCachedRemoteSnippets()
+        let snippetsChanged: Bool
+        if !remoteSnippets.isEmpty {
+            snippetsChanged = applyMergedSnippets(remoteSnippets, enforceLANBounds: false).didChange
+        } else {
+            snippetsChanged = false
+        }
+        let didChange = scriptsChanged || snippetsChanged
         if (didChange || paceDidChange) && lanSyncEnabled && lanSyncBridge.isLANSyncReady {
             scheduleLANSync(delayMilliseconds: 300)
         }
-        return paceDidChange ? .newData : outcome.result
+        if outcome.result == .newData || pronResult == .newData || snippetsChanged || paceDidChange {
+            return .newData
+        }
+        if outcome.result == .failed || pronResult == .failed {
+            return .failed
+        }
+        return .noData
+    }
+
+    // MARK: - Studio Snippets CRUD
+
+    var allSnippetsSnapshot: [StudioSnippet] {
+        allSnippets
+    }
+
+    var outboundSnippetsForSync: [StudioSnippet] {
+        StudioSnippetLibrary.syncableOutboundSnapshot(from: allSnippets)
+    }
+
+    func filteredSnippets(query: String) -> [StudioSnippet] {
+        StudioSnippet.filtered(snippets, query: query)
+    }
+
+    @discardableResult
+    func createSnippet(
+        trigger: String,
+        title: String,
+        body: String,
+        isLocked: Bool
+    ) -> Result<StudioSnippet, StudioSnippetLibraryError> {
+        switch StudioSnippetLibrary.create(
+            in: allSnippets,
+            trigger: trigger,
+            title: title,
+            body: body,
+            isLocked: isLocked
+        ) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let outcome):
+            allSnippets = outcome.all
+            snippets = StudioSnippetLibrary.visible(allSnippets)
+            persistLibrary()
+            return .success(outcome.snippet)
+        }
+    }
+
+    @discardableResult
+    func updateSnippet(
+        id: UUID,
+        trigger: String,
+        title: String,
+        body: String,
+        isLocked: Bool
+    ) -> Result<Void, StudioSnippetLibraryError> {
+        switch StudioSnippetLibrary.update(
+            in: allSnippets,
+            id: id,
+            trigger: trigger,
+            title: title,
+            body: body,
+            isLocked: isLocked
+        ) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let updatedAll):
+            allSnippets = updatedAll
+            snippets = StudioSnippetLibrary.visible(allSnippets)
+            persistLibrary()
+            return .success(())
+        }
+    }
+
+    func deleteSnippet(id: UUID) {
+        let updatedAll = StudioSnippetLibrary.softDelete(in: allSnippets, id: id)
+        guard updatedAll != allSnippets else { return }
+        allSnippets = updatedAll
+        snippets = StudioSnippetLibrary.visible(allSnippets)
+        persistLibrary()
+    }
+
+    @discardableResult
+    private func applyMergedSnippets(
+        _ incomingSnippets: [StudioSnippet],
+        enforceLANBounds: Bool
+    ) -> StudioSnippetMergeOutcome {
+        let outcome = StudioSnippetLibrary.reconcileMerged(
+            local: allSnippets,
+            incoming: incomingSnippets,
+            maxCount: enforceLANBounds ? StudioBonjour.maxSyncSnippetCount : nil
+        )
+        if outcome.didChange {
+            allSnippets = outcome.allSnippets
+            snippets = outcome.visibleSnippets
+            persistLibrary(triggerSync: false)
+        }
+        return outcome
     }
 
     func handleCloudAccountChanged() async {
         await paceCalibrationSyncCoordinator.handleAccountChanged()
         await syncCoordinator.handleAccountChanged()
+        await pronunciationStore.handleCloudAccountChanged()
         await startCloudSyncOnLaunch()
     }
 
@@ -1410,12 +1629,33 @@ final class AppModel {
             if includeFolders {
                 filePersistence.saveFolders(allFolders)
             }
+            if snippetsDeferredDueToUnreadableStorage {
+                switch filePersistence.loadSnippetsResult() {
+                case .unreadable:
+                    // File is still locked/unreadable (e.g. pre-first-unlock); do not overwrite!
+                    break
+                case .loaded(let diskSnippets):
+                    let merged = StudioSnippet.merge(local: allSnippets, remote: diskSnippets)
+                    allSnippets = merged
+                    snippets = StudioSnippetLibrary.visible(merged)
+                    snippetsDeferredDueToUnreadableStorage = false
+                    filePersistence.saveSnippets(allSnippets)
+                case .missing, .corrupt:
+                    snippetsDeferredDueToUnreadableStorage = false
+                    filePersistence.saveSnippets(allSnippets)
+                }
+            } else {
+                filePersistence.saveSnippets(allSnippets)
+            }
         } else {
             if let encoded = try? ScriptLibraryJSONCodec.encode(allScripts) {
                 defaults.set(encoded, forKey: Key.scriptLibrary)
             }
             if includeFolders, let encodedFolders = try? ScriptLibraryJSONCodec.encode(allFolders) {
                 defaults.set(encodedFolders, forKey: Key.folderLibrary)
+            }
+            if let encodedSnippets = try? ScriptLibraryJSONCodec.encode(allSnippets) {
+                defaults.set(encodedSnippets, forKey: Key.snippetLibrary)
             }
         }
     }
@@ -1497,6 +1737,22 @@ final class AppModel {
         return []
     }
 
+    private static func loadInitialSnippets(
+        defaults: UserDefaults,
+        filePersistence: ScriptLibraryPersistence?
+    ) -> (all: [StudioSnippet], shouldPersist: Bool, isUnreadable: Bool) {
+        if let filePersistence {
+            let result = filePersistence.loadSnippetsResult()
+            let initData = StudioSnippetLibrary.initialSnippets(from: result)
+            return (initData.all, initData.shouldPersist, result == .unreadable)
+        }
+        if let data = defaults.data(forKey: Key.snippetLibrary) {
+            let decoded = ScriptLibraryJSONCodec.decodeArrayLossy(StudioSnippet.self, from: data)
+            return (StudioSnippet.sorted(decoded), false, false)
+        }
+        return (StudioSnippet.sorted(StudioSnippet.starterTemplates), true, false)
+    }
+
     func configuration() -> PromptSessionConfiguration {
         let pages = activePages
         let clampedPage = max(0, min(selectedPageIndex, max(0, pages.count - 1)))
@@ -1538,7 +1794,9 @@ final class AppModel {
             displayMode: displayMode,
             talkingPointsDefaultCardSeconds: talkingPointsDefaultCardSeconds,
             multiTakeEnabled: sessionMode == .record && multiTakeEnabled,
-            smartTextFit: smartTextFit
+            smartTextFit: smartTextFit,
+            showPhoneticHints: showPhoneticHints,
+            pronunciationDictionary: pronunciationDictionary
         )
     }
 

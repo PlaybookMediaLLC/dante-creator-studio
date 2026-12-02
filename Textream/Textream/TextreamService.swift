@@ -62,6 +62,12 @@ class TextreamService: NSObject, ObservableObject {
         overlayController.beginInlineEdit()
     }
 
+    func refreshPronunciationHintsForActiveSession() {
+        guard isPrompterActive else { return }
+        overlayController.refreshPronunciationForActiveSession()
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
+    }
+
     internal init(
         takeHistoryStore: TakeHistoryStore? = nil,
         obsClient: OBSWebSocketClient? = nil
@@ -394,6 +400,7 @@ class TextreamService: NSObject, ObservableObject {
             talkingPointsDeck: overlayController.overlayContent.talkingPointsDeck,
             targetPromptOffset: currentPromptOffset
         )
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
 
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
         if browserServer.isRunning {
@@ -451,6 +458,7 @@ class TextreamService: NSObject, ObservableObject {
             talkingPointsDeck: talkingPointsDeck,
             targetPromptOffset: preservedPromptOffset
         )
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
 
         let emphasizedIndices = promptScript.words.compactMap { $0.isEmphasized ? $0.id : nil }
         if browserServer.isRunning {
@@ -566,6 +574,7 @@ class TextreamService: NSObject, ObservableObject {
         externalDisplayController.overlayContent.hasNextPage = hasNextPage
         externalDisplayController.overlayContent.contentRevision = OverlayContent.allocateContentRevision()
         externalDisplayController.overlayContent.contentResetRevision &+= 1
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
 
         if browserServer.isRunning {
             browserServer.updateContent(
@@ -1151,6 +1160,7 @@ class TextreamService: NSObject, ObservableObject {
             externalDisplayController.overlayContent.hasNextPage = hasNext
             externalDisplayController.overlayContent.contentRevision = OverlayContent.allocateContentRevision()
             externalDisplayController.overlayContent.takeRestartRevision &+= 1
+            externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
 
             if browserServer.isRunning {
                 browserServer.showContent(
@@ -1381,6 +1391,22 @@ class TextreamService: NSObject, ObservableObject {
                 return .success(result)
             }
         }
+        directorServer.onSyncLibrary = { remoteScripts, remoteSnippets, _ in
+            MainActor.assumeIsolated {
+                guard NotchSettings.shared.lanScriptSyncEnabled else {
+                    return .failure(NSError(
+                        domain: "DanteDirectorSync",
+                        code: 403,
+                        userInfo: [NSLocalizedDescriptionKey: "Local Wi-Fi Script Sync is off on Mac."]
+                    ))
+                }
+                let result = ScriptLibraryStore.shared.mergeLibraryFromLAN(
+                    remoteScripts: remoteScripts,
+                    remoteSnippets: remoteSnippets
+                )
+                return .success((scripts: result.scripts, snippets: result.snippets, didChange: result.didChange))
+            }
+        }
     }
 
     // MARK: - OBS Studio WebSocket v5
@@ -1507,7 +1533,9 @@ class TextreamService: NSObject, ObservableObject {
 
         // Update overlay content without resetting speech progress or sessionRevision
         overlayController.overlayContent.applyScriptText(trimmed, hasNextPage: false)
+        overlayController.refreshPronunciationHintsForCurrentContent()
         externalDisplayController.overlayContent.applyScriptText(trimmed, hasNextPage: false)
+        externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
         overlayController.updatePendingTakeText(trimmed)
 
         let promptScript = overlayController.overlayContent.promptScript
@@ -1535,7 +1563,7 @@ class TextreamService: NSObject, ObservableObject {
 
         // Update the speech recognizer with new full text once active take has begun
         if !overlayController.overlayContent.isPreRollActive {
-            overlayController.speechRecognizer.updateText(trimmed, preservingCharCount: preservedCharCount)
+            overlayController.updateSpeechRecognitionText(trimmed, preservingCharCount: preservedCharCount)
         }
 
         // Update director server
@@ -1603,7 +1631,6 @@ class TextreamService: NSObject, ObservableObject {
             resolvedTitle = record.scriptTitle
         }
         let exportRecord = record.withScriptTitle(resolvedTitle)
-        let content = format.render(record: exportRecord, frameRate: normalizedFPS)
         let suggestedName = format.suggestedFilename(
             baseTitle: resolvedTitle,
             takeNumber: takeNumber
@@ -1624,6 +1651,7 @@ class TextreamService: NSObject, ObservableObject {
 
             let handleSaveResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
                 guard response == .OK, let url = panel.url else { return }
+                let content = format.render(record: exportRecord, frameRate: normalizedFPS)
                 let didAccess = url.startAccessingSecurityScopedResource()
                 defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
                 do {

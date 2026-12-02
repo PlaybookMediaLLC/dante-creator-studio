@@ -129,7 +129,7 @@ final class StudioRemoteClient: LANScriptSyncBridge {
     @ObservationIgnored private var lastPairingPIN: String = ""
     @ObservationIgnored private var authTimeoutTask: Task<Void, Never>?
     @ObservationIgnored private var partialMessageBuffer = Data()
-    @ObservationIgnored private var pendingSyncContinuations: [String: CheckedContinuation<[DanteScript], Error>] = [:]
+    @ObservationIgnored private var pendingSyncContinuations: [String: CheckedContinuation<(scripts: [DanteScript], snippets: [StudioSnippet]?), Error>] = [:]
     @ObservationIgnored private var pendingSyncTimeouts: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var preCancelledSyncRequestIDs: Set<String> = []
     @ObservationIgnored private var activeSyncRequestIDs: Set<String> = []
@@ -517,8 +517,11 @@ final class StudioRemoteClient: LANScriptSyncBridge {
         case .syncScriptsResult(let payload):
             _ = promoteToConnectedIfAuthenticating()
             serverSupportsLANSync = payload.lanSyncEnabled
-            let validatedResult: Result<[DanteScript], Error>
-            switch StudioRemotePayloadValidator.validateSyncScripts(payload.scripts) {
+            let validatedResult: Result<(scripts: [DanteScript], snippets: [StudioSnippet]?), Error>
+            switch StudioRemotePayloadValidator.validateSyncPayload(
+                scripts: payload.scripts,
+                snippets: payload.snippets
+            ) {
             case .success(let sanitized):
                 validatedResult = .success(sanitized)
             case .failure(let validationError):
@@ -621,9 +624,16 @@ final class StudioRemoteClient: LANScriptSyncBridge {
         conn.send(content: data, contentContext: ctx, completion: .idempotent)
     }
 
-    // MARK: - 1-RTT Local Wi-Fi Script Sync Bridge
+    // MARK: - 1-RTT Local Wi-Fi Script & Snippet Sync Bridge
 
     func syncScripts(localScripts: [DanteScript]) async throws -> [DanteScript] {
+        try await syncLibrary(localScripts: localScripts, localSnippets: []).scripts
+    }
+
+    func syncLibrary(
+        localScripts: [DanteScript],
+        localSnippets: [StudioSnippet]
+    ) async throws -> (scripts: [DanteScript], snippets: [StudioSnippet]?) {
         guard isAuthenticated, let activeConn = connection else {
             throw StudioRemoteClientError.notConnected
         }
@@ -635,7 +645,8 @@ final class StudioRemoteClient: LANScriptSyncBridge {
         let command = StudioRemoteCommand(
             action: .syncScripts,
             scripts: localScripts,
-            requestID: requestID
+            requestID: requestID,
+            snippets: localSnippets
         )
         // Encode potentially multi-MB script payloads off @MainActor before sending.
         let encodedPayload: Data
@@ -685,13 +696,16 @@ final class StudioRemoteClient: LANScriptSyncBridge {
         }
     }
 
-    private func resolvePendingSync(requestID: String, result: Result<[DanteScript], Error>) {
+    private func resolvePendingSync(
+        requestID: String,
+        result: Result<(scripts: [DanteScript], snippets: [StudioSnippet]?), Error>
+    ) {
         pendingSyncTimeouts.removeValue(forKey: requestID)?.cancel()
         preCancelledSyncRequestIDs.remove(requestID)
         guard let continuation = pendingSyncContinuations.removeValue(forKey: requestID) else { return }
         switch result {
-        case .success(let scripts):
-            continuation.resume(returning: scripts)
+        case .success(let outcome):
+            continuation.resume(returning: outcome)
         case .failure(let error):
             continuation.resume(throwing: error)
         }

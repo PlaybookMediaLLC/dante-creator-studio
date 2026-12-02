@@ -494,6 +494,15 @@ enum SettingsSearchIndex {
             icon: "captions.bubble"
         ),
         SettingsSearchItem(
+            id: "reading.showPhoneticHints",
+            tab: .reading,
+            section: "Layout & alignment",
+            title: "Show Phonetic Guides on Teleprompter",
+            subtitle: "Display subtle phonetic pronunciation guides above matched custom dictionary terms.",
+            keywords: ["phonetic", "dictionary", "ruby", "pronunciation", "guides", "aliases", "brand", "names"],
+            icon: "character.book.closed"
+        ),
+        SettingsSearchItem(
             id: "reading.speakability",
             tab: .reading,
             section: "Pre-production linter",
