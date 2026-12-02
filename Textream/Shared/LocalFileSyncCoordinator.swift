@@ -74,7 +74,7 @@ nonisolated struct LocalFileSyncTiming: Equatable, Sendable {
 /// in `stop()` (`0xdead10cc` safe), weak source capture (zero retain cycle),
 /// balanced security-scoped resource lease + `deinit` fallback, and trailing debounce
 /// + max-wait coalescing.
-nonisolated actor LocalFileWatchHandle: LocalFileWatchHandling {
+actor LocalFileWatchHandle: LocalFileWatchHandling {
     private static let watcherQueue = DispatchQueue(
         label: "com.playbookmedia.dante.localfilesync.watcher",
         qos: .utility

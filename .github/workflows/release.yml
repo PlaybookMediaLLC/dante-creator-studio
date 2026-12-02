@@ -21,6 +21,8 @@ jobs:
   plan-release:
     name: Plan Release Version & Build Number
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       should_release: ${{ steps.plan.outputs.should_release }}
       next_version: ${{ steps.plan.outputs.next_version }}
@@ -516,6 +518,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: write
+      pull-requests: write
     needs: [plan-release, build-macos, build-ios]
     if: github.ref == 'refs/heads/master' && needs.plan-release.outputs.should_release == 'true'
     steps:
