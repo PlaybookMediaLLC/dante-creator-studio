@@ -246,7 +246,7 @@ struct PaceCalibrationSheet: View {
 
     init(model: AppModel) {
         self.model = model
-        let initialEngine = PaceCalibrationEngine()
+        let initialEngine = PaceCalibrationEngine(preferredLocaleIdentifier: model.speechLocaleIdentifier)
         _engine = State(initialValue: initialEngine)
         _snapshot = State(initialValue: initialEngine.currentSnapshot())
     }
@@ -255,12 +255,16 @@ struct PaceCalibrationSheet: View {
         DantePalette(colorScheme: colorScheme)
     }
 
-    private var calibrationLocale: String {
-        PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: model.speechLocaleIdentifier)
+    private var passageSelection: PaceCalibrationPassageSelection {
+        PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: model.speechLocaleIdentifier)
     }
 
-    private var isNonEnglishUserLocale: Bool {
-        PaceCalibrationPolicy.isNonEnglishPreferredLocale(model.speechLocaleIdentifier)
+    private var calibrationLocale: String {
+        passageSelection.recognitionLocaleIdentifier
+    }
+
+    private var usesEnglishFallback: Bool {
+        passageSelection.usedEnglishFallback
     }
 
     private var remainingSeconds: Int {
@@ -287,10 +291,10 @@ struct PaceCalibrationSheet: View {
                     VStack(alignment: .leading, spacing: 16) {
                         headerSection
 
-                        if isNonEnglishUserLocale {
+                        if usesEnglishFallback {
                             infoBanner(
                                 icon: "globe",
-                                text: "This calibration passage is in English; temporarily recognizing in \(calibrationLocale) without changing your saved speech language.",
+                                text: "No built-in calibration passage for your speech language yet; using English (\(calibrationLocale)) without changing your saved speech language.",
                                 isWarning: false
                             )
                         }
@@ -349,6 +353,16 @@ struct PaceCalibrationSheet: View {
             preflightOnDeviceSupported = IOSPaceCalibrationCaptureController.supportsOnDeviceRecognition(
                 localeIdentifier: calibrationLocale
             )
+        }
+        .onChange(of: model.speechLocaleIdentifier) { _, newLocale in
+            preflightOnDeviceSupported = IOSPaceCalibrationCaptureController.supportsOnDeviceRecognition(
+                localeIdentifier: PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: newLocale)
+            )
+            if phase == .ready {
+                let updatedEngine = PaceCalibrationEngine(preferredLocaleIdentifier: newLocale)
+                engine = updatedEngine
+                snapshot = updatedEngine.currentSnapshot()
+            }
         }
         .onChange(of: capture.state) { _, newState in
             reconcileCaptureState(newState)

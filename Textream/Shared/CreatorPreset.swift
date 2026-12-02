@@ -143,6 +143,36 @@ nonisolated struct CreatorPreset: Identifiable, Hashable, Sendable {
         return ScriptMetrics.defaultWPM
     }
 
+    /// Converts a target WPM (`90...240`) into the nearest `0.5` words/sec Classic auto-scroll step
+    /// within the `0.5...8.0` words/sec slider range.
+    static func scrollWordsPerSecond(forTargetWPM wpm: Int) -> Double {
+        let clampedWPM = ScriptMetrics.clampedWPM(wpm)
+        let rawWPS = Double(clampedWPM) / 60.0
+        let stepped = (rawWPS * 2.0).rounded() / 2.0
+        return min(8.0, max(0.5, stepped))
+    }
+
+    /// Computes the Classic auto-scroll speed (words/sec) for this preset given a personal
+    /// baseline WPM, or returns the factory preset speed when uncalibrated.
+    func recommendedScrollWordsPerSecond(forBaseline baselineWPM: Int?) -> Double {
+        guard let baselineWPM else { return recommendedScrollWordsPerSecond }
+        return Self.scrollWordsPerSecond(forTargetWPM: targetWPM(forBaseline: baselineWPM))
+    }
+
+    static func effectiveScrollWordsPerSecond(
+        for presetID: CreatorPresetID?,
+        baseline baselineWPM: Int?,
+        defaultScrollSpeed: Double = 3.0
+    ) -> Double {
+        if let presetID {
+            return preset(for: presetID).recommendedScrollWordsPerSecond(forBaseline: baselineWPM)
+        }
+        if let baselineWPM {
+            return scrollWordsPerSecond(forTargetWPM: baselineWPM)
+        }
+        return defaultScrollSpeed
+    }
+
     var badgeLabel: String {
         badgeLabel(forBaseline: nil)
     }

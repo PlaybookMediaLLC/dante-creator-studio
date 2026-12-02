@@ -253,7 +253,7 @@ struct PaceCalibrationSheet: View {
     init(settings: NotchSettings, onSaveBaselineWPM: @escaping (Int) -> Void) {
         self.settings = settings
         self.onSaveBaselineWPM = onSaveBaselineWPM
-        let initialEngine = PaceCalibrationEngine()
+        let initialEngine = PaceCalibrationEngine(preferredLocaleIdentifier: settings.speechLocale)
         _engine = State(initialValue: initialEngine)
         _snapshot = State(initialValue: initialEngine.currentSnapshot())
     }
@@ -262,12 +262,16 @@ struct PaceCalibrationSheet: View {
         DantePalette(colorScheme: colorScheme)
     }
 
-    private var calibrationLocale: String {
-        PaceCalibrationPolicy.calibrationLocaleIdentifier(preferredLocaleIdentifier: settings.speechLocale)
+    private var passageSelection: PaceCalibrationPassageSelection {
+        PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: settings.speechLocale)
     }
 
-    private var isNonEnglishUserLocale: Bool {
-        PaceCalibrationPolicy.isNonEnglishPreferredLocale(settings.speechLocale)
+    private var calibrationLocale: String {
+        passageSelection.recognitionLocaleIdentifier
+    }
+
+    private var usesEnglishFallback: Bool {
+        passageSelection.usedEnglishFallback
     }
 
     private func computeEnginePlan() -> MacCalibrationEnginePlan {
@@ -359,10 +363,10 @@ struct PaceCalibrationSheet: View {
                         )
                     }
 
-                    if isNonEnglishUserLocale {
+                    if usesEnglishFallback {
                         infoBanner(
                             icon: "globe",
-                            text: "This calibration passage is in English; temporarily recognizing in \(calibrationLocale) without changing your saved speech language.",
+                            text: "No built-in calibration passage for your speech language yet; using English (\(calibrationLocale)) without changing your saved speech language.",
                             isWarning: false
                         )
                     }
@@ -422,6 +426,11 @@ struct PaceCalibrationSheet: View {
         }
         .onChange(of: settings.speechLocale) { _, _ in
             cachedPlan = computeEnginePlan()
+            if phase == .ready {
+                let updatedEngine = PaceCalibrationEngine(preferredLocaleIdentifier: settings.speechLocale)
+                engine = updatedEngine
+                snapshot = updatedEngine.currentSnapshot()
+            }
         }
         .onChange(of: dictation.isRecording) { _, recording in
             if recording && phase == .preparing {

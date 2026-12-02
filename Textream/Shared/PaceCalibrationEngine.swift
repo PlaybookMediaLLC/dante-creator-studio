@@ -90,6 +90,13 @@ nonisolated struct PaceCalibrationLibraryUpdate: Equatable, Sendable {
     }
 }
 
+nonisolated struct PaceCalibrationPassageSelection: Equatable, Sendable {
+    let languageCode: String
+    let passage: String
+    let recognitionLocaleIdentifier: String
+    let usedEnglishFallback: Bool
+}
+
 /// Shared, platform-independent baseline WPM policy used identically by macOS
 /// (`NotchSettings` + `ScriptLibraryStore`) and iOS (`AppModel`).
 nonisolated enum PaceCalibrationPolicy {
@@ -131,17 +138,67 @@ nonisolated enum PaceCalibrationPolicy {
         }
     }
 
-    /// Resolves an English speech-recognition locale for the English calibration passage
-    /// without mutating the user's persisted global `speechLocale`.
-    static func calibrationLocaleIdentifier(preferredLocaleIdentifier: String) -> String {
+    /// Supported BCP-47 primary language codes with built-in balanced 80-word calibration passages.
+    static let supportedPassageLanguageCodes: [String] = ["en", "es", "fr", "de", "pt", "it"]
+
+    /// Built-in balanced 80-word plain creator passages (no digits, contractions, hyphens,
+    /// or markup) so `PromptScript`, `ScriptMetrics`, and `PromptMatcher` agree on exact 80-word counts.
+    static func passage(forLanguageCode languageCode: String) -> String? {
+        switch languageCode.lowercased() {
+        case "en":
+            return PaceCalibrationEngine.defaultPassage
+        case "es":
+            return "Bienvenido a tu prueba de ritmo en estudio. Habla con la cadencia tranquila que usas normalmente cuando conversas frente a la cámara con una amistad cercana. Mantén los hombros relajados, respira entre frases y deja que cada idea llegue con energía clara. Cada persona aporta un tempo distinto al lente, desde explicaciones profundas hasta resúmenes breves dinámicos. Medir la velocidad real de tu voz permite estimar tiempos de guion con precisión y ajustar tu guía en vivo desde el comienzo."
+        case "fr":
+            return "Bienvenue dans votre test de rythme en studio. Parlez avec la cadence détendue que vous utilisez naturellement devant une caméra face à une personne proche. Gardez les épaules souples, respirez entre les phrases et laissez chaque idée arriver avec une énergie claire. Chaque voix apporte un tempo unique à votre écran, des explications calmes aux formats courts dynamiques. Mesurer votre vitesse réelle aide Dante à estimer vos durées avec précision et à régler votre guide en direct dès le début."
+        case "de":
+            return "Willkommen bei deinem persönlichen Sprechtempo im Studio. Sprich in dem entspannten Rhythmus den du normalerweise verwendest wenn du frei vor der Kamera mit guten Freunden redest. Halte deine Schultern locker, atme ruhig zwischen den Sätzen und lass jeden Gedanken klar und lebendig wirken. Jede Stimme bringt ein eigenes Tempo vor das Objektiv, von ruhigen Analysen bis zu schnellen kurzen Beiträgen. Deine echte Sprechgeschwindigkeit hilft Dante dabei deine Laufzeiten genau zu berechnen und deinen Tempo Begleiter vom ersten Wort an abzustimmen."
+        case "pt":
+            return "Bem vindo ao seu teste de ritmo no estúdio. Fale com a cadência tranquila que você usa naturalmente ao conversar diante da câmera com uma pessoa próxima. Mantenha os ombros soltos, respire entre frases e deixe cada ideia soar com energia clara. Cada criador traz um tempo próprio à lente, desde análises calmas até vídeos curtos dinâmicos. Medir a velocidade real da sua voz ajuda Dante a estimar durações com precisão e alinhar seu guia ao vivo desde o início."
+        case "it":
+            return "Benvenuto nel tuo test di ritmo in studio. Parla con la cadenza rilassata che usi naturalmente quando racconti qualcosa davanti alla camera a una persona amica. Tieni le spalle morbide, respira tra le frasi e lascia arrivare ogni concetto con energia chiara. Ogni voce porta davanti alla lente un tempo personale, dalle spiegazioni calme ai brevi aggiornamenti vivaci. Misurare la velocità reale del tuo parlato aiuta Dante a stimare durate precise e a guidare il tuo ritmo dal primo istante."
+        default:
+            return nil
+        }
+    }
+
+    /// Resolves the best built-in 80-word calibration passage and recognition locale for the user's
+    /// preferred `speechLocale`, falling back to English (`en-US`) only for languages without a
+    /// built-in space-delimited calibration passage (e.g., CJK scripts) without mutating `speechLocale`.
+    static func resolvedPassage(forPreferredLocale preferredLocaleIdentifier: String) -> PaceCalibrationPassageSelection {
         let normalized = preferredLocaleIdentifier
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "_", with: "-")
-        let lower = normalized.lowercased()
-        if lower == "en" || lower.hasPrefix("en-") {
-            return normalized
+        let primaryCode = normalized
+            .split(separator: "-")
+            .first
+            .map { String($0).lowercased() } ?? ""
+
+        if !primaryCode.isEmpty, let localizedPassage = passage(forLanguageCode: primaryCode) {
+            return PaceCalibrationPassageSelection(
+                languageCode: primaryCode,
+                passage: localizedPassage,
+                recognitionLocaleIdentifier: normalized,
+                usedEnglishFallback: false
+            )
         }
-        return "en-US"
+
+        return PaceCalibrationPassageSelection(
+            languageCode: "en",
+            passage: PaceCalibrationEngine.defaultPassage,
+            recognitionLocaleIdentifier: "en-US",
+            usedEnglishFallback: true
+        )
+    }
+
+    /// Resolves the speech-recognition locale for calibration without mutating global `speechLocale`.
+    static func calibrationLocaleIdentifier(preferredLocaleIdentifier: String) -> String {
+        resolvedPassage(forPreferredLocale: preferredLocaleIdentifier).recognitionLocaleIdentifier
+    }
+
+    /// Returns `true` when the user's preferred speech locale falls back to the English passage.
+    static func usesEnglishFallback(forPreferredLocale localeIdentifier: String) -> Bool {
+        resolvedPassage(forPreferredLocale: localeIdentifier).usedEnglishFallback
     }
 
     static func isNonEnglishPreferredLocale(_ localeIdentifier: String) -> Bool {
@@ -150,6 +207,30 @@ nonisolated enum PaceCalibrationPolicy {
             .replacingOccurrences(of: "_", with: "-")
             .lowercased()
         return !(normalized == "en" || normalized.hasPrefix("en-"))
+    }
+
+    /// Updates Classic auto-scroll speed only if the user's current speed still matches the
+    /// factory default (`3.0`) or previous baseline's effective speed, preserving manual slider edits.
+    static func updatedScrollSpeed(
+        current: Double,
+        activePresetID: CreatorPresetID?,
+        previousBaselineWPM: Int?,
+        newBaselineWPM: Int?,
+        factoryDefaultSpeed: Double = 3.0
+    ) -> Double {
+        let previousEffective = CreatorPreset.effectiveScrollWordsPerSecond(
+            for: activePresetID,
+            baseline: previousBaselineWPM,
+            defaultScrollSpeed: factoryDefaultSpeed
+        )
+        let matchesDefault = abs(current - factoryDefaultSpeed) < 0.01
+            || abs(current - previousEffective) < 0.01
+        guard matchesDefault else { return current }
+        return CreatorPreset.effectiveScrollWordsPerSecond(
+            for: activePresetID,
+            baseline: newBaselineWPM,
+            defaultScrollSpeed: factoryDefaultSpeed
+        )
     }
 
     static func presetPreviews(forBaseline baselineWPM: Int) -> [PaceCalibrationPresetPreview] {
@@ -302,6 +383,17 @@ struct PaceCalibrationEngine {
             script: prompt,
             targetWPM: ScriptMetrics.defaultWPM,
             calibrationPauseThresholdSeconds: pauseExclusionThresholdSeconds
+        )
+    }
+
+    init(
+        preferredLocaleIdentifier: String,
+        pauseExclusionThresholdSeconds: TimeInterval = PacingCoachEngine.defaultCalibrationPauseThresholdSeconds
+    ) {
+        let selection = PaceCalibrationPolicy.resolvedPassage(forPreferredLocale: preferredLocaleIdentifier)
+        self.init(
+            passage: selection.passage,
+            pauseExclusionThresholdSeconds: pauseExclusionThresholdSeconds
         )
     }
 

@@ -59,15 +59,18 @@ final class AppModel {
         static let speakabilityMaxWordsPerSentence = "ios.speakabilityMaxWordsPerSentence"
         static let speakabilityIncludePronunciationHints = "ios.speakabilityIncludePronunciationHints"
         static let calibratedBaselineWPM = "ios.calibratedBaselineWPM"
+        static let calibratedBaselineUpdatedAt = "ios.calibratedBaselineUpdatedAt"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let filePersistence: ScriptLibraryPersistence?
     @ObservationIgnored private let syncCoordinator: ScriptSyncCoordinator
+    @ObservationIgnored private let paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator
     @ObservationIgnored private let lanSyncBridge: any LANScriptSyncBridge
     @ObservationIgnored private var allScripts: [DanteScript]
     @ObservationIgnored private var allFolders: [DanteFolder]
     @ObservationIgnored private var isSynchronizingLibrary = false
+    @ObservationIgnored private var isApplyingSyncedCalibration = false
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var isSyncing = false
     @ObservationIgnored private var needsFollowUpSync = false
@@ -254,11 +257,26 @@ final class AppModel {
                     calibratedBaselineWPM = clamped
                     return
                 }
-                PaceCalibrationPolicy.storeBaselineWPM(clamped, in: defaults, key: Key.calibratedBaselineWPM)
-            } else {
-                PaceCalibrationPolicy.storeBaselineWPM(nil, in: defaults, key: Key.calibratedBaselineWPM)
             }
+            if isApplyingSyncedCalibration {
+                return
+            }
+            let nextTimestamp = SyncedPaceCalibration.nextMonotonicTimestamp(after: calibratedBaselineUpdatedAt)
+            calibratedBaselineUpdatedAt = nextTimestamp
+            PaceCalibrationPolicy.storePreference(
+                SyncedPaceCalibration(baselineWPM: calibratedBaselineWPM, updatedAt: nextTimestamp),
+                in: defaults,
+                valueKey: Key.calibratedBaselineWPM,
+                updatedAtKey: Key.calibratedBaselineUpdatedAt
+            )
         }
+    }
+
+    private(set) var calibratedBaselineUpdatedAt: Date?
+
+    var paceCalibrationPreference: SyncedPaceCalibration? {
+        guard let updatedAt = calibratedBaselineUpdatedAt else { return nil }
+        return SyncedPaceCalibration(baselineWPM: calibratedBaselineWPM, updatedAt: updatedAt)
     }
 
     var effectiveBaselineWPM: Int {
@@ -292,7 +310,8 @@ final class AppModel {
         defaults: UserDefaults = .standard,
         filePersistence: ScriptLibraryPersistence? = nil,
         syncCoordinator: ScriptSyncCoordinator? = nil,
-        lanSyncBridge: (any LANScriptSyncBridge)? = nil
+        lanSyncBridge: (any LANScriptSyncBridge)? = nil,
+        paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator? = nil
     ) {
         self.defaults = defaults
         let resolvedPersistence: ScriptLibraryPersistence? =
@@ -300,6 +319,8 @@ final class AppModel {
         self.filePersistence = resolvedPersistence
         let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
         self.syncCoordinator = coordinator
+        self.paceCalibrationSyncCoordinator = paceCalibrationSyncCoordinator
+            ?? PaceCalibrationSyncCoordinator.makeDefault()
         self.lanSyncBridge = lanSyncBridge ?? self.studioRemoteClient
 
         let loadedFolders = Self.loadInitialFolders(
@@ -429,10 +450,13 @@ final class AppModel {
         markdownHeadingSplitLevel = MarkdownHeadingSplitLevel(
             rawValue: defaults.string(forKey: Key.markdownHeadingSplitLevel) ?? ""
         ) ?? .h1Only
-        calibratedBaselineWPM = PaceCalibrationPolicy.decodeStoredBaselineWPM(
+        let loadedPacePreference = PaceCalibrationPolicy.loadPreference(
             from: defaults,
-            key: Key.calibratedBaselineWPM
+            valueKey: Key.calibratedBaselineWPM,
+            updatedAtKey: Key.calibratedBaselineUpdatedAt
         )
+        calibratedBaselineWPM = loadedPacePreference?.baselineWPM
+        calibratedBaselineUpdatedAt = loadedPacePreference?.updatedAt
 
         if let savedLocale = defaults.string(forKey: Key.speechLocale), !savedLocale.isEmpty {
             speechLocaleIdentifier = savedLocale
@@ -674,7 +698,7 @@ final class AppModel {
         readingPosition = preset.prefersNearCamera ? .nearCamera : .center
         fontSize = preset.prefersLargeFont ? .lg : .sm
         cueBrightness = preset.prefersBrightCues ? .bright : .medium
-        scrollSpeed = preset.recommendedScrollWordsPerSecond
+        scrollSpeed = preset.recommendedScrollWordsPerSecond(forBaseline: calibratedBaselineWPM)
         showSocialSafeZones = preset.prefersSocialSafeZones
 
         if let idx = allScripts.firstIndex(where: { $0.id == selectedScriptID }) {
@@ -689,13 +713,19 @@ final class AppModel {
     }
 
     /// Saves (or resets with `nil`) the creator's personal baseline WPM and propagates
-    /// calibrated preset targets across the active script and uncustomized default-target
-    /// library scripts in a single O(N) pass via `PaceCalibrationPolicy`.
+    /// calibrated preset targets across the active script, Classic auto-scroll speed
+    /// (when uncustomized), and uncustomized default-target library scripts in a single O(N) pass.
     @discardableResult
     func applyCalibratedBaselineWPM(_ newBaselineWPM: Int?) -> Set<UUID> {
         let previousBaseline = calibratedBaselineWPM
         let sanitizedNew = newBaselineWPM.map(ScriptMetrics.clampedWPM)
         calibratedBaselineWPM = sanitizedNew
+        scrollSpeed = PaceCalibrationPolicy.updatedScrollSpeed(
+            current: scrollSpeed,
+            activePresetID: activeScript?.presetID,
+            previousBaselineWPM: previousBaseline,
+            newBaselineWPM: sanitizedNew
+        )
 
         let update = PaceCalibrationPolicy.applyingBaselineChange(
             to: allScripts,
@@ -713,7 +743,50 @@ final class AppModel {
                 includeFolders: false
             )
         }
+        if iCloudSyncEnabled && !(update.hasChanges && update.shouldTriggerSync) {
+            scheduleSync()
+        }
         return update.changedIDs
+    }
+
+    @discardableResult
+    private func applySyncedPaceCalibration(_ synced: SyncedPaceCalibration) -> Bool {
+        let merged = SyncedPaceCalibration.merge(local: paceCalibrationPreference, remote: synced)
+        guard let merged, merged != paceCalibrationPreference else { return false }
+        let previousBaseline = calibratedBaselineWPM
+        isApplyingSyncedCalibration = true
+        calibratedBaselineWPM = merged.baselineWPM
+        calibratedBaselineUpdatedAt = merged.updatedAt
+        isApplyingSyncedCalibration = false
+        PaceCalibrationPolicy.storePreference(
+            merged,
+            in: defaults,
+            valueKey: Key.calibratedBaselineWPM,
+            updatedAtKey: Key.calibratedBaselineUpdatedAt
+        )
+        guard previousBaseline != calibratedBaselineWPM else { return false }
+        scrollSpeed = PaceCalibrationPolicy.updatedScrollSpeed(
+            current: scrollSpeed,
+            activePresetID: activeScript?.presetID,
+            previousBaselineWPM: previousBaseline,
+            newBaselineWPM: calibratedBaselineWPM
+        )
+        let update = PaceCalibrationPolicy.applyingBaselineChange(
+            to: allScripts,
+            activeScriptID: selectedScriptID,
+            previousBaselineWPM: previousBaseline,
+            newBaselineWPM: calibratedBaselineWPM
+        )
+        if update.hasChanges {
+            allScripts = update.scripts
+            refreshVisibleScripts()
+            persistLibrary(
+                triggerSync: false,
+                immediateDiskWrite: true,
+                includeFolders: false
+            )
+        }
+        return true
     }
 
     func applyCaptureRigSettings(_ settings: CaptureRigSettings) {
@@ -779,6 +852,12 @@ final class AppModel {
                 hardDeletedIDs: syncCoordinator.lastHardDeletedIDs
             )
             let localFolderEdited = applyMergedFolders(merged.folders)
+            if let syncedPace = await paceCalibrationSyncCoordinator.synchronize(
+                local: paceCalibrationPreference,
+                enabled: iCloudSyncEnabled
+            ) {
+                _ = applySyncedPaceCalibration(syncedPace)
+            }
             if (localFolderEdited || (scriptsChanged && merged.scripts != allScripts))
                 && iCloudSyncEnabled {
                 needsFollowUpSync = true

@@ -85,8 +85,10 @@ struct CreatorOnboardingView: View {
             refreshPermissions()
         }) {
             PaceCalibrationSheet(settings: settings) { calibratedWPM in
-                let previous = settings.calibratedBaselineWPM
-                settings.calibratedBaselineWPM = calibratedWPM
+                let previous = settings.applyCalibratedBaselineWPM(
+                    calibratedWPM,
+                    activePresetID: library.activeScript?.presetID
+                )
                 library.applyCalibratedBaselineWPM(calibratedWPM, previousBaselineWPM: previous)
             }
             .preferredColorScheme(settings.appAppearance.colorScheme)

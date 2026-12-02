@@ -666,8 +666,10 @@ struct SettingsView: View {
                     GuidanceTestSheet(engine: engine)
                 case .paceCalibration:
                     PaceCalibrationSheet(settings: settings) { calibratedWPM in
-                        let previous = settings.calibratedBaselineWPM
-                        settings.calibratedBaselineWPM = calibratedWPM
+                        let previous = settings.applyCalibratedBaselineWPM(
+                            calibratedWPM,
+                            activePresetID: library.activeScript?.presetID
+                        )
                         library.applyCalibratedBaselineWPM(calibratedWPM, previousBaselineWPM: previous)
                     }
                 case .modelManager:
@@ -1562,8 +1564,10 @@ struct SettingsView: View {
                         activeSheet = .paceCalibration
                     },
                     onReset: {
-                        let previous = settings.calibratedBaselineWPM
-                        settings.calibratedBaselineWPM = nil
+                        let previous = settings.applyCalibratedBaselineWPM(
+                            nil,
+                            activePresetID: library.activeScript?.presetID
+                        )
                         library.applyCalibratedBaselineWPM(nil, previousBaselineWPM: previous)
                     }
                 )
