@@ -36,6 +36,7 @@ struct ScriptLibrarySheet: View {
     @State private var renamingFolder: DanteFolder?
     @State private var renameFolderDraft = ""
     @State private var isShowingImporter = false
+    @State private var isShowingPaceCalibration = false
     @State private var importError: String? = nil
 
     private var palette: DantePalette {
@@ -156,6 +157,9 @@ struct ScriptLibrarySheet: View {
             }
         }
         .preferredColorScheme(model.appAppearance.colorScheme)
+        .sheet(isPresented: $isShowingPaceCalibration) {
+            PaceCalibrationSheet(model: model)
+        }
     }
 
     @ToolbarContentBuilder
@@ -551,10 +555,30 @@ struct ScriptLibrarySheet: View {
                 Spacer()
                 Text("\(model.activeTargetWPM) WPM")
                     .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.accentText)
             }
             Slider(value: wpmBinding, in: wpmRange, step: 5)
                 .tint(palette.accent)
+            HStack {
+                Text(
+                    model.hasCalibratedPace
+                        ? "Baseline: \(model.effectiveBaselineWPM) WPM · Calibrated"
+                        : "Baseline: 150 WPM (Default)"
+                )
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(palette.textTertiary)
+                Spacer()
+                Button {
+                    isShowingPaceCalibration = true
+                } label: {
+                    Label(model.hasCalibratedPace ? "Recalibrate" : "Calibrate", systemImage: "gauge.with.needle")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(model.isShowingSession)
+                .accessibilityIdentifier("iosLibraryCalibratePaceButton")
+            }
         }
         .padding(14)
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -825,7 +849,7 @@ struct ScriptLibrarySheet: View {
 
                 Spacer(minLength: 2)
 
-                Text(preset.badgeLabel)
+                Text(preset.badgeLabel(forBaseline: model.calibratedBaselineWPM))
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(palette.textSecondary)
                     .padding(.horizontal, 6)

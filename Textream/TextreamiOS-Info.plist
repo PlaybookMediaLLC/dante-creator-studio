@@ -21,7 +21,7 @@
 		<string>_dante-director._tcp</string>
 	</array>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Dante for Creators uses Apple Speech Recognition to follow and highlight the words you read aloud.</string>
+	<string>Dante for Creators uses Apple Speech Recognition to follow and highlight the words you read aloud and calibrate your speaking pace. Audio stays on-device when supported, and may be processed by Apple when on-device recognition is unavailable.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

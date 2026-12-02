@@ -151,6 +151,8 @@ struct SettingsView: View {
                     Text("Near Camera keeps the active line just below the camera and controls for better eye contact. Center keeps it in the middle of the screen.")
                 }
 
+                PaceCalibrationSettingsSection(model: model)
+
                 Section {
                     Toggle("Live speakability linter", isOn: $model.speakabilityLinterEnabled)
                         .tint(Color.accentColor)
