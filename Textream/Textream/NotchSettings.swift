@@ -630,6 +630,40 @@ class NotchSettings {
         didSet { defaults.set(showPacingCoach, forKey: "dante.mac.showPacingCoach") }
     }
 
+    /// Personal calibrated natural speaking pace (WPM), nil until calibrated.
+    var calibratedBaselineWPM: Int? {
+        didSet {
+            if let value = calibratedBaselineWPM {
+                let clamped = ScriptMetrics.clampedWPM(value)
+                if clamped != value {
+                    calibratedBaselineWPM = clamped
+                    return
+                }
+                PaceCalibrationPolicy.storeBaselineWPM(clamped, in: defaults, key: Self.calibratedBaselineWPMKey)
+            } else {
+                PaceCalibrationPolicy.storeBaselineWPM(nil, in: defaults, key: Self.calibratedBaselineWPMKey)
+            }
+        }
+    }
+
+    var effectiveBaselineWPM: Int {
+        PaceCalibrationPolicy.effectiveBaselineWPM(calibrated: calibratedBaselineWPM)
+    }
+
+    var hasCalibratedPace: Bool {
+        calibratedBaselineWPM != nil
+    }
+
+    func effectiveTargetWPM(for preset: CreatorPreset?) -> Int {
+        CreatorPreset.effectiveTargetWPM(for: preset?.id, baseline: calibratedBaselineWPM)
+    }
+
+    func effectiveTargetWPM(for presetID: CreatorPresetID?) -> Int {
+        CreatorPreset.effectiveTargetWPM(for: presetID, baseline: calibratedBaselineWPM)
+    }
+
+    static let calibratedBaselineWPMKey = "dante.mac.calibratedBaselineWPM"
+
     var iCloudSyncEnabled: Bool {
         didSet { defaults.set(iCloudSyncEnabled, forKey: "dante.mac.iCloudSyncEnabled") }
     }
@@ -1188,6 +1222,10 @@ class NotchSettings {
         self.hasCompletedFirstSession = defaults.bool(forKey: "dante.mac.completedFirstSession")
         self.smartRetakeEnabled = defaults.object(forKey: "dante.mac.smartRetakeEnabled") as? Bool ?? true
         self.showPacingCoach = defaults.object(forKey: "dante.mac.showPacingCoach") as? Bool ?? true
+        self.calibratedBaselineWPM = PaceCalibrationPolicy.decodeStoredBaselineWPM(
+            from: defaults,
+            key: Self.calibratedBaselineWPMKey
+        )
         self.iCloudSyncEnabled = defaults.object(forKey: "dante.mac.iCloudSyncEnabled") as? Bool ?? true
         self.lanScriptSyncEnabled = defaults.bool(forKey: "dante.mac.lanScriptSyncEnabled")
         self.obsWebSocketEnabled = defaults.bool(forKey: "dante.mac.obsWebSocketEnabled")
@@ -1338,6 +1376,7 @@ class NotchSettings {
         hasDismissedSetupChecklist = false
         smartRetakeEnabled = true
         showPacingCoach = true
+        calibratedBaselineWPM = nil
         iCloudSyncEnabled = true
         lanScriptSyncEnabled = false
         obsWebSocketEnabled = false

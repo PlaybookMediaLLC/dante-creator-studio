@@ -32,15 +32,18 @@ final class ScriptLibraryStore {
     @ObservationIgnored private var isSyncing = false
     @ObservationIgnored private var needsFollowUpSync = false
     @ObservationIgnored private var lanBroadcastTask: Task<Void, Never>?
+    @ObservationIgnored private let baselineWPMProvider: () -> Int?
     @ObservationIgnored private var lastCloudSyncAttemptAt: Date?
 
     init(
         persistence: ScriptLibraryPersistence = ScriptLibraryPersistence(),
         syncCoordinator: ScriptSyncCoordinator? = nil,
-        notifyService: Bool = true
+        notifyService: Bool = true,
+        baselineWPMProvider: @escaping () -> Int? = { NotchSettings.shared.calibratedBaselineWPM }
     ) {
         self.persistence = persistence
         self.notifyService = notifyService
+        self.baselineWPMProvider = baselineWPMProvider
         let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
         self.syncCoordinator = coordinator
 
@@ -428,8 +431,9 @@ final class ScriptLibraryStore {
         tags: [String] = [],
         pageTitles: [String] = []
     ) -> DanteScript {
-        let preset = presetID.map { CreatorPreset.preset(for: $0) }
-        let resolvedWPM = ScriptMetrics.clampedWPM(targetWPM ?? preset?.targetWPM ?? ScriptMetrics.defaultWPM)
+        let resolvedWPM = ScriptMetrics.clampedWPM(
+            targetWPM ?? CreatorPreset.effectiveTargetWPM(for: presetID, baseline: baselineWPMProvider())
+        )
         let resolvedFolderID: UUID?
         if let folderID {
             resolvedFolderID = validFolderIDs.contains(folderID) ? folderID : nil
@@ -457,6 +461,44 @@ final class ScriptLibraryStore {
         scheduleSync()
         scheduleLANBroadcast()
         return script
+    }
+
+    /// Applies a newly calibrated (or reset) personal baseline WPM across the active script
+    /// and uncustomized default-target library scripts in a single O(N) pass, delegating to
+    /// `PaceCalibrationPolicy` so tombstones, Welcome seeds, and custom targets stay intact.
+    @discardableResult
+    func applyCalibratedBaselineWPM(
+        _ newBaselineWPM: Int?,
+        previousBaselineWPM: Int?
+    ) -> Set<UUID> {
+        let update = PaceCalibrationPolicy.applyingBaselineChange(
+            to: allScripts,
+            activeScriptID: selectedScriptID,
+            previousBaselineWPM: previousBaselineWPM,
+            newBaselineWPM: newBaselineWPM
+        )
+
+        if update.hasChanges {
+            allScripts = ScriptLibraryPersistence.sorted(update.scripts)
+            scripts = allScripts.filter { !$0.isDeleted }
+            persistence.save(allScripts)
+            if update.shouldTriggerSync {
+                scheduleSync()
+            }
+            scheduleLANBroadcast()
+        }
+
+        if notifyService {
+            if let active = activeScript, TextreamService.shared.activeScriptID == selectedScriptID {
+                TextreamService.shared.activeTargetWPM = active.targetWPM
+            } else if TextreamService.shared.currentFileURL != nil {
+                TextreamService.shared.activeTargetWPM = PaceCalibrationPolicy.effectiveBaselineWPM(
+                    calibrated: newBaselineWPM
+                )
+            }
+        }
+
+        return update.changedIDs
     }
 
     func selectScript(_ script: DanteScript) {

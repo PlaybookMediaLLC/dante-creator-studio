@@ -254,6 +254,15 @@ enum SettingsSearchIndex {
             icon: "gauge.with.needle"
         ),
         SettingsSearchItem(
+            id: "general.calibratePace",
+            tab: .general,
+            section: "Live session",
+            title: "Calibrate My Pace (30-Second WPM Test)",
+            subtitle: "Measure your natural speaking speed with a guided 30-second read-aloud to calibrate script duration estimates and Pacing Coach targets.",
+            keywords: ["calibrate", "calibration", "pace", "wpm", "30-second", "30", "seconds", "baseline", "speaking speed", "natural", "pacing coach", "duration"],
+            icon: "gauge.with.needle"
+        ),
+        SettingsSearchItem(
             id: "general.markdownImport",
             tab: .general,
             section: "Script import",
