@@ -43,6 +43,17 @@ private final class SnippetAwareTextView: UITextView {
     @objc private func handleSlashDismiss() {
         _ = onSlashKeyCommand?(.dismiss)
     }
+
+    static func makeTextKit1() -> SnippetAwareTextView {
+        let storage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        container.heightTracksTextView = false
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        return SnippetAwareTextView(frame: .zero, textContainer: container)
+    }
 }
 
 /// A plain-text script editor that presents balanced bracket cues with the
@@ -93,7 +104,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         // Opt in to TextKit 1 at creation time. The editor updates attributes
         // in place, and this avoids a runtime compatibility-mode transition.
-        let textView = SnippetAwareTextView(usingTextLayoutManager: false)
+        let textView = SnippetAwareTextView.makeTextKit1()
         textView.delegate = context.coordinator
         textView.backgroundColor = .clear
         textView.isEditable = true

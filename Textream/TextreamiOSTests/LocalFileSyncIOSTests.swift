@@ -163,8 +163,13 @@ struct LocalFileSyncIOSTests {
         #expect(!(try String(contentsOf: mdURL, encoding: .utf8).contains("Page two edited.")))
 
         // External reload collapsing back to single page clamps selectedPageIndex safely
-        model.localFileSync.setWriteBackEnabled(false, for: created.id)
         model.addPage(text: "Temp page")
+        let wroteTempPage = await waitUntil {
+            model.localFileSync.completedWriteBackCount >= 5
+        }
+        #expect(wroteTempPage)
+        #expect(model.selectedPageIndex == 1)
+        model.localFileSync.setWriteBackEnabled(false, for: created.id)
         try Data("---\nproject: reels\n---\n\nBack to single page.\n".utf8).write(to: mdURL, options: .atomic)
         let clamped = await waitUntil {
             model.script == "Back to single page." && model.selectedPageIndex == 0

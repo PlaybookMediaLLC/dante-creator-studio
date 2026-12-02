@@ -219,7 +219,7 @@ struct PhaseBiOSTests {
         #expect(spacedWithHints >= PhoneticHintTypography.headroom(forBodyPointSize: font.pointSize))
         #expect(spacedWithoutHints == 0)
 
-        let textView = PromptUITextView(usingTextLayoutManager: false)
+        let textView = PromptUITextView.makeTextKit1()
         textView.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
         textView.textContainer.lineFragmentPadding = 0
         textView.baseLineHeight = font.lineHeight

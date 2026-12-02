@@ -63,7 +63,7 @@ struct StudioSnippetsIOSTests {
         let raw = "[LOCKED: Opening sponsor block right at paragraph zero.]\n\nMain body paragraph.\n\n[LOCKED: Closing legal disclosure.]"
         let prompt = PromptScript(raw)
 
-        let textView = PromptUITextView(usingTextLayoutManager: false)
+        let textView = PromptUITextView.makeTextKit1()
         textView.frame = CGRect(x: 0, y: 0, width: 390, height: 640)
         textView.font = UIFont.systemFont(ofSize: 28, weight: .semibold)
         textView.baseLineHeight = textView.font?.lineHeight ?? 34
