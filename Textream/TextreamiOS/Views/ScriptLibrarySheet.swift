@@ -18,6 +18,37 @@ private enum IOSLibrarySegment: String, CaseIterable, Identifiable {
     }
 }
 
+private enum LibraryFilePickerMode: Equatable {
+    case importCopy
+    case linkNew
+    case linkExisting(UUID)
+
+    var allowedContentTypes: [UTType] {
+        switch self {
+        case .importCopy:
+            return ScriptImportFormat.allowedContentTypes
+        case .linkNew, .linkExisting:
+            return LinkedScriptFileFormat.allowedContentTypes
+        }
+    }
+
+    var allowsMultipleSelection: Bool {
+        self == .importCopy
+    }
+}
+
+private struct PendingExistingScriptLink {
+    let scriptID: UUID
+    let url: URL
+    let inspection: LinkedFileCandidateInspection
+    let displayName: String
+}
+
+private struct LibraryActionError {
+    let title: String
+    let message: String
+}
+
 struct ScriptLibrarySheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
@@ -35,9 +66,11 @@ struct ScriptLibrarySheet: View {
     @State private var newFolderDraft = ""
     @State private var renamingFolder: DanteFolder?
     @State private var renameFolderDraft = ""
-    @State private var isShowingImporter = false
+    @State private var filePickerMode: LibraryFilePickerMode = .importCopy
+    @State private var isShowingFilePicker = false
+    @State private var pendingExistingScriptLink: PendingExistingScriptLink? = nil
     @State private var isShowingPaceCalibration = false
-    @State private var importError: String? = nil
+    @State private var actionError: LibraryActionError? = nil
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -84,19 +117,52 @@ struct ScriptLibrarySheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { libraryToolbarContent }
             .fileImporter(
-                isPresented: $isShowingImporter,
-                allowedContentTypes: ScriptImportFormat.allowedContentTypes,
-                allowsMultipleSelection: true
+                isPresented: $isShowingFilePicker,
+                allowedContentTypes: filePickerMode.allowedContentTypes,
+                allowsMultipleSelection: filePickerMode.allowsMultipleSelection
             ) { result in
-                handleFileImportResult(result)
+                switch filePickerMode {
+                case .importCopy:
+                    handleFileImportResult(result)
+                case .linkNew:
+                    handleFileLinkResult(result, existingTargetID: nil)
+                case .linkExisting(let scriptID):
+                    handleFileLinkResult(result, existingTargetID: scriptID)
+                }
             }
-            .alert("Import Error", isPresented: Binding(
-                get: { importError != nil },
-                set: { if !$0 { importError = nil } }
-            )) {
-                Button("OK") { importError = nil }
+            .confirmationDialog(
+                "Link Local File",
+                isPresented: Binding(
+                    get: { pendingExistingScriptLink != nil },
+                    set: { if !$0 { pendingExistingScriptLink = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let pending = pendingExistingScriptLink {
+                    Button("Load File & Link") {
+                        pendingExistingScriptLink = nil
+                        completeExistingScriptLink(pending, writeBackEnabled: false, initialMode: .loadFromDisk)
+                    }
+                    Button("Keep Dante & Write to File") {
+                        pendingExistingScriptLink = nil
+                        completeExistingScriptLink(pending, writeBackEnabled: true, initialMode: .keepLocalAndWriteToDisk)
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingExistingScriptLink = nil
+                }
             } message: {
-                Text(importError ?? "")
+                if let pending = pendingExistingScriptLink {
+                    Text("This script has different content than \"\(pending.displayName)\". Choose which version to keep when linking.")
+                }
+            }
+            .alert(actionError?.title ?? "Error", isPresented: Binding(
+                get: { actionError != nil },
+                set: { if !$0 { actionError = nil } }
+            )) {
+                Button("OK") { actionError = nil }
+            } message: {
+                Text(actionError?.message ?? "")
             }
             .alert("Rename Script", isPresented: Binding(
                 get: { renamingScript != nil },
@@ -173,10 +239,21 @@ struct ScriptLibrarySheet: View {
             }
             .accessibilityIdentifier("newScriptLibraryButton")
 
-            Button {
-                isShowingImporter = true
+            Menu {
+                Button {
+                    filePickerMode = .importCopy
+                    isShowingFilePicker = true
+                } label: {
+                    Label("Import One-Time Copy…", systemImage: "square.and.arrow.down")
+                }
+                Button {
+                    filePickerMode = .linkNew
+                    isShowingFilePicker = true
+                } label: {
+                    Label("Link Local .md / .txt File…", systemImage: "link")
+                }
             } label: {
-                Label("Import Document", systemImage: "square.and.arrow.down")
+                Label("Import or Link", systemImage: "square.and.arrow.down")
             }
             .accessibilityIdentifier("importScriptLibraryButton")
         }
@@ -213,11 +290,93 @@ struct ScriptLibrarySheet: View {
                 if failures.isEmpty && importedCount > 0 {
                     dismiss()
                 } else if !failures.isEmpty {
-                    importError = failures.joined(separator: "\n")
+                    actionError = LibraryActionError(title: "Import Error", message: failures.joined(separator: "\n"))
                 }
             }
         case .failure(let error):
-            importError = error.localizedDescription
+            actionError = LibraryActionError(title: "Import Error", message: error.localizedDescription)
+        }
+    }
+
+    private func handleFileLinkResult(_ result: Result<[URL], Error>, existingTargetID: UUID?) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let targetFolderID: UUID? = {
+                if case .folder(let id) = model.selectedFolderFilter { return id }
+                return nil
+            }()
+            Task { @MainActor in
+                do {
+                    if let scriptID = existingTargetID {
+                        let inspection = try await model.localFileSync.inspectCandidateFile(
+                            at: url,
+                            excludingScriptID: scriptID
+                        )
+                        if let duplicateID = inspection.existingLinkedScriptID {
+                            throw LinkedFileError.duplicateTarget(existingScriptID: duplicateID)
+                        }
+                        if let content = model.currentScriptContent(for: scriptID) {
+                            let localBody = LinkedMarkdownCodec.canonicalBody(fromPages: content.pages)
+                            let hasNonEmptyLocal = !localBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            if hasNonEmptyLocal && LinkedMarkdownCodec.localPagesHash(pages: content.pages) != inspection.bodyHash {
+                                pendingExistingScriptLink = PendingExistingScriptLink(
+                                    scriptID: scriptID,
+                                    url: url,
+                                    inspection: inspection,
+                                    displayName: LinkedMarkdownCodec.sanitizeDisplayFileName(url.lastPathComponent)
+                                )
+                                return
+                            }
+                        }
+                        try await model.linkExistingScript(
+                            scriptID: scriptID,
+                            to: url,
+                            writeBackEnabled: false,
+                            initialMode: .loadFromDisk,
+                            preInspected: inspection
+                        )
+                        if let updated = model.scripts.first(where: { $0.id == scriptID }) {
+                            model.selectScript(updated)
+                        }
+                    } else {
+                        _ = try await model.linkNewScript(
+                            from: url,
+                            writeBackEnabled: false,
+                            folderID: targetFolderID
+                        )
+                    }
+                    dismiss()
+                } catch {
+                    actionError = LibraryActionError(title: "Could Not Link File", message: error.localizedDescription)
+                }
+            }
+        case .failure(let error):
+            actionError = LibraryActionError(title: "Could Not Link File", message: error.localizedDescription)
+        }
+    }
+
+    private func completeExistingScriptLink(
+        _ pending: PendingExistingScriptLink,
+        writeBackEnabled: Bool,
+        initialMode: LinkedFileInitialMode
+    ) {
+        Task { @MainActor in
+            do {
+                try await model.linkExistingScript(
+                    scriptID: pending.scriptID,
+                    to: pending.url,
+                    writeBackEnabled: writeBackEnabled,
+                    initialMode: initialMode,
+                    preInspected: pending.inspection
+                )
+                if let updated = model.scripts.first(where: { $0.id == pending.scriptID }) {
+                    model.selectScript(updated)
+                }
+                dismiss()
+            } catch {
+                actionError = LibraryActionError(title: "Could Not Link File", message: error.localizedDescription)
+            }
         }
     }
 
@@ -709,6 +868,12 @@ struct ScriptLibrarySheet: View {
                             .font(.subheadline.weight(isSelected ? .semibold : .medium))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
+                        if model.localFileSync.linkedScriptIDs.contains(script.id) {
+                            Image(systemName: "link")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.accentText)
+                                .accessibilityHidden(true)
+                        }
                         if script.pages.count > 1 {
                             Text("\(script.pages.count)p")
                                 .font(.caption2.monospacedDigit().weight(.semibold))
@@ -774,6 +939,7 @@ struct ScriptLibrarySheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityValue(model.localFileSync.linkedScriptIDs.contains(script.id) ? "Linked to local file" : "")
         .contextMenu {
             Button {
                 model.togglePin(scriptID: script.id)
@@ -815,6 +981,22 @@ struct ScriptLibrarySheet: View {
                 model.duplicateScript(scriptID: script.id)
             } label: {
                 Label("Duplicate", systemImage: "plus.square.on.square")
+            }
+            if model.localFileSync.linkedScriptIDs.contains(script.id) {
+                Button {
+                    Task { @MainActor in
+                        await model.localFileSync.unlinkScript(script.id)
+                    }
+                } label: {
+                    Label("Unlink Local File", systemImage: "minus.circle")
+                }
+            } else {
+                Button {
+                    filePickerMode = .linkExisting(script.id)
+                    isShowingFilePicker = true
+                } label: {
+                    Label("Link to Local File…", systemImage: "link")
+                }
             }
             if model.scripts.count > 1 {
                 Button(role: .destructive) {

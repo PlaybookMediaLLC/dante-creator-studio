@@ -352,9 +352,10 @@ final class PerformanceAndQueryGuardrailTests: XCTestCase {
                 passIndex: 0
             )
         }
-        let markers: [TakeMarker] = (0..<40).map { i in
-            TakeMarker(
-                kind: i == 0 ? .goodTakeStart : (i % 4 == 0 ? .retake : .manual),
+        let markers: [TakeMarker] = (0..<40).map { (i: Int) -> TakeMarker in
+            let kind: TakeMarkerKind = i == 0 ? .goodTakeStart : (i % 4 == 0 ? .retake : .manual)
+            return TakeMarker(
+                kind: kind,
                 timestampSeconds: Double(i) * 30.0,
                 label: "Marker #\(i)",
                 wordIndex: i * 50

@@ -196,6 +196,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
     var onConsumeFormatRequest: ((UUID) -> Void)? = nil
     var onFormatCompleted: ((SpokenLineFormatResult, Bool) -> Void)? = nil
     var onConsumeFocusRequest: ((UUID) -> Void)? = nil
+    var onMarkedTextStateChanged: ((Bool) -> Void)? = nil
 
     // Slash-command reusable snippets integration (appended with defaults)
     var isSlashMenuOpen: Bool = false
@@ -325,6 +326,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
             if textView.hasMarkedText() {
                 textView.unmarkText()
             }
+            coordinator.reportMarkedTextStateIfNeeded(false)
             coordinator.lastDocumentIdentity = documentIdentity
             coordinator.editorUndoManager.removeAllActions()
             coordinator.clearHoverAndBump(on: textView)
@@ -510,6 +512,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         func teardown() {
             bumpTimer?.invalidate()
             bumpTimer = nil
+            reportMarkedTextStateIfNeeded(false)
             if let observer = scrollBoundsObserver {
                 NotificationCenter.default.removeObserver(observer)
                 scrollBoundsObserver = nil
@@ -589,11 +592,13 @@ struct HighlightingTextEditor: NSViewRepresentable {
             clearPlaybackTemporaryHighlight(on: textView, fullStorage: true)
             guard !textView.hasMarkedText() else {
                 needsHighlightingAfterMarkedText = true
+                reportMarkedTextStateIfNeeded(true)
                 DispatchQueue.main.async { [weak self] in
                     self?.parent.onSlashMatchChanged?(nil, nil)
                 }
                 return
             }
+            reportMarkedTextStateIfNeeded(false)
             parent.text = textView.string
             parent.updateWritingDirection(textView, text: textView.string)
             let newLength = textView.string.utf16.count
@@ -717,6 +722,16 @@ struct HighlightingTextEditor: NSViewRepresentable {
             lastReportedSelectionHasText = hasSelection
             DispatchQueue.main.async { [weak self] in
                 self?.parent.onSelectionHasTextChanged?(hasSelection)
+            }
+        }
+
+        private var lastReportedHasMarkedText: Bool = false
+
+        func reportMarkedTextStateIfNeeded(_ hasMarkedText: Bool) {
+            guard lastReportedHasMarkedText != hasMarkedText else { return }
+            lastReportedHasMarkedText = hasMarkedText
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.onMarkedTextStateChanged?(hasMarkedText)
             }
         }
 
@@ -873,6 +888,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         func handleIMEUnmarkText(_ textView: SpeakabilityTextView) {
             guard !isUpdating else { return }
+            reportMarkedTextStateIfNeeded(false)
             applyHighlighting(textView, fullDocument: true)
             lastStyledLength = textView.string.utf16.count
             if let colorScheme = lastColorScheme {
