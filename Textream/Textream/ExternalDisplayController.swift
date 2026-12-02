@@ -145,8 +145,7 @@ class ExternalDisplayController {
         panel?.orderOut(nil)
         panel = nil
         cancellables.removeAll()
-        overlayContent.preRollRemaining = 0
-        overlayContent.preRollTotal = 0
+        overlayContent.resetTransientHookAndPreRollState()
         overlayContent.isClassicPaused = false
         overlayContent.isInlineEditing = false
         overlayContent.inlineEditContext = nil
@@ -309,7 +308,7 @@ struct ExternalDisplayView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                if isDone && (listeningMode == .wordTracking || hasNextPage) {
+                if isDone && !activeStateSource.isHookStageAutoAdvance && (listeningMode == .wordTracking || hasNextPage) {
                     doneView
                 } else {
                     prompterView
@@ -342,18 +341,39 @@ struct ExternalDisplayView: View {
                         total: activeStateSource.preRollTotal,
                         palette: DantePalette(colorScheme: .dark),
                         showsControls: onSkipPreRoll != nil,
-                        announcesBeats: preRollSource == nil,
+                        announcesBeats: preRollSource == nil && !activeStateSource.isHookResetCueActive,
+                        headlineOverride: activeStateSource.preRollHeadlineOverride,
+                        skipTitleOverride: activeStateSource.preRollSkipTitleOverride,
                         onSkip: onSkipPreRoll,
                         onCancel: onDismiss
                     )
                 }
             }
             .overlay(alignment: .topLeading) {
-                if handlesAutoNextPage {
-                    fullscreenOBSStatusPill
-                        .padding(.top, 20)
-                        .padding(.leading, 40)
+                HStack(spacing: 10) {
+                    if handlesAutoNextPage {
+                        fullscreenOBSStatusPill
+                    }
+                    if let badge = activeStateSource.hookStageBadge {
+                        let isMainBody = badge == "MAIN BODY"
+                        Text(badge)
+                            .font(.system(size: 16, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(
+                                isMainBody ? Color.white.opacity(0.18) : Color.accentColor,
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                            )
+                            .accessibilityLabel(activeStateSource.hookStageAccessibilityBadge ?? badge)
+                    }
                 }
+                .padding(.top, 20)
+                .padding(.leading, 40)
             }
             .overlay(alignment: .topTrailing) {
                 if NotchSettings.shared.showElapsedTime {
@@ -373,7 +393,7 @@ struct ExternalDisplayView: View {
             // Un-mirrored quick Smart Text Fit controls centered at the top between
             // fullscreenOBSStatusPill and ElapsedTimeView so HUD controls never collide
             // in unmirrored or horizontally-mirrored modes.
-            if !(isDone && (listeningMode == .wordTracking || hasNextPage))
+            if !(isDone && !activeStateSource.isHookStageAutoAdvance && (listeningMode == .wordTracking || hasNextPage))
                 && !isPreRollActive
                 && !isInlineEditingHere
                 && !isTalkingPoints {
@@ -393,10 +413,14 @@ struct ExternalDisplayView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.5), value: isDone)
         .onChange(of: isDone) { _, done in
             if done {
-                if listeningMode == .wordTracking {
-                    speechRecognizer.stop()
-                }
                 if handlesAutoNextPage {
+                    if listeningMode == .wordTracking {
+                        speechRecognizer.stop()
+                    }
+                    if content.isHookStageAutoAdvance {
+                        TextreamService.shared.handleHookStageCompleted()
+                        return
+                    }
                     if hasNextPage {
                         if NotchSettings.shared.autoNextPage {
                             startCountdown()
@@ -420,9 +444,9 @@ struct ExternalDisplayView: View {
         }
         .onDisappear { cancelCountdown() }
         // Classic and voice-activated scrolling tick every 50 ms, only while they
-        // can move: word tracking, Talking Points, pre-roll, inline edit, and pause do not spin a timer.
-        .task(id: listeningMode != .wordTracking && !isTalkingPoints && !isAwaitingOBSStart && !isPreRollActive && !isClassicPaused && !activeStateSource.isInlineEditing) {
-            guard listeningMode != .wordTracking && !isTalkingPoints && !isAwaitingOBSStart && !isPreRollActive && !isClassicPaused && !activeStateSource.isInlineEditing else { return }
+        // can move: word tracking, Talking Points, pre-roll, reset cue, done, inline edit, and pause do not spin a timer.
+        .task(id: listeningMode != .wordTracking && !isTalkingPoints && !isAwaitingOBSStart && !isPreRollActive && !isDone && !isClassicPaused && !activeStateSource.isInlineEditing) {
+            guard listeningMode != .wordTracking && !isTalkingPoints && !isAwaitingOBSStart && !isPreRollActive && !isDone && !isClassicPaused && !activeStateSource.isInlineEditing else { return }
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))

@@ -67,7 +67,8 @@ final class TakeSessionController {
         anchorTimestamp: TimeInterval? = nil,
         obsAnchored: Bool = false,
         awaitingOBSStart: Bool = false,
-        awaitingPreRoll: Bool = false
+        awaitingPreRoll: Bool = false,
+        initialMarkerKind: TakeMarkerKind = .chapter
     ) {
         let safeWPM = ScriptMetrics.clampedWPM(targetWPM)
         self.scriptID = scriptID
@@ -84,7 +85,8 @@ final class TakeSessionController {
         self.timelineRecorder = TakeTimelineRecorder(
             script: script,
             initialPageIndex: pageIndex,
-            initialChapterTitle: chapterTitle
+            initialChapterTitle: chapterTitle,
+            initialMarkerKind: initialMarkerKind
         )
 
         self.paceSnapshot = nil
@@ -200,11 +202,18 @@ final class TakeSessionController {
         index: Int,
         script: PromptScript,
         chapterTitle: String? = nil,
+        markerKind: TakeMarkerKind? = nil,
         at timestamp: TimeInterval? = nil
     ) {
         let now = timestamp ?? clock()
         pacingEngine.switchToPage(index: index, script: script, at: now)
-        timelineRecorder.switchToPage(index: index, script: script, chapterTitle: chapterTitle, at: now)
+        timelineRecorder.switchToPage(
+            index: index,
+            script: script,
+            chapterTitle: chapterTitle,
+            markerKind: markerKind,
+            at: now
+        )
         completedAt = nil
         lastRecordedCharacterOffset = 0
         if timelineRecorder.hasMeaningfulContent {
