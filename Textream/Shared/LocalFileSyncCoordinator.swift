@@ -397,7 +397,8 @@ private nonisolated final class LinkedFilePresenterProxy: NSObject, NSFilePresen
 /// Obsidian Mobile, Working Copy, Dropbox) with debounced/coalesced event delivery and
 /// guaranteed `NSFileCoordinator.removeFilePresenter` cleanup on `stop()` (`0xdead10cc`-safe).
 actor LocalFilePresenterHandle: LocalFileWatchHandling {
-    private var proxy: LinkedFilePresenterProxy?
+    /// Accessed exclusively from actor-isolated methods and from `deinit` once no other references exist.
+    nonisolated(unsafe) private var proxy: LinkedFilePresenterProxy?
     private var scopedURL: URL?
     private var didStartScopedAccess = false
     private var isRegistered = false
