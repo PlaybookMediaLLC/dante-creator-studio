@@ -132,7 +132,7 @@ class SpeechRecognizer {
     private var speechRecognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
-    private var audioEngine = AVAudioEngine()
+    private var audioEngine: AVAudioEngine?
     private var sourceText: String = ""
     private var voiceActivityDetector = VoiceActivityDetector()
     /// Shared with iOS (Shared/PromptMatcher.swift); benchmarked by benchmarks/speech-tracking.
@@ -239,12 +239,12 @@ class SpeechRecognizer {
                 startLocalEngineSession()
                 return
             }
-            if audioEngine.isRunning && NotchSettings.shared.listeningMode == .wordTracking {
+            if audioEngine?.isRunning == true && NotchSettings.shared.listeningMode == .wordTracking {
                 restartTask()
                 return
             }
         }
-        if isListening && (distance > 500 || !audioEngine.isRunning) {
+        if isListening && (distance > 500 || audioEngine?.isRunning != true) {
             // Far jump, or the engine died without a config-change callback —
             // fall back to a full restart (also refreshes contextualStrings).
             restartRecognition(resetRetryCount: false)
@@ -393,6 +393,13 @@ class SpeechRecognizer {
         // File-fed audio never opens the microphone.
         if BenchAudioSource.shared != nil {
             beginAfterMicrophoneAccess(for: generation)
+            return
+        }
+        #else
+        // Headless XCTest runners have no CoreAudio input devices or TCC prompt UI;
+        // preserve session state for unit tests without touching CoreAudio HAL or TCC.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            isStarting = false
             return
         }
         #endif
@@ -598,10 +605,12 @@ class SpeechRecognizer {
     }
 
     private func cleanupAudioEngine() {
-        if audioEngine.isRunning {
-            audioEngine.stop()
+        guard let captureEngine = audioEngine else { return }
+        if captureEngine.isRunning {
+            captureEngine.stop()
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
+        captureEngine.inputNode.removeTap(onBus: 0)
+        audioEngine = nil
     }
 
     private func cleanupRecognition() {
@@ -697,7 +706,8 @@ class SpeechRecognizer {
         // Create a fresh engine so it picks up the current hardware format.
         // AVAudioEngine caches the device format internally and reset() alone
         // does not reliably flush it after a mic switch.
-        audioEngine = AVAudioEngine()
+        let captureEngine = AVAudioEngine()
+        audioEngine = captureEngine
         suppressConfigChange = false
 
         // Set selected microphone if configured
@@ -705,7 +715,7 @@ class SpeechRecognizer {
         if !micUID.isEmpty, let deviceID = AudioInputDevice.deviceID(forUID: micUID) {
             // Suppress config-change observer during our own device switch
             suppressConfigChange = true
-            let inputUnit = audioEngine.inputNode.audioUnit
+            let inputUnit = captureEngine.inputNode.audioUnit
             if let audioUnit = inputUnit {
                 var devID = deviceID
                 AudioUnitSetProperty(
@@ -779,9 +789,9 @@ class SpeechRecognizer {
         }
 
         #if BENCHMARK
-        let inputNode: AVAudioNode = BenchAudioSource.shared?.attach(to: audioEngine) ?? audioEngine.inputNode
+        let inputNode: AVAudioNode = BenchAudioSource.shared?.attach(to: captureEngine) ?? captureEngine.inputNode
         #else
-        let inputNode = audioEngine.inputNode
+        let inputNode = captureEngine.inputNode
         #endif
         let hardwareFormat = inputNode.outputFormat(forBus: 0)
 
@@ -807,7 +817,7 @@ class SpeechRecognizer {
         // Observe audio configuration changes (e.g. mic switched externally) to restart gracefully
         configurationChangeObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
-            object: audioEngine,
+            object: captureEngine,
             queue: .main
         ) { [weak self] _ in
             guard let self,
@@ -909,7 +919,7 @@ class SpeechRecognizer {
                         if isTimeout {
                             // Expected timeout — restart immediately, no retry limit
                             self.retryCount = 0
-                            if self.audioEngine.isRunning {
+                            if self.audioEngine?.isRunning == true {
                                 self.restartTask()
                             } else {
                                 self.scheduleBeginRecognition(after: 0.1)
@@ -927,8 +937,8 @@ class SpeechRecognizer {
         }
 
         do {
-            audioEngine.prepare()
-            try audioEngine.start()
+            captureEngine.prepare()
+            try captureEngine.start()
             guard shouldListen, sessionGeneration == expectedSessionGeneration else {
                 cleanupRecognition()
                 return
@@ -1215,7 +1225,7 @@ class SpeechRecognizer {
     // MARK: - Soft restart (task only, keeps audio engine running)
 
     private func restartTask() {
-        guard shouldListen, isListening, audioEngine.isRunning, !sourceText.isEmpty else {
+        guard shouldListen, isListening, audioEngine?.isRunning == true, !sourceText.isEmpty else {
             isListening = false
             if shouldListen, !sourceText.isEmpty {
                 cleanupRecognition()
@@ -1312,7 +1322,7 @@ class SpeechRecognizer {
 
                     if isTimeout {
                         self.retryCount = 0
-                        if self.audioEngine.isRunning {
+                        if self.audioEngine?.isRunning == true {
                             self.restartTask()
                         } else {
                             self.scheduleBeginRecognition(after: 0.1)
