@@ -97,7 +97,7 @@ export function ThemeToggle({ className = '' }: { className?: string }) {
 
   return (
     <div
-      className={`theme-toggle${className ? ` ${className}` : ''}`}
+      className={`theme-toggle segmented${className ? ` ${className}` : ''}`}
       role="radiogroup"
       aria-label="Color theme"
     >

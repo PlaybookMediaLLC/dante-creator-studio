@@ -14,13 +14,13 @@ export function FinalCtaBand() {
           Never lose eye contact.
         </h2>
         <div className="cta">
-          <Link className="btn light cta-pricing" to="/docs">
+          <Link className="btn btn-raised cta-pricing" to="/docs">
             Read Creator Guide
           </Link>
-          <Link className="btn light cta-ios" to="/ios">
+          <Link className="btn btn-raised cta-ios" to="/ios">
             iPhone &amp; iPad (soon)
           </Link>
-          <button type="button" className="btn dark" onClick={openDownload}>
+          <button type="button" className="btn btn-ink" onClick={openDownload}>
             Download for Mac
           </button>
         </div>

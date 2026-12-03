@@ -16,7 +16,7 @@ export function BandFrame({
   as = 'section',
 }: BandFrameProps) {
   const Tag = as
-  const variantClass = variant === 'default' ? '' : ` ${variant}`
+  const variantClass = variant === 'default' ? '' : ` band-${variant}`
   const extraClass = className ? ` ${className}` : ''
 
   return (

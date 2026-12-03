@@ -1,0 +1,351 @@
+/* ==========================================================================
+   polish.css  v2 (curated for Dante for Creators web/)
+   A dense, quiet, neutral UI kit.
+
+   Signature traits
+   - 13px Inter everywhere, 500 is the heaviest weight, 1.4 line height
+   - Text colors are alpha ink so they sit on any surface
+   - Hairlines are inset box-shadows or alpha borders, never gray lines
+   - Pills for every control, 8px for every surface, 4px for menu items
+   - 120ms "snap" easing for state, 180ms for overlays, 500ms page fade
+
+   Theming: follows the OS. Force with <html data-theme="light|dark">.
+   ========================================================================== */
+
+/* -------------------------------------------------------------------------- */
+/* 1. Tokens                                                                  */
+/* -------------------------------------------------------------------------- */
+:root {
+  color-scheme: light dark;
+
+  /* Type */
+  --font-sans: "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 28px;
+  --text-display: 48px;
+  --leading: 1.4;
+  --leading-tight: 1;
+  --tracking: -0.003em;
+  --tracking-snug: -0.011em;
+  --tracking-tight: -0.0175em;
+  --weight-regular: 400;
+  --weight-medium: 500;
+
+  /* Neutral surfaces */
+  --bg:          light-dark(oklch(100% 0 0), oklch(14% 0 0));
+  --bg-subtle:   light-dark(oklch(99.5% 0 0), oklch(15.5% 0 0));
+  --bg-elevated: light-dark(oklch(98% 0 0), oklch(17% 0 0));
+  --bg-muted:    light-dark(oklch(97% 0 0), oklch(19% 0 0));
+  --bg-strong:   light-dark(oklch(94% 0 0), oklch(23% 0 0));
+  --bg-sunken:   light-dark(oklch(0% 0 0 / .024), oklch(100% 0 0 / .035));
+
+  /* Ink */
+  --fg:             light-dark(oklch(15% 0 0), oklch(96% 0 0));
+  --fg-hover:       light-dark(oklch(39% 0 0), oklch(82% 0 0));
+  --text-primary:   var(--fg);
+  --text-secondary: light-dark(oklch(0% 0 0 / .486), oklch(100% 0 0 / .56));
+  --text-tertiary:  light-dark(oklch(0% 0 0 / .267), oklch(100% 0 0 / .32));
+  --text-on-ink:    light-dark(oklch(100% 0 0), oklch(14% 0 0));
+
+  /* Lines & fills */
+  --line-faint:  light-dark(oklch(0% 0 0 / .063), oklch(100% 0 0 / .07));
+  --line:        light-dark(oklch(0% 0 0 / .09),  oklch(100% 0 0 / .1));
+  --line-strong: light-dark(oklch(0% 0 0 / .153), oklch(100% 0 0 / .18));
+  --line-focus:  light-dark(oklch(0% 0 0 / .267), oklch(100% 0 0 / .34));
+  --line-solid:  light-dark(oklch(94% 0 0), oklch(24% 0 0));
+  --fill-hover:  light-dark(oklch(0% 0 0 / .063), oklch(100% 0 0 / .07));
+  --fill-press:  light-dark(oklch(0% 0 0 / .09),  oklch(100% 0 0 / .11));
+  --fill-strong: light-dark(oklch(0% 0 0 / .122), oklch(100% 0 0 / .15));
+
+  /* Overlays */
+  --scrim:       light-dark(oklch(15% 0 0 / .4), oklch(0% 0 0 / .6));
+  --scrim-frost: light-dark(oklch(97% 0 0 / .7), oklch(14% 0 0 / .7));
+  --frost-blur:  8px;
+
+  /* Accents */
+  --accent:      oklch(66% .246 260);
+  --green:       oklch(70% .27 145);
+  --yellow:      oklch(86% .21 95);
+  --orange:      oklch(68% .27 48);
+  --red:         oklch(62% .29 25);
+  --red-strong:  oklch(56% .278 25);
+  --green-ink:   light-dark(oklch(28% .13 145), oklch(86% .17 145));
+  --yellow-ink:  light-dark(oklch(38% .12 95),  oklch(90% .14 95));
+  --orange-ink:  light-dark(oklch(40% .15 48),  oklch(84% .12 48));
+  --red-ink:     light-dark(oklch(28% .14 25),  oklch(86% .09 25));
+  --red-tint:    light-dark(oklch(92% .084 25), oklch(32% .11 25));
+  --red-halo:    light-dark(oklch(95% .052 25), oklch(30% .1 25));
+
+  /* Radius */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 18px;
+  --radius-icon: 22.37%;
+  --radius-pill: 9999px;
+
+  /* Spacing (4px grid) */
+  --space-1: 4px;  --space-1h: 6px; --space-2: 8px;  --space-3: 12px; --space-4: 16px;
+  --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px;
+  --space-12: 48px; --space-16: 64px; --space-20: 80px;
+
+  /* Elevation */
+  --shadow-xs:
+    0 1px 2px 0 light-dark(oklch(0% 0 0 / .06), oklch(0% 0 0 / .4)),
+    0 0 0 1px  light-dark(oklch(0% 0 0 / .05), oklch(100% 0 0 / .08));
+  --shadow-raised:
+    0 0 0 .5px  light-dark(oklch(0% 0 0 / .08), oklch(100% 0 0 / .12)),
+    0 1px 1px -1px light-dark(oklch(0% 0 0 / .2), oklch(0% 0 0 / .5)),
+    0 1px 2px 0 light-dark(oklch(0% 0 0 / .08), oklch(0% 0 0 / .4));
+  --shadow-dialog:
+    0 1px 3px 0  light-dark(oklch(0% 0 0 / .06), oklch(0% 0 0 / .5)),
+    0 4px 12px 0 light-dark(oklch(0% 0 0 / .05), oklch(0% 0 0 / .4)),
+    0 0 0 1px    light-dark(oklch(0% 0 0 / .04), oklch(100% 0 0 / .08));
+  --shadow-lift:
+    0 2px 5px 0   light-dark(oklch(0% 0 0 / .06), oklch(0% 0 0 / .5)),
+    0 10px 24px 0 light-dark(oklch(0% 0 0 / .07), oklch(0% 0 0 / .5)),
+    0 0 0 1px     light-dark(oklch(0% 0 0 / .03), oklch(100% 0 0 / .08));
+  --shadow-overlay:
+    0 0 0 .5px     light-dark(oklch(0% 0 0 / .08), oklch(100% 0 0 / .12)),
+    0 4px 8px -2px light-dark(oklch(0% 0 0 / .08), oklch(0% 0 0 / .5)),
+    0 16px 32px -8px light-dark(oklch(0% 0 0 / .12), oklch(0% 0 0 / .6));
+  --border-inset:        inset 0 0 0 1px var(--line);
+  --border-inset-strong: inset 0 0 0 1.5px var(--line-strong);
+  --divider-top:         inset 0 1px 0 0 var(--line);
+  --focus-halo:          0 0 0 2px var(--line-faint);
+
+  /* Motion */
+  --ease-snap: cubic-bezier(.2, 0, 0, 1);
+  --ease-out:  cubic-bezier(.16, 1, .3, 1);
+  --dur-fast:   120ms;
+  --dur-medium: 180ms;
+  --dur-base:   200ms;
+  --dur-slow:   320ms;
+  --dur-enter:  500ms;
+  --press-scale: .97;
+  --lift-icon: translateY(-4px) scale(1.03);
+
+  /* Focus */
+  --focus-ring: 2px solid var(--accent);
+  --focus-offset: 2px;
+
+  /* Layout */
+  --gutter: var(--space-4);
+  --grid-gap: var(--space-3);
+  --prose-w: 448px;
+  --hero-w: 672px;
+  --control-h-xs: 20px;
+  --control-h-sm: 24px;
+  --control-h: 28px;
+  --control-h-lg: 40px;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"]  { color-scheme: dark; }
+
+/* -------------------------------------------------------------------------- */
+/* 2. Base                                                                    */
+/* -------------------------------------------------------------------------- */
+*, *::before, *::after { box-sizing: border-box; }
+* { margin: 0; }
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  scrollbar-gutter: stable;
+}
+body {
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: var(--leading);
+  letter-spacing: var(--tracking);
+  font-feature-settings: "cv11", "ss01", "ss03";
+  font-optical-sizing: auto;
+  color: var(--text-primary);
+  background: var(--bg);
+}
+h1, h2, h3, h4, h5, h6 { font-size: inherit; font-weight: var(--weight-medium); line-height: inherit; text-wrap: balance; }
+p { text-wrap: pretty; }
+a { color: inherit; text-decoration: none; }
+img, svg, video, picture, canvas { display: block; max-width: 100%; }
+button, input, select, textarea { font: inherit; letter-spacing: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; }
+dl, dd { margin: 0; }
+hr { border: 0; height: 1px; background: var(--line); }
+::selection { background: oklch(66% .246 260 / .2); }
+:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
+:focus:not(:focus-visible) { outline: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; animation-iteration-count: 1 !important; }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 3. Text utilities                                                          */
+/* -------------------------------------------------------------------------- */
+.text-primary   { color: var(--text-primary); }
+.text-secondary { color: var(--text-secondary); }
+.text-medium    { font-weight: var(--weight-medium); }
+.mono           { font-family: var(--font-mono); letter-spacing: 0; }
+.tabular        { font-variant-numeric: tabular-nums; }
+.link-quiet     { color: var(--text-secondary); transition: color var(--dur-fast) var(--ease-snap); }
+.link-quiet:hover { color: var(--text-primary); }
+
+/* -------------------------------------------------------------------------- */
+/* 4. Buttons                                                                 */
+/* -------------------------------------------------------------------------- */
+.btn {
+  --_h: var(--control-h);
+  position: relative;
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1);
+  height: var(--_h); padding: 0 var(--space-3);
+  border: 1px solid transparent; border-radius: var(--radius-pill);
+  font-size: var(--text-sm); font-weight: var(--weight-regular); white-space: nowrap;
+  text-decoration: none;
+  user-select: none; -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dur-fast) var(--ease-snap),
+    border-color var(--dur-fast) var(--ease-snap),
+    box-shadow var(--dur-fast) var(--ease-snap),
+    color var(--dur-fast) var(--ease-snap),
+    transform var(--dur-fast) var(--ease-snap);
+}
+.btn:active:not(:disabled) { transform: scale(var(--press-scale)); }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
+.btn svg { width: 16px; height: 16px; flex: none; }
+.btn-xs { --_h: var(--control-h-xs); padding: 0 var(--space-2); font-size: var(--text-xs); }
+.btn-sm { --_h: var(--control-h-sm); padding: 0 var(--space-2); font-size: var(--text-xs); }
+.btn-lg { --_h: var(--control-h-lg); padding: 0 var(--space-4); font-size: var(--text-lg); letter-spacing: var(--tracking-snug); gap: var(--space-2); }
+.btn-block { width: 100%; }
+
+.btn-ink { background: var(--fg); border-color: var(--fg); color: var(--text-on-ink); }
+.btn-ink:hover { background: var(--fg-hover); border-color: var(--fg-hover); }
+
+.btn-raised { background: var(--bg); color: var(--text-primary); box-shadow: var(--shadow-raised); }
+.btn-raised:hover { background: var(--bg-muted); }
+
+.btn-muted { background: var(--fill-hover); color: var(--text-secondary); }
+.btn-muted:hover { background: var(--fill-press); color: var(--text-primary); }
+
+.btn-ghost { color: var(--text-primary); }
+.btn-ghost:hover { background: var(--fill-hover); }
+.btn-ghost:active { background: var(--fill-press); }
+
+/* -------------------------------------------------------------------------- */
+/* 5. Badges, version tags, kbd                                               */
+/* -------------------------------------------------------------------------- */
+.badge {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  height: var(--control-h-xs); padding: 0 var(--space-2); border-radius: var(--radius-pill);
+  font-size: var(--text-xs); line-height: 1; white-space: nowrap;
+  background: var(--fill-hover); color: var(--text-secondary);
+}
+.badge-green { background: oklch(70% .27 145 / .16); color: var(--green-ink); }
+.badge-ink   { background: var(--fg); color: var(--text-on-ink); }
+.tag-version { display: inline-flex; align-items: center; height: 16px; padding: 0 5px; border-radius: var(--radius-xs); background: var(--fg); color: var(--text-on-ink); font-size: 10px; font-weight: var(--weight-medium); }
+
+.kbd {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px;
+  border-radius: var(--radius-xs); background: var(--bg-muted); box-shadow: inset 0 -1px 0 var(--line);
+  font-size: var(--text-2xs); color: var(--text-secondary); font-family: var(--font-sans);
+}
+
+/* -------------------------------------------------------------------------- */
+/* 6. Grids, cards, tiles, panels, wells, kv                                  */
+/* -------------------------------------------------------------------------- */
+.grid { display: grid; gap: var(--grid-gap); grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr)); padding: 0; list-style: none; }
+.grid-2 { --cols: 2; } .grid-3 { --cols: 3; } .grid-4 { --cols: 4; }
+@media (max-width: 1200px) { .grid-4 { --cols: 3; } }
+@media (max-width: 900px)  { .grid-3, .grid-4 { --cols: 2; } }
+@media (max-width: 520px)  { .grid { --cols: 1; } }
+
+.card { position: relative; display: flex; flex-direction: column; background: var(--bg); border-radius: var(--radius-md); isolation: isolate; transition: transform var(--dur-fast) var(--ease-snap); }
+.card::after { content: ""; position: absolute; inset: 0; z-index: 2; border-radius: inherit; pointer-events: none; box-shadow: var(--border-inset); transition: box-shadow var(--dur-fast) var(--ease-snap); }
+.panel { background: var(--bg); border-radius: var(--radius-md); box-shadow: var(--border-inset); padding: var(--space-4); }
+.well  { background: var(--bg-sunken); border-radius: var(--radius-md); padding: var(--space-4); }
+
+.tile { position: relative; display: block; border-radius: var(--radius-md); overflow: hidden; background: var(--bg-muted); isolation: isolate; transition: transform var(--dur-fast) var(--ease-snap); }
+.tile > img, .tile > video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.tile::after { content: ""; position: absolute; inset: 0; z-index: 3; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 0 1px var(--line); }
+
+.kv { display: grid; }
+.kv > div { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); padding: var(--space-1h) 0; }
+.kv > div + div { border-top: 1px solid var(--line-faint); }
+.kv dt { color: var(--text-secondary); flex: none; }
+.kv dd { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* -------------------------------------------------------------------------- */
+/* 7. Hero, prose, FAQ                                                        */
+/* -------------------------------------------------------------------------- */
+.hero { display: flex; flex-direction: column; align-items: center; gap: var(--space-4); text-align: center; padding: var(--space-12) 0 var(--space-16); }
+.hero-title { max-width: var(--hero-w); font-size: var(--text-display); line-height: var(--leading-tight); font-weight: var(--weight-medium); text-wrap: balance; }
+.hero-sub { max-width: var(--prose-w); color: var(--text-secondary); text-wrap: balance; }
+.hero-cta { margin-top: var(--space-2); }
+@media (max-width: 640px) { .hero-title { font-size: 34px; } }
+
+.prose { max-width: var(--prose-w); margin: 0 auto; display: grid; gap: var(--space-3); text-align: center; }
+.prose.is-left { text-align: left; }
+.prose a:not(.btn) { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; transition: text-decoration-color var(--dur-fast) var(--ease-snap); }
+.prose a:not(.btn):hover { text-decoration-color: currentColor; }
+
+.faq { max-width: var(--prose-w); margin: 0 auto; display: grid; gap: var(--space-8); text-align: center; }
+.faq details { border-top: 1px solid var(--line-faint); padding: var(--space-3) 0; text-align: left; }
+.faq summary { cursor: pointer; list-style: none; display: flex; justify-content: space-between; font-weight: var(--weight-medium); }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: "+"; color: var(--text-secondary); transition: rotate var(--dur-base) var(--ease-out); }
+.faq details[open] summary::after { rotate: 45deg; }
+.faq details p { color: var(--text-secondary); padding-top: var(--space-2); }
+
+/* -------------------------------------------------------------------------- */
+/* 8. Sectioned dialog, menus, segmented controls                             */
+/* -------------------------------------------------------------------------- */
+.dialog-backdrop { position: fixed; inset: 0; z-index: 90; background: var(--scrim); animation: fade-in var(--dur-medium) var(--ease-snap) both; }
+.dialog {
+  position: fixed; left: 50%; top: 50%; translate: -50% -50%; z-index: 100;
+  width: min(384px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: auto;
+  border: 1px solid transparent; border-radius: var(--radius-md);
+  background: var(--bg-elevated); box-shadow: var(--shadow-dialog);
+  animation: dialog-in var(--dur-medium) var(--ease-snap) both;
+}
+.dialog-close { position: absolute; top: var(--space-3); right: var(--space-3); z-index: 2; width: var(--control-h); height: var(--control-h); display: grid; place-items: center; border-radius: var(--radius-pill); color: var(--text-secondary); transition: color var(--dur-fast) var(--ease-snap), background-color var(--dur-fast) var(--ease-snap); }
+.dialog-close:hover { color: var(--text-primary); background: var(--fill-hover); }
+.dialog-head { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); padding: var(--space-6) var(--space-6) var(--space-3); text-align: center; background: var(--bg); border-bottom: 1px solid var(--line-solid); }
+.dialog-title { font-size: var(--text-lg); font-weight: var(--weight-medium); }
+.dialog-desc { color: var(--text-secondary); text-wrap: balance; }
+.dialog-body { display: grid; gap: var(--space-3); padding: var(--space-4) var(--space-6); }
+.dialog-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) var(--space-5); background: var(--bg); border-top: 1px solid var(--line-solid); }
+
+.menu {
+  min-width: 150px; padding: var(--space-1);
+  background: var(--bg); border-radius: var(--radius-md); box-shadow: var(--shadow-xs);
+  transform-origin: var(--origin, top right);
+  animation: pop-in var(--dur-medium) var(--ease-snap) both;
+}
+.menu-item {
+  display: flex; align-items: center; gap: var(--space-2); width: 100%;
+  min-height: var(--control-h); padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs);
+  color: var(--text-primary); text-align: left;
+  transition: background-color var(--dur-fast) var(--ease-snap);
+}
+.menu-item:hover, .menu-item[data-highlighted] { background: var(--fill-hover); }
+.menu-item:focus-visible { background: var(--fill-hover); outline: var(--focus-ring); outline-offset: -2px; }
+
+.segmented { display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--radius-pill); background: var(--fill-hover); }
+.segmented > button { height: var(--control-h-sm); padding: 0 var(--space-3); border-radius: var(--radius-pill); color: var(--text-secondary); white-space: nowrap; flex: none; transition: color var(--dur-fast) var(--ease-snap), background-color var(--dur-fast) var(--ease-snap), box-shadow var(--dur-fast) var(--ease-snap); }
+.segmented > button:hover { color: var(--text-primary); }
+.segmented > button[aria-pressed="true"], .segmented > button[aria-selected="true"], .segmented > button[aria-checked="true"] { background: var(--bg); color: var(--text-primary); box-shadow: var(--shadow-raised); }
+
+/* -------------------------------------------------------------------------- */
+/* 9. Motion keyframes                                                        */
+/* -------------------------------------------------------------------------- */
+@keyframes fade-in   { from { opacity: 0; } }
+@keyframes pop-in    { from { opacity: 0; transform: scale(.96); } }
+@keyframes dialog-in { from { opacity: 0; filter: blur(4px); scale: .98; } }

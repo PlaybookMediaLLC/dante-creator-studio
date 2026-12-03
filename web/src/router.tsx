@@ -15,10 +15,10 @@ function NotFoundPage() {
             back home or open the Creator Guide.
           </p>
           <div className="cta" style={{ justifyContent: 'center' }}>
-            <Link className="btn dark" to="/">
+            <Link className="btn btn-ink" to="/">
               Back to Home
             </Link>
-            <Link className="btn light" to="/docs">
+            <Link className="btn btn-raised" to="/docs">
               Creator Guide
             </Link>
           </div>

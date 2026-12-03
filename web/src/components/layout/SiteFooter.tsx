@@ -82,16 +82,19 @@ export function SiteFooter() {
         <span className="foot-legal">
           <Link to="/privacy">Privacy Policy</Link>
           <Link to="/support">Support</Link>
-          <Link to="/changelog">v{release.version}</Link>
+          <Link to="/changelog" className="foot-version">
+            <span className="tag-version">v{release.version}</span>
+          </Link>
           <details ref={popoverRef} className="langs">
             <summary>
               <span>Platforms</span>
               <ChevronDownIcon />
             </summary>
-            <ul>
+            <ul className="menu">
               <li>
                 <button
                   type="button"
+                  className="menu-item"
                   aria-current="true"
                   onClick={() => {
                     closePopover()
@@ -102,17 +105,18 @@ export function SiteFooter() {
                 </button>
               </li>
               <li>
-                <Link to="/ios" onClick={closePopover}>
+                <Link to="/ios" className="menu-item" onClick={closePopover}>
                   iPhone &amp; iPad (coming soon)
                 </Link>
               </li>
               <li>
-                <Link to="/docs" onClick={closePopover}>
+                <Link to="/docs" className="menu-item" onClick={closePopover}>
                   Creator Guide
                 </Link>
               </li>
               <li>
                 <a
+                  className="menu-item"
                   href={SITE.releasesUrl}
                   target="_blank"
                   rel="noreferrer"

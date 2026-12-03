@@ -1,111 +1,38 @@
-/* Design tokens for Dante for Creators editorial hairline theme + Polar typography */
+/* Dante for Creators token overrides & semantic aliases on top of polish.css v2 */
 :root {
-  --bg: #fbfbfa;
-  --panel: #f4f3f1;
-  --card: #ffffff;
-  --line: #e8e6e2;
-  --line-soft: #eceae6;
-  --line-hover: #d6d2cb;
-  --cross: #cfcbc4;
-  --ink: #161616;
-  --ink-2: #3b3b3b;
-  --muted: #63605b;
-  --blue: #235ae8;
-  --green: #167c35;
-  --gold: #f59e0b;
+  /* Self-hosted Inter Variable (opsz+wght) + Geist Mono Variable — zero external font CDNs */
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
-  /* Controls & surfaces */
-  --btn-dark-bg: #121212;
-  --btn-dark-fg: #ffffff;
-  --btn-dark-hover: #2b2b2b;
-  --btn-light-hover: #f6f5f3;
-  --brand-mark-bg: #121212;
-  --brand-mark-fg: #ffffff;
-  --art-grad-start: #f3f1ed;
-  --art-grad-end: #fbfbfa;
-  --wreath: #aeaba5;
+  /* Compatibility aliases for existing Dante stylesheets */
+  --sans: var(--font-sans);
+  --display: var(--font-sans);
+  --mono: var(--font-mono);
+  --mac: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-sans);
 
-  /* Radii & shadows */
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --shadow-card: 0 24px 60px -28px rgba(0, 0, 0, 0.14);
-  --shadow-modal: 0 30px 90px -20px rgba(0, 0, 0, 0.32);
+  /* WCAG 2.1 AA contrast override for secondary copy (>= 4.8:1 on light, >= 7:1 on dark) */
+  --text-secondary: light-dark(oklch(0% 0 0 / .58), oklch(100% 0 0 / .62));
 
-  /* Frame sizing: min(100%, 1306px) minus outer gutters -> 1178px at >= 1306px */
+  --ink: var(--fg);
+  --ink-2: var(--text-secondary);
+  --muted: var(--text-secondary);
+  --panel: var(--bg-sunken);
+  --card: var(--bg);
+  --line-soft: var(--line-faint);
+  --line-hover: var(--line-strong);
+  --cross: var(--line-strong);
+  --blue: var(--accent);
+  --wreath: var(--text-tertiary);
+
+  --brand-mark-bg: var(--fg);
+  --brand-mark-fg: var(--text-on-ink);
+  --art-grad-start: light-dark(oklch(97% 0 0), oklch(17% 0 0));
+  --art-grad-end: var(--bg);
+
+  /* Editorial band frame sizing: min(100%, 1306px) minus outer gutters */
   --max: 1306px;
   --outer: 20px;
-  --gutter: 32px;
-
-  /* Polar.sh-inspired typography stack: self-hosted Inter Variable (opsz+wght) + Geist Mono Variable */
-  --sans: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --display: var(--sans);
-  --mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --mac: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--sans);
-
-  color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #111214;
-    --panel: #191b1f;
-    --card: #1f2228;
-    --line: #2c3038;
-    --line-soft: #252830;
-    --line-hover: #3f4552;
-    --cross: #3e4451;
-    --ink: #f3f4f6;
-    --ink-2: #c9cdd4;
-    --muted: #9ca3af;
-    --blue: #60a5fa;
-    --green: #4ade80;
-    --gold: #fbbf24;
-
-    --btn-dark-bg: #f3f4f6;
-    --btn-dark-fg: #111214;
-    --btn-dark-hover: #ffffff;
-    --btn-light-hover: #272b33;
-    --brand-mark-bg: #f3f4f6;
-    --brand-mark-fg: #111214;
-    --art-grad-start: #1c1f25;
-    --art-grad-end: #111214;
-    --wreath: #6b7280;
-    --shadow-card: 0 24px 60px -28px rgba(0, 0, 0, 0.55);
-    --shadow-modal: 0 30px 90px -20px rgba(0, 0, 0, 0.72);
-
-    color-scheme: dark;
-  }
-}
-
-:root[data-theme="dark"] {
-  --bg: #111214;
-  --panel: #191b1f;
-  --card: #1f2228;
-  --line: #2c3038;
-  --line-soft: #252830;
-  --line-hover: #3f4552;
-  --cross: #3e4451;
-  --ink: #f3f4f6;
-  --ink-2: #c9cdd4;
-  --muted: #9ca3af;
-  --blue: #60a5fa;
-  --green: #4ade80;
-  --gold: #fbbf24;
-
-  --btn-dark-bg: #f3f4f6;
-  --btn-dark-fg: #111214;
-  --btn-dark-hover: #ffffff;
-  --btn-light-hover: #272b33;
-  --brand-mark-bg: #f3f4f6;
-  --brand-mark-fg: #111214;
-  --art-grad-start: #1c1f25;
-  --art-grad-end: #111214;
-  --wreath: #6b7280;
-  --shadow-card: 0 24px 60px -28px rgba(0, 0, 0, 0.55);
-  --shadow-modal: 0 30px 90px -20px rgba(0, 0, 0, 0.72);
-
-  color-scheme: dark;
+  --band-gutter: 32px;
 }
 
 @media (min-width: 640px) {

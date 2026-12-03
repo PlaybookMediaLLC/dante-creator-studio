@@ -26,17 +26,17 @@ export function FreeEditionsSection() {
           </p>
         </div>
 
-        <div className="grid two plans">
+        <div className="grid grid-2 plans">
           {PLATFORMS.map((platform) => {
             const available = platform.status === 'available'
             return (
               <article
                 key={platform.id}
-                className={`card plan${available ? ' feature' : ' soon'}`}
+                className={`card plan${available ? ' is-featured' : ' soon'}`}
               >
                 <div className="plan-head">
                   <h3>{platform.name}</h3>
-                  <span className="tag">{platform.badge}</span>
+                  <span className={`badge${available ? ' badge-ink' : ''}`}>{platform.badge}</span>
                 </div>
 
                 <div className="amt">
@@ -56,11 +56,11 @@ export function FreeEditionsSection() {
                 </ul>
 
                 {available ? (
-                  <button type="button" className="btn wide dark" onClick={openDownload}>
+                  <button type="button" className="btn btn-ink btn-block" onClick={openDownload}>
                     Download for Mac
                   </button>
                 ) : (
-                  <Link className="btn wide light" to="/ios">
+                  <Link className="btn btn-raised btn-block" to="/ios">
                     Preview iPhone &amp; iPad
                   </Link>
                 )}

@@ -44,10 +44,10 @@ export function IosShowcaseSection() {
           </ul>
 
           <div className="cta">
-            <Link className="btn dark" to="/ios">
+            <Link className="btn btn-ink" to="/ios">
               Preview iPhone &amp; iPad
             </Link>
-            <Link className="btn light" to="/docs" hash="lan-remote">
+            <Link className="btn btn-raised" to="/docs" hash="lan-remote">
               Use a phone as a remote today
             </Link>
           </div>

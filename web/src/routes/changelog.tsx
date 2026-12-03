@@ -43,14 +43,15 @@ function ChangelogPage() {
       </BandFrame>
 
       <BandFrame>
-        <div className="pad prose">
+        <div className="pad prose is-left">
           {CHANGELOG_RELEASES.map((rel) => (
             <section
               key={rel.version}
               className="release"
               aria-labelledby={releaseAnchor(rel.version)}
             >
-              <p className="eyebrow">
+              <p className="eyebrow release-meta">
+                <span className="tag-version">v{rel.version}</span>
                 <time dateTime={rel.isoDate}>{formatReleaseDate(rel.isoDate)}</time>
               </p>
               <h2 id={releaseAnchor(rel.version)}>Version {rel.version}</h2>
@@ -72,7 +73,7 @@ function ChangelogPage() {
 
           <div className="cta">
             <a
-              className="btn light"
+              className="btn btn-raised"
               href={SITE.releasesUrl}
               target="_blank"
               rel="noreferrer"
