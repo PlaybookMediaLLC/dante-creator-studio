@@ -105,18 +105,22 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
     func testStudioViewsLayoutCleanlyAtCompactAndWideSizes() {
         let palette = DantePalette(colorScheme: .dark)
         let banner310 = PrompterErrorBannerView(
+            headline: "Voice follow paused",
             message: "Microphone access is denied. Open System Settings or switch to Classic Auto-Scroll.",
-            settingsURL: SpeechRecognizer.microphoneSettingsURL,
+            showOpenSettings: true,
             availableWidth: 310,
+            palette: palette,
             onOpenSettings: {},
             onContinueInClassic: {}
         )
         assertViewLaysOut(banner310, size: NSSize(width: 310, height: 150))
 
         let banner440 = PrompterErrorBannerView(
+            headline: "Voice follow paused",
             message: "Speech recognition unavailable.",
-            settingsURL: nil,
+            showOpenSettings: false,
             availableWidth: 440,
+            palette: palette,
             onOpenSettings: {},
             onContinueInClassic: {}
         )

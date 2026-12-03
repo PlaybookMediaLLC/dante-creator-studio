@@ -46,7 +46,7 @@ struct RecentlyDeletedScriptsView: View {
             .background(palette.surface.opacity(0.6))
 
             Rectangle()
-                .fill(palette.hairline)
+                .fill(palette.borderSubtle)
                 .frame(height: 1)
 
             if items.isEmpty {
@@ -70,7 +70,7 @@ struct RecentlyDeletedScriptsView: View {
                     ForEach(items) { item in
                         deletedRow(item)
                         Rectangle()
-                            .fill(palette.hairline)
+                            .fill(palette.borderSubtle)
                             .frame(height: 1)
                             .padding(.leading, 18)
                     }
@@ -102,7 +102,7 @@ struct RecentlyDeletedScriptsView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(palette.textTertiary)
 
-                    Text("\(item.script.metrics.wordCount) words")
+                    Text("\(item.script.metrics.spokenWordCount) words")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.textSecondary)
 

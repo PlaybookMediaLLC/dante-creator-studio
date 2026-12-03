@@ -44,7 +44,7 @@ struct PrompterErrorBannerView: View {
             }
 
             if isCompactWidth {
-                VStack(alignment: .stretch, spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
                     actionButtons
                 }
             } else {
