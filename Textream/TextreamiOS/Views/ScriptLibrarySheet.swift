@@ -6,14 +6,16 @@ private enum IOSLibrarySegment: String, CaseIterable, Identifiable {
     case all
     case pinned
     case templates
+    case recentlyDeleted
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .all:       return "All scripts"
-        case .pinned:    return "Pinned"
-        case .templates: return "Templates"
+        case .all:             return "All scripts"
+        case .pinned:          return "Pinned"
+        case .templates:       return "Templates"
+        case .recentlyDeleted: return "Deleted"
         }
     }
 }
@@ -71,6 +73,9 @@ struct ScriptLibrarySheet: View {
     @State private var pendingExistingScriptLink: PendingExistingScriptLink? = nil
     @State private var isShowingPaceCalibration = false
     @State private var actionError: LibraryActionError? = nil
+    @State private var pendingPermanentDeleteItem: RecentlyDeletedScriptItem? = nil
+    @State private var isConfirmingEmptyTrash = false
+    @State private var restoreBannerMessage: String? = nil
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -88,17 +93,51 @@ struct ScriptLibrarySheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 topSegmentAndFilterBar
-                folderFilterBar
-                activeFiltersStrip
+                if segment != .recentlyDeleted {
+                    folderFilterBar
+                    activeFiltersStrip
+                }
+
+                if let restoreBannerMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.uturn.backward.circle.fill")
+                            .foregroundStyle(palette.statusSuccess)
+                        Text(restoreBannerMessage)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.textPrimary)
+                        Spacer(minLength: 4)
+                        Button {
+                            self.restoreBannerMessage = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss notice")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(palette.surface)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(palette.borderSubtle).frame(height: 1)
+                    }
+                }
 
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        syncStatusStrip
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 10)
-                        wpmEstimatorCard
-                        scriptListSections
-                        templatesGridSection
+                        if segment == .recentlyDeleted {
+                            recentlyDeletedSection
+                        } else {
+                            syncStatusStrip
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 10)
+                            wpmEstimatorCard
+                            scriptListSections
+                            templatesGridSection
+                        }
                     }
                 }
                 .scrollDismissesKeyboard(.interactively)
@@ -212,6 +251,30 @@ struct ScriptLibrarySheet: View {
                     }
                     renamingFolder = nil
                 }
+            }
+            .alert("Delete Permanently?", isPresented: Binding(
+                get: { pendingPermanentDeleteItem != nil },
+                set: { if !$0 { pendingPermanentDeleteItem = nil } }
+            )) {
+                Button("Cancel", role: .cancel) { pendingPermanentDeleteItem = nil }
+                Button("Delete Permanently", role: .destructive) {
+                    if let item = pendingPermanentDeleteItem {
+                        model.permanentlyDeleteScript(scriptID: item.id)
+                    }
+                    pendingPermanentDeleteItem = nil
+                }
+            } message: {
+                if let item = pendingPermanentDeleteItem {
+                    Text("\"\(item.script.displayTitle)\" will be permanently erased across synced devices and cannot be undone.")
+                }
+            }
+            .alert("Empty Recently Deleted?", isPresented: $isConfirmingEmptyTrash) {
+                Button("Cancel", role: .cancel) {}
+                Button("Empty Trash", role: .destructive) {
+                    model.emptyRecentlyDeleted()
+                }
+            } message: {
+                Text("All \(model.recentlyDeletedScripts.count) deleted script(s) will be permanently erased and cannot be undone.")
             }
         }
         .preferredColorScheme(model.appAppearance.colorScheme)
@@ -374,17 +437,26 @@ struct ScriptLibrarySheet: View {
 
     private var topSegmentAndFilterBar: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 2) {
-                ForEach(IOSLibrarySegment.allCases) { item in
-                    let isSelected = segment == item
-                    Button {
-                        withAnimation(.snappy) { segment = item }
-                    } label: {
-                        Text(item.label)
-                            .font(.caption.weight(isSelected ? .semibold : .medium))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(IOSLibrarySegment.allCases) { item in
+                        let isSelected = segment == item
+                        let deletedCount = item == .recentlyDeleted ? model.recentlyDeletedScripts.count : 0
+                        Button {
+                            withAnimation(.snappy) { segment = item }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(item.label)
+                                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                                if deletedCount > 0 {
+                                    Text("\(deletedCount)")
+                                        .font(.caption2.monospacedDigit().weight(.bold))
+                                        .foregroundStyle(isSelected ? palette.accentText : palette.textTertiary)
+                                }
+                            }
                             .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
+                            .frame(minHeight: 36)
                             .background(
                                 isSelected ? palette.activeTabBackground : Color.clear,
                                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -393,18 +465,19 @@ struct ScriptLibrarySheet: View {
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .strokeBorder(isSelected ? palette.borderSubtle : Color.clear, lineWidth: 1)
                             )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("iosLibrarySegment_\(item.rawValue)")
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(3)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
             }
-            .padding(3)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-            )
-
-            Spacer()
 
             Button {
                 Task {
@@ -414,12 +487,14 @@ struct ScriptLibrarySheet: View {
                 Image(systemName: model.syncStatus.systemImage)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(model.syncStatus == .syncing ? palette.accent : palette.textSecondary)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 34, height: 34)
                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(palette.borderSubtle, lineWidth: 1)
                     )
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("iCloud Sync: \(model.syncStatus.label)")
@@ -752,6 +827,122 @@ struct ScriptLibrarySheet: View {
         )
         .padding(.horizontal, 16)
         .padding(.bottom, 12)
+    }
+
+    @ViewBuilder
+    private var recentlyDeletedSection: some View {
+        let items = model.recentlyDeletedScripts
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Recently Deleted")
+                        .font(.headline)
+                        .foregroundStyle(palette.textPrimary)
+                    Text("Scripts remain here for \(ScriptTrashOperations.retentionDays) days before permanent deletion.")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                if !items.isEmpty {
+                    Button(role: .destructive) {
+                        isConfirmingEmptyTrash = true
+                    } label: {
+                        Text("Empty")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.statusDanger)
+                            .padding(.horizontal, 12)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .background(palette.statusDanger.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Empty Recently Deleted")
+                    .accessibilityIdentifier("iosEmptyRecentlyDeletedButton")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+
+            if items.isEmpty {
+                ContentUnavailableView(
+                    "Recently Deleted Is Empty",
+                    systemImage: "trash",
+                    description: Text("Deleted scripts stay recoverable here for 30 days.")
+                )
+                .padding(.top, 36)
+            } else {
+                ForEach(items) { item in
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "doc.text")
+                                .font(.subheadline)
+                                .foregroundStyle(palette.textTertiary)
+                                .frame(width: 20)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.script.displayTitle)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(1)
+                                Text("Deleted · \(item.daysRemaining) \(item.daysRemaining == 1 ? "day" : "days") remaining")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(palette.textSecondary)
+                                if let linkedName = item.previouslyLinkedFileName, !linkedName.isEmpty {
+                                    Text("Previously linked to \(linkedName)")
+                                        .font(.caption2)
+                                        .foregroundStyle(palette.textTertiary)
+                                }
+                            }
+                            Spacer(minLength: 6)
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                let outcome = model.restoreScript(scriptID: item.id)
+                                if let restored = outcome.restoredScript {
+                                    if outcome.didResetDeletedFolder {
+                                        restoreBannerMessage = "Restored \"\(restored.displayTitle)\" to Unfiled (original folder was removed)."
+                                    } else {
+                                        restoreBannerMessage = "Restored \"\(restored.displayTitle)\"."
+                                    }
+                                }
+                            } label: {
+                                Label("Restore", systemImage: "arrow.uturn.backward")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accentText)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("iosRestoreScriptButton_\(item.id.uuidString)")
+
+                            Button(role: .destructive) {
+                                pendingPermanentDeleteItem = item
+                            } label: {
+                                Label("Delete Permanently", systemImage: "trash.slash")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.statusDanger)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(palette.statusDanger.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("iosPermanentDeleteScriptButton_\(item.id.uuidString)")
+                        }
+                    }
+                    .padding(14)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
+        .padding(.bottom, 20)
+        .accessibilityIdentifier("iosRecentlyDeletedSection")
     }
 
     @ViewBuilder

@@ -83,6 +83,16 @@ struct StudioPageUndoStack: Equatable, Sendable {
         return last
     }
 
+    mutating func invalidateIfScopeChanged(to scope: ActiveDocumentScope) {
+        if let lastUndo = undoSnapshots.last, lastUndo.scope != scope {
+            clear()
+            return
+        }
+        if let lastRedo = redoSnapshots.last, lastRedo.scope != scope {
+            clear()
+        }
+    }
+
     mutating func clear() {
         undoSnapshots.removeAll()
         redoSnapshots.removeAll()

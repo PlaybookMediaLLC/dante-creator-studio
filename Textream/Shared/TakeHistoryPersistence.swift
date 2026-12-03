@@ -20,8 +20,12 @@ struct PersistedTakeEntry: Identifiable, Codable, Equatable, Sendable {
     var obsOutputFilename: String?
 
     /// Canonical sidecar key derived strictly from `id` (never trusted from mutable JSON).
-    nonisolated static func canonicalSidecarKey(for id: UUID) -> String {
-        "mac-take-\(id.uuidString)"
+    nonisolated static func canonicalSidecarKey(
+        for id: UUID,
+        prefix: String = TakeHistoryPersistence.macTakeKeyPrefix
+    ) -> String {
+        let resolvedPrefix = prefix.isEmpty ? TakeHistoryPersistence.macTakeKeyPrefix : prefix
+        return "\(resolvedPrefix)\(id.uuidString)"
     }
 
     nonisolated var sidecarKey: String {
@@ -134,6 +138,7 @@ struct TakeHistoryPersistence: Sendable {
     static let maxRetainedTakes = 500
     static let maxIndexBytes = 16 * 1024 * 1024
     nonisolated static let macTakeKeyPrefix = "mac-take-"
+    nonisolated static let iosReadTakeKeyPrefix = "ios-read-take-"
 
     private struct VersionHeader: Decodable {
         let version: Int
@@ -141,8 +146,12 @@ struct TakeHistoryPersistence: Sendable {
 
     let sidecarPersistence: TakeSidecarPersistence
     let indexFileURL: URL
+    let keyPrefix: String
 
-    init(baseDirectoryURL: URL? = nil) {
+    init(
+        baseDirectoryURL: URL? = nil,
+        keyPrefix: String = TakeHistoryPersistence.macTakeKeyPrefix
+    ) {
         let base: URL
         if let baseDirectoryURL {
             base = baseDirectoryURL
@@ -151,6 +160,7 @@ struct TakeHistoryPersistence: Sendable {
                 ?? FileManager.default.temporaryDirectory
             base = appSupport.appendingPathComponent("Dante for Creators", isDirectory: true)
         }
+        self.keyPrefix = keyPrefix.isEmpty ? Self.macTakeKeyPrefix : keyPrefix
         self.sidecarPersistence = TakeSidecarPersistence(
             directoryURL: base.appendingPathComponent("TakeSidecars", isDirectory: true)
         )
@@ -238,19 +248,19 @@ struct TakeHistoryPersistence: Sendable {
 
     @discardableResult
     func saveSidecar(_ record: TakeTranscriptRecord, for id: UUID) -> Bool {
-        sidecarPersistence.save(record, for: PersistedTakeEntry.canonicalSidecarKey(for: id))
+        sidecarPersistence.save(record, for: PersistedTakeEntry.canonicalSidecarKey(for: id, prefix: keyPrefix))
     }
 
     func loadRecord(for id: UUID) -> TakeTranscriptRecord? {
-        sidecarPersistence.load(for: PersistedTakeEntry.canonicalSidecarKey(for: id))
+        sidecarPersistence.load(for: PersistedTakeEntry.canonicalSidecarKey(for: id, prefix: keyPrefix))
     }
 
     func hasSidecar(for id: UUID) -> Bool {
-        sidecarPersistence.exists(for: PersistedTakeEntry.canonicalSidecarKey(for: id))
+        sidecarPersistence.exists(for: PersistedTakeEntry.canonicalSidecarKey(for: id, prefix: keyPrefix))
     }
 
     func deleteSidecar(for id: UUID) {
-        sidecarPersistence.delete(for: PersistedTakeEntry.canonicalSidecarKey(for: id))
+        sidecarPersistence.delete(for: PersistedTakeEntry.canonicalSidecarKey(for: id, prefix: keyPrefix))
     }
 
     /// Pure upsert transformation preserving `createdAt` and non-nil `obsOutputFilename`
@@ -312,13 +322,16 @@ struct TakeHistoryPersistence: Sendable {
         return (next, entry, effectiveRecord, prunedIDs)
     }
 
-    /// Removes orphaned `mac-take-*.json` sidecars older than `olderThan` seconds that are not
-    /// referenced by `knownIDs`. Strictly ignores iOS `PHAsset` sidecars and fails closed if mtime is unreadable.
+    /// Removes orphaned `<keyPrefix>*.json` sidecars older than `olderThan` seconds that are not
+    /// referenced by `knownIDs`. Strictly ignores unprefixed / foreign sidecars (including iOS
+    /// `PHAsset` sidecars) and fails closed if `keyPrefix` is empty or mtime is unreadable.
     nonisolated static func pruneOrphanSidecars(
         in directoryURL: URL,
         knownIDs: Set<UUID>,
+        keyPrefix: String = TakeHistoryPersistence.macTakeKeyPrefix,
         olderThan graceSeconds: TimeInterval = 300
     ) {
+        guard !keyPrefix.isEmpty else { return }
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(
             at: directoryURL,
@@ -326,12 +339,14 @@ struct TakeHistoryPersistence: Sendable {
             options: [.skipsHiddenFiles]
         ) else { return }
 
-        let knownFilenames = Set(knownIDs.map { "\(PersistedTakeEntry.canonicalSidecarKey(for: $0)).json" })
+        let knownFilenames = Set(knownIDs.map {
+            "\(PersistedTakeEntry.canonicalSidecarKey(for: $0, prefix: keyPrefix)).json"
+        })
         let cutoff = Date().addingTimeInterval(-max(0, graceSeconds))
 
         for url in urls {
             let name = url.lastPathComponent
-            guard name.hasPrefix(Self.macTakeKeyPrefix),
+            guard name.hasPrefix(keyPrefix),
                   name.hasSuffix(".json"),
                   !knownFilenames.contains(name) else { continue }
             guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),

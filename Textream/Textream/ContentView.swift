@@ -1032,7 +1032,7 @@ struct ContentView: View {
     }
 
     private func withNotificationModifiers<Content: View>(_ content: Content) -> some View {
-        content
+        let primary = content
             .onReceive(NotificationCenter.default.publisher(for: .startPrompter)) { _ in
                 guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
                 isTextFocused = false
@@ -1094,6 +1094,11 @@ struct ContentView: View {
                 speakabilityFormatRequest = nil
                 showOnboarding = true
             }
+        return withLibraryNotificationReceivers(withStageAndHelperReceivers(primary))
+    }
+
+    private func withStageAndHelperReceivers<Content: View>(_ content: Content) -> some View {
+        content
             .onReceive(NotificationCenter.default.publisher(for: .studioWindowWillHide)) { _ in
                 tableRead.stop()
                 filmAudioMeter.stop()
@@ -1137,6 +1142,10 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: .openFeatureGuide)) { _ in
                 showFeatureGuideSheet = true
             }
+    }
+
+    private func withLibraryNotificationReceivers<Content: View>(_ content: Content) -> some View {
+        content
             .onReceive(NotificationCenter.default.publisher(for: .triggerTableRead)) { _ in
                 guard !isRunning, !settings.directorModeEnabled, hasAnyContent else { return }
                 toggleTableReadPlayback()
@@ -1589,7 +1598,7 @@ struct ContentView: View {
                                 folders: library.folders,
                                 activePreset: activePreset,
                                 targetWPM: activeTargetWPM,
-                                metrics: activeScriptMetrics,
+                                metrics: activeMetrics,
                                 hookVariants: service.hookVariants,
                                 linkedFileName: library.activeScript.flatMap { library.localFileSync.linkedFileDisplayName(for: $0.id) },
                                 speechLocale: settings.speechLocale,
@@ -1746,7 +1755,7 @@ struct ContentView: View {
             case .film:
                 StudioFilmStageView(
                     scriptTitle: activeEditorTitle,
-                    metrics: activeScriptMetrics,
+                    metrics: activeMetrics,
                     pageCount: service.pages.count,
                     settings: settings,
                     audioMeter: filmAudioMeter,

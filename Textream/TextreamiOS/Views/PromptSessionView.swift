@@ -301,7 +301,7 @@ struct PromptSessionView: View {
                             cueColor: controller.configuration.cueColor.uiColor,
                             cueUnreadOpacity: controller.configuration.cueBrightness.unreadOpacity,
                             cueReadOpacity: controller.configuration.cueBrightness.readOpacity,
-                            wordTracking: controller.configuration.followMode == .wordTracking,
+                            wordTracking: controller.activeFollowMode == .wordTracking,
                             continuousWordProgress: controller.continuousWordProgress,
                             allowsHorizontalSpeedAdjustment: controller.canAdjustScrollSpeed && !controller.isPreRollActive,
                             readingPosition: displaySettings.readingPosition,
@@ -1825,7 +1825,7 @@ struct PromptSessionView: View {
                         .fill(DantePalette(colorScheme: .dark).accentSubtle)
                 )
                 .transition(.opacity)
-            } else if controller.configuration.followMode == .wordTracking,
+            } else if controller.activeFollowMode == .wordTracking,
                !controller.speechFollower.lastSpokenText.isEmpty {
                 Text(controller.speechFollower.lastSpokenText.split(separator: " ").suffix(4).joined(separator: " "))
                     .font(.caption.weight(.medium))
@@ -1844,13 +1844,15 @@ struct PromptSessionView: View {
                             }
                             .buttonStyle(.glassProminent)
                             .tint(Color.accentColor)
+                            .frame(minHeight: 44)
                             .accessibilityIdentifier("retrySaveButton")
 
                             Button(role: .destructive) {
                                 isConfirmingDiscard = true
                             } label: {
                                 Image(systemName: "trash")
-                                    .frame(width: 40, height: 40)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.glass)
                             .accessibilityLabel("Discard pending recording")
@@ -1874,7 +1876,8 @@ struct PromptSessionView: View {
                             Task { await controller.toggleCameraVisibility() }
                         } label: {
                             Image(systemName: controller.showsCamera ? "camera.fill" : "camera")
-                                .frame(width: 42, height: 42)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.glass)
                         .disabled(isPreRollOrLaunching)
@@ -1898,7 +1901,8 @@ struct PromptSessionView: View {
                             controller.jump(to: 0)
                         } label: {
                             Image(systemName: "backward.end.fill")
-                                .frame(width: 42, height: 42)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.glass)
                         .disabled(isPreRollOrLaunching)
@@ -2209,15 +2213,63 @@ struct PromptSessionView: View {
     }
 
     private func errorBanner(_ message: String) -> some View {
-        Label(message, systemImage: "exclamationmark.triangle.fill")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.red.opacity(0.45), in: Capsule())
-            .glassEffect(.regular.tint(.red.opacity(0.35)), in: .capsule)
-            .lineLimit(2)
-            .accessibilityIdentifier("sessionErrorBanner")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .accessibilityHidden(true)
+                Text(message)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(spacing: 8) {
+                if controller.activeFollowMode != .classic {
+                    Button {
+                        controller.switchToClassicFallback()
+                    } label: {
+                        Label("Switch to Classic Auto-Scroll", systemImage: "play.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                            .background(.white, in: Capsule())
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("sessionSwitchToClassicButton")
+                }
+
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Label("Open Settings", systemImage: "gearshape.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(.white.opacity(0.22), in: Capsule())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("sessionErrorOpenSettingsButton")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(.red.opacity(0.62), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .glassEffect(.regular.tint(.red.opacity(0.42)), in: .rect(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.white.opacity(0.22), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sessionErrorBanner")
     }
 
     private func savedBanner(_ message: String) -> some View {
@@ -3224,7 +3276,8 @@ private struct IOSPreRollOverlayView: View {
 
                 Button(action: onCancel) {
                     Image(systemName: "xmark")
-                        .frame(width: 28, height: 28)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.glass)
                 .accessibilityLabel("Cancel countdown")
