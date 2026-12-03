@@ -61,7 +61,7 @@ export function DocsPage() {
       </BandFrame>
 
       <BandFrame>
-        <div className="pad prose">
+        <div className="pad prose is-left">
           <h2 id="quick-start">1. Quick Start &amp; Onboarding on Mac</h2>
           <p>
             Download the signed and Apple-notarized universal <code>.dmg</code>{' '}
@@ -287,11 +287,11 @@ export function DocsPage() {
             </table>
           </div>
 
-          <div className="cta" style={{ marginTop: 32 }}>
-            <Link className="btn light" to="/support">
+          <div className="cta" style={{ marginTop: 28 }}>
+            <Link className="btn btn-raised" to="/support">
               Troubleshooting &amp; Support
             </Link>
-            <Link className="btn light" to="/ios">
+            <Link className="btn btn-raised" to="/ios">
               iPhone &amp; iPad (coming soon)
             </Link>
           </div>

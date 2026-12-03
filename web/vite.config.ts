@@ -9,6 +9,9 @@ import react from '@vitejs/plugin-react'
 const repoChangelog = fileURLToPath(new URL('../CHANGELOG.md', import.meta.url))
 
 export default defineConfig({
+  build: {
+    cssTarget: ['chrome123', 'safari17.5', 'firefox120'],
+  },
   server: {
     fs: {
       allow: [searchForWorkspaceRoot(process.cwd()), repoChangelog],

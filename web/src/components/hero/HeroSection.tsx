@@ -58,39 +58,39 @@ export function HeroSection() {
 
   return (
     <BandFrame variant="hero">
-      <div className="hero-head">
-        <Link className="badge" to="/changelog">
-          <span className="badge-new">New</span>
-          <span className="badge-txt">
+      <div className="hero hero-head">
+        <Link className="announce-pill" to="/changelog">
+          <span className="badge badge-ink">New</span>
+          <span className="announce-txt">
             v{release.version} · Signed &amp; Apple notarized for Mac
           </span>
           <ArrowRightIcon />
         </Link>
 
-        <h1>
+        <h1 className="hero-title">
           Stay on script.
           <br />
           Never lose eye contact.
         </h1>
 
-        <p className="hero-lede">
+        <p className="hero-sub">
           Native teleprompter for Mac with Smart Follow voice tracking,
           optional offline speech models, and markers for your editor. Free.
           iPhone and iPad coming soon.
         </p>
 
-        <div className="cta">
+        <div className="cta hero-cta">
           <button
             type="button"
-            className="btn dark"
+            className="btn btn-ink btn-lg"
             onClick={openDownload}
           >
             Download for Mac
           </button>
-          <a className="btn light cta-pricing" href="#pricing">
+          <a className="btn btn-raised btn-lg cta-pricing" href="#pricing">
             See what’s included
           </a>
-          <Link className="btn light cta-ios" to="/ios">
+          <Link className="btn btn-raised btn-lg cta-ios" to="/ios">
             iPhone &amp; iPad (soon)
           </Link>
         </div>

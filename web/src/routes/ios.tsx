@@ -65,10 +65,10 @@ export function IosPage() {
             Store yet — Dante for Mac is available today.
           </p>
           <div className="cta">
-            <Link className="btn dark" to="/docs" hash="lan-remote">
+            <Link className="btn btn-ink" to="/docs" hash="lan-remote">
               Use Browser Monitor from any browser
             </Link>
-            <Link className="btn light" to="/">
+            <Link className="btn btn-raised" to="/">
               Back to Overview
             </Link>
           </div>
@@ -88,18 +88,10 @@ export function IosPage() {
             </p>
           </div>
 
-          <div className="grid two">
+          <div className="grid grid-2 ios-screens-grid">
             {IOS_SCREENS.map((screen) => (
               <article key={screen.title} className="card pic">
-                <div
-                  className="visual"
-                  style={{
-                    background: 'var(--panel)',
-                    display: 'grid',
-                    placeItems: 'center',
-                    padding: 20,
-                  }}
-                >
+                <div className="visual ios-screen-visual">
                   <img
                     src={screen.src}
                     alt={screen.title}
@@ -107,12 +99,6 @@ export function IosPage() {
                     height={1043}
                     loading="lazy"
                     decoding="async"
-                    style={{
-                      maxHeight: '100%',
-                      width: 'auto',
-                      borderRadius: 20,
-                      boxShadow: '0 16px 36px -12px rgba(0,0,0,0.28)',
-                    }}
                   />
                 </div>
                 <h3>{screen.title}</h3>

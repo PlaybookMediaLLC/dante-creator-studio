@@ -47,7 +47,7 @@ export function EveryCreatorSection() {
           </p>
         </div>
 
-        <div className="grid three" style={{ marginTop: 48 }}>
+        <div className="grid grid-3" style={{ marginTop: 40 }}>
           {/* Interactive Presets Card */}
           <article className="card pic">
             <div className="visual bg-presets">
@@ -175,7 +175,7 @@ export function EveryCreatorSection() {
         <div className="fx-toggle-wrap">
           <button
             type="button"
-            className="btn light"
+            className="btn btn-raised"
             aria-expanded={showAll}
             aria-controls="all-features-list"
             onClick={() => setShowAll((prev) => !prev)}
@@ -189,7 +189,7 @@ export function EveryCreatorSection() {
             <div key={group.title} className="fx-group">
               <h4>
                 {group.title}
-                <span>{group.items.length}</span>
+                <span className="badge tabular">{group.items.length}</span>
               </h4>
               <ul>
                 {group.items.map((item) => (

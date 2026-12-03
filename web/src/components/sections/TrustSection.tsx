@@ -255,7 +255,7 @@ export function TrustSection() {
           </ul>
 
           <div className="cta">
-            <Link className="btn light" to="/privacy">
+            <Link className="btn btn-raised" to="/privacy">
               Read the privacy policy
             </Link>
           </div>

@@ -5,7 +5,7 @@ import { BandFrame } from '../layout/BandFrame'
 export function FaqSection() {
   return (
     <BandFrame id="faq">
-      <div className="pad split faq">
+      <div className="pad split faq-split">
         <div>
           <h2>
             Questions,
@@ -19,7 +19,7 @@ export function FaqSection() {
           </p>
         </div>
 
-        <div className="qa">
+        <div className="faq qa">
           {FAQ_ITEMS.map((item, idx) => (
             <details key={item.question} open={idx === 0}>
               <summary>{item.question}</summary>

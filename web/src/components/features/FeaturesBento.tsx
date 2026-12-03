@@ -26,8 +26,8 @@ export function FeaturesBento() {
               catches retakes automatically, hides from screen capture, and
               hands your editor markers and captions.
             </p>
-            <div className="cta" style={{ marginTop: 20 }}>
-              <button type="button" className="btn dark" onClick={openDownload}>
+            <div className="cta" style={{ marginTop: 16 }}>
+              <button type="button" className="btn btn-ink" onClick={openDownload}>
                 Download for Mac
               </button>
             </div>
@@ -35,7 +35,7 @@ export function FeaturesBento() {
         </div>
 
         {/* 2 Large Top Bento Cards */}
-        <div className="grid two">
+        <div className="grid grid-2 bento-top">
           <article className="card big">
             <div className="visual bg-notch" aria-hidden="true">
               <div className="notch-stage">
@@ -106,7 +106,7 @@ export function FeaturesBento() {
         </div>
 
         {/* 6 Small Picture Bento Cards (2 rows of 3) */}
-        <div className="grid three">
+        <div className="grid grid-3 bento-sub">
           <article className="card pic">
             <div className="visual bg-exports" aria-hidden="true">
               <div className="drift-stage">
@@ -281,7 +281,7 @@ export function FeaturesBento() {
           </article>
         </div>
 
-        <div className="proof">
+        <div className="proof well">
           <div className="proof-copy">
             <b>Universal macOS · Signed &amp; Apple Notarized</b>
             <span>
@@ -289,7 +289,7 @@ export function FeaturesBento() {
               engine — free, with no accounts.
             </span>
           </div>
-          <Link className="btn light" to="/docs">
+          <Link className="btn btn-raised" to="/docs">
             Read the Creator Guide
           </Link>
         </div>

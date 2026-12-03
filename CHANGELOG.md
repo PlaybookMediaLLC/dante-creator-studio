@@ -1,3 +1,10 @@
+# [1.15.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.14.0...v1.15.0) (2026-12-03)
+
+
+### Features
+
+* **web:** apply polish.css v2 design system across Dante web app ([#148](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/148)) ([a0206bc](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/a0206bcdd2d9cdbcf74137ab538a9fcbd13625b9))
+
 # [1.14.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.13.0...v1.14.0) (2026-12-02)
 
 

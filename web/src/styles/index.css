@@ -1,6 +1,7 @@
 @import "@fontsource-variable/inter/standard.css";
 @import "@fontsource-variable/geist-mono";
 
+@import "./polish.css";
 @import "./tokens.css";
 @import "./base.css";
 @import "./frame.css";

@@ -1,36 +1,22 @@
-* {
-  box-sizing: border-box;
-}
-
+/* Dante editorial base rules layered on top of polish.css v2 */
 html {
   scroll-behavior: smooth;
   scroll-padding-top: 64px;
 }
 
 body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--ink);
-  font: 400 15.5px/1.6 var(--sans);
-  font-optical-sizing: auto;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
-}
-
-a {
-  color: inherit;
-}
-
-img {
-  display: block;
-  max-width: 100%;
 }
 
 code,
 kbd,
 pre {
-  font-family: var(--mono);
+  font-family: var(--font-mono);
+}
+
+b,
+strong {
+  font-weight: var(--weight-medium);
 }
 
 svg.i {
@@ -41,35 +27,25 @@ svg.i {
   vertical-align: middle;
 }
 
-:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 2px;
-}
-
-h1,
-h2,
-h3 {
-  margin: 0;
-  font-family: var(--display);
-  font-weight: 500;
-}
-
 h1 {
-  font-size: clamp(38px, 5vw, 60px);
-  line-height: 1.05;
-  letter-spacing: -0.036em;
+  font-size: clamp(32px, 4.4vw, var(--text-display));
+  line-height: 1.06;
+  letter-spacing: -0.032em;
+  font-weight: var(--weight-medium);
 }
 
 h2 {
-  font-size: clamp(29px, 3.5vw, 42px);
-  line-height: 1.1;
-  letter-spacing: -0.032em;
+  font-size: clamp(22px, 2.8vw, var(--text-2xl));
+  line-height: 1.15;
+  letter-spacing: -0.024em;
+  font-weight: var(--weight-medium);
 }
 
 h3 {
-  font-size: 19px;
-  line-height: 1.25;
-  letter-spacing: -0.02em;
+  font-size: var(--text-lg);
+  line-height: 1.3;
+  letter-spacing: var(--tracking-snug);
+  font-weight: var(--weight-medium);
 }
 
 .wrap {
@@ -78,25 +54,34 @@ h3 {
 }
 
 .eyebrow {
-  font-family: var(--mono);
-  font-size: 12.5px;
-  letter-spacing: -0.01em;
-  color: var(--muted);
-  margin: 0 0 14px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0;
+  color: var(--text-secondary);
+  margin: 0 0 var(--space-3);
 }
 
 .lede {
-  font-size: 16.5px;
-  line-height: 1.58;
-  letter-spacing: -0.01em;
-  color: var(--ink-2);
-  margin: 18px 0 0;
-  max-width: 48ch;
+  font-size: var(--text-md);
+  line-height: 1.5;
+  letter-spacing: var(--tracking);
+  color: var(--text-secondary);
+  margin: var(--space-3) 0 0;
+  max-width: 52ch;
 }
 
 .lede a,
-.qa a {
-  color: var(--ink);
+.faq a {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 2px;
+  transition: text-decoration-color var(--dur-fast) var(--ease-snap);
+}
+
+.lede a:hover,
+.faq a:hover {
+  text-decoration-color: currentColor;
 }
 
 .center {
@@ -106,77 +91,27 @@ h3 {
 .skip-link {
   position: absolute;
   left: -9999px;
-  top: 8px;
-  z-index: 100;
-  padding: 8px 16px;
-  border-radius: 999px;
-  background: var(--btn-dark-bg);
-  color: var(--btn-dark-fg);
-  font: 500 14px/1 var(--sans);
+  top: var(--space-2);
+  z-index: 120;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--fg);
+  color: var(--text-on-ink);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
   text-decoration: none;
 }
 
 .skip-link:focus {
-  left: 16px;
-}
-
-/* Pill buttons — black or white with hairline */
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  height: 38px;
-  padding: 0 17px;
-  border-radius: 999px;
-  font: 500 14.5px/1 var(--sans);
-  text-decoration: none;
-  white-space: nowrap;
-  border: 1px solid transparent;
-  cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, color 0.15s;
-}
-
-.btn svg.i {
-  font-size: 15px;
-}
-
-.btn.sm {
-  height: 32px;
-  padding: 0 14px;
-  font-size: 13.5px;
-}
-
-.btn.dark {
-  background: var(--btn-dark-bg);
-  color: var(--btn-dark-fg);
-}
-
-.btn.dark:hover {
-  background: var(--btn-dark-hover);
-}
-
-.btn.light {
-  background: var(--card);
-  color: var(--ink);
-  border-color: var(--line);
-  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.03);
-}
-
-.btn.light:hover {
-  background: var(--btn-light-hover);
-  border-color: var(--line-hover);
-}
-
-.btn.wide {
-  width: 100%;
+  left: var(--space-4);
 }
 
 .cta {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 28px;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
 }
 
 .cta .cta-ios {

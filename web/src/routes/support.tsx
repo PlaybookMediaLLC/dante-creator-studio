@@ -38,10 +38,10 @@ export function SupportPage() {
             tracking for Dante for Creators on Mac.
           </p>
           <div className="cta">
-            <a className="btn dark" href={`mailto:${SITE.supportEmail}`}>
+            <a className="btn btn-ink" href={`mailto:${SITE.supportEmail}`}>
               Email support
             </a>
-            <Link className="btn light" to="/docs">
+            <Link className="btn btn-raised" to="/docs">
               Read Creator Guide
             </Link>
           </div>
@@ -49,7 +49,7 @@ export function SupportPage() {
       </BandFrame>
 
       <BandFrame>
-        <div className="pad prose">
+        <div className="pad prose is-left">
           <h2>Common Setup Fixes</h2>
           <h3>Microphone or Speech Recognition not tracking on Mac</h3>
           <p>

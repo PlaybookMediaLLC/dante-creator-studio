@@ -39,12 +39,12 @@ export function ProofLaurelsSection() {
             openly on GitHub.
           </p>
           <div className="cta" style={{ justifyContent: 'center', marginTop: 12 }}>
-            <Link className="btn light" to="/changelog">
+            <Link className="btn btn-raised" to="/changelog">
               <span>View release notes</span>
               <ArrowRightIcon />
             </Link>
             <a
-              className="btn light"
+              className="btn btn-raised"
               href={SITE.wikiUrl}
               target="_blank"
               rel="noreferrer"

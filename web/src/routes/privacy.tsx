@@ -36,7 +36,7 @@ export function PrivacyPage() {
       </BandFrame>
 
       <BandFrame>
-        <div className="pad prose">
+        <div className="pad prose is-left">
           <h2>1. Summary</h2>
           <ul>
             <li>

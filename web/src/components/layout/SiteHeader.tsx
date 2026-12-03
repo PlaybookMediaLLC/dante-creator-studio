@@ -56,12 +56,12 @@ export function SiteHeader() {
 
         <div className="top-cta">
           <ThemeToggle className="desktop-only" />
-          <Link className="btn light sm" to="/docs" onClick={() => setMenuOpen(false)}>
+          <Link className="btn btn-raised" to="/docs" onClick={() => setMenuOpen(false)}>
             Docs
           </Link>
           <button
             type="button"
-            className="btn dark sm"
+            className="btn btn-ink"
             onClick={() => {
               setMenuOpen(false)
               openDownload()

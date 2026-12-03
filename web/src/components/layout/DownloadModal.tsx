@@ -80,78 +80,90 @@ export function DownloadModal() {
       aria-labelledby="dl-title"
       hidden={!isOpen}
     >
-      <div className="dl-back" onClick={closeDownload} />
-      <div ref={cardRef} className="dl-card">
+      <div className="dialog-backdrop" onClick={closeDownload} />
+      <div ref={cardRef} className="dialog dl-dialog">
         <button
           ref={closeBtnRef}
           type="button"
-          className="dl-x"
+          className="dialog-close"
           aria-label="Close download dialog"
           onClick={closeDownload}
         >
           ×
         </button>
 
-        <img
-          className="dl-tile-icon"
-          src="/images/dante-icon-108.webp"
-          alt="Dante for Creators icon"
-          width={54}
-          height={54}
-        />
-
-        <h2 id="dl-title">Download Dante for Mac</h2>
-        <p className="dl-lede">
-          Signed with a Developer ID and notarized by Apple. Free — no
-          account, watermark, or subscription required.
-        </p>
-
-        {onIos && (
-          <p className="dl-ios-note" role="note">
-            <strong>Viewing on iPhone or iPad?</strong> Dante for Mac is free on
-            macOS; the iPhone &amp; iPad app is coming soon to the App Store.
+        <div className="dialog-head">
+          <img
+            className="dl-tile-icon"
+            src="/images/dante-icon-108.webp"
+            alt="Dante for Creators icon"
+            width={52}
+            height={52}
+          />
+          <h2 id="dl-title" className="dialog-title">Download Dante for Mac</h2>
+          <p className="dialog-desc">
+            Signed with a Developer ID and notarized by Apple. Free — no
+            account, watermark, or subscription required.
           </p>
-        )}
-
-        <div className="dl-actions">
-          <a className="btn dark wide" href={release.dmgUrl}>
-            <DownloadIcon />
-            <span>Download v{release.version} for Mac (.dmg)</span>
-          </a>
-          <a
-            className="btn light wide"
-            href={release.releaseUrl}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <ExternalLinkIcon />
-            <span>View release notes &amp; checksums on GitHub</span>
-          </a>
         </div>
 
-        <div className="dl-meta">
-          <span>macOS 15 Sequoia or later</span>
-          <span>·</span>
-          <span>{release.sizeLabel}</span>
-          <span>·</span>
-          <span>Apple Notarized</span>
+        <div className="dialog-body">
+          {onIos && (
+            <p className="well dl-ios-note" role="note">
+              <strong>Viewing on iPhone or iPad?</strong> Dante for Mac is free on
+              macOS; the iPhone &amp; iPad app is coming soon to the App Store.
+            </p>
+          )}
+
+          <div className="dl-actions">
+            <a className="btn btn-ink btn-lg btn-block" href={release.dmgUrl}>
+              <DownloadIcon />
+              <span>Download v{release.version} for Mac (.dmg)</span>
+            </a>
+            <a
+              className="btn btn-raised btn-block"
+              href={release.releaseUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <ExternalLinkIcon />
+              <span>View release notes &amp; checksums on GitHub</span>
+            </a>
+          </div>
+
+          <dl className="kv dl-kv">
+            <div>
+              <dt>Requirement</dt>
+              <dd>macOS 15 Sequoia or later</dd>
+            </div>
+            <div>
+              <dt>Package</dt>
+              <dd>{release.sizeLabel}</dd>
+            </div>
+            <div>
+              <dt>Signing</dt>
+              <dd>Apple Notarized</dd>
+            </div>
+          </dl>
         </div>
 
-        <p className="dl-alt">
-          Dante for iPhone &amp; iPad is{' '}
-          <Link to="/ios" onClick={closeDownload}>
-            coming soon to the App Store
-          </Link>
-          . New to Dante? Read the{' '}
-          <Link to="/docs" onClick={closeDownload}>
-            Creator Guide
-          </Link>
-          .
-        </p>
-        <p className="dl-alt">
-          Need help?{' '}
-          <a href={`mailto:${SITE.supportEmail}`}>{SITE.supportEmail}</a>
-        </p>
+        <div className="dialog-foot dl-foot">
+          <p>
+            Dante for iPhone &amp; iPad is{' '}
+            <Link to="/ios" onClick={closeDownload}>
+              coming soon to the App Store
+            </Link>
+            . New to Dante? Read the{' '}
+            <Link to="/docs" onClick={closeDownload}>
+              Creator Guide
+            </Link>
+            .
+          </p>
+          <p>
+            Need help?{' '}
+            <a href={`mailto:${SITE.supportEmail}`}>{SITE.supportEmail}</a>
+          </p>
+        </div>
       </div>
     </div>
   )
