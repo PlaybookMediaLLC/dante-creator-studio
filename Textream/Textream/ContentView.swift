@@ -1052,6 +1052,21 @@ struct ContentView: View {
                 speakabilityFormatRequest = nil
                 showOnboarding = true
             }
+            .onReceive(NotificationCenter.default.publisher(for: .studioWindowWillHide)) { _ in
+                tableRead.stop()
+                if isRecording { stopRecording() }
+                showQuickComposer = false
+                showTakesHistory = false
+                showWPMPopover = false
+                showSpeakabilityPopover = false
+                speakabilityFormatRequest = nil
+                showAbout = false
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .studioWindowDidReopen)) { _ in
+                if showSettings {
+                    showSettings = false
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .newScript)) { _ in
                 guard !showSettings, !showOnboarding, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
                 tableRead.stop()

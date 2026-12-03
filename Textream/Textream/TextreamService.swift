@@ -1103,13 +1103,15 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     /// Returns true if it's safe to proceed (saved, discarded, or no changes).
-    /// Returns false if the user cancelled.
-    func confirmDiscardIfNeeded() -> Bool {
+    /// Returns false if the user cancelled or if saving did not clear unsaved edits.
+    func confirmDiscardIfNeeded(
+        informativeText: String = "Do you want to save your changes before opening another file?"
+    ) -> Bool {
         guard currentFileURL != nil, hasUnsavedChanges else { return true }
 
         let alert = NSAlert()
         alert.messageText = "You have unsaved changes"
-        alert.informativeText = "Do you want to save your changes before opening another file?"
+        alert.informativeText = informativeText
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Discard")
         alert.addButton(withTitle: "Cancel")
@@ -1119,7 +1121,7 @@ class TextreamService: NSObject, ObservableObject {
         switch response {
         case .alertFirstButtonReturn:
             saveFile()
-            return true
+            return !hasUnsavedChanges
         case .alertSecondButtonReturn:
             return true
         default:

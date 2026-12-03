@@ -175,8 +175,9 @@ class SpeechRecognizer {
 
     private static let activeInstances = NSHashTable<SpeechRecognizer>.weakObjects()
 
-    static func stopAllActive() {
+    static func stopAllActive(excluding excluded: SpeechRecognizer? = nil) {
         for instance in activeInstances.allObjects {
+            if let excluded, instance === excluded { continue }
             instance.forceStop()
         }
     }

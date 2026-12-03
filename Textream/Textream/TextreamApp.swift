@@ -24,6 +24,45 @@ extension Notification.Name {
     static let linkLocalMarkdownFile = Notification.Name("linkLocalMarkdownFile")
     static let startPrompter = Notification.Name("startPrompter")
     static let formatForTeleprompter = Notification.Name("formatForTeleprompter")
+    static let studioWindowWillHide = Notification.Name("studioWindowWillHide")
+    static let studioWindowDidReopen = Notification.Name("studioWindowDidReopen")
+    static let toggleStudioSidebar = Notification.Name("toggleStudioSidebar")
+    static let toggleStudioInspector = Notification.Name("toggleStudioInspector")
+    static let selectStudioStage = Notification.Name("selectStudioStage")
+    static let openKeyboardShortcuts = Notification.Name("openKeyboardShortcuts")
+    static let triggerTableRead = Notification.Name("triggerTableRead")
+    static let openPronunciationEditor = Notification.Name("openPronunciationEditor")
+    static let openVoiceoverStudio = Notification.Name("openVoiceoverStudio")
+}
+
+enum AppWindowCloseAction: Equatable, Sendable {
+    case hideWindow
+    case terminate
+}
+
+enum AppWindowLifecyclePolicy {
+    /// Hide the single studio window in normal `.regular` sessions (or when the
+    /// teleprompter is live); only terminate on close when launched invisibly
+    /// in `.accessory` mode with no active prompter (`#146` D7 / COR-5 / FAIL-5).
+    static func closeAction(
+        activationPolicy: NSApplication.ActivationPolicy,
+        isPrompterActive: Bool
+    ) -> AppWindowCloseAction {
+        if activationPolicy != .regular && !isPrompterActive {
+            return .terminate
+        }
+        return .hideWindow
+    }
+
+    /// Never demote an already-`.regular` running app to `.accessory` when a
+    /// `dante://read` URL arrives (`#146` D7 / FAIL-5).
+    static func shouldDemoteToAccessoryOnExternalURL(
+        currentActivationPolicy: NSApplication.ActivationPolicy,
+        wasLaunchedExternally: Bool
+    ) -> Bool {
+        guard !wasLaunchedExternally else { return false }
+        return currentActivationPolicy != .regular
+    }
 }
 
 class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -31,10 +70,39 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         subsystem: Bundle.main.bundleIdentifier ?? DanteAppLinks.bundleIdentifier,
         category: "AppLifecycle"
     )
+    weak var mainStudioWindow: NSWindow?
     private var accountChangedObserver: NSObjectProtocol?
     private var becomeActiveObserver: NSObjectProtocol?
     private var willUnmountObserver: NSObjectProtocol?
     private var didMountObserver: NSObjectProtocol?
+
+    func resolveMainStudioWindow() -> NSWindow? {
+        if let mainStudioWindow {
+            return mainStudioWindow
+        }
+        let candidate = NSApp.windows.first { window in
+            !(window is NSPanel) && window.sheetParent == nil
+        }
+        mainStudioWindow = candidate
+        return candidate
+    }
+
+    func showMainStudioWindow(dismissSettings: Bool = false) {
+        if TextreamService.shared.launchedExternally {
+            TextreamService.shared.launchedExternally = false
+            NSApp.setActivationPolicy(.regular)
+            #if !APP_STORE
+            AppUpdateController.shared.scheduleStartupIfEligible()
+            #endif
+        }
+        if dismissSettings {
+            NotificationCenter.default.post(name: .studioWindowDidReopen, object: nil)
+        }
+        if let window = resolveMainStudioWindow() {
+            window.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -111,17 +179,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             configureVolumeLifecycleObservers()
         }
 
-        // Set window delegate to intercept close, disable tabs, and make titlebar seamless
+        // Capture the single studio window, disable tabbing, and keep View/Window menus intact (`#146` D6/D7).
         DispatchQueue.main.async {
-            for window in NSApp.windows where !(window is NSPanel) {
+            if let window = self.resolveMainStudioWindow() {
                 window.delegate = self
                 window.tabbingMode = .disallowed
                 window.titlebarAppearsTransparent = true
                 window.titleVisibility = .hidden
                 window.styleMask.insert(.fullSizeContentView)
+                benchAttachProbe(to: window.isVisible ? window : nil, label: "main") { 0 }
             }
-            self.removeUnwantedMenus()
-            benchAttachProbe(to: NSApp.windows.first { !($0 is NSPanel) && $0.isVisible }, label: "main") { 0 }
         }
         #if BENCHMARK
         Bench.didFinishLaunchingEnded()
@@ -212,51 +279,76 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         #endif
     }
 
-    private func removeUnwantedMenus() {
-        guard let mainMenu = NSApp.mainMenu else { return }
-        // Remove View and Window menus (keep Edit for copy/paste)
-        let menusToRemove = ["View", "Window"]
-        for title in menusToRemove {
-            if let index = mainMenu.items.firstIndex(where: { $0.title == title }) {
-                mainMenu.removeItem(at: index)
-            }
-        }
-    }
-
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if TextreamService.shared.hasUnsavedChanges {
-            guard TextreamService.shared.confirmDiscardIfNeeded() else { return false }
+        let action = AppWindowLifecyclePolicy.closeAction(
+            activationPolicy: NSApp.activationPolicy(),
+            isPrompterActive: TextreamService.shared.isPrompterActive
+        )
+        if action == .terminate {
+            if TextreamService.shared.hasUnsavedChanges {
+                guard TextreamService.shared.confirmDiscardIfNeeded(
+                    informativeText: "Do you want to save your changes before quitting Dante for Creators?"
+                ) else { return false }
+            }
+            ScriptLibraryStore.shared.flushPendingDiskSave()
+            ScriptLibraryStore.shared.flushLinkedFilesForTermination()
+            DictationManager.stopAllActive()
+            SpeechRecognizer.stopAllActive()
+            NSApp.terminate(nil)
+            return false
         }
-        ScriptLibraryStore.shared.flushLinkedFilesForTermination()
+
+        // Standard macOS hide-on-close (`#146` D7): keep Dock icon, active prompter,
+        // LAN servers, and OBS connection alive; stop only non-prompter studio audio
+        // and flush pending saves cleanly in the background.
         DictationManager.stopAllActive()
-        NSApp.terminate(nil)
+        let activePrompterRecognizer = TextreamService.shared.isPrompterActive
+            ? TextreamService.shared.overlayController.speechRecognizer
+            : nil
+        SpeechRecognizer.stopAllActive(excluding: activePrompterRecognizer)
+        NotificationCenter.default.post(name: .studioWindowWillHide, object: nil)
+        ScriptLibraryStore.shared.flushPendingDiskSave()
+        Task { @MainActor in
+            ScriptLibraryStore.shared.flushLinkedFilesForTermination()
+        }
+        sender.makeFirstResponder(nil)
+        sender.orderOut(nil)
         return false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard
-            TextreamService.shared.overlayController.isShowing,
-            let event = NSAppleEventManager.shared().currentAppleEvent,
-            event.eventClass == kCoreEventClass,
-            event.eventID == kAEQuitApplication,
-            event.paramDescriptor(forKeyword: kAEQuitReason) == nil
-        else {
-            return .terminateNow
+        if TextreamService.shared.overlayController.isShowing,
+           let event = NSAppleEventManager.shared().currentAppleEvent,
+           event.eventClass == kCoreEventClass,
+           event.eventID == kAEQuitApplication,
+           event.paramDescriptor(forKeyword: kAEQuitReason) == nil {
+            let senderPID = event.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value ?? 0
+            let runningApplication = NSRunningApplication(processIdentifier: pid_t(senderPID))
+            let senderName = runningApplication?.localizedName ?? "unknown"
+            let senderBundleIdentifier = runningApplication?.bundleIdentifier ?? "unknown"
+
+            lifecycleLogger.warning(
+                "Blocked external quit while teleprompter is active; senderPID=\(senderPID, privacy: .public) sender=\(senderName, privacy: .public) bundleIdentifier=\(senderBundleIdentifier, privacy: .public)"
+            )
+            return .terminateCancel
         }
 
-        let senderPID = event.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value ?? 0
-        let runningApplication = NSRunningApplication(processIdentifier: pid_t(senderPID))
-        let senderName = runningApplication?.localizedName ?? "unknown"
-        let senderBundleIdentifier = runningApplication?.bundleIdentifier ?? "unknown"
+        if TextreamService.shared.currentFileURL != nil && TextreamService.shared.hasUnsavedChanges {
+            showMainStudioWindow(dismissSettings: false)
+            let canProceed = TextreamService.shared.confirmDiscardIfNeeded(
+                informativeText: "Do you want to save your changes before quitting Dante for Creators?"
+            )
+            if !canProceed {
+                return .terminateCancel
+            }
+        }
 
-        lifecycleLogger.warning(
-            "Blocked external quit while teleprompter is active; senderPID=\(senderPID, privacy: .public) sender=\(senderName, privacy: .public) bundleIdentifier=\(senderBundleIdentifier, privacy: .public)"
-        )
-        return .terminateCancel
+        return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         DictationManager.stopAllActive()
+        SpeechRecognizer.stopAllActive()
         ScriptLibraryStore.shared.flushPendingDiskSave()
         ScriptLibraryStore.shared.flushLinkedFilesForTermination()
         TextreamService.shared.overlayController.finalizeBeforeTermination()
@@ -270,21 +362,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if TextreamService.shared.launchedExternally {
-            TextreamService.shared.launchedExternally = false
-            NSApp.setActivationPolicy(.regular)
-            #if !APP_STORE
-            AppUpdateController.shared.scheduleStartupIfEligible()
-            #endif
-        }
-        if !flag {
-            // Show existing window instead of letting SwiftUI create a duplicate
-            for window in NSApp.windows where !(window is NSPanel) {
-                window.makeKeyAndOrderFront(nil)
-                return false
-            }
-        }
-        return true
+        showMainStudioWindow(dismissSettings: true)
+        return !flag ? false : true
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -293,25 +372,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let ext = url.pathExtension.lowercased()
             if ext == DanteAppLinks.fileExtension {
                 TextreamService.shared.openFileAtURL(url)
-                for window in NSApp.windows where !(window is NSPanel) {
-                    window.makeKeyAndOrderFront(nil)
-                }
-                NSApp.activate(ignoringOtherApps: true)
+                showMainStudioWindow(dismissSettings: true)
             } else if url.isFileURL && ScriptImportFormat.isSupported(url: url) {
                 importURLs.append(url)
             } else if TextreamService.allowedVisualReadText(from: url) != nil {
                 let wasExternal = TextreamService.shared.launchedExternally
-                if TextreamService.shared.handleURL(url), !wasExternal {
+                if TextreamService.shared.handleURL(url),
+                   AppWindowLifecyclePolicy.shouldDemoteToAccessoryOnExternalURL(
+                       currentActivationPolicy: NSApp.activationPolicy(),
+                       wasLaunchedExternally: wasExternal
+                   ) {
                     NSApp.setActivationPolicy(.accessory)
                 }
             }
         }
         if !importURLs.isEmpty {
-            NSApp.setActivationPolicy(.regular)
-            for window in NSApp.windows where !(window is NSPanel) {
-                window.makeKeyAndOrderFront(nil)
-            }
-            NSApp.activate(ignoringOtherApps: true)
+            showMainStudioWindow(dismissSettings: true)
             TextreamService.shared.requestImport(urls: importURLs)
         }
     }
@@ -328,7 +404,7 @@ struct TextreamApp: App {
     #endif
 
     var body: some Scene {
-        WindowGroup {
+        Window("Dante for Creators", id: "main") {
             if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
                 EmptyView()
             } else {
@@ -337,7 +413,9 @@ struct TextreamApp: App {
                     .onOpenURL { url in
                         if url.pathExtension.lowercased() == DanteAppLinks.fileExtension {
                             TextreamService.shared.openFileAtURL(url)
+                            appDelegate.showMainStudioWindow(dismissSettings: true)
                         } else if url.isFileURL && ScriptImportFormat.isSupported(url: url) {
+                            appDelegate.showMainStudioWindow(dismissSettings: true)
                             TextreamService.shared.requestImport(urls: [url])
                         } else {
                             _ = TextreamService.shared.handleURL(url)
@@ -348,10 +426,10 @@ struct TextreamApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1080, height: 700)
         .windowResizability(.contentMinSize)
-
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About Dante for Creators") {
+                    appDelegate.showMainStudioWindow(dismissSettings: false)
                     NotificationCenter.default.post(name: .openAbout, object: nil)
                 }
                 #if !APP_STORE
@@ -370,32 +448,38 @@ struct TextreamApp: App {
             }
             CommandGroup(after: .appSettings) {
                 Button("Settings…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: false)
                     NotificationCenter.default.post(name: .openSettings, object: nil)
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(replacing: .newItem) {
-                Button("Quick Composer…") {
+                Button("Quick Composer & Command Palette…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
                     NotificationCenter.default.post(name: .openQuickComposer, object: nil)
                 }
                 .keyboardShortcut("k", modifiers: .command)
 
                 Button("Ramble to Script…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
                     NotificationCenter.default.post(name: .openRambleComposer, object: nil)
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
 
                 Button("New Script") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
                     NotificationCenter.default.post(name: .newScript, object: nil)
                 }
                 .keyboardShortcut("n", modifiers: .command)
 
                 Button("Import Script or Presentation…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
                     TextreamService.shared.openFile()
                 }
                 .keyboardShortcut("o", modifiers: .command)
 
                 Button("Link Local Markdown File…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
                     NotificationCenter.default.post(name: .linkLocalMarkdownFile, object: nil)
                 }
                 .keyboardShortcut("o", modifiers: [.command, .option])
@@ -414,6 +498,7 @@ struct TextreamApp: App {
                 .keyboardShortcut("s", modifiers: [.command, .shift])
 
                 Button("Takes History…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
                     NotificationCenter.default.post(name: .openTakesHistory, object: nil)
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
@@ -484,12 +569,100 @@ struct TextreamApp: App {
                         || settings.directorModeEnabled
                         || !service.currentPageText.contains(where: { !$0.isWhitespace && !$0.isNewline })
                 )
+
+                Button("Table Read Aloud") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
+                    NotificationCenter.default.post(name: .triggerTableRead, object: nil)
+                }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(service.isPrompterActive || settings.directorModeEnabled)
+
+                Button("Pronunciations…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
+                    NotificationCenter.default.post(name: .openPronunciationEditor, object: nil)
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(service.isPrompterActive || settings.directorModeEnabled)
+
+                Button("Voiceover Studio…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
+                    NotificationCenter.default.post(name: .openVoiceoverStudio, object: nil)
+                }
+                .keyboardShortcut("v", modifiers: [.command, .option])
+                .disabled(service.isPrompterActive || settings.directorModeEnabled)
             }
-            CommandGroup(replacing: .windowArrangement) { }
+            CommandGroup(after: .sidebar) {
+                Button("Toggle Sidebar") {
+                    appDelegate.showMainStudioWindow(dismissSettings: false)
+                    NotificationCenter.default.post(name: .toggleStudioSidebar, object: nil)
+                }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+
+                Button("Toggle Inspector") {
+                    appDelegate.showMainStudioWindow(dismissSettings: false)
+                    NotificationCenter.default.post(name: .toggleStudioInspector, object: nil)
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+
+                Divider()
+
+                Button("Write Stage") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
+                    NotificationCenter.default.post(name: .selectStudioStage, object: "write")
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("Rehearse Stage") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
+                    NotificationCenter.default.post(name: .selectStudioStage, object: "rehearse")
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Button("Film Stage") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
+                    NotificationCenter.default.post(name: .selectStudioStage, object: "film")
+                }
+                .keyboardShortcut("3", modifiers: .command)
+
+                Button("Review Stage") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
+                    NotificationCenter.default.post(name: .selectStudioStage, object: "review")
+                }
+                .keyboardShortcut("4", modifiers: .command)
+
+                Divider()
+
+                Menu("Appearance") {
+                    ForEach(AppAppearance.allCases) { appearance in
+                        Button {
+                            settings.appAppearance = appearance
+                            appearance.applyToApplication()
+                        } label: {
+                            if settings.appAppearance == appearance {
+                                Label(appearance.label, systemImage: "checkmark")
+                            } else {
+                                Text(appearance.label)
+                            }
+                        }
+                    }
+                }
+            }
+            CommandGroup(after: .windowList) {
+                Button("Show Studio Window") {
+                    appDelegate.showMainStudioWindow(dismissSettings: false)
+                }
+                .keyboardShortcut("0", modifiers: .command)
+            }
             CommandGroup(replacing: .help) {
                 Button("Creator Setup Guide…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: false)
                     NotificationCenter.default.post(name: .openOnboarding, object: nil)
                 }
+                Button("Keyboard Shortcuts…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: false)
+                    NotificationCenter.default.post(name: .openKeyboardShortcuts, object: nil)
+                }
+                .keyboardShortcut("/", modifiers: .command)
                 Divider()
                 Button("Dante for Creators Support") {
                     NSWorkspace.shared.open(DanteAppLinks.supportURL)
