@@ -312,14 +312,20 @@ class TextreamService: NSObject, ObservableObject {
         bypassPreRoll: Bool = false
     ) -> Bool {
         let plan = buildSessionPlanForLaunch(initialBodyPageIndex: currentPageIndex)
-        guard !plan.isEmpty else { return false }
+        guard !plan.isEmpty else {
+            pendingAllowScreenShareOverride = false
+            return false
+        }
 
         activeAdHocText = nil
         let effectiveBypassPreRoll = bypassPreRoll || obsAnchored || awaitingOBSStart
 
         if plan.hasHooks, let firstStage = plan.stage(at: 0) {
             let trimmed = firstStage.resolveText(hookVariants: hookVariants, pages: pages)
-            guard !trimmed.isEmpty else { return false }
+            guard !trimmed.isEmpty else {
+                pendingAllowScreenShareOverride = false
+                return false
+            }
             activeSessionPlan = plan
             currentStageIndex = 0
             launchedExternally = false
@@ -354,7 +360,10 @@ class TextreamService: NSObject, ObservableObject {
             currentPageIndex = firstNonEmpty
         }
         let trimmed = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty else {
+            pendingAllowScreenShareOverride = false
+            return false
+        }
         readPages.insert(currentPageIndex)
         return readText(
             trimmed,

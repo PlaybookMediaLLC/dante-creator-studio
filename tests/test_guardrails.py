@@ -405,6 +405,10 @@ class CLIGitHooksAndHarnessTests(unittest.TestCase):
                 "/*\n#if DEBUG\n*/\nlet d = \"-DanteLegacyLayout\"\n",
                 encoding="utf-8",
             )
+            (app_dir / "BadNegated.swift").write_text(
+                "#if !(DEBUG && os(macOS))\nlet e = \"-DanteSkipOnboarding\"\n#endif\n",
+                encoding="utf-8",
+            )
             bad_res = check_swift_safety_and_concurrency(repo_root=root, budgets=load_budgets())
             self.assertFalse(bad_res.passed)
             joined = "\n".join(bad_res.errors)
@@ -412,6 +416,7 @@ class CLIGitHooksAndHarnessTests(unittest.TestCase):
             self.assertIn("-DanteResetOnboarding", joined)
             self.assertIn("-DanteClassicMode", joined)
             self.assertIn("-DanteLegacyLayout", joined)
+            self.assertIn("BadNegated.swift", joined)
 
 
 if __name__ == "__main__":

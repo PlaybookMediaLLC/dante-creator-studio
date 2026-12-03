@@ -523,7 +523,7 @@ def _condition_requires_debug(cond: str) -> bool:
             cleaned = cleaned[1:-1].strip()
         else:
             break
-    if "||" in cleaned:
+    if cleaned.startswith("!") or "||" in cleaned:
         return False
     parts = [p.strip() for p in cleaned.split("&&")]
     for part in parts:

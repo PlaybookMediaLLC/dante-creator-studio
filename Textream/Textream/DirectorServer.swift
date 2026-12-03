@@ -49,6 +49,7 @@ class DirectorServer {
     private var authenticatedClients: [ObjectIdentifier: DirectorAuthScope] = [:]
     private var closingConnections: Set<ObjectIdentifier> = []
     private var partialFrameBuffers: [ObjectIdentifier: Data] = [:]
+    private var missedPongsByConnection: [ObjectIdentifier: Int] = [:]
     private var failedAuthAttempts: Int = 0
     private var pinLockoutUntil: Date = .distantPast
     private var lastGlobalCueAcceptedAt: Date = .distantPast
@@ -204,6 +205,7 @@ class DirectorServer {
         authenticatedClients.removeAll()
         closingConnections.removeAll()
         partialFrameBuffers.removeAll()
+        missedPongsByConnection.removeAll()
         failedAuthByIP.removeAll()
         lastConnectionCueAcceptedAt.removeAll()
         failedAuthAttempts = 0
@@ -393,8 +395,9 @@ class DirectorServer {
         let method = String(parts[0]).uppercased()
         guard method == "GET" else { return .methodNotAllowed }
 
-        // Validate Host header against the same RFC1918 / loopback / .local origin policy to block DNS rebinding.
-        guard let hostLine = lines.dropFirst().first(where: { $0.lowercased().hasPrefix("host:") }) else {
+        // Validate Host header against the same RFC1918 / loopback / .local origin policy to block DNS rebinding (reject duplicate Host headers per RFC 7230 §5.4).
+        let hostLines = lines.dropFirst().filter { $0.lowercased().hasPrefix("host:") }
+        guard hostLines.count == 1, let hostLine = hostLines.first else {
             return .forbidden
         }
         let hostValue = hostLine.dropFirst("host:".count).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -666,6 +669,7 @@ class DirectorServer {
         lastConnectionCueAcceptedAt.removeValue(forKey: connId)
         closingConnections.remove(connId)
         partialFrameBuffers.removeValue(forKey: connId)
+        missedPongsByConnection.removeValue(forKey: connId)
     }
 
     private func receiveWSMessage(_ conn: NWConnection) {
@@ -778,15 +782,27 @@ class DirectorServer {
         let remoteIP = Self.remoteHostIdentifier(for: conn)
         let now = Date()
 
-        if let lockedUntil = failedAuthByIP[remoteIP]?.lockedUntil, lockedUntil > now {
-            rejectAuthAndClose(conn, error: "Too many PIN attempts. Try again in a moment.")
+        let candidate = command.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard command.action == .auth, !candidate.isEmpty else {
+            recordAuthFailure(forIP: remoteIP, now: now, countsTowardPINRotation: false)
+            rejectAuthAndClose(conn, error: "Invalid pairing PIN.")
             return
         }
 
-        let candidate = command.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard command.action == .auth, !candidate.isEmpty else {
-            recordAuthFailure(forIP: remoteIP, now: now)
-            rejectAuthAndClose(conn, error: "Invalid pairing PIN.")
+        // Check valid 256-bit web authToken before per-IP PIN lockouts so PIN brute-force lockouts
+        // on the same LAN IP cannot lock out freshly reloaded Web Director sessions.
+        if httpIncluded,
+           !authToken.isEmpty,
+           StudioRemoteSecurity.constantTimeEquals(candidate, authToken) {
+            // Do NOT clear failedAuthByIP or failedAuthAttempts here — web token is LAN-readable and must not reset PIN backoff.
+            authenticatedClients[connId] = .webDirector
+            lastBroadcastState = nil
+            sendCurrentState(to: conn)
+            return
+        }
+
+        if let lockedUntil = failedAuthByIP[remoteIP]?.lockedUntil, lockedUntil > now {
+            rejectAuthAndClose(conn, error: "Too many PIN attempts. Try again in a moment.")
             return
         }
 
@@ -795,16 +811,6 @@ class DirectorServer {
             failedAuthByIP.removeValue(forKey: remoteIP)
             failedAuthAttempts = 0
             authenticatedClients[connId] = .studioRemotePIN
-            lastBroadcastState = nil
-            sendCurrentState(to: conn)
-            return
-        }
-
-        if httpIncluded,
-           !authToken.isEmpty,
-           StudioRemoteSecurity.constantTimeEquals(candidate, authToken) {
-            // Do NOT clear failedAuthByIP or failedAuthAttempts here — web token is LAN-readable and must not reset PIN backoff.
-            authenticatedClients[connId] = .webDirector
             lastBroadcastState = nil
             sendCurrentState(to: conn)
             return
@@ -861,7 +867,7 @@ class DirectorServer {
     }
 
     /// Bounds and sanitizes marker labels received over LAN (`SEC-3`): <= 80 UTF-8 bytes,
-    /// strips control/bidi/XML characters and CSV-formula leading characters (`=`, `+`, `-`, `@`, `\t`, `\r`).
+    /// strips control/bidi/zero-width/BOM/XML characters and CSV-formula leading characters (`=`, `+`, `-`, `@`, `\t`, `\r`).
     static func sanitizedMarkerLabel(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let forbidden: Set<Character> = ["<", ">", "&", "\"", "'"]
@@ -869,8 +875,18 @@ class DirectorServer {
         cleanedScalars.reserveCapacity(min(raw.unicodeScalars.count, 80))
         for scalar in raw.unicodeScalars {
             let v = scalar.value
-            // Reject C0/C1 controls, DEL, and Unicode bidi override/isolate controls
-            if v < 0x20 || (v >= 0x7F && v <= 0x9F) || (v >= 0x202A && v <= 0x202E) || (v >= 0x2066 && v <= 0x2069) || v == 0x200E || v == 0x200F {
+            // Reject C0/C1 controls, DEL, zero-width/BOM/line-separator/non-characters, and Unicode bidi override/isolate controls
+            if v < 0x20
+                || (v >= 0x7F && v <= 0x9F)
+                || v == 0x061C
+                || (v >= 0x200B && v <= 0x200F)
+                || v == 0x2028
+                || v == 0x2029
+                || (v >= 0x202A && v <= 0x202E)
+                || (v >= 0x2066 && v <= 0x2069)
+                || v == 0xFEFF
+                || v == 0xFFFE
+                || v == 0xFFFF {
                 continue
             }
             if forbidden.contains(Character(scalar)) { continue }
@@ -879,8 +895,8 @@ class DirectorServer {
         var text = String(String.UnicodeScalarView(cleanedScalars)).trimmingCharacters(in: .whitespacesAndNewlines)
         while let first = text.first, first == "=" || first == "+" || first == "-" || first == "@" || first == "\t" || first == "\r" {
             text.removeFirst()
+            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         // Bound strictly to <= 80 UTF-8 bytes on a character boundary
         var bounded = ""
@@ -923,13 +939,16 @@ class DirectorServer {
         switch command.action {
         case .setText:
             guard httpIncluded else { return }
-            if let text = command.text {
+            if let text = command.text, text.utf8.count <= StudioBonjour.maxSingleScriptBytes {
                 onSetText?(text)
             }
         case .updateText:
             guard httpIncluded else { return }
-            if let text = command.text, let readCharCount = command.readCharCount {
-                onUpdateText?(text, readCharCount)
+            if let text = command.text,
+               text.utf8.count <= StudioBonjour.maxSingleScriptBytes,
+               let readCharCount = command.readCharCount,
+               readCharCount >= 0 {
+                onUpdateText?(text, min(readCharCount, text.count))
             }
         case .stop:
             guard canDispatchWebTransport else { return }
@@ -1321,18 +1340,38 @@ class DirectorServer {
             return authenticatedClients[id] != nil && !closingConnections.contains(id)
         }
         guard !activeConnections.isEmpty else { return }
-        broadcastQueue.async {
-            for conn in activeConnections {
-                let meta = NWProtocolWebSocket.Metadata(opcode: .ping)
-                meta.setPongHandler(.main) { [weak conn] error in
-                    if error != nil {
-                        conn?.cancel()
-                    }
+        for conn in activeConnections {
+            let connId = ObjectIdentifier(conn)
+            let missed = (missedPongsByConnection[connId] ?? 0) + 1
+            if missed > 2 {
+                closingConnections.insert(connId)
+                conn.cancel()
+                cleanupWSConnection(conn)
+                continue
+            }
+            missedPongsByConnection[connId] = missed
+            let meta = NWProtocolWebSocket.Metadata(opcode: .ping)
+            meta.setPongHandler(.main) { [weak self, weak conn] error in
+                guard let self, let conn else { return }
+                let id = ObjectIdentifier(conn)
+                if error != nil {
+                    self.closingConnections.insert(id)
+                    conn.cancel()
+                    self.cleanupWSConnection(conn)
+                } else {
+                    self.missedPongsByConnection[id] = 0
                 }
-                let ctx = NWConnection.ContentContext(identifier: "ws-ping", metadata: [meta])
-                conn.send(content: Data(), contentContext: ctx, completion: .contentProcessed { [weak conn] error in
+            }
+            let ctx = NWConnection.ContentContext(identifier: "ws-ping", metadata: [meta])
+            broadcastQueue.async {
+                conn.send(content: Data(), contentContext: ctx, completion: .contentProcessed { [weak self, weak conn] error in
                     if error != nil {
-                        DispatchQueue.main.async { conn?.cancel() }
+                        DispatchQueue.main.async {
+                            guard let self, let conn else { return }
+                            self.closingConnections.insert(ObjectIdentifier(conn))
+                            conn.cancel()
+                            self.cleanupWSConnection(conn)
+                        }
                     }
                 })
             }

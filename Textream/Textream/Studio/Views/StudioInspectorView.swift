@@ -247,8 +247,8 @@ struct StudioInspectorView: View {
                                             .font(.caption)
                                             .foregroundStyle(palette.textSecondary)
                                             .lineLimit(2)
-                                            .multilineTextAlignment(isRTL ? .trailing : .leading)
-                                            .frame(maxWidth: .infinity, alignment: isRTL ? .trailing : .leading)
+                                            .multilineTextAlignment(.leading)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
                                             .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
                                     }
                                 }

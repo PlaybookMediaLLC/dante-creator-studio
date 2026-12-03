@@ -155,6 +155,9 @@ final class WCAGContrastTests: XCTestCase {
 
         let missingHost = Data("GET / HTTP/1.1\r\n\r\n".utf8)
         XCTAssertEqual(DirectorServer.validateHTTPRequest(missingHost, expectedHTTPPort: 7575), .forbidden)
+
+        let duplicateHost = Data("GET / HTTP/1.1\r\nHost: localhost:7575\r\nHost: attacker.example.com:7575\r\n\r\n".utf8)
+        XCTAssertEqual(DirectorServer.validateHTTPRequest(duplicateHost, expectedHTTPPort: 7575), .forbidden)
     }
 
     func testDirectorServerSanitizesZeroWidthBOMAndSpacedFormulaMarkers() {

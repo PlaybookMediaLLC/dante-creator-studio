@@ -43,7 +43,7 @@ export const ALL_FEATURE_CATEGORIES: FeatureCategory[] = [
       'Shorts / Reels / TikTok preset',
       'Podcast & Keynote presets',
       'Free-form [bracket] stage cues',
-      'PowerPoint speaker-notes import',
+      'PowerPoint & Keynote speaker-notes import',
       'Portable .dante script files',
     ],
   },

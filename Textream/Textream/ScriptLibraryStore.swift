@@ -181,14 +181,19 @@ final class ScriptLibraryStore {
 
     private static func loadDeletedLinkedFileHints(alongside libraryFileURL: URL) -> [UUID: String] {
         let url = deletedLinkedFileHintsURL(alongside: libraryFileURL)
-        guard let data = try? Data(contentsOf: url),
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let fileSize = attrs[.size] as? NSNumber,
+              fileSize.intValue > 0,
+              fileSize.intValue <= 262_144,
+              let data = try? Data(contentsOf: url),
               let raw = try? JSONDecoder().decode([String: String].self, from: data) else {
             return [:]
         }
         var result: [UUID: String] = [:]
         for (key, value) in raw {
-            if let uuid = UUID(uuidString: key), !value.isEmpty {
-                result[uuid] = value
+            let safe = sanitizedDeletedFileHint(value)
+            if let uuid = UUID(uuidString: key), !safe.isEmpty {
+                result[uuid] = safe
             }
         }
         return result
@@ -196,7 +201,16 @@ final class ScriptLibraryStore {
 
     private static func sanitizedDeletedFileHint(_ raw: String) -> String {
         let base = URL(fileURLWithPath: raw).lastPathComponent
-        let cleaned = base.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }
+        let cleaned = base.unicodeScalars.filter { scalar in
+            let v = scalar.value
+            return v >= 0x20
+                && !(v >= 0x7F && v <= 0x9F)
+                && v != 0x061C
+                && !(v >= 0x200B && v <= 0x200F)
+                && !(v >= 0x202A && v <= 0x202E)
+                && !(v >= 0x2066 && v <= 0x2069)
+                && v != 0xFEFF
+        }
         return String(String.UnicodeScalarView(cleaned)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -1137,7 +1151,7 @@ final class ScriptLibraryStore {
             refreshDerivedVisibleScripts()
         } else if let visibleIdx {
             scripts[visibleIdx] = updated
-            if let groupID = updated.variantGroupID,
+            if let groupID = ScriptLanguageVariants.validatedGroupID(updated.linkedVariantGroupID),
                var bucket = variantGroupIndex[groupID],
                let bucketIdx = bucket.firstIndex(where: { $0.id == updated.id }) {
                 bucket[bucketIdx] = updated

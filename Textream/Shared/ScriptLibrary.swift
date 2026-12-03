@@ -693,6 +693,22 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         return "\(base)\u{1E}\(joinedHooks)\u{1E}\(clampedActiveHookVariantIndex)"
     }
 
+    /// Resolves a single-script LWW conflict between two snapshots of the same script ID.
+    nonisolated static func preferred(_ incoming: DanteScript, over existing: DanteScript) -> DanteScript {
+        if incoming.syncTimestamp > existing.syncTimestamp {
+            return incoming
+        } else if incoming.syncTimestamp == existing.syncTimestamp {
+            if incoming.isDeleted != existing.isDeleted {
+                return incoming.isDeleted ? incoming : existing
+            } else if incoming.isPermanentlyDeleted != existing.isPermanentlyDeleted {
+                return incoming.isPermanentlyDeleted ? incoming : existing
+            } else if incoming.canonicalTieBreakerKey > existing.canonicalTieBreakerKey {
+                return incoming
+            }
+        }
+        return existing
+    }
+
     /// Deterministically and commutatively merges local and remote script snapshots using LWW
     /// per script ID while preserving soft-delete tombstones within `tombstoneRetentionDays`.
     nonisolated static func merge(
@@ -703,25 +719,15 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     ) -> [DanteScript] {
         var byID: [UUID: DanteScript] = [:]
         for script in local {
-            byID[script.id] = script
+            if let existing = byID[script.id] {
+                byID[script.id] = preferred(script, over: existing)
+            } else {
+                byID[script.id] = script
+            }
         }
         for incoming in remote {
             if let existing = byID[incoming.id] {
-                if incoming.syncTimestamp > existing.syncTimestamp {
-                    byID[incoming.id] = incoming
-                } else if incoming.syncTimestamp == existing.syncTimestamp {
-                    if incoming.isDeleted != existing.isDeleted {
-                        if incoming.isDeleted {
-                            byID[incoming.id] = incoming
-                        }
-                    } else if incoming.isPermanentlyDeleted != existing.isPermanentlyDeleted {
-                        if incoming.isPermanentlyDeleted {
-                            byID[incoming.id] = incoming
-                        }
-                    } else if incoming.canonicalTieBreakerKey > existing.canonicalTieBreakerKey {
-                        byID[incoming.id] = incoming
-                    }
-                }
+                byID[incoming.id] = preferred(incoming, over: existing)
             } else {
                 byID[incoming.id] = incoming
             }
@@ -982,7 +988,7 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
         byID.reserveCapacity(scripts.count)
         for script in scripts {
             if let existing = byID[script.id] {
-                byID[script.id] = DanteScript.merge(local: existing, remote: script)
+                byID[script.id] = DanteScript.preferred(script, over: existing)
             } else {
                 byID[script.id] = script
             }

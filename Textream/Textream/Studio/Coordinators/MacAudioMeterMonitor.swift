@@ -95,10 +95,12 @@ final class MacAudioMeterMonitor {
 
         let authStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         if authStatus == .notDetermined {
+            sessionGeneration &+= 1
+            let pendingGeneration = sessionGeneration
             statusMessage = "Requesting Microphone permission…"
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.sessionGeneration == pendingGeneration else { return }
                     if granted {
                         self.start(listeningMode: listeningMode)
                     } else {
