@@ -21,14 +21,16 @@ private enum LibrarySegment: String, CaseIterable, Identifiable {
     case all
     case pinned
     case templates
+    case recentlyDeleted
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .all:       return "All scripts"
-        case .pinned:    return "Pinned"
-        case .templates: return "Templates"
+        case .all:             return "All scripts"
+        case .pinned:          return "Pinned"
+        case .templates:       return "Templates"
+        case .recentlyDeleted: return "Recently Deleted"
         }
     }
 }
@@ -85,6 +87,11 @@ struct ContentView: View {
     @State private var rambleInitialPresetID: CreatorPresetID = .shortsReels
     @State private var pendingStartPrompterAfterRambleDismiss = false
     @State private var pendingOpenModelsSettingsAfterRambleDismiss = false
+    @State private var pendingPermanentDeleteItem: RecentlyDeletedScriptItem? = nil
+    @State private var showEmptyRecentlyDeletedConfirmation = false
+    @State private var trashNoticeMessage: String? = nil
+    @State private var trashNoticeRestoreScriptID: UUID? = nil
+    @State private var trashNoticeTask: Task<Void, Never>? = nil
 
     #if !APP_STORE
     init(
@@ -796,6 +803,31 @@ struct ContentView: View {
             } message: {
                 Text("Separate tags with commas. Tags sync across devices via iCloud.")
             }
+            .alert(
+                "Delete Script Permanently?",
+                isPresented: Binding(
+                    get: { pendingPermanentDeleteItem != nil },
+                    set: { if !$0 { pendingPermanentDeleteItem = nil } }
+                ),
+                presenting: pendingPermanentDeleteItem
+            ) { item in
+                Button("Cancel", role: .cancel) { pendingPermanentDeleteItem = nil }
+                Button("Delete Permanently", role: .destructive) {
+                    library.permanentlyDeleteScript(id: item.id)
+                    pendingPermanentDeleteItem = nil
+                }
+            } message: { item in
+                Text("\"\(item.script.displayTitle)\" and its rehearsal history will be permanently removed across all synced devices. This cannot be undone.")
+            }
+            .alert("Empty Recently Deleted?", isPresented: $showEmptyRecentlyDeletedConfirmation) {
+                Button("Cancel", role: .cancel) { showEmptyRecentlyDeletedConfirmation = false }
+                Button("Empty Recently Deleted", role: .destructive) {
+                    library.emptyRecentlyDeleted()
+                    showEmptyRecentlyDeletedConfirmation = false
+                }
+            } message: {
+                Text("All \(library.recentlyDeletedScripts.count) recently deleted scripts and their rehearsal history will be permanently removed across all synced devices. This cannot be undone.")
+            }
             .sheet(isPresented: $showFolderEditorSheet) {
                 FolderEditorSheet(
                     isEditing: editingFolderID != nil,
@@ -1309,6 +1341,43 @@ struct ContentView: View {
                 .padding([.trailing, .bottom], 8)
             }
         }
+        .overlay(alignment: .bottom) {
+            if let message = trashNoticeMessage {
+                HStack(spacing: 10) {
+                    Image(systemName: trashNoticeRestoreScriptID != nil ? "trash" : "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.accentText)
+                    Text(message)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    if let restoreID = trashNoticeRestoreScriptID {
+                        Button("Undo") {
+                            restoreDeletedScript(id: restoreID)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("macTrashUndoButton")
+                    }
+                    Button {
+                        dismissTrashNotice()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss notification")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(palette.elevatedSurface, in: Capsule())
+                .overlay(Capsule().strokeBorder(palette.borderSubtle, lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.2), radius: 10, y: 4)
+                .padding(.bottom, 18)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         .ignoresSafeArea(.container, edges: .top)
     }
 
@@ -1480,10 +1549,13 @@ struct ContentView: View {
                                 icon: "tray.full",
                                 tint: palette.textSecondary,
                                 count: library.scriptCount(for: .all),
-                                isSelected: library.selectedFolderFilter == .all,
+                                isSelected: library.selectedFolderFilter == .all && !(workspaceView == .library && librarySegment == .recentlyDeleted),
                                 isDropTargeted: false
                             ) {
                                 library.selectedFolderFilter = .all
+                                if librarySegment == .recentlyDeleted {
+                                    librarySegment = .all
+                                }
                             }
 
                             sidebarFolderRow(
@@ -1491,10 +1563,13 @@ struct ContentView: View {
                                 icon: "tray",
                                 tint: palette.textTertiary,
                                 count: library.scriptCount(for: .unfiled),
-                                isSelected: library.selectedFolderFilter == .unfiled,
+                                isSelected: library.selectedFolderFilter == .unfiled && !(workspaceView == .library && librarySegment == .recentlyDeleted),
                                 isDropTargeted: dropTargetedUnfiled
                             ) {
                                 library.selectedFolderFilter = .unfiled
+                                if librarySegment == .recentlyDeleted {
+                                    librarySegment = .all
+                                }
                             }
                             .dropDestination(for: String.self) { items, _ in
                                 moveDraggedScripts(items, toFolderID: nil)
@@ -1502,16 +1577,32 @@ struct ContentView: View {
                                 dropTargetedUnfiled = targeted
                             }
 
+                            sidebarFolderRow(
+                                title: "Recently Deleted",
+                                icon: "trash",
+                                tint: palette.textTertiary,
+                                count: library.recentlyDeletedScripts.count,
+                                isSelected: workspaceView == .library && librarySegment == .recentlyDeleted,
+                                isDropTargeted: false
+                            ) {
+                                librarySegment = .recentlyDeleted
+                                workspaceView = .library
+                            }
+                            .accessibilityIdentifier("macSidebarRecentlyDeletedRow")
+
                             ForEach(library.folders) { folder in
                                 sidebarFolderRow(
                                     title: folder.name,
                                     icon: folder.iconName,
                                     tint: folder.colorToken.resolvedColor(colorScheme: colorScheme),
                                     count: library.scriptCount(for: .folder(folder.id)),
-                                    isSelected: library.selectedFolderFilter == .folder(folder.id),
+                                    isSelected: library.selectedFolderFilter == .folder(folder.id) && !(workspaceView == .library && librarySegment == .recentlyDeleted),
                                     isDropTargeted: dropTargetedFolderID == folder.id
                                 ) {
                                     library.selectedFolderFilter = .folder(folder.id)
+                                    if librarySegment == .recentlyDeleted {
+                                        librarySegment = .all
+                                    }
                                     workspaceView = .library
                                 }
                                 .dropDestination(for: String.self) { items, _ in
@@ -2408,69 +2499,79 @@ struct ContentView: View {
             ZStack {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        if librarySegment != .templates {
-                            if !libraryGroups.pinned.isEmpty {
-                                DanteSectionHeaderBand(
-                                    title: "Pinned",
-                                    count: libraryGroups.pinned.count,
-                                    isExpanded: isPinnedSectionExpanded,
-                                    onToggle: { isPinnedSectionExpanded.toggle() },
-                                    palette: palette
-                                )
+                        if librarySegment == .recentlyDeleted {
+                            RecentlyDeletedScriptsView(
+                                items: library.recentlyDeletedScripts,
+                                palette: palette,
+                                onRestore: { id in restoreDeletedScript(id: id) },
+                                onRequestPermanentDelete: { item in pendingPermanentDeleteItem = item },
+                                onRequestEmptyAll: { showEmptyRecentlyDeletedConfirmation = true }
+                            )
+                        } else {
+                            if librarySegment != .templates {
+                                if !libraryGroups.pinned.isEmpty {
+                                    DanteSectionHeaderBand(
+                                        title: "Pinned",
+                                        count: libraryGroups.pinned.count,
+                                        isExpanded: isPinnedSectionExpanded,
+                                        onToggle: { isPinnedSectionExpanded.toggle() },
+                                        palette: palette
+                                    )
 
-                                if isPinnedSectionExpanded {
-                                    ForEach(libraryGroups.pinned) { group in
-                                        libraryScriptRow(group)
-                                    }
-                                }
-                            }
-
-                            if librarySegment == .all {
-                                DanteSectionHeaderBand(
-                                    title: "Active Scripts",
-                                    count: libraryGroups.unpinned.count,
-                                    isExpanded: isAllSectionExpanded,
-                                    onToggle: { isAllSectionExpanded.toggle() },
-                                    palette: palette
-                                )
-
-                                if isAllSectionExpanded {
-                                    if libraryGroups.unpinned.isEmpty {
-                                        emptyLibraryRow
-                                    } else {
-                                        ForEach(libraryGroups.unpinned) { group in
+                                    if isPinnedSectionExpanded {
+                                        ForEach(libraryGroups.pinned) { group in
                                             libraryScriptRow(group)
                                         }
                                     }
                                 }
-                            } else if libraryGroups.pinned.isEmpty {
-                                emptyLibraryRow
-                            }
-                        }
 
-                        // Creator templates
-                        DanteSectionHeaderBand(
-                            title: "Templates",
-                            count: CreatorPreset.all.count,
-                            isExpanded: isTemplatesSectionExpanded,
-                            onToggle: { isTemplatesSectionExpanded.toggle() },
-                            palette: palette
-                        )
-                        .padding(.top, librarySegment == .templates ? 0 : 8)
+                                if librarySegment == .all {
+                                    DanteSectionHeaderBand(
+                                        title: "Active Scripts",
+                                        count: libraryGroups.unpinned.count,
+                                        isExpanded: isAllSectionExpanded,
+                                        onToggle: { isAllSectionExpanded.toggle() },
+                                        palette: palette
+                                    )
 
-                        if isTemplatesSectionExpanded {
-                            LazyVGrid(
-                                columns: [
-                                    GridItem(.flexible(), spacing: 10),
-                                    GridItem(.flexible(), spacing: 10)
-                                ],
-                                spacing: 10
-                            ) {
-                                ForEach(CreatorPreset.all) { preset in
-                                    templateCard(preset)
+                                    if isAllSectionExpanded {
+                                        if libraryGroups.unpinned.isEmpty {
+                                            emptyLibraryRow
+                                        } else {
+                                            ForEach(libraryGroups.unpinned) { group in
+                                                libraryScriptRow(group)
+                                            }
+                                        }
+                                    }
+                                } else if libraryGroups.pinned.isEmpty {
+                                    emptyLibraryRow
                                 }
                             }
-                            .padding(10)
+
+                            // Creator templates
+                            DanteSectionHeaderBand(
+                                title: "Templates",
+                                count: CreatorPreset.all.count,
+                                isExpanded: isTemplatesSectionExpanded,
+                                onToggle: { isTemplatesSectionExpanded.toggle() },
+                                palette: palette
+                            )
+                            .padding(.top, librarySegment == .templates ? 0 : 8)
+
+                            if isTemplatesSectionExpanded {
+                                LazyVGrid(
+                                    columns: [
+                                        GridItem(.flexible(), spacing: 10),
+                                        GridItem(.flexible(), spacing: 10)
+                                    ],
+                                    spacing: 10
+                                ) {
+                                    ForEach(CreatorPreset.all) { preset in
+                                        templateCard(preset)
+                                    }
+                                }
+                                .padding(10)
+                            }
                         }
                     }
                     .padding(.bottom, isFloatingUpdateCardVisible ? 64 : 0)
@@ -5035,12 +5136,65 @@ struct ContentView: View {
     }
 
     private func deleteScript(_ script: DanteScript) {
+        guard library.scripts.count > 1 else { return }
         if isRecording { stopRecording() }
         tableRead.stop()
-        _ = RehearsalSessionStore().deleteSessions(forScriptID: script.id)
         library.deleteScript(id: script.id)
         if service.currentFileURL == nil, let active = library.activeScript {
             loadScriptIntoEditor(active)
+        }
+        showTrashNotice(
+            message: "Moved \"\(script.displayTitle)\" to Recently Deleted.",
+            restoreScriptID: script.id
+        )
+    }
+
+    private func restoreDeletedScript(id: UUID) {
+        let outcome = library.restoreScript(id: id)
+        guard let restored = outcome.restoredScript else { return }
+        if service.currentFileURL == nil {
+            loadScriptIntoEditor(restored)
+        }
+        if librarySegment == .recentlyDeleted && library.recentlyDeletedScripts.isEmpty {
+            librarySegment = .all
+        }
+        if let fileName = outcome.previouslyLinkedFileName {
+            showTrashNotice(
+                message: "Restored \"\(restored.displayTitle)\". Previously linked to \(fileName) — re-link via File → Link Local Markdown File.",
+                restoreScriptID: nil
+            )
+        } else if outcome.didResetDeletedFolder {
+            showTrashNotice(
+                message: "Restored \"\(restored.displayTitle)\" to Unfiled (original project was deleted).",
+                restoreScriptID: nil
+            )
+        } else {
+            showTrashNotice(
+                message: "Restored \"\(restored.displayTitle)\".",
+                restoreScriptID: nil
+            )
+        }
+    }
+
+    private func showTrashNotice(message: String, restoreScriptID: UUID?) {
+        trashNoticeTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            trashNoticeMessage = message
+            trashNoticeRestoreScriptID = restoreScriptID
+        }
+        trashNoticeTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            dismissTrashNotice()
+        }
+    }
+
+    private func dismissTrashNotice() {
+        trashNoticeTask?.cancel()
+        trashNoticeTask = nil
+        withAnimation(.easeInOut(duration: 0.18)) {
+            trashNoticeMessage = nil
+            trashNoticeRestoreScriptID = nil
         }
     }
 

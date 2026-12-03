@@ -1180,17 +1180,23 @@ final class LocalFileSyncCoordinator {
         }
     }
 
-    func unlinkScript(_ scriptID: UUID) async {
+    func linkedFileDisplayName(for scriptID: UUID) -> String? {
+        recordsByID[scriptID]?.displayFileName
+    }
+
+    func unlinkScript(_ scriptID: UUID, flushPendingWrite: Bool = true) async {
         // Cancel pending debounce first, then serialize behind any in-flight op so
         // a finishing read/write can never resurrect the unlinked record (PR-3 / SCC-5).
-        let hadPendingLocalWrite = (writeBackTasksByID[scriptID] != nil || pendingDirtyWriteScriptIDs.contains(scriptID))
+        let hadPendingLocalWrite = flushPendingWrite
+            && (writeBackTasksByID[scriptID] != nil || pendingDirtyWriteScriptIDs.contains(scriptID))
             && !remoteDivergedScriptIDs.contains(scriptID)
         writeBackTasksByID[scriptID]?.cancel()
         writeBackTasksByID.removeValue(forKey: scriptID)
 
         await enqueueSerializedAndWait(for: scriptID) { [weak self] in
             guard let self else { return }
-            if let record = self.recordsByID[scriptID],
+            if flushPendingWrite,
+               let record = self.recordsByID[scriptID],
                record.writeBackEnabled,
                hadPendingLocalWrite,
                let status = self.viewStatesByID[scriptID]?.status,

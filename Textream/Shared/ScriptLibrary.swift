@@ -321,6 +321,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     var linkedVariantGroupID: UUID?
     var hookVariants: [String]
     var activeHookVariantIndex: Int
+    var purgedAt: Date?
 
     nonisolated static let maxTagsCount = 20
     nonisolated static let maxTagLength = 40
@@ -344,7 +345,8 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         speakerVoiceAssignments: [String: SpeakerVoiceAssignment]? = nil,
         linkedVariantGroupID: UUID? = nil,
         hookVariants: [String] = [],
-        activeHookVariantIndex: Int = 0
+        activeHookVariantIndex: Int = 0,
+        purgedAt: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -363,11 +365,12 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         self.linkedVariantGroupID = ScriptLanguageVariants.validatedGroupID(linkedVariantGroupID)
         self.hookVariants = hookVariants
         self.activeHookVariantIndex = Self.clampedHookVariantIndex(activeHookVariantIndex, count: hookVariants.count)
+        self.purgedAt = purgedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, pages, presetID, targetWPM, isPinned
-        case createdAt, updatedAt, deletedAt
+        case createdAt, updatedAt, deletedAt, purgedAt
         case folderID, tags, pageTitles
         case localeIdentifier, speakerVoiceAssignments
         case linkedVariantGroupID
@@ -394,6 +397,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         let createdAt = (try? container.decodeIfPresent(Date.self, forKey: .createdAt)) ?? Date()
         let updatedAt = (try? container.decodeIfPresent(Date.self, forKey: .updatedAt)) ?? createdAt
         let deletedAt = try? container.decodeIfPresent(Date.self, forKey: .deletedAt)
+        let purgedAt = try? container.decodeIfPresent(Date.self, forKey: .purgedAt)
         let folderID = try? container.decodeIfPresent(UUID.self, forKey: .folderID)
         let tags = (try? container.decodeIfPresent([String].self, forKey: .tags)) ?? []
         let pageTitles = (try? container.decodeIfPresent([String].self, forKey: .pageTitles)) ?? []
@@ -442,7 +446,8 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             speakerVoiceAssignments: speakerVoiceAssignments,
             linkedVariantGroupID: linkedVariantGroupID,
             hookVariants: hookVariants,
-            activeHookVariantIndex: activeHookVariantIndex
+            activeHookVariantIndex: activeHookVariantIndex,
+            purgedAt: purgedAt
         )
     }
 
@@ -567,12 +572,24 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         deletedAt != nil
     }
 
+    nonisolated var isPermanentlyDeleted: Bool {
+        purgedAt != nil
+    }
+
+    nonisolated var isInRecentlyDeleted: Bool {
+        deletedAt != nil && purgedAt == nil
+    }
+
     /// Monotonic revision timestamp used for last-write-wins cross-device conflict resolution.
     nonisolated var syncTimestamp: Date {
+        var latest = updatedAt
         if let deletedAt {
-            return max(updatedAt, deletedAt)
+            latest = max(latest, deletedAt)
         }
-        return updatedAt
+        if let purgedAt {
+            latest = max(latest, purgedAt)
+        }
+        return latest
     }
 
     nonisolated func isSyncEquivalent(to other: DanteScript) -> Bool {
@@ -598,6 +615,14 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             return false
         }
         switch (deletedAt, other.deletedAt) {
+        case (nil, nil):
+            break
+        case (let a?, let b?):
+            guard abs(a.timeIntervalSince(b)) <= tol else { return false }
+        default:
+            return false
+        }
+        switch (purgedAt, other.purgedAt) {
         case (nil, nil):
             return true
         case (let a?, let b?):
@@ -639,6 +664,11 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         if let groupID = linkedVariantGroupID {
             base += "\u{1E}vg:\(groupID.uuidString)"
         }
+        // Omit purgedAt suffix when nil so pre-upgrade SyncedScriptFingerprint baselines stay byte-identical (`#146`).
+        if let purgedAt {
+            let millis = Int64((purgedAt.timeIntervalSince1970 * 1000).rounded())
+            base += "\u{1E}pg:\(millis)"
+        }
         guard !hookVariants.isEmpty else { return base }
         let joinedHooks = hookVariants.joined(separator: "\u{1F}")
         return "\(base)\u{1E}\(joinedHooks)\u{1E}\(clampedActiveHookVariantIndex)"
@@ -663,6 +693,10 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
                 } else if incoming.syncTimestamp == existing.syncTimestamp {
                     if incoming.isDeleted != existing.isDeleted {
                         if incoming.isDeleted {
+                            byID[incoming.id] = incoming
+                        }
+                    } else if incoming.isPermanentlyDeleted != existing.isPermanentlyDeleted {
+                        if incoming.isPermanentlyDeleted {
                             byID[incoming.id] = incoming
                         }
                     } else if incoming.canonicalTieBreakerKey > existing.canonicalTieBreakerKey {

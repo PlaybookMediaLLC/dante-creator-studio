@@ -83,12 +83,34 @@ nonisolated struct RehearsalSessionStore: Sendable {
         directoryURL.appendingPathComponent("sessions.json")
     }
 
+    private var pendingPurgesURL: URL {
+        directoryURL.appendingPathComponent("pending-purges.json")
+    }
+
+    private enum LoadError: Error {
+        case unreadable
+    }
+
+    private static let backgroundPurgeQueue = DispatchQueue(
+        label: "com.playbookmedia.dante.rehearsal.purge",
+        qos: .utility
+    )
+
+    private func loadAllChecked() throws -> [RehearsalSessionRecord] {
+        guard FileManager.default.fileExists(atPath: indexURL.path) else { return [] }
+        do {
+            let data = try Data(contentsOf: indexURL)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let records = try decoder.decode([RehearsalSessionRecord].self, from: data)
+            return records.sorted { $0.createdAt > $1.createdAt }
+        } catch {
+            throw LoadError.unreadable
+        }
+    }
+
     func loadAll() -> [RehearsalSessionRecord] {
-        guard let data = try? Data(contentsOf: indexURL) else { return [] }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let records = (try? decoder.decode([RehearsalSessionRecord].self, from: data)) ?? []
-        return records.sorted { $0.createdAt > $1.createdAt }
+        (try? loadAllChecked()) ?? []
     }
 
     func sessions(forScriptID scriptID: UUID) -> [RehearsalSessionRecord] {
@@ -97,7 +119,7 @@ nonisolated struct RehearsalSessionStore: Sendable {
 
     @discardableResult
     func save(_ record: RehearsalSessionRecord) -> Bool {
-        var all = loadAll()
+        guard var all = try? loadAllChecked() else { return false }
         all.removeAll { $0.id == record.id }
         all.insert(record, at: 0)
         return persist(all)
@@ -105,15 +127,55 @@ nonisolated struct RehearsalSessionStore: Sendable {
 
     @discardableResult
     func delete(sessionID: UUID) -> Bool {
-        let filtered = loadAll().filter { $0.id != sessionID }
+        guard FileManager.default.fileExists(atPath: indexURL.path) else { return true }
+        guard let all = try? loadAllChecked() else { return false }
+        let filtered = all.filter { $0.id != sessionID }
+        guard filtered.count != all.count else { return true }
         return persist(filtered)
     }
 
-    /// Cascade-deletes all rehearsal sessions associated with a deleted script (`#98`).
+    /// Cascade-deletes all rehearsal sessions associated with a permanently deleted script (`#98`, `#146`).
     @discardableResult
     func deleteSessions(forScriptID scriptID: UUID) -> Bool {
-        let filtered = loadAll().filter { $0.scriptID != scriptID }
+        deleteSessions(forScriptIDs: [scriptID])
+    }
+
+    /// Batched cascade delete with strict no-op short-circuits and read-error safety (`#146` PERF-3 / FAIL-2):
+    /// returns `true` without disk I/O when `scriptIDs` is empty, `sessions.json` does not exist,
+    /// or no stored sessions match; returns `false` without overwriting on transient read/decode failure.
+    @discardableResult
+    func deleteSessions(forScriptIDs scriptIDs: Set<UUID>) -> Bool {
+        guard !scriptIDs.isEmpty else { return true }
+        guard FileManager.default.fileExists(atPath: indexURL.path) else { return true }
+        guard let all = try? loadAllChecked() else { return false }
+        let filtered = all.filter { !scriptIDs.contains($0.scriptID) }
+        guard filtered.count != all.count else { return true }
         return persist(filtered)
+    }
+
+    /// Schedules batched rehearsal session purging off `@MainActor` with a durable retry ledger
+    /// so transient read/write failures never drop pending purges or hitch UI threads (`#146` PERF-3 / FAIL-2).
+    static func purgeInBackground(
+        scriptIDs: Set<UUID>,
+        directoryURL: URL? = nil
+    ) {
+        let store = RehearsalSessionStore(directoryURL: directoryURL)
+        backgroundPurgeQueue.async {
+            store.drainPendingPurges(adding: scriptIDs)
+        }
+    }
+
+    @discardableResult
+    func drainPendingPurges(adding newScriptIDs: Set<UUID> = []) -> Bool {
+        var combined = loadPendingPurgeIDs()
+        combined.formUnion(newScriptIDs)
+        guard !combined.isEmpty else { return true }
+        if deleteSessions(forScriptIDs: combined) {
+            clearPendingPurgeIDs()
+            return true
+        }
+        savePendingPurgeIDs(combined)
+        return false
     }
 
     @discardableResult
@@ -126,6 +188,33 @@ nonisolated struct RehearsalSessionStore: Sendable {
         } catch {
             return false
         }
+    }
+
+    private func loadPendingPurgeIDs() -> Set<UUID> {
+        guard FileManager.default.fileExists(atPath: pendingPurgesURL.path),
+              let data = try? Data(contentsOf: pendingPurgesURL),
+              let decoded = try? JSONDecoder().decode([UUID].self, from: data) else {
+            return []
+        }
+        return Set(decoded)
+    }
+
+    private func savePendingPurgeIDs(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else {
+            clearPendingPurgeIDs()
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(Array(ids).sorted { $0.uuidString < $1.uuidString })
+            try data.write(to: pendingPurgesURL, options: [.atomic])
+        } catch {
+            // Retry on next lifecycle drain if disk is unavailable.
+        }
+    }
+
+    private func clearPendingPurgeIDs() {
+        try? FileManager.default.removeItem(at: pendingPurgesURL)
     }
 
     private func persist(_ records: [RehearsalSessionRecord]) -> Bool {

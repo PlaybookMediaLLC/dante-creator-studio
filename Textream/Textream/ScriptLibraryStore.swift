@@ -21,8 +21,13 @@ final class ScriptLibraryStore {
     private var allSnippets: [StudioSnippet] = []
     private var snippetsDeferredDueToUnreadableStorage = false
     private(set) var scripts: [DanteScript] = []
+    private(set) var recentlyDeletedScripts: [RecentlyDeletedScriptItem] = []
+    private(set) var availableTags: [String] = []
+    private(set) var folderCounts: [ScriptFolderFilter: Int] = [:]
     private(set) var folders: [DanteFolder] = []
     @ObservationIgnored private var variantGroupIndex: [UUID: [DanteScript]] = [:]
+    @ObservationIgnored private var deletedLinkedFileHints: [UUID: String] = [:]
+    @ObservationIgnored private let rehearsalDirectoryURL: URL?
     private(set) var snippets: [StudioSnippet] = []
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
     private(set) var lastLANSyncAt: Date?
@@ -61,10 +66,12 @@ final class ScriptLibraryStore {
         iCloudSyncEnabledProvider: (() -> Bool)? = nil,
         pronunciationPersistence: PronunciationDictionaryPersistence? = nil,
         pronunciationSyncCoordinator: PronunciationSyncCoordinator? = nil,
-        localFileSync: LocalFileSyncCoordinator? = nil
+        localFileSync: LocalFileSyncCoordinator? = nil,
+        rehearsalDirectoryURL: URL? = nil
     ) {
         self.persistence = persistence
         self.notifyService = notifyService
+        self.rehearsalDirectoryURL = rehearsalDirectoryURL
         self.baselineWPMProvider = baselineWPMProvider
         self.paceCalibrationSyncCoordinator = paceCalibrationSyncCoordinator
             ?? PaceCalibrationSyncCoordinator.makeDefault()
@@ -127,19 +134,36 @@ final class ScriptLibraryStore {
         }
 
         var loaded = persistence.load()
+        let expiredOnLaunch = ScriptTrashOperations.pruneExpiredTombstones(in: &loaded)
         let activeLoaded = loaded.filter { !$0.isDeleted }
         if activeLoaded.isEmpty {
             let welcome = DanteScript.welcomeScript(forMac: true)
+            loaded.removeAll { $0.id == welcome.id }
             loaded.append(welcome)
             loaded = ScriptLibraryPersistence.sorted(loaded)
+            persistence.save(loaded)
+        } else if !expiredOnLaunch.isEmpty {
             persistence.save(loaded)
         }
         let visible = loaded.filter { !$0.isDeleted }
         self.allScripts = loaded
-        self.scripts = visible
-        self.variantGroupIndex = ScriptLanguageVariants.buildVariantIndex(from: visible)
         self.selectedScriptID = visible[0].id
+        self.deletedLinkedFileHints = Self.loadDeletedLinkedFileHints(alongside: persistence.fileURL)
+        if !expiredOnLaunch.isEmpty {
+            for id in expiredOnLaunch {
+                self.deletedLinkedFileHints.removeValue(forKey: id)
+            }
+            Self.saveDeletedLinkedFileHints(self.deletedLinkedFileHints, alongside: persistence.fileURL)
+        }
+        refreshDerivedVisibleScripts()
         syncActiveScriptToService(visible[0])
+
+        if notifyService || rehearsalDirectoryURL != nil {
+            RehearsalSessionStore.purgeInBackground(
+                scriptIDs: expiredOnLaunch,
+                directoryURL: rehearsalDirectoryURL
+            )
+        }
 
         coordinator.onStatusChange = { [weak self] status in
             self?.syncStatus = status
@@ -147,6 +171,43 @@ final class ScriptLibraryStore {
         self.localFileSync.host = self
         // Unconditionally register the initially selected script so linking it immediately attaches a watcher (RC-2 / SCC-1).
         self.localFileSync.setActiveScript(visible[0].id)
+    }
+
+    private static func deletedLinkedFileHintsURL(alongside libraryFileURL: URL) -> URL {
+        libraryFileURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("deleted-linked-file-hints.json")
+    }
+
+    private static func loadDeletedLinkedFileHints(alongside libraryFileURL: URL) -> [UUID: String] {
+        let url = deletedLinkedFileHintsURL(alongside: libraryFileURL)
+        guard let data = try? Data(contentsOf: url),
+              let raw = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        var result: [UUID: String] = [:]
+        for (key, value) in raw {
+            if let uuid = UUID(uuidString: key), !value.isEmpty {
+                result[uuid] = value
+            }
+        }
+        return result
+    }
+
+    private static func saveDeletedLinkedFileHints(_ hints: [UUID: String], alongside libraryFileURL: URL) {
+        let url = deletedLinkedFileHintsURL(alongside: libraryFileURL)
+        if hints.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        let raw = Dictionary(uniqueKeysWithValues: hints.map { ($0.key.uuidString, $0.value) })
+        if let data = try? JSONEncoder().encode(raw) {
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try? data.write(to: url, options: [.atomic])
+        }
     }
 
     func savePronunciationDictionary(_ updated: PronunciationDictionary) {
@@ -172,20 +233,6 @@ final class ScriptLibraryStore {
         Set(folders.map(\.id))
     }
 
-    var availableTags: [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        for script in scripts {
-            for tag in script.tags {
-                let key = tag.lowercased()
-                if seen.insert(key).inserted {
-                    result.append(tag)
-                }
-            }
-        }
-        return result.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-    }
-
     private func syncActiveScriptToService(_ script: DanteScript) {
         guard notifyService else { return }
         TextreamService.shared.applyActiveLibraryScript(script)
@@ -195,6 +242,30 @@ final class ScriptLibraryStore {
         let visible = allScripts.filter { !$0.isDeleted }
         scripts = visible
         variantGroupIndex = ScriptLanguageVariants.buildVariantIndex(from: visible)
+        recentlyDeletedScripts = ScriptTrashOperations.recentlyDeletedItems(
+            from: allScripts,
+            linkedFileHints: deletedLinkedFileHints
+        )
+
+        let validIDs = validFolderIDs
+        var counts: [ScriptFolderFilter: Int] = [.all: visible.count, .unfiled: 0]
+        var seenTags = Set<String>()
+        var tagsResult: [String] = []
+        for script in visible {
+            if let fid = script.folderID, validIDs.contains(fid) {
+                counts[.folder(fid), default: 0] += 1
+            } else {
+                counts[.unfiled, default: 0] += 1
+            }
+            for tag in script.tags {
+                let key = tag.lowercased()
+                if seenTags.insert(key).inserted {
+                    tagsResult.append(tag)
+                }
+            }
+        }
+        folderCounts = counts
+        availableTags = tagsResult.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
     /// O(1) lookup of ordered active linked language variants for `script` (`#43`).
@@ -240,18 +311,7 @@ final class ScriptLibraryStore {
     }
 
     func scriptCount(for filter: ScriptFolderFilter) -> Int {
-        let validIDs = validFolderIDs
-        switch filter {
-        case .all:
-            return scripts.count
-        case .unfiled:
-            return scripts.filter { script in
-                guard let fid = script.folderID else { return true }
-                return !validIDs.contains(fid)
-            }.count
-        case .folder(let folderID):
-            return scripts.filter { $0.folderID == folderID }.count
-        }
+        folderCounts[filter] ?? 0
     }
 
     var allScriptsSnapshot: [DanteScript] {
@@ -628,6 +688,7 @@ final class ScriptLibraryStore {
         allFolders.append(folder)
         allFolders = ScriptLibraryPersistence.sortedFolders(allFolders)
         folders = allFolders.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         persistence.saveFolders(allFolders)
         scheduleSync()
         return folder
@@ -638,9 +699,10 @@ final class ScriptLibraryStore {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         allFolders[idx].name = trimmed
-        allFolders[idx].updatedAt = Date()
+        allFolders[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allFolders[idx].syncTimestamp)
         allFolders = ScriptLibraryPersistence.sortedFolders(allFolders)
         folders = allFolders.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         persistence.saveFolders(allFolders)
         scheduleSync()
     }
@@ -662,9 +724,10 @@ final class ScriptLibraryStore {
         if let iconName, !iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             allFolders[idx].iconName = iconName
         }
-        allFolders[idx].updatedAt = Date()
+        allFolders[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allFolders[idx].syncTimestamp)
         allFolders = ScriptLibraryPersistence.sortedFolders(allFolders)
         folders = allFolders.filter { !$0.isDeleted }
+        refreshDerivedVisibleScripts()
         persistence.saveFolders(allFolders)
         scheduleSync()
     }
@@ -674,13 +737,14 @@ final class ScriptLibraryStore {
     /// scripts referencing a deleted folder resolve cleanly as Unfiled everywhere.
     func deleteFolder(id: UUID) {
         guard let idx = allFolders.firstIndex(where: { $0.id == id && !$0.isDeleted }) else { return }
-        let now = Date()
+        let now = DanteScript.nextMonotonicTimestamp(after: allFolders[idx].syncTimestamp)
         allFolders[idx].deletedAt = now
         allFolders[idx].updatedAt = now
         folders = allFolders.filter { !$0.isDeleted }
         if selectedFolderFilter == .folder(id) {
             selectedFolderFilter = .all
         }
+        refreshDerivedVisibleScripts()
         persistence.saveFolders(allFolders)
         scheduleSync()
     }
@@ -709,6 +773,7 @@ final class ScriptLibraryStore {
         let previousSelectedID = selectedScriptID
         let previousAll = allScripts
         let previousActive = activeScript
+        let previousPurgedIDs = Set(previousAll.filter(\.isPermanentlyDeleted).map(\.id))
         let incomingByID = Dictionary(uniqueKeysWithValues: incoming.map { ($0.id, $0) })
         let filteredLocal = hardDeletedIDs.isEmpty
             ? allScripts
@@ -734,6 +799,30 @@ final class ScriptLibraryStore {
             visible = nextAll.filter { !$0.isDeleted }
         }
         guard nextAll != previousAll else { return false }
+
+        let expiredIDs = ScriptTrashOperations.expiredTombstoneIDs(previous: previousAll, current: nextAll)
+        let newlyPurgedIDs = Set(nextAll.compactMap { script -> UUID? in
+            guard script.isPermanentlyDeleted, !previousPurgedIDs.contains(script.id) else { return nil }
+            return script.id
+        })
+        let rehearsalPurgeIDs = hardDeletedIDs.union(expiredIDs).union(newlyPurgedIDs)
+        if !rehearsalPurgeIDs.isEmpty {
+            var hintsChanged = false
+            for id in rehearsalPurgeIDs {
+                if deletedLinkedFileHints.removeValue(forKey: id) != nil {
+                    hintsChanged = true
+                }
+            }
+            if hintsChanged {
+                Self.saveDeletedLinkedFileHints(deletedLinkedFileHints, alongside: persistence.fileURL)
+            }
+            if notifyService || rehearsalDirectoryURL != nil {
+                RehearsalSessionStore.purgeInBackground(
+                    scriptIDs: rehearsalPurgeIDs,
+                    directoryURL: rehearsalDirectoryURL
+                )
+            }
+        }
 
         allScripts = nextAll
         refreshDerivedVisibleScripts()
@@ -998,15 +1087,33 @@ final class ScriptLibraryStore {
         let nextTitles = pageTitles ?? allScripts[idx].pageTitles
         guard allScripts[idx].pages != normalized || allScripts[idx].pageTitles != nextTitles else { return }
         let scriptID = allScripts[idx].id
+        var folderChanged = false
         allScripts[idx].pages = normalized
         allScripts[idx].pageTitles = nextTitles
         // Lazily clear orphan folderID on a legitimate edit
         if let fid = allScripts[idx].folderID, !validFolderIDs.contains(fid) {
             allScripts[idx].folderID = nil
+            folderChanged = true
         }
         allScripts[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allScripts[idx].syncTimestamp)
-        allScripts = ScriptLibraryPersistence.sorted(allScripts)
-        refreshDerivedVisibleScripts()
+        let updated = allScripts[idx]
+
+        // Fast path (`#146` PERF-2): if the script already leads its pinned/unpinned partition
+        // and its folder didn't change, update `scripts` in place without re-sorting all scripts
+        // or rebuilding `variantGroupIndex`/`folderCounts`/`availableTags` on every keystroke.
+        let needsResort: Bool = {
+            if idx == 0 { return false }
+            let prev = allScripts[idx - 1]
+            return prev.isPinned == updated.isPinned && !prev.isDeleted
+        }()
+        if needsResort || folderChanged {
+            allScripts = ScriptLibraryPersistence.sorted(allScripts)
+            refreshDerivedVisibleScripts()
+        } else if let visibleIdx = scripts.firstIndex(where: { $0.id == scriptID }) {
+            scripts[visibleIdx] = updated
+        } else {
+            refreshDerivedVisibleScripts()
+        }
         persistScripts(immediateDiskWrite: !notifyService)
         didMutateLocalPages(for: scriptID)
         scheduleSync()
@@ -1285,12 +1392,13 @@ final class ScriptLibraryStore {
     }
 
     func deleteScript(id: UUID) {
-        guard scripts.count > 1 else { return }
-        guard let idx = allScripts.firstIndex(where: { $0.id == id }) else { return }
-        let deletedSnapshot = allScripts[idx]
-        let now = DanteScript.nextMonotonicTimestamp(after: deletedSnapshot.syncTimestamp)
-        allScripts[idx].deletedAt = now
-        allScripts[idx].updatedAt = now
+        guard let deletedSnapshot = ScriptTrashOperations.softDelete(id: id, in: &allScripts) else {
+            return
+        }
+        if let displayFileName = localFileSync.linkedFileDisplayName(for: id) {
+            deletedLinkedFileHints[id] = displayFileName
+            Self.saveDeletedLinkedFileHints(deletedLinkedFileHints, alongside: persistence.fileURL)
+        }
         refreshDerivedVisibleScripts()
         if selectedScriptID == id,
            let next = ScriptLanguageVariants.nextSelectionAfterDeleting(
@@ -1303,13 +1411,81 @@ final class ScriptLibraryStore {
         flushPendingLibrarySave()
         if localFileSync.isLinked(id) {
             Task { @MainActor [weak self] in
-                await self?.localFileSync.unlinkScript(id)
+                await self?.localFileSync.unlinkScript(id, flushPendingWrite: false)
                 if let activeID = self?.selectedScriptID {
                     self?.localFileSync.setActiveScript(activeID)
                 }
             }
         } else {
             localFileSync.setActiveScript(selectedScriptID)
+        }
+        scheduleSync()
+        scheduleLANBroadcast()
+    }
+
+    @discardableResult
+    func restoreScript(id: UUID) -> ScriptRestoreOutcome {
+        let linkedHint = deletedLinkedFileHints[id]
+        let outcome = ScriptTrashOperations.restore(
+            id: id,
+            in: &allScripts,
+            validFolderIDs: validFolderIDs,
+            fallbackLocale: NotchSettings.shared.speechLocale,
+            linkedFileHint: linkedHint
+        )
+        guard let restored = outcome.restoredScript else { return outcome }
+        if deletedLinkedFileHints.removeValue(forKey: id) != nil {
+            Self.saveDeletedLinkedFileHints(deletedLinkedFileHints, alongside: persistence.fileURL)
+        }
+        refreshDerivedVisibleScripts()
+        selectedScriptID = restored.id
+        syncActiveScriptToService(restored)
+        flushPendingLibrarySave()
+        localFileSync.setActiveScript(restored.id)
+        scheduleSync()
+        scheduleLANBroadcast()
+        return outcome
+    }
+
+    func permanentlyDeleteScript(id: UUID) {
+        let purged = ScriptTrashOperations.permanentlyDelete(ids: [id], in: &allScripts)
+        guard !purged.isEmpty else { return }
+        if deletedLinkedFileHints.removeValue(forKey: id) != nil {
+            Self.saveDeletedLinkedFileHints(deletedLinkedFileHints, alongside: persistence.fileURL)
+        }
+        refreshDerivedVisibleScripts()
+        flushPendingLibrarySave()
+        if notifyService || rehearsalDirectoryURL != nil {
+            RehearsalSessionStore.purgeInBackground(
+                scriptIDs: purged,
+                directoryURL: rehearsalDirectoryURL
+            )
+        }
+        scheduleSync()
+        scheduleLANBroadcast()
+    }
+
+    func emptyRecentlyDeleted() {
+        let ids = Set(recentlyDeletedScripts.map(\.id))
+        guard !ids.isEmpty else { return }
+        let purged = ScriptTrashOperations.permanentlyDelete(ids: ids, in: &allScripts)
+        guard !purged.isEmpty else { return }
+        var hintsChanged = false
+        for id in purged {
+            if deletedLinkedFileHints.removeValue(forKey: id) != nil {
+                hintsChanged = true
+            }
+        }
+        if hintsChanged {
+            Self.saveDeletedLinkedFileHints(deletedLinkedFileHints, alongside: persistence.fileURL)
+        }
+        refreshDerivedVisibleScripts()
+        flushPendingLibrarySave()
+        if notifyService || rehearsalDirectoryURL != nil {
+            RehearsalSessionStore.purgeInBackground(
+                scriptIDs: purged,
+                directoryURL: rehearsalDirectoryURL
+            )
         }
         scheduleSync()
         scheduleLANBroadcast()

@@ -783,6 +783,7 @@ final class DanteScreenshotCaptureTests: XCTestCase {
         )
         defer {
             ScriptLibraryStore.shared.deleteScript(id: shortsScript.id)
+            ScriptLibraryStore.shared.permanentlyDeleteScript(id: shortsScript.id)
             ScriptLibraryStore.shared.selectedScriptID = previousSelectedScriptID
             TextreamService.shared.pages = previousPages
             TextreamService.shared.currentPageIndex = previousPageIndex
