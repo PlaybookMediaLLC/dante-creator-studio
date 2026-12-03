@@ -89,6 +89,9 @@ class OverlayContent {
     /// Incremented ONLY on fresh session show, page switch, or full restart (never on inline edit).
     var contentResetRevision: Int = 0
 
+    /// Transient per-take screen-share override (never persisted to UserDefaults).
+    var allowScreenShareForThisTake: Bool = false
+
     // Mid-take inline edit state
     var isInlineEditing: Bool = false
     var inlineEditContext: PromptInlineEditContext? = nil
@@ -189,6 +192,7 @@ class OverlayContent {
 
     func resetForNewSession(bannerDismissedForLaunch: Bool = false) {
         isClassicPaused = false
+        allowScreenShareForThisTake = false
         resetTransientHookAndPreRollState()
         showPagePicker = false
         showSmartFitPopover = false
@@ -247,6 +251,21 @@ class NotchOverlayController: NSObject {
     private var hasDismissedAccessibilityBannerForLaunch = false
     private var previousFrontmostApp: NSRunningApplication?
     private var preInlineEditPanelFrame: NSRect?
+
+    /// In-memory per-take screen-share override (`#146` D22 / SCC-06). Never mutates `NotchSettings.shared.hideFromScreenShare`.
+    private(set) var sessionAllowScreenShareOverride: Bool = false
+
+    private var effectivePanelSharingType: NSWindow.SharingType {
+        let shouldHide = NotchSettings.shared.hideFromScreenShare && !sessionAllowScreenShareOverride
+        return shouldHide ? .none : .readOnly
+    }
+
+    /// Updates active prompter panels' sharingType live whenever global screen-share privacy or per-take override changes.
+    func syncActivePanelSharingType() {
+        let desired = effectivePanelSharingType
+        panel?.sharingType = desired
+        stopButtonPanel?.sharingType = desired
+    }
     private var preInlineEditMovableByBackground: Bool?
     private var preInlineEditIgnoresMouseEvents: Bool?
 
@@ -477,7 +496,8 @@ class NotchOverlayController: NSObject {
         hookStageBadge: String? = nil,
         hookStageCompactBadge: String? = nil,
         hookStageAccessibilityBadge: String? = nil,
-        isHookStageAutoAdvance: Bool = false
+        isHookStageAutoAdvance: Bool = false,
+        allowScreenShareOverride: Bool = false
     ) {
         dismissGeneration &+= 1
         pendingDismissWorkItem?.cancel()
@@ -489,6 +509,7 @@ class NotchOverlayController: NSObject {
         forceClose(releaseLocalModel: !keepWarmLocalModel)
 
         sessionGeneration &+= 1
+        self.sessionAllowScreenShareOverride = allowScreenShareOverride
         self.activeSessionSpeechLocaleIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(speechLocaleIdentifier)
         self.isDismissing = false
         self.hasNotifiedSessionEnding = false
@@ -505,6 +526,7 @@ class NotchOverlayController: NSObject {
         overlayContent.resetForNewSession(
             bannerDismissedForLaunch: hasDismissedAccessibilityBannerForLaunch
         )
+        overlayContent.allowScreenShareForThisTake = allowScreenShareOverride
         let clampedWPM = ScriptMetrics.clampedWPM(targetWPM)
         let resolvedTitle = scriptTitle ?? TextreamService.shared.activeScriptTitle
         overlayContent.rawText = text
@@ -1504,7 +1526,7 @@ class NotchOverlayController: NSObject {
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.ignoresMouseEvents = false
-        panel.sharingType = NotchSettings.shared.hideFromScreenShare ? .none : .readOnly
+        panel.sharingType = effectivePanelSharingType
         panel.contentView = contentView
 
         panel.orderFrontRegardless()
@@ -1565,7 +1587,7 @@ class NotchOverlayController: NSObject {
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.ignoresMouseEvents = true
-        panel.sharingType = NotchSettings.shared.hideFromScreenShare ? .none : .readOnly
+        panel.sharingType = effectivePanelSharingType
         panel.contentView = contentView
 
         panel.orderFrontRegardless()
@@ -1611,7 +1633,7 @@ class NotchOverlayController: NSObject {
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.ignoresMouseEvents = false
-        panel.sharingType = settings.hideFromScreenShare ? .none : .readOnly
+        panel.sharingType = effectivePanelSharingType
         panel.contentView = contentView
         panel.setFrame(screenFrame, display: true)
         panel.orderFrontRegardless()
@@ -1667,7 +1689,7 @@ class NotchOverlayController: NSObject {
         panel.isMovableByWindowBackground = true
         panel.minSize = NSSize(width: 280, height: panelHeight)
         panel.maxSize = NSSize(width: 500, height: panelHeight + 350)
-        panel.sharingType = NotchSettings.shared.hideFromScreenShare ? .none : .readOnly
+        panel.sharingType = effectivePanelSharingType
         panel.contentView = contentView
 
         panel.orderFrontRegardless()
@@ -1703,6 +1725,11 @@ class NotchOverlayController: NSObject {
         )
         if let result {
             TextreamService.shared.recordLastTake(result.record)
+            if !NotchSettings.shared.hasCompletedFirstSession {
+                NotchSettings.shared.hasCompletedFirstSession = true
+            }
+        } else if takeSession.hasMeaningfulContent && !NotchSettings.shared.hasCompletedFirstSession {
+            NotchSettings.shared.hasCompletedFirstSession = true
         }
         let persistedID = result?.record.id ?? takeSession.finalizedSnapshot?.record.id
         if notifyEnding && !hasNotifiedSessionEnding {
@@ -1723,6 +1750,8 @@ class NotchOverlayController: NSObject {
             exitInlineEdit(reactivatePreviousApp: false)
         }
         isDismissing = true
+        sessionAllowScreenShareOverride = false
+        overlayContent.allowScreenShareForThisTake = false
         overlayContent.isClassicPaused = true
         talkingPointsTimer?.cancel()
         talkingPointsTimer = nil
@@ -1944,6 +1973,8 @@ class NotchOverlayController: NSObject {
             exitInlineEdit(reactivatePreviousApp: false)
         }
         dismissGeneration &+= 1
+        sessionAllowScreenShareOverride = false
+        overlayContent.allowScreenShareForThisTake = false
         pendingDismissWorkItem?.cancel()
         pendingDismissWorkItem = nil
         overlayContent.showSmartFitPopover = false
@@ -2082,7 +2113,7 @@ class NotchOverlayController: NSObject {
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.ignoresMouseEvents = false
-        panel.sharingType = .none
+        panel.sharingType = effectivePanelSharingType
         panel.contentView = stopView
         panel.orderFrontRegardless()
         stopButtonPanel = panel
@@ -2240,235 +2271,7 @@ private struct StudioPaceBadge: View {
     }
 }
 
-struct StudioTakeSummaryView: View {
-    let summary: TakeSummary
-    var takeRecord: TakeTranscriptRecord? = nil
-    let palette: DantePalette
-    var isSavedToHistory: Bool = false
-    var onRequestExport: ((TakeExportFormat, TakeTranscriptRecord) -> Void)? = nil
-    var roughCutSummary: RoughCutSummary? = nil
-    var compact: Bool = false
-    var interactive: Bool = true
-    @State private var didCopy = false
-    @State private var computedRoughCut: RoughCutSummary?
-    @State private var computedRecordID: UUID?
-
-    init(
-        summary: TakeSummary,
-        takeRecord: TakeTranscriptRecord? = nil,
-        palette: DantePalette,
-        isSavedToHistory: Bool = false,
-        onRequestExport: ((TakeExportFormat, TakeTranscriptRecord) -> Void)? = nil,
-        roughCutSummary: RoughCutSummary? = nil,
-        compact: Bool = false,
-        interactive: Bool = true
-    ) {
-        self.summary = summary
-        self.takeRecord = takeRecord
-        self.palette = palette
-        self.isSavedToHistory = isSavedToHistory
-        self.onRequestExport = onRequestExport
-        self.roughCutSummary = roughCutSummary
-        self.compact = compact
-        self.interactive = interactive
-        if roughCutSummary == nil, let record = takeRecord, !record.wordTimings.isEmpty {
-            let built = RoughCutBuilder.build(
-                from: record,
-                options: NotchSettings.shared.roughCutOptions
-            ).summary
-            _computedRoughCut = State(initialValue: built.isAvailable ? built : nil)
-            _computedRecordID = State(initialValue: record.id)
-        } else {
-            _computedRoughCut = State(initialValue: nil)
-            _computedRecordID = State(initialValue: takeRecord?.id)
-        }
-    }
-
-    private var activeRoughCutSummary: RoughCutSummary? {
-        if let roughCutSummary { return roughCutSummary.isAvailable ? roughCutSummary : nil }
-        if let computedRoughCut { return computedRoughCut.isAvailable ? computedRoughCut : nil }
-        return nil
-    }
-
-    var body: some View {
-        VStack(spacing: compact ? 4 : 6) {
-            HStack(spacing: 8) {
-                Text("\(summary.formattedDuration) · \(summary.averageWPM) WPM")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.textSecondary)
-                if summary.retakeCount > 0 {
-                    Text("· \(summary.retakeCount) \(summary.retakeCount == 1 ? "retake" : "retakes")")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(palette.textTertiary)
-                }
-            }
-
-            if let roughCut = activeRoughCutSummary {
-                HStack(spacing: 5) {
-                    Image(systemName: roughCut.hasCuts ? "scissors" : "checkmark.circle")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(roughCut.hasCuts ? palette.statusSuccess : palette.accentText)
-                    Text(compact ? roughCut.compactBadgeText : roughCut.badgeText)
-                        .font(.system(size: compact ? 10 : 10.5, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(compact ? 1 : 2)
-                        .multilineTextAlignment(.center)
-                        .truncationMode(.tail)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(palette.surface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(roughCut.accessibilityDescription)
-                .help(roughCut.badgeText)
-            }
-
-            if interactive {
-                HStack(spacing: compact ? 4 : 6) {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(summary.formattedSummaryText, forType: .string)
-                        didCopy = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                            didCopy = false
-                        }
-                    } label: {
-                        summaryChip(didCopy ? "Copied" : "Copy", accent: didCopy)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Copy take summary")
-                    .accessibilityValue(didCopy ? "Copied" : "")
-
-                    if let record = takeRecord {
-                        if !record.wordTimings.isEmpty {
-                            Button {
-                                triggerExport(.srt, record: record)
-                            } label: {
-                                summaryChip(".SRT", accent: false)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Export SubRip Captions (.srt)")
-                        }
-
-                        if !record.wordTimings.isEmpty || !record.markers.isEmpty {
-                            Button {
-                                triggerExport(.fcpxml, record: record)
-                            } label: {
-                                summaryChip("FCPXML", accent: false)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Export Final Cut Pro Markers (.fcpxml)")
-                            .help("Export Markers Only (.fcpxml)")
-                        }
-
-                        if activeRoughCutSummary != nil {
-                            Menu {
-                                ForEach(TakeExportFormat.roughCutFormats) { format in
-                                    Button(format.label) {
-                                        triggerExport(format, record: record)
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "scissors")
-                                        .font(.system(size: 8.5, weight: .semibold))
-                                        .foregroundStyle(palette.accentText)
-                                    Text("Rough Cut")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(palette.accentText)
-                                        .lineLimit(1)
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 7.5, weight: .bold))
-                                        .foregroundStyle(palette.textTertiary)
-                                }
-                                .padding(.horizontal, compact ? 5.5 : 7)
-                                .padding(.vertical, 3)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(palette.surface)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                                )
-                            }
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.hidden)
-                            .fixedSize()
-                            .accessibilityLabel("Export Rough Cut timeline")
-                            .accessibilityHint("Choose Final Cut Pro XML, Final Cut Pro XML with disabled retakes, or CMX 3600 EDL")
-                            .help("Export pre-cut Rough Cut timeline (.fcpxml or .edl)")
-                        }
-                    }
-                }
-            }
-
-            if isSavedToHistory {
-                Text("Saved to Takes History")
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(palette.textTertiary)
-            }
-        }
-        .onChange(of: takeRecord?.id) { _, _ in
-            resolveRoughCutIfNeeded()
-        }
-    }
-
-    private func resolveRoughCutIfNeeded() {
-        guard roughCutSummary == nil else { return }
-        guard computedRecordID != takeRecord?.id else { return }
-        computedRecordID = takeRecord?.id
-        if let record = takeRecord, !record.wordTimings.isEmpty {
-            let built = RoughCutBuilder.build(
-                from: record,
-                options: NotchSettings.shared.roughCutOptions
-            ).summary
-            computedRoughCut = built.isAvailable ? built : nil
-        } else {
-            computedRoughCut = nil
-        }
-    }
-
-    private func triggerExport(_ format: TakeExportFormat, record: TakeTranscriptRecord) {
-        if let onRequestExport {
-            onRequestExport(format, record)
-        } else {
-            TextreamService.shared.exportLastTake(format: format, record: record)
-        }
-    }
-
-    private func summaryChip(_ title: String, accent: Bool) -> some View {
-        HStack(spacing: 4) {
-            if accent {
-                Circle()
-                    .fill(palette.statusSuccess)
-                    .frame(width: 6, height: 6)
-            }
-            Text(title)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(accent ? palette.textPrimary : palette.textSecondary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, compact ? 5.5 : 7)
-        .padding(.vertical, 3)
-        .background(
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(palette.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-        )
-        .fixedSize()
-    }
-}
+// `StudioTakeSummaryView` moved to `Textream/Studio/Views/StudioTakeSummaryView.swift` (`#146` MNT-4).
 
 // MARK: - Studio Pre-Roll Countdown Overlay
 
@@ -3003,6 +2806,7 @@ struct NotchOverlayView: View {
     var onTogglePause: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private let palette = DantePalette(colorScheme: .dark)
 
     private var words: [String] { content.words }
@@ -3143,10 +2947,25 @@ struct NotchOverlayView: View {
         return totalCharCount > 0 && effectiveCharCount >= totalCharCount
     }
 
+    private var hasTerminalSpeechError: Bool {
+        guard let err = speechRecognizer.error, !err.isEmpty else { return false }
+        return !speechRecognizer.isStarting
+    }
+
     private var effectiveTextAreaHeight: CGFloat {
         let needsDoneFloor = isDone && (listeningMode == .wordTracking || hasNextPage)
-        let floorHeight: CGFloat = content.isInlineEditing ? 190 : (needsDoneFloor ? 144 : 0)
+        let floorHeight: CGFloat = content.isInlineEditing
+            ? 190
+            : (hasTerminalSpeechError ? 156 : (needsDoneFloor ? 144 : 0))
         return max(NotchSettings.shared.textAreaHeight, floorHeight)
+    }
+
+    private func continueInClassicMode() {
+        timerWordProgress = wordProgressForCharOffset(speechRecognizer.recognizedCharCount)
+        NotchSettings.shared.listeningMode = .classic
+        speechRecognizer.stop()
+        speechRecognizer.clearError()
+        content.isClassicPaused = false
     }
 
     // Interpolated values based on expansion
@@ -3239,7 +3058,7 @@ struct NotchOverlayView: View {
             .frame(width: currentWidth, height: currentHeight, alignment: .top)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
-        .onChange(of: effectiveTextAreaHeight) { _, newHeight in
+        .onChange(of: effectiveTextAreaHeight, initial: true) { _, newHeight in
             frameTracker.visibleHeight = menuBarHeight + newHeight
         }
         .onChange(of: NotchSettings.shared.notchWidth) { _, newWidth in
@@ -3430,6 +3249,13 @@ struct NotchOverlayView: View {
                     isRetake: false,
                     overlayContent: content
                 )
+                if !NotchSettings.shared.hasCompletedFirstSession,
+                   StudioOnboardingProgressEvaluator.isMeaningfulPrompterProgress(
+                       characterOffset: effectivePromptCharOffset,
+                       totalCharacterCount: content.promptScript.characterCount
+                   ) {
+                    NotchSettings.shared.hasCompletedFirstSession = true
+                }
             }
             .onChange(of: content.manualMarkerRevision) { _, _ in
                 guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
@@ -3530,8 +3356,11 @@ struct NotchOverlayView: View {
 
     @ViewBuilder
     private func notchShellBackground(width: CGFloat, height: CGFloat) -> some View {
-        let isTransparent = NotchSettings.shared.overlayTransparency
-        let transparencyOpacity = NotchSettings.shared.overlayTransparencyOpacity
+        let isTransparent = NotchSettings.shared.overlayTransparency && !reduceTransparency
+        let transparencyOpacity = min(
+            NotchSettings.maxOverlayTransparencyOpacity,
+            NotchSettings.shared.overlayTransparencyOpacity
+        )
         let shape = DynamicIslandShape(
             topInset: currentTopInset,
             bottomRadius: currentBottomRadius
@@ -3794,6 +3623,17 @@ struct NotchOverlayView: View {
                             onCancel: onDismiss
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if hasTerminalSpeechError, let error = speechRecognizer.error {
+                        PrompterErrorBannerView(
+                            headline: "Voice follow unavailable",
+                            message: error,
+                            showOpenSettings: speechRecognizer.permissionSettingsURL != nil,
+                            availableWidth: geo.size.width,
+                            palette: palette,
+                            onOpenSettings: { speechRecognizer.openPermissionSettings() },
+                            onContinueInClassic: { continueInClassicMode() }
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     } else if showsAccessibilityBanner {
                         StudioAccessibilityFallbackBanner(
                             status: content.hotkeyMonitorStatus,
@@ -3840,8 +3680,8 @@ struct NotchOverlayView: View {
 
             HStack(alignment: .center, spacing: isNarrow ? 5 : 8) {
                 if !takeSession.isAwaitingOBSStart {
-                    AudioWaveformProgressView(
-                        levels: speechRecognizer.audioLevels,
+                    OverlayWaveformLeaf(
+                        speechRecognizer: speechRecognizer,
                         progress: dockProgress,
                         activeColor: palette.accent,
                         inactiveColor: Color.white.opacity(0.16),
@@ -3909,27 +3749,18 @@ struct NotchOverlayView: View {
 
     @ViewBuilder
     private var notchStatusReadout: some View {
-        if let error = speechRecognizer.error {
-            HStack(spacing: 6) {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(palette.statusDanger)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(error)
-                if speechRecognizer.permissionSettingsURL != nil {
-                    Button("Settings") {
-                        speechRecognizer.openPermissionSettings()
-                    }
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .buttonStyle(.plain)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        if hasTerminalSpeechError {
+            Label("Voice follow paused", systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.statusDanger)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if !NotchSettings.shared.hideFromScreenShare || content.allowScreenShareForThisTake {
+            Label("Visible in screen share", systemImage: "eye.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.statusWarningText)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
         } else if takeSession.isAwaitingOBSStart {
             HStack(spacing: 5) {
                 Circle()
@@ -4354,6 +4185,7 @@ struct NotchOverlayView: View {
 struct GlassEffectView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
+        view.appearance = NSAppearance(named: .darkAqua)
         view.material = .hudWindow
         view.blendingMode = .behindWindow
         view.state = .active
@@ -4362,6 +4194,7 @@ struct GlassEffectView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.appearance = NSAppearance(named: .darkAqua)
         nsView.material = .hudWindow
         nsView.blendingMode = .behindWindow
         nsView.state = .active
@@ -4371,6 +4204,7 @@ struct GlassEffectView: NSViewRepresentable {
 // MARK: - Floating Overlay View
 
 struct FloatingOverlayView: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Bindable var content: OverlayContent
     @Bindable var speechRecognizer: SpeechRecognizer
     let baseHeight: CGFloat
@@ -4394,7 +4228,14 @@ struct FloatingOverlayView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var palette: DantePalette { DantePalette(colorScheme: colorScheme) }
+
+    private var usesDarkGlassSurface: Bool {
+        NotchSettings.shared.floatingGlassEffect && !reduceTransparency
+    }
+
+    private var palette: DantePalette {
+        DantePalette(colorScheme: usesDarkGlassSurface ? .dark : colorScheme)
+    }
 
     private var words: [String] { content.words }
     private var totalCharCount: Int { content.totalCharCount }
@@ -4472,7 +4313,7 @@ struct FloatingOverlayView: View {
 
     private var adaptiveHighlightColor: Color {
         let preset = NotchSettings.shared.fontColorPreset
-        if colorScheme == .light && preset == .white {
+        if !usesDarkGlassSurface && colorScheme == .light && preset == .white {
             return palette.textPrimary
         }
         return preset.color
@@ -4480,8 +4321,8 @@ struct FloatingOverlayView: View {
 
     private var adaptiveCueColor: Color {
         let preset = NotchSettings.shared.cueColorPreset
-        if colorScheme == .light && preset == .white {
-            return palette.accent
+        if !usesDarkGlassSurface && colorScheme == .light && preset == .white {
+            return palette.accentText
         }
         return preset.color
     }
@@ -4630,6 +4471,11 @@ struct FloatingOverlayView: View {
                 withAnimation(.easeIn(duration: 0.25)) {
                     appeared = false
                 }
+            }
+        }
+        .onChange(of: hasTerminalSpeechError, initial: true) { _, hasError in
+            if hasError {
+                onEnsureMinimumDoneHeight?(184)
             }
         }
         .animation(.easeInOut(duration: 0.5), value: isDone)
@@ -4781,6 +4627,13 @@ struct FloatingOverlayView: View {
                     isRetake: false,
                     overlayContent: content
                 )
+                if !NotchSettings.shared.hasCompletedFirstSession,
+                   StudioOnboardingProgressEvaluator.isMeaningfulPrompterProgress(
+                       characterOffset: effectivePromptCharOffset,
+                       totalCharacterCount: content.promptScript.characterCount
+                   ) {
+                    NotchSettings.shared.hasCompletedFirstSession = true
+                }
             }
             .onChange(of: content.manualMarkerRevision) { _, _ in
                 guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
@@ -4878,17 +4731,28 @@ struct FloatingOverlayView: View {
         }
     }
 
+    private var hasTerminalSpeechError: Bool {
+        guard let err = speechRecognizer.error, !err.isEmpty else { return false }
+        return !speechRecognizer.isStarting
+    }
+
+    private func continueInClassicMode() {
+        timerWordProgress = wordProgressForCharOffset(speechRecognizer.recognizedCharCount)
+        NotchSettings.shared.listeningMode = .classic
+        speechRecognizer.stop()
+        speechRecognizer.clearError()
+        content.isClassicPaused = false
+    }
+
     @ViewBuilder
     private var floatingShellBackground: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        if NotchSettings.shared.floatingGlassEffect {
+        if usesDarkGlassSurface {
+            let safeOpacity = max(NotchSettings.minGlassScrimOpacity, NotchSettings.shared.glassOpacity)
             ZStack {
                 GlassEffectView()
                 shape
-                    .fill(
-                        (palette.isDark ? palette.canvasBackground : Color.white)
-                            .opacity(NotchSettings.shared.glassOpacity)
-                    )
+                    .fill(Color.black.opacity(safeOpacity))
             }
         } else {
             shape
@@ -5140,6 +5004,17 @@ struct FloatingOverlayView: View {
                             onCancel: onDismiss
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if hasTerminalSpeechError, let error = speechRecognizer.error {
+                        PrompterErrorBannerView(
+                            headline: "Voice follow unavailable",
+                            message: error,
+                            showOpenSettings: speechRecognizer.permissionSettingsURL != nil,
+                            availableWidth: geo.size.width,
+                            palette: palette,
+                            onOpenSettings: { speechRecognizer.openPermissionSettings() },
+                            onContinueInClassic: { continueInClassicMode() }
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     } else if showsAccessibilityBanner {
                         StudioAccessibilityFallbackBanner(
                             status: content.hotkeyMonitorStatus,
@@ -5182,8 +5057,8 @@ struct FloatingOverlayView: View {
 
             HStack(alignment: .center, spacing: isNarrow ? 6 : 8) {
                 if !takeSession.isAwaitingOBSStart {
-                    AudioWaveformProgressView(
-                        levels: speechRecognizer.audioLevels,
+                    OverlayWaveformLeaf(
+                        speechRecognizer: speechRecognizer,
                         progress: dockProgress,
                         activeColor: palette.accent,
                         inactiveColor: palette.borderStrong,
@@ -5201,33 +5076,24 @@ struct FloatingOverlayView: View {
             .frame(height: 28)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(palette.surface.opacity(NotchSettings.shared.floatingGlassEffect ? 0.65 : 1.0))
+            .background(palette.surface.opacity(NotchSettings.shared.floatingGlassEffect && !reduceTransparency ? 0.72 : 1.0))
         }
     }
 
     @ViewBuilder
     private var floatingStatusReadout: some View {
-        if let error = speechRecognizer.error {
-            HStack(spacing: 6) {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(palette.statusDanger)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(error)
-                if speechRecognizer.permissionSettingsURL != nil {
-                    Button("Settings") {
-                        speechRecognizer.openPermissionSettings()
-                    }
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .buttonStyle(.plain)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        if hasTerminalSpeechError {
+            Label("Voice follow paused", systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.statusDanger)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if !NotchSettings.shared.hideFromScreenShare || content.allowScreenShareForThisTake {
+            Label("Visible in screen share", systemImage: "eye.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.statusWarningText)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
         } else if takeSession.isAwaitingOBSStart {
             HStack(spacing: 5) {
                 Circle()

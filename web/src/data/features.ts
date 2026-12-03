@@ -43,7 +43,7 @@ export const ALL_FEATURE_CATEGORIES: FeatureCategory[] = [
       'Shorts / Reels / TikTok preset',
       'Podcast & Keynote presets',
       'Free-form [bracket] stage cues',
-      'PowerPoint speaker-notes import',
+      'PowerPoint & Keynote speaker-notes import',
       'Portable .dante script files',
     ],
   },
@@ -57,7 +57,7 @@ export const ALL_FEATURE_CATEGORIES: FeatureCategory[] = [
       'Clean-pass .srt & .vtt captions',
       'Retake, page & stage-cue markers',
       'OBS WebSocket v5 recording sync',
-      'Remote Connection & Director Mode',
+      'Browser Monitor & Director Console',
     ],
   },
 ]
@@ -136,7 +136,7 @@ export const FAQ_ITEMS: FaqItem[] = [
   {
     question: 'Is there an iPhone or iPad app?',
     answer:
-      'It is coming soon. The iPhone and iPad app (iOS and iPadOS 26 or later) is not on the App Store yet. Today, any phone or tablet browser on your Wi-Fi can follow or control Dante on your Mac through Remote Connection and Director Mode.',
+      'It is coming soon. The iPhone and iPad app (iOS and iPadOS 26 or later) is not on the App Store yet. Today, any phone or tablet browser on your Wi-Fi can follow or control Dante on your Mac through Browser Monitor and Director Console.',
   },
   {
     question: 'Which Macs are supported, and where do I download it?',
@@ -166,12 +166,12 @@ export const FAQ_ITEMS: FaqItem[] = [
   {
     question: 'Can I import PowerPoint or Keynote speaker notes?',
     answer:
-      'Yes, from PowerPoint files. Drop a .pptx onto the editor and each slide’s presenter notes becomes a page. For Keynote or Google Slides, export to .pptx first.',
+      'Yes. Drop a PowerPoint (.pptx) or Apple Keynote (.key) file directly onto the editor and each slide’s presenter notes becomes a page. For Google Slides, export to .pptx first.',
   },
   {
     question: 'Can a producer or co-host control the teleprompter remotely?',
     answer:
-      'Yes. Turn on Remote Connection or Director Mode in Settings, then open the local address or scan the QR code from any phone, tablet, or laptop browser on the same Wi-Fi. Director Mode lets a producer push and live-edit script text. No cloud accounts are involved.',
+      'Yes. Turn on Browser Monitor or Director Console in Settings → Connections, then open the local address or scan the QR code from any phone, tablet, or laptop browser on the same Wi-Fi. Director Console lets a producer push and live-edit script text. No cloud accounts are involved.',
   },
   {
     question: 'Does it work with physical teleprompters like the Elgato Prompter?',

@@ -105,12 +105,12 @@ export function PrivacyPage() {
               exports) and can be cleared separately or purged completely at any
               time via{' '}
               <strong>
-                Settings → Speech Synthesis → Delete All Speech Synthesis &amp; Rehearsal Data
+                Settings → Voice → Speech Synthesis → Delete All Speech Synthesis &amp; Rehearsal Data
               </strong>.
             </li>
             <li>
               <strong>Isolated spoken producer cues:</strong> Optional private
-              spoken producer cues over Director Mode are disabled by default,
+              spoken producer cues over Director Console are disabled by default,
               require a 6-digit pairing PIN and isolated wired headphone output,
               and never leave your local network.
             </li>
@@ -128,13 +128,13 @@ export function PrivacyPage() {
             library to {SITE.company}.
           </p>
 
-          <h2>5. Local-Network Modes (Remote Connection, Director Mode &amp; OBS)</h2>
+          <h2>5. Local-Network Modes (Browser Monitor, Director Console &amp; OBS)</h2>
           <p>
-            Remote Connection, Director Mode, and OBS WebSocket v5 operate
+            Browser Monitor, Director Console, and OBS WebSocket v5 operate
             strictly over your local area network (Wi-Fi / localhost) without
             traversing external relay servers. Because local-network browser
             traffic on your LAN is not end-to-end encrypted by default, only
-            enable Remote Connection or Director Mode on trusted private Wi-Fi
+            enable Browser Monitor or Director Console on trusted private Wi-Fi
             networks.
           </p>
 
@@ -185,7 +185,7 @@ export function PrivacyPage() {
             connection metadata (such as your IP address) under GitHub’s privacy
             statement. You can disable automatic checks or automatic background
             downloads at any time in{' '}
-            <strong>Settings → About &amp; Reset → Software updates</strong>.
+            <strong>Settings → General → About &amp; Reset → Software updates</strong>.
           </p>
 
           <h2>8. Contact</h2>

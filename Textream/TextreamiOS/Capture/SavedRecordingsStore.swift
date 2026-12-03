@@ -120,7 +120,7 @@ private final class ThumbnailContinuationGate: @unchecked Sendable {
     }
 }
 
-enum SavedRecordingsAuthorizationState: Equatable {
+nonisolated enum SavedRecordingsAuthorizationState: Equatable, Sendable {
     case notDetermined
     case ready
     case limited
@@ -221,6 +221,34 @@ private final class PhotosSaveBackgroundActivity {
     }
 }
 
+nonisolated struct OrphanedTakeTranscript: Identifiable, Equatable, Sendable {
+    let assetIdentifier: String
+    let metadata: SidecarBadgeMetadata
+
+    var id: String { assetIdentifier }
+}
+
+private final class PhotoLibraryChangeObserverBridge: NSObject, PHPhotoLibraryChangeObserver {
+    nonisolated private let onLibraryChange: @MainActor @Sendable () -> Void
+
+    init(onLibraryChange: @escaping @MainActor @Sendable () -> Void) {
+        self.onLibraryChange = onLibraryChange
+        super.init()
+        PHPhotoLibrary.shared().register(self)
+    }
+
+    deinit {
+        PHPhotoLibrary.shared().unregisterChangeObserver(self)
+    }
+
+    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        let callback = onLibraryChange
+        Task { @MainActor in
+            callback()
+        }
+    }
+}
+
 @Observable
 @MainActor
 final class SavedRecordingsStore {
@@ -230,6 +258,7 @@ final class SavedRecordingsStore {
     }
 
     private(set) var recordings: [SavedRecording] = []
+    private(set) var removedVideoTranscripts: [OrphanedTakeTranscript] = []
     private(set) var authorizationState: SavedRecordingsAuthorizationState = .notDetermined
     private(set) var isLoading = false
     private(set) var isDeleting = false
@@ -248,6 +277,11 @@ final class SavedRecordingsStore {
     )
     @ObservationIgnored private var hydrationInFlight: Set<String> = []
     @ObservationIgnored private var hydrationEpoch: UInt64 = 0
+    @ObservationIgnored private var photoObserver: PhotoLibraryChangeObserverBridge?
+    @ObservationIgnored private var photoObserverReferenceCount: Int = 0
+    @ObservationIgnored private var photoChangeRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var activeEditPrepareTask: Task<URL, Error>?
+    @ObservationIgnored private var activeEditSaveTask: Task<SavedRecording, Error>?
 
     init(
         defaults: UserDefaults = .standard,
@@ -284,44 +318,133 @@ final class SavedRecordingsStore {
 
     var hasRememberedRecordings: Bool { !recordedAssetIdentifiers.isEmpty }
 
+    /// Reloads remembered recording identifiers persisted by any `CaptureController` / `SavedRecordingsStore`
+    /// sharing `defaults` so newly saved takes appear immediately in the Review tab (`SCC-03`).
+    func reloadRememberedIdentifiersFromDefaults() {
+        let persisted = defaults.stringArray(forKey: defaultsKey) ?? []
+        recordedAssetIdentifiers = Self.normalizedIdentifiers(
+            persisted,
+            limit: Constants.maximumRememberedRecordings
+        )
+    }
+
     func remember(assetIdentifier: String) {
         guard !assetIdentifier.isEmpty else { return }
+        let persisted = defaults.stringArray(forKey: defaultsKey) ?? recordedAssetIdentifiers
         recordedAssetIdentifiers = Self.normalizedIdentifiers(
-            [assetIdentifier] + recordedAssetIdentifiers,
+            [assetIdentifier] + persisted,
             limit: Constants.maximumRememberedRecordings
         )
         defaults.set(recordedAssetIdentifiers, forKey: defaultsKey)
     }
 
-    func loadRecordings() async {
+    /// Ref-counted observer lifecycle so Photos changes during filming on another tab never trigger
+    /// thumbnail fetches or spinner resets while the gallery is unmounted (`PERF-P1-4`).
+    func beginObservingPhotoLibrary() {
+        photoObserverReferenceCount += 1
+        if authorizationState == .ready || authorizationState == .limited {
+            ensurePhotoLibraryObserverRegistered()
+        }
+    }
+
+    func endObservingPhotoLibrary() {
+        photoObserverReferenceCount = max(0, photoObserverReferenceCount - 1)
+        if photoObserverReferenceCount == 0 {
+            photoChangeRefreshTask?.cancel()
+            photoChangeRefreshTask = nil
+            photoObserver = nil
+        }
+    }
+
+    /// Pure classification helper enforcing `FAIL-8`:
+    /// - Under `.limited` access, unreturned `PHAsset` IDs are **never** pruned or classified as removed
+    ///   because Photos withholds unselected assets from fetches.
+    /// - Under `.ready` (`.authorized`) access, remembered IDs absent from Photos that still have a
+    ///   local transcript sidecar are surfaced as `"Video Removed from Photos (Transcript Available)"`.
+    nonisolated static func classifyMissingAssets(
+        rememberedIdentifiers: [String],
+        fetchedIdentifiers: Set<String>,
+        authorizationState: SavedRecordingsAuthorizationState,
+        hasSidecar: (String) -> Bool
+    ) -> (removedWithTranscript: [String], shouldPruneUnreturnedSidecars: Bool) {
+        guard authorizationState == .ready else {
+            return ([], false)
+        }
+        var removedWithTranscript: [String] = []
+        for identifier in rememberedIdentifiers where !fetchedIdentifiers.contains(identifier) {
+            if hasSidecar(identifier) {
+                removedWithTranscript.append(identifier)
+            }
+        }
+        return (removedWithTranscript, false)
+    }
+
+    private func ensurePhotoLibraryObserverRegistered() {
+        guard loadsFromPhotos, photoObserverReferenceCount > 0, photoObserver == nil else { return }
+        photoObserver = PhotoLibraryChangeObserverBridge { [weak self] in
+            self?.schedulePhotoLibraryChangeRefresh()
+        }
+    }
+
+    private func schedulePhotoLibraryChangeRefresh() {
+        guard photoObserverReferenceCount > 0 else { return }
+        photoChangeRefreshTask?.cancel()
+        photoChangeRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self, self.photoObserverReferenceCount > 0 else { return }
+            await self.refreshIfAuthorized()
+        }
+    }
+
+    func removeOrphanedTranscript(assetIdentifier: String) {
+        removedVideoTranscripts.removeAll { $0.assetIdentifier == assetIdentifier }
+        forget(assetIdentifiers: [assetIdentifier])
+    }
+
+    func loadRecordings(showLoadingIndicator: Bool? = nil) async {
         guard loadsFromPhotos, !isLoading, !isDeleting, !isEditing else { return }
-        isLoading = true
-        defer { isLoading = false }
+        let shouldShowSpinner = showLoadingIndicator ?? recordings.isEmpty
+        if shouldShowSpinner {
+            isLoading = true
+        }
+        defer {
+            if shouldShowSpinner {
+                isLoading = false
+            }
+        }
+
+        reloadRememberedIdentifiersFromDefaults()
 
         let status = await Self.requestReadAuthorization()
         guard !Task.isCancelled else { return }
         switch status {
         case .authorized:
             authorizationState = .ready
+            ensurePhotoLibraryObserverRegistered()
         case .limited:
             authorizationState = .limited
+            ensurePhotoLibraryObserverRegistered()
         case .denied, .restricted:
             authorizationState = .denied
             recordings = []
+            removedVideoTranscripts = []
             return
         case .notDetermined:
             authorizationState = .notDetermined
             recordings = []
+            removedVideoTranscripts = []
             return
         @unknown default:
             authorizationState = .denied
             recordings = []
+            removedVideoTranscripts = []
             return
         }
 
         let identifiers = recordedAssetIdentifiers
         guard !identifiers.isEmpty else {
             recordings = []
+            removedVideoTranscripts = []
             return
         }
 
@@ -332,12 +455,24 @@ final class SavedRecordingsStore {
             assetsByIdentifier[asset.localIdentifier] = asset
         }
 
+        let existingByID = Dictionary(
+            recordings.map { ($0.assetIdentifier, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
         var loaded: [SavedRecording] = []
         loaded.reserveCapacity(assetsByIdentifier.count)
         for identifier in identifiers {
             guard !Task.isCancelled,
-                  let asset = assetsByIdentifier[identifier],
-                  let thumbnail = await Self.requestThumbnail(for: asset) else { continue }
+                  let asset = assetsByIdentifier[identifier] else { continue }
+            let thumbnail: UIImage
+            if let cached = existingByID[identifier] {
+                thumbnail = cached.thumbnail
+            } else if let fetched = await Self.requestThumbnail(for: asset) {
+                thumbnail = fetched
+            } else {
+                continue
+            }
             loaded.append(
                 SavedRecording(
                     assetIdentifier: identifier,
@@ -348,19 +483,89 @@ final class SavedRecordingsStore {
             )
         }
         recordings = loaded
+
+        let fetchedSet = Set(assetsByIdentifier.keys)
+        let authState = authorizationState
+        if authState == .ready {
+            let persistence = sidecarPersistence
+            let options = cachedRoughCutOptions
+            let queue = sidecarHydrationQueue
+            let orphaned: [OrphanedTakeTranscript] = await withCheckedContinuation { continuation in
+                queue.async {
+                    let classification = Self.classifyMissingAssets(
+                        rememberedIdentifiers: identifiers,
+                        fetchedIdentifiers: fetchedSet,
+                        authorizationState: authState,
+                        hasSidecar: { persistence.exists(for: $0) }
+                    )
+                    var results: [OrphanedTakeTranscript] = []
+                    for identifier in classification.removedWithTranscript {
+                        if let record = persistence.load(for: identifier) {
+                            let meta = SidecarBadgeMetadata.from(record: record, options: options)
+                            results.append(OrphanedTakeTranscript(assetIdentifier: identifier, metadata: meta))
+                        }
+                    }
+                    continuation.resume(returning: results)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            for item in orphaned {
+                sidecarMetadataByAssetID[item.assetIdentifier] = item.metadata
+            }
+            removedVideoTranscripts = orphaned
+        } else {
+            // Under `.limited`, never prune or mark unreturned sidecars as removed.
+            removedVideoTranscripts = []
+        }
     }
 
     func refreshIfAuthorized() async {
         guard loadsFromPhotos, !isDeleting, !isEditing else { return }
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         guard status == .authorized || status == .limited else { return }
-        await loadRecordings()
+        await loadRecordings(showLoadingIndicator: false)
     }
 
     func videoAsset(for recording: SavedRecording) async -> SavedRecordingVideoAsset? {
         let result = PHAsset.fetchAssets(withLocalIdentifiers: [recording.assetIdentifier], options: nil)
         guard let asset = result.firstObject, asset.mediaType == .video else { return nil }
         return await Self.requestVideoAsset(for: asset)
+    }
+
+    /// Store-owned video edit preparation task that survives view dismissal cleanly (`FAIL-8`).
+    func runPrepareEdit(for recording: SavedRecording) async throws -> URL {
+        if let existing = activeEditPrepareTask {
+            return try await existing.value
+        }
+        let task = Task<URL, Error> { @MainActor [weak self] in
+            guard let self else { throw SavedRecordingsEditError.exportUnavailable }
+            defer { self.activeEditPrepareTask = nil }
+            return try await self.beginEditing(recording)
+        }
+        activeEditPrepareTask = task
+        return try await task.value
+    }
+
+    /// Store-owned edited video save task that completes Photos persistence and cleans up temporary
+    /// workspaces even if the presenting view or tab switches mid-save (`FAIL-8`).
+    func runSaveEditedRecording(
+        at editedURL: URL,
+        sourceWorkspaceURL: URL
+    ) async throws -> SavedRecording {
+        if let existing = activeEditSaveTask {
+            return try await existing.value
+        }
+        let task = Task<SavedRecording, Error> { @MainActor [weak self] in
+            defer {
+                Self.removeTemporaryVideo(at: sourceWorkspaceURL)
+                Self.removeTemporaryVideo(at: editedURL)
+                self?.activeEditSaveTask = nil
+            }
+            guard let self else { throw SavedRecordingsEditError.saveFailed("Store released.") }
+            return try await self.saveEditedRecording(at: editedURL)
+        }
+        activeEditSaveTask = task
+        return try await task.value
     }
 
     func beginEditing(_ recording: SavedRecording) async throws -> URL {

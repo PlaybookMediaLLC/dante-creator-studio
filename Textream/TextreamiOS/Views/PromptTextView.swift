@@ -283,7 +283,8 @@ struct PromptTextView: UIViewRepresentable {
                 parent.lineSpacingOverride.map { String(format: "%.2f", $0) } ?? "d",
                 parent.paragraphSpacingOverride.map { String(format: "%.2f", $0) } ?? "d",
                 String(parent.centerText),
-                String(!parent.phoneticHints.isEmpty)
+                String(!parent.phoneticHints.isEmpty),
+                String(UIAccessibility.isDarkerSystemColorsEnabled)
             ].joined(separator: "|")
             let promptChanged = lastPrompt != parent.prompt
             let textChanged = lastPrompt?.text != parent.prompt.text
@@ -681,9 +682,10 @@ struct PromptTextView: UIViewRepresentable {
             }
 
             if readNSRange.length > 0 {
+                let readAlpha: CGFloat = UIAccessibility.isDarkerSystemColorsEnabled ? 0.60 : 0.45
                 result.addAttribute(
                     .foregroundColor,
-                    value: parent.textColor.withAlphaComponent(0.3),
+                    value: parent.textColor.withAlphaComponent(readAlpha),
                     range: readNSRange
                 )
                 if let activeNSRange {
@@ -720,9 +722,10 @@ struct PromptTextView: UIViewRepresentable {
                 // Read portion
                 let readOverlapEnd = min(emEnd, readEnd)
                 if emStart < readOverlapEnd {
+                    let readAlpha: CGFloat = UIAccessibility.isDarkerSystemColorsEnabled ? 0.60 : 0.45
                     result.addAttribute(
                         .foregroundColor,
-                        value: resolvedEmphasis.withAlphaComponent(0.35),
+                        value: resolvedEmphasis.withAlphaComponent(readAlpha),
                         range: NSRange(location: emStart, length: readOverlapEnd - emStart)
                     )
                 }

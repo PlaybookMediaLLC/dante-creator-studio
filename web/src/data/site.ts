@@ -107,7 +107,7 @@ export const PLATFORMS: PlatformAvailability[] = [
       'Optional offline speech models (Apple Silicon recommended)',
       'Take Summary with .fcpxml, .edl, .csv, .srt & .vtt exports',
       'OBS WebSocket v5: prompter starts when OBS records',
-      'Remote Connection & Director Mode in any browser on your Wi-Fi',
+      'Browser Monitor & Director Console in any browser on your Wi-Fi',
       'Hidden from screen sharing by default',
       'No accounts, no telemetry, no watermarks',
     ],

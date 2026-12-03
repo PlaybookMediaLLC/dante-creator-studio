@@ -1265,4 +1265,34 @@ final class StudioRemoteV2ProtocolTests: XCTestCase {
             XCTFail("Expected valid rich script payload, got error: \(error)")
         }
     }
+
+    func testDirectorServerSanitizesMarkerLabelsAndValidatesSpeedDeltas() {
+        // SEC-3: strip XML, control, bidi, and CSV formula prefixes; bound to <= 80 UTF-8 bytes
+        XCTAssertEqual(DirectorServer.sanitizedMarkerLabel("Good Take 1"), "Good Take 1")
+        XCTAssertEqual(DirectorServer.sanitizedMarkerLabel("=CMD|' /C calc'!A0"), "CMD|' /C calc'!A0".replacingOccurrences(of: "'", with: ""))
+        XCTAssertEqual(DirectorServer.sanitizedMarkerLabel("+-@<script>Alert</script>\u{202E}X"), "scriptAlert/scriptX")
+        XCTAssertNil(DirectorServer.sanitizedMarkerLabel("   ==--@@   "))
+        let longLabel = String(repeating: "a", count: 120)
+        XCTAssertEqual(DirectorServer.sanitizedMarkerLabel(longLabel)?.utf8.count, 80)
+
+        // SEC-3: reject NaN, infinity, zero, and out-of-range speed deltas
+        XCTAssertNil(DirectorServer.validatedSpeedDelta(.nan))
+        XCTAssertNil(DirectorServer.validatedSpeedDelta(.infinity))
+        XCTAssertNil(DirectorServer.validatedSpeedDelta(-.infinity))
+        XCTAssertNil(DirectorServer.validatedSpeedDelta(0.0))
+        XCTAssertNil(DirectorServer.validatedSpeedDelta(9.5))
+        XCTAssertNil(DirectorServer.validatedSpeedDelta(-8.1))
+        XCTAssertEqual(DirectorServer.validatedSpeedDelta(0.5), 0.5)
+        XCTAssertEqual(DirectorServer.validatedSpeedDelta(-8.0), -8.0)
+
+        // Verify Browser Monitor and Director Console HTML contain hardened elements
+        let browserHTML = BrowserServer.generateHTML(wsPort: 7374, authToken: "tok123")
+        XCTAssertTrue(browserHTML.contains("id=\"disconnect-banner\""))
+        XCTAssertTrue(browserHTML.contains("AUTH_TOKEN='tok123'"))
+
+        let directorHTML = DirectorServer.generateHTML(wsPort: 7576, authToken: "dir123")
+        XCTAssertTrue(directorHTML.contains("Dante Director Console"))
+        XCTAssertTrue(directorHTML.contains("btn-prev-page"))
+        XCTAssertTrue(directorHTML.contains("btn-marker"))
+    }
 }

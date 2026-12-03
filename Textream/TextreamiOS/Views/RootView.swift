@@ -3,11 +3,42 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+enum IOSStudioStage: String, CaseIterable, Identifiable, Sendable {
+    case write
+    case rehearse
+    case film
+    case review
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .write:    return "Write"
+        case .rehearse: return "Rehearse"
+        case .film:     return "Film"
+        case .review:   return "Review"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .write:    return "square.and.pencil"
+        case .rehearse: return "waveform"
+        case .film:     return "video.fill"
+        case .review:   return "film.stack"
+        }
+    }
+}
+
 struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Bindable var model: AppModel
+    @State private var activeStage: IOSStudioStage = .write
+    @State private var reviewRecordingsStore = SavedRecordingsStore()
+    @State private var isShowingPaceCalibration = false
     @State private var floatingActionOverlayHeight = RootFloatingActionLayout.fallbackOverlayHeight
     @State private var isShowingExpandedScriptEditor = false
     @State private var isInlineScriptEditorFocused = false
@@ -69,47 +100,15 @@ struct RootView: View {
                     .ignoresSafeArea()
 
                 if let foldLayout {
+                    // Hardware foldables bypass bottom tab chrome to keep PromptFoldLayout intact (`UX-7`).
                     foldedLayout(foldLayout)
-                } else if geometry.size.width > 700 || geometry.size.width > geometry.size.height * 1.35 {
-                    VStack(spacing: 16) {
-                        header
-
-                        HStack(spacing: 16) {
-                            editorPanel
-                            landscapeSetupColumn
-                                .frame(width: min(390, geometry.size.width * 0.42))
+                        .accessibilityAction(.magicTap) {
+                            toggleIOSTableRead()
                         }
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 14)
+                } else if horizontalSizeClass == .regular && geometry.size.width > 700 {
+                    iPadSplitWorkspace(geometry: geometry)
                 } else {
-                    ZStack(alignment: .bottom) {
-                        ScrollView {
-                            VStack(spacing: 16) {
-                                header
-
-                                editorPanel
-                                    .frame(minHeight: max(280, min(380, geometry.size.height * 0.42)))
-
-                                setupPanel
-                            }
-                            .padding(.horizontal, 18)
-                            .padding(.top, 12)
-                            .padding(
-                                .bottom,
-                                RootFloatingActionLayout.contentBottomClearance(
-                                    measuredOverlayHeight: floatingActionOverlayHeight
-                                )
-                            )
-                        }
-                        .scrollDismissesKeyboard(.interactively)
-                        .scrollIndicators(.hidden)
-
-                        floatingStartAction(
-                            horizontalPadding: 18,
-                            bottomPadding: RootFloatingActionLayout.portraitBottomPadding
-                        )
-                    }
+                    iPhoneTabbedWorkspace(geometry: geometry)
                 }
             }
         }
@@ -127,13 +126,482 @@ struct RootView: View {
             }
             .ignoresSafeArea(.keyboard)
         }
-        let withPrimarySheets = withPrimaryPresentationModifiers(
-            baseContent.accessibilityAction(.magicTap) {
-                toggleIOSTableRead()
+        .onChange(of: activeStage) { _, newStage in
+            handleStageTransition(to: newStage)
+        }
+        .onChange(of: model.isShowingSession) { wasShowing, isShowing in
+            if wasShowing && !isShowing {
+                Task { await reviewRecordingsStore.refreshIfAuthorized() }
             }
-        )
+        }
+        .sheet(isPresented: $isShowingPaceCalibration) {
+            PaceCalibrationSheet(model: model)
+        }
+        let withPrimarySheets = withPrimaryPresentationModifiers(baseContent)
         let withSynthesisSheets = withSynthesisPresentationModifiers(withPrimarySheets)
         return withSpeakabilityModifiers(withSynthesisSheets)
+    }
+
+    private func handleStageTransition(to newStage: IOSStudioStage) {
+        isInlineScriptEditorFocused = false
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
+        if newStage == .film {
+            if tableRead.isPlaying || tableRead.isSynthesizing {
+                tableRead.handoffToTeleprompter {}
+            }
+        } else if newStage == .review {
+            tableRead.stop()
+            Task { await reviewRecordingsStore.refreshIfAuthorized() }
+        }
+    }
+
+    private func iPhoneTabbedWorkspace(geometry: GeometryProxy) -> some View {
+        TabView(selection: $activeStage) {
+            // Write tab
+            ScrollView {
+                VStack(spacing: 14) {
+                    header
+                    editorPanel
+                        .frame(minHeight: max(300, geometry.size.height * 0.52))
+                    writeStageQuickFooter
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 18)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .scrollIndicators(.hidden)
+            .background(AppBackground().ignoresSafeArea())
+            .accessibilityAction(.magicTap) {
+                toggleIOSTableRead()
+            }
+            .tabItem {
+                Label(IOSStudioStage.write.label, systemImage: IOSStudioStage.write.systemImage)
+            }
+            .tag(IOSStudioStage.write)
+            .accessibilityIdentifier("iosTabWrite")
+
+            // Rehearse tab
+            rehearseStageView
+                .background(AppBackground().ignoresSafeArea())
+                .accessibilityAction(.magicTap) {
+                    toggleIOSTableRead()
+                }
+                .tabItem {
+                    Label(IOSStudioStage.rehearse.label, systemImage: IOSStudioStage.rehearse.systemImage)
+                }
+                .tag(IOSStudioStage.rehearse)
+                .accessibilityIdentifier("iosTabRehearse")
+
+            // Film tab — Preflight setup screen ONLY (never auto-launches camera on tab tap, `UX-7`)
+            filmPreflightStageView
+                .background(AppBackground().ignoresSafeArea())
+                .tabItem {
+                    Label(IOSStudioStage.film.label, systemImage: IOSStudioStage.film.systemImage)
+                }
+                .tag(IOSStudioStage.film)
+                .accessibilityIdentifier("iosTabFilm")
+
+            // Review tab — Top-level SavedRecordingsGallery with zero camera activation
+            SavedRecordingsGallery(
+                store: reviewRecordingsStore,
+                roughCutOptions: model.roughCutOptions,
+                presentationMode: .tab
+            )
+            .tabItem {
+                Label(IOSStudioStage.review.label, systemImage: IOSStudioStage.review.systemImage)
+            }
+            .tag(IOSStudioStage.review)
+            .accessibilityIdentifier("iosTabReview")
+        }
+        .tint(palette.accent)
+    }
+
+    private func iPadSplitWorkspace(geometry: GeometryProxy) -> some View {
+        NavigationSplitView {
+            List {
+                Section("Stages") {
+                    ForEach(IOSStudioStage.allCases) { stage in
+                        Button {
+                            withAnimation(reduceMotion ? nil : .snappy) {
+                                activeStage = stage
+                            }
+                        } label: {
+                            Label(stage.label, systemImage: stage.systemImage)
+                                .font(.subheadline.weight(activeStage == stage ? .semibold : .regular))
+                                .foregroundStyle(activeStage == stage ? palette.accentText : palette.textPrimary)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(activeStage == stage ? .isSelected : [])
+                        .accessibilityIdentifier("ipadStageRow_\(stage.rawValue)")
+                    }
+                }
+
+                Section("Scripts") {
+                    ForEach(model.scripts.prefix(12)) { script in
+                        let isCurrent = script.id == model.selectedScriptID
+                        Button {
+                            model.selectScript(script)
+                            if activeStage == .review {
+                                activeStage = .write
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: isCurrent ? "doc.text.fill" : "doc.text")
+                                    .foregroundStyle(isCurrent ? palette.accentText : palette.textSecondary)
+                                Text(script.displayTitle)
+                                    .font(.subheadline.weight(isCurrent ? .semibold : .regular))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        model.isShowingLibrary = true
+                    } label: {
+                        Label("All Scripts & Trash…", systemImage: "square.grid.2x2")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.accentText)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .navigationTitle(DanteAppLinks.shortName)
+            .listStyle(.sidebar)
+        } detail: {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Label(activeStage.label, systemImage: activeStage.systemImage)
+                        .font(.headline)
+                        .foregroundStyle(palette.textPrimary)
+
+                    Spacer(minLength: 8)
+                    studioRemoteButton
+                    quickComposeButton
+                    settingsButton
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+                .background(palette.surface)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(palette.borderSubtle).frame(height: 1)
+                }
+
+                Group {
+                    switch activeStage {
+                    case .write:
+                        VStack(spacing: 14) {
+                            editorPanel
+                            writeStageQuickFooter
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 14)
+                        .accessibilityAction(.magicTap) {
+                            toggleIOSTableRead()
+                        }
+                    case .rehearse:
+                        rehearseStageView
+                            .accessibilityAction(.magicTap) {
+                                toggleIOSTableRead()
+                            }
+                    case .film:
+                        filmPreflightStageView
+                    case .review:
+                        SavedRecordingsGallery(
+                            store: reviewRecordingsStore,
+                            roughCutOptions: model.roughCutOptions,
+                            presentationMode: .tab
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(AppBackground().ignoresSafeArea())
+            }
+        }
+    }
+
+    private var writeStageQuickFooter: some View {
+        HStack(spacing: 10) {
+            Button {
+                activeStage = .rehearse
+            } label: {
+                Label("Rehearse", systemImage: "waveform")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                activeStage = .film
+            } label: {
+                Label("Film Preflight →", systemImage: "video.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("iosWriteAdvanceToFilmButton")
+        }
+    }
+
+    private var rehearseStageView: some View {
+        let issueCount = speakabilityReport.diagnostics.count
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if horizontalSizeClass != .regular {
+                    header
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Rehearse Your Delivery", systemImage: "waveform")
+                        .font(.headline)
+                        .foregroundStyle(palette.textPrimary)
+                    Text("Check speakability, listen to an audio Table Read, practice cues and pronunciations, and calibrate your natural WPM before filming.")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+
+                VStack(spacing: 10) {
+                    Button {
+                        toggleIOSTableRead()
+                    } label: {
+                        HStack {
+                            Label(
+                                (tableRead.isPlaying || tableRead.isSynthesizing) ? "Stop Table Read" : "Play Audio Table Read",
+                                systemImage: (tableRead.isPlaying || tableRead.isSynthesizing) ? "stop.circle.fill" : "headphones"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if tableRead.isSynthesizing {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                        .foregroundStyle(palette.textPrimary)
+                        .padding(.horizontal, 14)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!model.canStart)
+                    .accessibilityIdentifier("iosRehearseTableReadButton")
+
+                    Button {
+                        inspectedDiagnostic = nil
+                        isShowingSpeakabilitySheet = true
+                    } label: {
+                        HStack {
+                            Label(
+                                issueCount == 0 ? "Speakability: Reads Smoothly" : "Speakability: \(issueCount) \(issueCount == 1 ? "line" : "lines") to review",
+                                systemImage: issueCount == 0 ? "checkmark.seal.fill" : "exclamationmark.bubble.fill"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(issueCount == 0 ? palette.statusSuccess : palette.statusWarningText)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.textTertiary)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("iosRehearseSpeakabilityButton")
+
+                    Button {
+                        tableRead.stop()
+                        model.isShowingPronunciationEditor = true
+                    } label: {
+                        HStack {
+                            Label("Pronunciation Dictionary", systemImage: "character.book.closed")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.textTertiary)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("iosRehearsePronunciationsButton")
+
+                    Button {
+                        tableRead.stop()
+                        model.isShowingRehearsalStudio = true
+                    } label: {
+                        HStack {
+                            Label("Practice Rehearsal Studio", systemImage: "person.2.wave.2")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.textTertiary)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!model.canStart)
+                    .accessibilityIdentifier("iosRehearsePracticeStudioButton")
+
+                    Button {
+                        tableRead.stop()
+                        model.isShowingVoiceoverStudio = true
+                    } label: {
+                        HStack {
+                            Label("Voiceover Studio", systemImage: "waveform.and.person.filled")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.textTertiary)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!model.canStart)
+                    .accessibilityIdentifier("iosRehearseVoiceoverStudioButton")
+
+                    Button {
+                        isShowingPaceCalibration = true
+                    } label: {
+                        HStack {
+                            Label(
+                                model.hasCalibratedPace
+                                    ? "Speaking Pace: \(model.effectiveBaselineWPM) WPM (Recalibrate)"
+                                    : "Calibrate Speaking Pace (30s)",
+                                systemImage: "gauge.with.needle"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.textTertiary)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("iosRehearseCalibratePaceButton")
+
+                    Button {
+                        activeStage = .film
+                    } label: {
+                        Label("Ready to Film →", systemImage: "video.fill")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .background(palette.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                    .accessibilityIdentifier("iosRehearseAdvanceToFilmButton")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private var filmPreflightStageView: some View {
+        ZStack(alignment: .bottom) {
+            ScrollView {
+                VStack(spacing: 14) {
+                    if horizontalSizeClass != .regular {
+                        header
+                    }
+                    setupPanel
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(
+                    .bottom,
+                    RootFloatingActionLayout.contentBottomClearance(
+                        measuredOverlayHeight: floatingActionOverlayHeight
+                    )
+                )
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .scrollIndicators(.hidden)
+
+            floatingStartAction(
+                horizontalPadding: 16,
+                bottomPadding: RootFloatingActionLayout.portraitBottomPadding
+            )
+        }
     }
 
     private func withPrimaryPresentationModifiers<Content: View>(_ content: Content) -> some View {
@@ -353,14 +821,22 @@ struct RootView: View {
                     isFormatDisabled: !canFormatScript,
                     includePronunciationHints: $model.speakabilityIncludePronunciationHints,
                     onSelectDiagnostic: { diagnostic in
+                        activeStage = .write
                         inspectedDiagnostic = diagnostic
-                        speakabilityFocusRequest = SpeakabilityFocusRequest(
+                        let request = SpeakabilityFocusRequest(
                             utf16Range: diagnostic.utf16Range,
                             diagnosticHeadline: diagnostic.headline
                         )
+                        DispatchQueue.main.async {
+                            speakabilityFocusRequest = request
+                        }
                     },
                     onFormat: {
-                        triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
+                        activeStage = .write
+                        let selection = capturedSelectionRange
+                        DispatchQueue.main.async {
+                            triggerFormatForTeleprompter(explicitSelection: selection)
+                        }
                     },
                     onOpenSettings: {
                         openSettingsAfterSpeakabilityDismiss = true
@@ -491,7 +967,6 @@ struct RootView: View {
                         headerTitle
                         Spacer(minLength: 6)
                         studioRemoteButton
-                        themeToggleButton
                         quickComposeButton
                         libraryButton
                         settingsButton
@@ -526,7 +1001,6 @@ struct RootView: View {
 
                     Spacer(minLength: 8)
                     studioRemoteButton
-                    themeToggleButton
                     quickComposeButton
                     libraryButton
                     settingsButton
@@ -566,7 +1040,7 @@ struct RootView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Mac Studio Remote")
+        .accessibilityLabel("iOS Studio Remote")
         .accessibilityValue(isConnected ? "Connected to \(hostName ?? "Mac")" : "Not connected")
         .accessibilityIdentifier("studioRemoteButton")
     }
@@ -606,6 +1080,8 @@ struct RootView: View {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(palette.borderSubtle, lineWidth: 1)
                 )
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Theme: \(model.appAppearance.label)")
@@ -626,6 +1102,8 @@ struct RootView: View {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(palette.borderSubtle, lineWidth: 1)
                 )
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Quick compose script")
@@ -646,6 +1124,8 @@ struct RootView: View {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(palette.borderSubtle, lineWidth: 1)
                 )
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Script library")
@@ -665,6 +1145,8 @@ struct RootView: View {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(palette.borderSubtle, lineWidth: 1)
                 )
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Settings")
@@ -727,6 +1209,8 @@ struct RootView: View {
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(palette.textTertiary)
                     }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
@@ -749,7 +1233,7 @@ struct RootView: View {
                             let fits = metrics.estimatedSeconds <= targetSeconds
                             Text(fits ? "Fits \(targetSeconds)s" : "+\(metrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s")
                                 .font(.caption2.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(fits ? palette.statusSuccess : palette.statusWarning)
+                                .foregroundStyle(fits ? palette.statusSuccess : palette.statusWarningText)
                         }
                     }
                 }
@@ -833,8 +1317,8 @@ struct RootView: View {
                                     }
                                 }
                                 .foregroundStyle(isCurrent ? palette.textPrimary : palette.textSecondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
                                 .background(
                                     isCurrent ? palette.activeTabBackground : palette.canvasBackground,
                                     in: Capsule()
@@ -843,6 +1327,8 @@ struct RootView: View {
                                     Capsule()
                                         .strokeBorder(isCurrent ? palette.accent.opacity(0.6) : palette.borderSubtle, lineWidth: 1)
                                 )
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
@@ -856,6 +1342,8 @@ struct RootView: View {
                                 .frame(width: 24, height: 24)
                                 .background(palette.canvasBackground, in: Circle())
                                 .overlay(Circle().strokeBorder(palette.borderSubtle, lineWidth: 1))
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Add page")
@@ -1497,6 +1985,7 @@ struct RootView: View {
                         formatForTeleprompterButton(compact: true)
                     }
                     HStack(spacing: 8) {
+                        iosSnippetsButton(compact: false)
                         iosTableReadButton(compact: false)
                         iosAudioStudioMenu(compact: false)
                         Spacer(minLength: 4)
@@ -1814,7 +2303,7 @@ struct RootView: View {
                             } label: {
                                 Label(preset.shortName, systemImage: preset.systemImage)
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
+                                    .foregroundStyle(isSelected ? palette.accentText : palette.textSecondary)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(
@@ -1825,6 +2314,8 @@ struct RootView: View {
                                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                                             .strokeBorder(isSelected ? palette.accent.opacity(0.65) : palette.borderSubtle, lineWidth: 1)
                                     }
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("creatorPreset_\(preset.id.rawValue)")

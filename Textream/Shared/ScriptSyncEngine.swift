@@ -500,15 +500,22 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
 
     nonisolated static func isPreviewOrTestEnvironment() -> Bool {
         let env = ProcessInfo.processInfo.environment
-        if env["XCTestConfigurationFilePath"] != nil || env["DANTE_DISABLE_CLOUDKIT"] == "1" {
+        if env["XCTestConfigurationFilePath"] != nil {
             return true
         }
         #if DEBUG
+        if env["DANTE_DISABLE_CLOUDKIT"] == "1" {
+            return true
+        }
         let args = ProcessInfo.processInfo.arguments
         let previewFlags: Set<String> = [
             "-DanteThemeDark",
             "-DanteThemeLight",
             "-DanteSeedDemoScripts",
+            "-DanteResetOnboarding",
+            "-DanteSkipOnboarding",
+            "-DanteInitialStage",
+            "-DanteClassicMode",
             "-TextreamGalleryPreview",
             "-TextreamSettingsPreview",
             "-TextreamPromptPreview",
@@ -1028,6 +1035,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         record["createdAt"] = script.createdAt as CKRecordValue
         record["updatedAt"] = script.updatedAt as CKRecordValue
         record["deletedAt"] = script.deletedAt as CKRecordValue?
+        record["purgedAt"] = script.purgedAt as CKRecordValue?
     }
 
     private nonisolated struct BoundedHookVariantsPayload: Decodable {
@@ -1108,6 +1116,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         let createdAt = record["createdAt"] as? Date ?? Date()
         let updatedAt = record["updatedAt"] as? Date ?? createdAt
         let deletedAt = record["deletedAt"] as? Date
+        let purgedAt = record["purgedAt"] as? Date
         return DanteScript(
             id: id,
             title: title,
@@ -1125,7 +1134,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             speakerVoiceAssignments: speakerAssignments,
             linkedVariantGroupID: linkedVariantGroupID,
             hookVariants: hookVariants,
-            activeHookVariantIndex: activeHookVariantIndex
+            activeHookVariantIndex: activeHookVariantIndex,
+            purgedAt: purgedAt
         )
     }
 

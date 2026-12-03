@@ -385,6 +385,39 @@ class CLIGitHooksAndHarnessTests(unittest.TestCase):
         # Smoke-check cli_main exit code 0 on real repo static check
         self.assertEqual(cli_main(["--quiet-on-pass", "static"]), 0)
 
+    def test_swift_debug_flag_guard_rejects_negated_disjunction_else_and_comment_bypass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_dir = root / "Textream" / "Textream"
+            app_dir.mkdir(parents=True)
+            (app_dir / "Good.swift").write_text(
+                "#if DEBUG\nlet ok = \"-DanteSkipOnboarding\"\n#endif\n"
+                "#if DEBUG && os(macOS)\nlet ok2 = \"-DanteClassicMode\"\n#endif\n",
+                encoding="utf-8",
+            )
+            good_res = check_swift_safety_and_concurrency(repo_root=root, budgets=load_budgets())
+            self.assertTrue(good_res.passed, f"Expected valid #if DEBUG guards to pass: {good_res.errors}")
+
+            (app_dir / "Bad.swift").write_text(
+                "#if !DEBUG\nlet a = \"-DanteSkipOnboarding\"\n#endif\n"
+                "#if DEBUG || RELEASE\nlet b = \"-DanteResetOnboarding\"\n#endif\n"
+                "#if DEBUG\nlet ok = true\n#else\nlet c = \"-DanteClassicMode\"\n#endif\n"
+                "/*\n#if DEBUG\n*/\nlet d = \"-DanteLegacyLayout\"\n",
+                encoding="utf-8",
+            )
+            (app_dir / "BadNegated.swift").write_text(
+                "#if !(DEBUG && os(macOS))\nlet e = \"-DanteSkipOnboarding\"\n#endif\n",
+                encoding="utf-8",
+            )
+            bad_res = check_swift_safety_and_concurrency(repo_root=root, budgets=load_budgets())
+            self.assertFalse(bad_res.passed)
+            joined = "\n".join(bad_res.errors)
+            self.assertIn("-DanteSkipOnboarding", joined)
+            self.assertIn("-DanteResetOnboarding", joined)
+            self.assertIn("-DanteClassicMode", joined)
+            self.assertIn("-DanteLegacyLayout", joined)
+            self.assertIn("BadNegated.swift", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

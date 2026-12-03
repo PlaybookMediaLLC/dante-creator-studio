@@ -473,7 +473,7 @@ class SwiftPMResolutionTests(unittest.TestCase):
             (ROOT / ".github/workflows/release.yml", 2, 4),
             (ROOT / ".github/workflows/capture-screenshots.yml", 2, 2),
             (ROOT / ".github/workflows/desktop-bench.yml", 2, 1),
-            (ROOT / ".github/workflows/ci-apple.yml", 3, 5),
+            (ROOT / ".github/workflows/ci-apple.yml", 3, 6),
             (ROOT / ".github/workflows/ci-build-test.yml", 1, 4),
             (ROOT / ".github/workflows/ios-tests.yml", 1, 1),
         ]

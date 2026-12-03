@@ -167,20 +167,30 @@ final class TableReadController {
         isSynthesizing = false
         isPlaying = false
         isPaused = false
+        isHandoffPending = false
+        pendingHandoffCallbacks.removeAll()
         activeHighlightRange = nil
         statusMessage = nil
         releaseLeaseIfHeld()
     }
 
+    private(set) var isHandoffPending: Bool = false
+    @ObservationIgnored private var pendingHandoffCallbacks: [@MainActor () -> Void] = []
+
     /// Deterministic Table-Read -> Teleprompter human-read handshake (`#96`, `#101a`):
     /// stops playback while keeping `AudioInputGate` CLOSED, drains the hardware acoustic tail,
     /// clears editor highlight, releases the lease, and invokes `onReadyForTeleprompter` ONLY
     /// after isolation drain completes (zero Smart Follow creep).
+    /// Coalesces double-triggered calls during an active drain window (`PERF-P1-3`).
     func handoffToTeleprompter(onReadyForTeleprompter: @escaping @MainActor () -> Void) {
+        if isHandoffPending {
+            pendingHandoffCallbacks.append(onReadyForTeleprompter)
+            return
+        }
         cancelInFlightSynthesis()
         isSynthesizing = false
-        let needsDrain = isPlaying || isPaused
-        if needsDrain {
+        let needsDrain = isPlaying || routingCoordinator.isAcousticDrainPending
+        if isPlaying {
             player.stopForDrain()
         } else {
             player.stopImmediately(notifyReason: nil)
@@ -192,8 +202,14 @@ final class TableReadController {
         releaseLeaseIfHeld()
 
         if needsDrain {
-            routingCoordinator.finishSynthesisPlaybackAndDrain {
-                onReadyForTeleprompter()
+            isHandoffPending = true
+            pendingHandoffCallbacks = [onReadyForTeleprompter]
+            routingCoordinator.finishSynthesisPlaybackAndDrain { [weak self] in
+                guard let self else { return }
+                let callbacks = self.pendingHandoffCallbacks
+                self.pendingHandoffCallbacks.removeAll()
+                self.isHandoffPending = false
+                callbacks.last?()
             }
         } else {
             onReadyForTeleprompter()
@@ -577,7 +593,9 @@ final class TableReadController {
     }
 
     private func handleSampleProgress(_ sample: Int64) {
-        currentSampleOffset = sample
+        if currentSampleOffset != sample {
+            currentSampleOffset = sample
+        }
         updateHighlight(forSample: sample)
 
         if let loop = abLoopRange, sample >= loop.upperBound, isPlaying {
@@ -587,9 +605,13 @@ final class TableReadController {
 
     private func updateHighlight(forSample sample: Int64) {
         if let hit = timeline?.activeHighlightRange(atSample: sample) {
-            activePageIndex = hit.pageIndex
-            activeHighlightRange = hit.rawUTF16Range
-        } else {
+            if activePageIndex != hit.pageIndex {
+                activePageIndex = hit.pageIndex
+            }
+            if activeHighlightRange != hit.rawUTF16Range {
+                activeHighlightRange = hit.rawUTF16Range
+            }
+        } else if activeHighlightRange != nil {
             activeHighlightRange = nil
         }
     }

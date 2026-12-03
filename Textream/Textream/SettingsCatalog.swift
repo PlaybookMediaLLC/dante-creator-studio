@@ -113,6 +113,91 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
             return .system
         }
     }
+
+    /// 5-category Settings consolidation (`#146` D21 / `SIMP-6` / `API-6`): keeps all 13
+    /// `SettingsTab` cases and 49 `SettingsSearchIndex` items intact while presenting a 5-item
+    /// sidebar + horizontal segmented sub-tabs.
+    var category: SettingsCategory {
+        switch self {
+        case .general, .appearance, .about:
+            return .general
+        case .teleprompter, .reading, .external:
+            return .prompter
+        case .guidance, .models, .speechSynthesis:
+            return .voice
+        case .browser, .director, .obs:
+            return .connections
+        case .shortcuts:
+            return .shortcutsAndHardware
+        }
+    }
+
+    /// Canonical segmented sub-tab title aligned with the `#146` product glossary.
+    var segmentedLabel: String {
+        switch self {
+        case .general:         return "General"
+        case .appearance:      return "Appearance"
+        case .about:           return "About & Reset"
+        case .teleprompter:    return "Overlay"
+        case .reading:         return "Reading"
+        case .external:        return "External Display"
+        case .guidance:        return "Smart Follow"
+        case .models:          return "Speech Models"
+        case .speechSynthesis: return "Speech Synthesis"
+        case .browser:         return "Browser Monitor"
+        case .director:        return "Director Console"
+        case .obs:             return "OBS Studio"
+        case .shortcuts:       return "Shortcuts & Hardware"
+        }
+    }
+}
+
+enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case general
+    case prompter
+    case voice
+    case connections
+    case shortcutsAndHardware
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general:              return "General"
+        case .prompter:             return "Prompter"
+        case .voice:                return "Voice"
+        case .connections:          return "Connections"
+        case .shortcutsAndHardware: return "Shortcuts & Hardware"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .general:              return "gearshape"
+        case .prompter:             return "macwindow"
+        case .voice:                return "waveform"
+        case .connections:          return "antenna.radiowaves.left.and.right"
+        case .shortcutsAndHardware: return "keyboard"
+        }
+    }
+
+    var tabs: [SettingsTab] {
+        switch self {
+        case .general:              return [.general, .appearance, .about]
+        case .prompter:             return [.teleprompter, .reading, .external]
+        case .voice:                return [.guidance, .models, .speechSynthesis]
+        case .connections:          return [.browser, .director, .obs]
+        case .shortcutsAndHardware: return [.shortcuts]
+        }
+    }
+
+    var defaultTab: SettingsTab {
+        tabs.first ?? .general
+    }
+}
+
+extension Notification.Name {
+    static let navigateSettingsTab = Notification.Name("dante.mac.navigateSettingsTab")
 }
 
 // MARK: - Sidebar Groups
@@ -175,6 +260,8 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
             subtitle,
             section,
             tab.label,
+            tab.segmentedLabel,
+            tab.category.title,
             keywords.joined(separator: " ")
         ]
         .joined(separator: " ")

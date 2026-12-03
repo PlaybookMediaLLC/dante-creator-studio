@@ -9,6 +9,8 @@ import { IosShowcaseSection } from '../src/components/sections/IosShowcaseSectio
 import { TrustSection } from '../src/components/sections/TrustSection'
 import { FOOTER_COLUMNS, HEADER_LINKS } from '../src/data/navigation'
 import { Route as CompareRoute } from '../src/routes/compare/$'
+import { DocsPage } from '../src/routes/docs/index'
+import { IosPage } from '../src/routes/ios'
 import { Route as LlmsRoute } from '../src/routes/llms[.]txt'
 import { PrivacyPage } from '../src/routes/privacy'
 import { Route as SitemapRoute } from '../src/routes/sitemap[.]xml'
@@ -127,6 +129,8 @@ describe('Hash-link integrity & rendered-DOM content guards', () => {
         <FreeEditionsSection />
         <PrivacyPage />
         <SupportPage />
+        <DocsPage />
+        <IosPage />
       </>,
     )
 
@@ -142,8 +146,66 @@ describe('Hash-link integrity & rendered-DOM content guards', () => {
       /on-device recognition is preferred/i,
       /browser remote/i,
       /lan director/i,
+      /remote connection/i,
+      /director mode/i,
     ]) {
       expect(renderedText).not.toMatch(banned)
     }
+
+    expect(container.querySelector('.table-wrap table')).not.toBeNull()
+    expect(renderedText).toContain('Browser Monitor')
+    expect(renderedText).toContain('Director Console')
+    expect(renderedText).toContain('Settings → Connections → Browser Monitor')
+  })
+
+  it('uses consolidated 5-category Settings paths and preserves all Creator Guide anchors', () => {
+    const docsSrc = readFileSync(
+      join(__dirname, '..', 'src', 'routes', 'docs', 'index.tsx'),
+      'utf8',
+    )
+    const supportSrc = readFileSync(
+      join(__dirname, '..', 'src', 'routes', 'support.tsx'),
+      'utf8',
+    )
+    const privacySrc = readFileSync(
+      join(__dirname, '..', 'src', 'routes', 'privacy.tsx'),
+      'utf8',
+    )
+    const combined = `${docsSrc}\n${supportSrc}\n${privacySrc}`
+
+    for (const anchor of [
+      'quick-start',
+      'studio-workflow',
+      'external-display',
+      'smart-follow',
+      'local-ai',
+      'presets',
+      'lan-remote',
+      'obs',
+      'exports',
+      'shortcuts',
+    ]) {
+      expect(docsSrc).toContain(`id="${anchor}"`)
+    }
+
+    for (const legacyPath of [
+      'Settings → Guidance',
+      'Settings → Remote',
+      'Settings → Director',
+      'Settings → OBS Studio',
+      'Settings → External Display',
+      'Settings → Speech Models',
+      'Settings → About &amp; Reset',
+      'Settings → Speech Synthesis',
+    ]) {
+      expect(combined).not.toContain(legacyPath)
+    }
+
+    expect(docsSrc).toContain('Settings → Prompter → External Display')
+    expect(docsSrc).toContain('Settings → Voice → Smart Follow')
+    expect(docsSrc).toContain('Settings → Connections → Browser Monitor')
+    expect(docsSrc).toContain('Settings → Connections → Director Console')
+    expect(docsSrc).toContain('Settings → Connections → OBS Studio')
+    expect(docsSrc).toContain('Settings → Shortcuts &amp; Hardware')
   })
 })

@@ -10,6 +10,7 @@ jobs:
   macos-screenshots:
     name: Capture macOS Dark & Light Screenshots
     runs-on: macos-26
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -71,6 +72,7 @@ jobs:
   ios-screenshots:
     name: Capture iOS Dark & Light Screenshots
     runs-on: macos-26
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -166,6 +168,46 @@ jobs:
           capture "ios-speakability-sheet-light.png"   light -DanteThemeLight -DanteSpeakabilitySheetPreview
           capture "ios-settings-speakability-dark.png"  dark  -DanteThemeDark  -TextreamSettingsPreview
           capture "ios-settings-speakability-light.png" light -DanteThemeLight -TextreamSettingsPreview
+
+          IPAD_UDID=$(python3 - <<'PY'
+          import json, subprocess
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPad" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          candidates.sort(key=lambda x: (x[0], "Pro" in x[1], x[1]), reverse=True)
+          print(candidates[0][2] if candidates else "")
+          PY
+          )
+          if [ -n "$IPAD_UDID" ]; then
+            echo "Using iPad Simulator UDID: $IPAD_UDID"
+            xcrun simctl boot "$IPAD_UDID" || true
+            xcrun simctl bootstatus "$IPAD_UDID" -b
+            xcrun simctl status_bar "$IPAD_UDID" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 || true
+            xcrun simctl install "$IPAD_UDID" "$APP_PATH"
+
+            capture_ipad() {
+              local file="$1"
+              local appearance="$2"
+              shift 2
+              xcrun simctl terminate "$IPAD_UDID" com.playbookinteractivemediallc.app || true
+              xcrun simctl ui "$IPAD_UDID" appearance "$appearance"
+              SIMCTL_CHILD_DANTE_DISABLE_CLOUDKIT=1 xcrun simctl launch "$IPAD_UDID" com.playbookinteractivemediallc.app "$@"
+              sleep 2.5
+              xcrun simctl io "$IPAD_UDID" screenshot "$OUT/$file"
+            }
+
+            capture_ipad "ipad-dark-home.png"     dark  -DanteThemeDark  -DanteSeedDemoScripts
+            capture_ipad "ipad-light-home.png"    light -DanteThemeLight -DanteSeedDemoScripts
+            capture_ipad "ipad-dark-library.png"  dark  -DanteThemeDark  -DanteSeedDemoScripts -DanteLibraryPreview
+            capture_ipad "ipad-dark-settings.png" dark  -DanteThemeDark  -TextreamSettingsPreview
+          else
+            echo "No iPad Simulator runtime installed on runner; skipping iPad loop."
+          fi
 
           ls -lh "$OUT"
 

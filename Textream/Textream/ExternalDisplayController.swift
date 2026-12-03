@@ -876,11 +876,14 @@ struct ExternalDisplayView: View {
                 Spacer().frame(height: 20)
 
                 HStack(alignment: .center, spacing: 16) {
-                    AudioWaveformProgressView(
-                        levels: speechRecognizer.audioLevels,
+                    OverlayWaveformLeaf(
+                        speechRecognizer: speechRecognizer,
                         progress: isTalkingPoints
                             ? Double(activeStateSource.activeCardIndex + 1) / Double(max(1, activeStateSource.talkingPointsDeck?.cards.count ?? 1))
-                            : (totalCharCount > 0 ? Double(effectiveCharCount) / Double(totalCharCount) : 0)
+                            : (totalCharCount > 0 ? Double(effectiveCharCount) / Double(totalCharCount) : 0),
+                        activeColor: DantePalette(colorScheme: .dark).accent,
+                        inactiveColor: .white.opacity(0.16),
+                        maxBars: 30
                     )
                     .frame(width: 240, height: 32)
 

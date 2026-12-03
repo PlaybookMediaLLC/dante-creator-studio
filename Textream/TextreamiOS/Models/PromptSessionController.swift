@@ -164,6 +164,11 @@ final class PromptSessionController {
     private(set) var currentStageIndex: Int = 0
     private(set) var isHookResetCueActive = false
     private(set) var hookResetCueHeadline: String?
+    private(set) var isUsingClassicFallback = false
+
+    var activeFollowMode: FollowMode {
+        isUsingClassicFallback ? .classic : configuration.followMode
+    }
 
     var isPreRollActive: Bool { preRollState.isActive }
     var preRollRemaining: Int { preRollState.remainingSeconds }
@@ -472,7 +477,7 @@ final class PromptSessionController {
     }
 
     var effectiveCharacterCount: Int {
-        switch configuration.followMode {
+        switch activeFollowMode {
         case .wordTracking:
             speechFollower.recognizedCharacterCount
         case .classic, .voiceActivated:
@@ -485,7 +490,7 @@ final class PromptSessionController {
     /// changes in integer steps and cannot drive a genuinely smooth scroll.
     var continuousWordProgress: Double? {
         guard !isTalkingPoints else { return nil }
-        switch configuration.followMode {
+        switch activeFollowMode {
         case .classic, .voiceActivated:
             return timerWordProgress
         case .wordTracking:
@@ -570,18 +575,44 @@ final class PromptSessionController {
     }
 
     var canStartPrompt: Bool {
-        isPrepared
-            && (configuration.followMode != .wordTracking || isSpeechReady)
+        if isUsingClassicFallback {
+            return !isShutDown
+        }
+        return isPrepared
+            && (activeFollowMode != .wordTracking || isSpeechReady)
             && (!configuration.requiresAudioCapture || captureBridge.isAudioAvailable)
     }
 
     var canAdjustScrollSpeed: Bool {
         !isTalkingPoints
-            && (configuration.followMode == .classic || configuration.followMode == .voiceActivated)
+            && (activeFollowMode == .classic || activeFollowMode == .voiceActivated)
     }
 
     var errorMessage: String? {
-        captureBridge.errorMessage ?? speechFollower.errorMessage ?? multiTakeStore.lastPersistenceError
+        let captureError: String? = (isUsingClassicFallback && configuration.sessionMode == .read)
+            ? nil
+            : captureBridge.errorMessage
+        let speechError = isUsingClassicFallback ? nil : speechFollower.errorMessage
+        return captureError ?? speechError ?? multiTakeStore.lastPersistenceError
+    }
+
+    /// Switches the active session to Classic Auto-Scroll when microphone or speech recognition
+    /// is unavailable, preserving the creator's current reading position without dismissing the session.
+    func switchToClassicFallback() {
+        guard !isShutDown else { return }
+        let preservedOffset = effectiveCharacterCount
+        timerWordProgress = prompt.wordProgress(forCharacterOffset: preservedOffset)
+        speechFollower.stop(resetProgress: false)
+        speechFollower.clearError()
+        isUsingClassicFallback = true
+        isPrepared = true
+        if progressTimer == nil {
+            startProgressTimer()
+        }
+        let shouldAutoStart = configuration.sessionMode == .read || captureBridge.isRecording
+        if shouldAutoStart && !isPromptRunning && !isFinished && !isPreRollActive && !isInlineEditing {
+            startPrompt()
+        }
     }
 
     var statusText: String {
@@ -614,9 +645,9 @@ final class PromptSessionController {
             let count = max(1, talkingPointsDeck.cards.count)
             return "Card \(min(activeCardIndex + 1, count)) of \(count)"
         }
-        switch configuration.followMode {
+        switch activeFollowMode {
         case .classic:
-            return "Auto-scrolling"
+            return isUsingClassicFallback ? "Classic Auto-Scroll" : "Auto-scrolling"
         case .voiceActivated:
             return speechFollower.isSpeaking ? "Following your voice" : "Waiting for your voice"
         case .wordTracking:
@@ -1511,7 +1542,7 @@ final class PromptSessionController {
     func finishManualScroll(at characterOffset: Int) {
         guard !isPreRollActive, !isLaunchingRecording, !isInlineEditing else { return }
         let clamped = max(0, min(characterOffset, prompt.characterCount))
-        switch configuration.followMode {
+        switch activeFollowMode {
         case .wordTracking:
             speechFollower.jump(to: clamped)
         case .classic, .voiceActivated:
@@ -1542,7 +1573,7 @@ final class PromptSessionController {
             restartOrPreviousCard()
             return
         }
-        switch configuration.followMode {
+        switch activeFollowMode {
         case .wordTracking:
             speechFollower.rewindSentence()
         case .classic, .voiceActivated:
@@ -1865,7 +1896,7 @@ final class PromptSessionController {
         )
         isPromptRunning = true
         lastTickTime = now
-        switch configuration.followMode {
+        switch activeFollowMode {
         case .classic:
             break
         case .wordTracking, .voiceActivated:
@@ -1880,7 +1911,7 @@ final class PromptSessionController {
     private func pausePrompt() {
         isPromptRunning = false
         lastTickTime = nil
-        if configuration.followMode != .classic { speechFollower.pause() }
+        if activeFollowMode != .classic { speechFollower.pause() }
     }
 
     private func transitionToStage(
@@ -2026,7 +2057,7 @@ final class PromptSessionController {
                 cardElapsedSeconds += elapsed
             }
             // Auto-advance card on voice completion (disabled during multi-take scene recording).
-            if configuration.followMode == .wordTracking,
+            if activeFollowMode == .wordTracking,
                !isMultiTakeActive,
                !talkingPointsDeck.cards.isEmpty {
                 let nextIdx = talkingPointsDeck.nextCardIndex(
@@ -2039,7 +2070,7 @@ final class PromptSessionController {
                 }
             }
         } else {
-            switch configuration.followMode {
+            switch activeFollowMode {
             case .classic:
                 timerWordProgress = min(
                     Double(prompt.words.count),

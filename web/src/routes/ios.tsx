@@ -51,7 +51,7 @@ const IOS_SCREENS = [
   },
 ]
 
-function IosPage() {
+export function IosPage() {
   return (
     <>
       <BandFrame variant="plain">
@@ -66,7 +66,7 @@ function IosPage() {
           </p>
           <div className="cta">
             <Link className="btn btn-ink" to="/docs" hash="lan-remote">
-              Use Remote Connection from any browser
+              Use Browser Monitor from any browser
             </Link>
             <Link className="btn btn-raised" to="/">
               Back to Overview

@@ -948,6 +948,49 @@
   overflow-wrap: anywhere;
 }
 
+.prose .table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: var(--space-4) 0 var(--space-6);
+  border: 1px solid var(--line-faint);
+  border-radius: 12px;
+  background: var(--bg-sunken);
+}
+
+.prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.prose th,
+.prose td {
+  text-align: left;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line-faint);
+  vertical-align: top;
+}
+
+.prose th {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-primary);
+  background: var(--bg-sunken);
+}
+
+.prose tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.prose td:first-child {
+  white-space: nowrap;
+}
+
 .band .prose.is-left .release {
   padding-bottom: var(--space-6);
   margin-bottom: var(--space-6);

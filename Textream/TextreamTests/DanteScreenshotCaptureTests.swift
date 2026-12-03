@@ -783,6 +783,7 @@ final class DanteScreenshotCaptureTests: XCTestCase {
         )
         defer {
             ScriptLibraryStore.shared.deleteScript(id: shortsScript.id)
+            ScriptLibraryStore.shared.permanentlyDeleteScript(id: shortsScript.id)
             ScriptLibraryStore.shared.selectedScriptID = previousSelectedScriptID
             TextreamService.shared.pages = previousPages
             TextreamService.shared.currentPageIndex = previousPageIndex
@@ -829,6 +830,65 @@ final class DanteScreenshotCaptureTests: XCTestCase {
         )
         try compactPNG.write(to: outputDir.appendingPathComponent("macos-editor-compact-takes-dark.png"))
         XCTAssertGreaterThan(compactPNG.count, 10_000)
+
+        // 4. Prompter terminal error banner (D5 / TEST-4): Notch 310px minimum width & Floating Dark/Light
+        let errorRecognizer = SpeechRecognizer()
+        errorRecognizer.error = "Microphone access is denied. Open System Settings or switch to Classic Auto-Scroll."
+        errorRecognizer.permissionSettingsURL = SpeechRecognizer.microphoneSettingsURL
+        let errorContent = OverlayContent()
+        errorContent.applyScriptText("Welcome back to the channel. Today we test Dante's readable prompter error banner.")
+        let errorTracker = NotchFrameTracker()
+
+        let notchErrorView = ZStack(alignment: .top) {
+            Color(red: 15 / 255, green: 18 / 255, blue: 24 / 255)
+            NotchOverlayView(
+                content: errorContent,
+                speechRecognizer: errorRecognizer,
+                menuBarHeight: 37,
+                frameTracker: errorTracker,
+                startExpanded: true
+            )
+            .frame(width: NotchSettings.minWidth, height: 37 + 168)
+        }
+        .preferredColorScheme(.dark)
+        .frame(width: 340, height: 225)
+
+        let notchErrorPNG = try renderPNG(
+            view: notchErrorView,
+            size: NSSize(width: 340, height: 225),
+            appearanceName: .darkAqua
+        )
+        try notchErrorPNG.write(to: outputDir.appendingPathComponent("macos-notch-error-310px-dark.png"))
+        XCTAssertGreaterThan(notchErrorPNG.count, 4_000)
+
+        for (scheme, appearance, filename) in [
+            (ColorScheme.dark, NSAppearance.Name.darkAqua, "macos-floating-error-dark.png"),
+            (ColorScheme.light, NSAppearance.Name.aqua, "macos-floating-error-light.png")
+        ] {
+            let floatingErrorView = ZStack {
+                (scheme == .dark
+                    ? Color(red: 15 / 255, green: 18 / 255, blue: 24 / 255)
+                    : Color(red: 244 / 255, green: 246 / 255, blue: 250 / 255))
+                FloatingOverlayView(
+                    content: errorContent,
+                    speechRecognizer: errorRecognizer,
+                    baseHeight: 190,
+                    followingCursor: false,
+                    startExpanded: true
+                )
+                .frame(width: 420, height: 210)
+            }
+            .preferredColorScheme(scheme)
+            .frame(width: 460, height: 250)
+
+            let floatingPNG = try renderPNG(
+                view: floatingErrorView,
+                size: NSSize(width: 460, height: 250),
+                appearanceName: appearance
+            )
+            try floatingPNG.write(to: outputDir.appendingPathComponent(filename))
+            XCTAssertGreaterThan(floatingPNG.count, 4_000)
+        }
     }
 
     @ViewBuilder
@@ -950,6 +1010,8 @@ final class DanteScreenshotCaptureTests: XCTestCase {
     private func seedDemoWorkspace() {
         let store = ScriptLibraryStore.shared
         let settings = NotchSettings.shared
+        UserDefaults.standard.set(true, forKey: CreatorOnboardingView.completedDefaultsKey)
+        UserDefaults.standard.set(true, forKey: StudioFeatureFlags.whatMovedSeenDefaultsKey)
         settings.hasDismissedSetupChecklist = false
         settings.hasCompletedFirstSession = false
         settings.listeningMode = .wordTracking

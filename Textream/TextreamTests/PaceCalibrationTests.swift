@@ -414,7 +414,7 @@ final class PaceCalibrationTests: XCTestCase {
             pages: ["Gone"],
             presetID: .podcastInterview,
             targetWPM: 140,
-            deletedAt: Date(timeIntervalSince1970: 300)
+            deletedAt: Date().addingTimeInterval(-3600)
         )
         XCTAssertTrue(persistence.save([activeNoPreset, defaultShorts, customNonActive, welcome, tombstone]))
 

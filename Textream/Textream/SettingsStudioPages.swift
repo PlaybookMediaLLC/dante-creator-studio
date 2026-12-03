@@ -1674,7 +1674,7 @@ extension SettingsView {
                         if isSelected {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 15))
-                                .foregroundStyle(palette.accent)
+                                .foregroundStyle(palette.accentText)
                         } else {
                             Circle()
                                 .strokeBorder(palette.borderStrong, lineWidth: 1.25)

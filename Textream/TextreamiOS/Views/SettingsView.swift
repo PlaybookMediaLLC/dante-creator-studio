@@ -2,6 +2,71 @@ import Foundation
 import Speech
 import SwiftUI
 
+nonisolated enum IOSSettingsGroup: String, CaseIterable, Identifiable, Sendable {
+    case general
+    case prompter
+    case voice
+    case connections
+    case shortcutsHardware
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general:           return "General"
+        case .prompter:          return "Prompter"
+        case .voice:             return "Voice"
+        case .connections:       return "Connections"
+        case .shortcutsHardware: return "Shortcuts & Hardware"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .general:           return "Appearance, import, rough-cut export, about"
+        case .prompter:          return "Display, ergonomics, mirror, Smart Text Fit, font"
+        case .voice:             return "Smart Follow language, pace, speakability, voices"
+        case .connections:       return "iCloud sync, local Wi-Fi sync, iOS Studio Remote"
+        case .shortcutsHardware: return "Camera rig, resolution, framing guides, overlay"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .general:           return "gearshape.fill"
+        case .prompter:          return "text.alignleft"
+        case .voice:             return "waveform"
+        case .connections:       return "antenna.radiowaves.left.and.right"
+        case .shortcutsHardware: return "camera.metering.center.weighted"
+        }
+    }
+
+    var searchKeywords: [String] {
+        switch self {
+        case .general:
+            return ["general", "appearance", "theme", "light", "dark", "import", "markdown", "docx", "rough cut", "silence", "fcpxml", "edl", "about", "privacy", "support", "onboarding"]
+        case .prompter:
+            return ["prompter", "mirror", "display", "talking points", "multi-take", "reading position", "margins", "line spacing", "eye-line", "bold", "emphasis", "pre-roll", "countdown", "smart text fit", "font", "size", "color", "cues", "stage directions"]
+        case .voice:
+            return ["voice", "pace", "wpm", "calibrate", "speakability", "breath", "pronunciation", "phonetic", "speech", "language", "smart follow", "synthesis", "kokoro", "voiceover"]
+        case .connections:
+            return ["connections", "icloud", "sync", "wifi", "lan", "bonjour", "studio remote", "mac", "pair"]
+        case .shortcutsHardware:
+            return ["shortcuts", "hardware", "camera", "resolution", "frame rate", "fps", "safe zone", "rule of thirds", "audio", "microphone", "overlay", "opacity", "rig"]
+        }
+    }
+
+    static func matching(query: String) -> [IOSSettingsGroup] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return allCases }
+        return allCases.filter { group in
+            group.title.lowercased().contains(trimmed)
+                || group.subtitle.lowercased().contains(trimmed)
+                || group.searchKeywords.contains(where: { $0.contains(trimmed) })
+        }
+    }
+}
+
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -10,10 +75,169 @@ struct SettingsView: View {
     @State private var locales: [Locale] = []
     @State private var isShowingPaceCalibration = false
     @State private var isShowingPronunciationEditor = false
+    @State private var searchQuery = ""
+
+    private var trimmedSearchQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
+            Group {
+                if trimmedSearchQuery.isEmpty {
+                    List {
+                        Section {
+                            ForEach(IOSSettingsGroup.allCases) { group in
+                                NavigationLink {
+                                    Form {
+                                        sections(for: group)
+                                    }
+                                    .navigationTitle(group.title)
+                                    .navigationBarTitleDisplayMode(.inline)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: group.systemImage)
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(Color.accentColor)
+                                            .frame(width: 28, height: 28)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(group.title)
+                                                .font(.body.weight(.semibold))
+                                            Text(group.subtitle)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                                .accessibilityIdentifier("iosSettingsGroup_\(group.rawValue)")
+                            }
+                        } header: {
+                            Text("Categories")
+                        } footer: {
+                            Text("All settings organized into 5 groups. Pull down or use Search to jump directly to any setting.")
+                        }
+                    }
+                } else {
+                    let matched = IOSSettingsGroup.matching(query: trimmedSearchQuery)
+                    if matched.isEmpty {
+                        ContentUnavailableView.search(text: trimmedSearchQuery)
+                    } else {
+                        Form {
+                            ForEach(matched) { group in
+                                sections(for: group)
+                            }
+                        }
+                    }
+                }
+            }
+            .searchable(text: $searchQuery, prompt: "Search settings")
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .buttonStyle(.glassProminent)
+                }
+            }
+        }
+        .preferredColorScheme(model.appAppearance.colorScheme)
+        .sheet(isPresented: $isShowingPaceCalibration) {
+            PaceCalibrationSheet(model: model)
+        }
+        .sheet(isPresented: $isShowingPronunciationEditor) {
+            PronunciationEditorSheet(
+                scriptID: model.selectedScriptID,
+                rawScriptText: model.activePages.joined(separator: "\n\n"),
+                localeIdentifier: model.effectiveSpeechLocaleIdentifier,
+                dictionary: Binding(
+                    get: { model.pronunciationDictionary },
+                    set: { _ in }
+                ),
+                onSave: { updated in
+                    model.savePronunciationDictionary(updated)
+                }
+            )
+            .preferredColorScheme(model.appAppearance.colorScheme)
+        }
+        .task {
+            guard locales.isEmpty else { return }
+            let supported = await Task.detached(priority: .userInitiated) {
+                let currentLocale = Locale.current
+                return SFSpeechRecognizer.supportedLocales().sorted {
+                    let first = currentLocale.localizedString(forIdentifier: $0.identifier) ?? $0.identifier
+                    let second = currentLocale.localizedString(forIdentifier: $1.identifier) ?? $1.identifier
+                    return first.localizedStandardCompare(second) == .orderedAscending
+                }
+            }.value
+            guard !Task.isCancelled else { return }
+            locales = supported
+            if !supported.contains(where: { $0.identifier == model.speechLocaleIdentifier }),
+               let fallback = Self.bestLocale(in: supported, matching: Locale.current) {
+                model.speechLocaleIdentifier = fallback.identifier
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sections(for group: IOSSettingsGroup) -> some View {
+        switch group {
+        case .general:
+            generalSections
+        case .prompter:
+            prompterSections
+        case .voice:
+            voiceSections
+        case .connections:
+            connectionsSections
+        case .shortcutsHardware:
+            shortcutsHardwareSections
+        }
+    }
+
+    @ViewBuilder
+    private var generalSections: some View {
+        appearanceSection
+        scriptImportSection
+        roughCutSection
+        aboutSection
+    }
+
+    @ViewBuilder
+    private var prompterSections: some View {
+        displayAndMultiTakeSection
+        readingPositionSection
+        readingErgonomicsSection
+        mirrorModeSection
+        preRollSection
+        smartTextFitSection
+        fontAndColorsSections
+    }
+
+    @ViewBuilder
+    private var voiceSections: some View {
+        PaceCalibrationSettingsSection(model: model) {
+            isShowingPaceCalibration = true
+        }
+        speakabilitySection
+        pronunciationSection
+        speechAndSmartFollowSection
+        speechSynthesisSection
+    }
+
+    @ViewBuilder
+    private var connectionsSections: some View {
+        scriptSyncSection
+    }
+
+    @ViewBuilder
+    private var shortcutsHardwareSections: some View {
+        cameraAndAudioRigSection
+        cameraOverlaySection
+    }
+
+    private var appearanceSection: some View {
                 Section {
                     Picker("Theme", selection: $model.appAppearance) {
                         ForEach(AppAppearance.allCases) { appearance in
@@ -28,7 +252,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Choose Light, Dark, or follow your device System appearance. Live teleprompter playback stays dark for lens contrast.")
                 }
+    }
 
+    private var scriptSyncSection: some View {
                 Section {
                     Toggle("iCloud Script Sync", isOn: $model.iCloudSyncEnabled)
                         .tint(Color.accentColor)
@@ -87,7 +313,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("App Store builds receive real-time iCloud push updates automatically. Direct DMG Mac users can pair over local Wi-Fi (Bonjour) to sync without iCloud.")
                 }
+    }
 
+    private var mirrorModeSection: some View {
                 Section {
                     Toggle("Mirror prompt in landscape", isOn: $model.mirrorEnabled)
                         .tint(Color.accentColor)
@@ -111,7 +339,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Available in a landscape Read session. The prompt is pre-flipped for use with teleprompter glass.")
                 }
+    }
 
+    private var displayAndMultiTakeSection: some View {
                 Section {
                     Picker("Display mode", selection: $model.displayMode) {
                         ForEach(PrompterDisplayMode.allCases) { mode in
@@ -138,7 +368,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Talking Points displays bullet cues with section timers. Multi-Take lets you record scene-by-scene in Record mode, select keeper takes, and export stitched videos with optional burned-in kinetic captions.")
                 }
+    }
 
+    private var readingPositionSection: some View {
                 Section {
                     Picker("Reading position", selection: $model.readingPosition) {
                         ForEach(PromptReadingPosition.allCases) { position in
@@ -152,11 +384,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Near Camera keeps the active line just below the camera and controls for better eye contact. Center keeps it in the middle of the screen.")
                 }
+    }
 
-                PaceCalibrationSettingsSection(model: model) {
-                    isShowingPaceCalibration = true
-                }
-
+    private var speakabilitySection: some View {
                 Section {
                     Toggle("Live speakability linter", isOn: $model.speakabilityLinterEnabled)
                         .tint(Color.accentColor)
@@ -177,7 +407,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Highlights breath traps, tongue-twisters, and dense paragraphs while writing. Optional pronunciation hints add Smart-Follow-safe cues like [one thousand two hundred dollars] when formatting for teleprompter.")
                 }
+    }
 
+    private var pronunciationSection: some View {
                 Section {
                     Toggle("Show phonetic guides on teleprompter", isOn: $model.showPhoneticHints)
                         .tint(Color.accentColor)
@@ -204,9 +436,11 @@ struct SettingsView: View {
                 } header: {
                     Text("Pronunciation Dictionary")
                 } footer: {
-                    Text("Displays subtle phonetic guides above matched terms on the teleprompter and teaches Word Tracking how you pronounce names, acronyms, and jargon. Syncs via iCloud.")
+                    Text("Displays subtle phonetic guides above matched terms on the teleprompter and teaches Smart Follow how you pronounce names, acronyms, and jargon. Syncs via iCloud.")
                 }
+    }
 
+    private var readingErgonomicsSection: some View {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -275,7 +509,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Tighter margins reduce horizontal eye scan near the lens. Wrap phrases in **bold** to make key words stand out while reading.")
                 }
+    }
 
+    private var roughCutSection: some View {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -348,7 +584,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Dead air longer than the threshold is automatically pre-cut in exported .FCPXML and .EDL timelines while preserving breath padding around spoken lines.")
                 }
+    }
 
+    private var preRollSection: some View {
                 Section {
                     Picker("Countdown", selection: $model.preRollCountdown) {
                         ForEach(PreRollCountdownDuration.allCases) { duration in
@@ -370,7 +608,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Counts down before Read playback or camera recording begins. Optional audio cues play gentle beats and stop a full second before recording starts so nothing bleeds into your clip.")
                 }
+    }
 
+    private var smartTextFitSection: some View {
                 Section {
                     let previewScript = model.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ? SmartTextFitLivePreviewCard.defaultSampleScript
@@ -607,7 +847,10 @@ struct SettingsView: View {
                 } footer: {
                     Text("Prioritizes line spacing, paragraph spacing, and safe-zone width before adjusting font size so your eyes stay close to the camera lens.")
                 }
+    }
 
+    @ViewBuilder
+    private var fontAndColorsSections: some View {
                 Section("Font") {
                     Picker("Family", selection: $model.fontFamily) {
                         ForEach(PromptFontFamily.allCases) { family in
@@ -637,7 +880,9 @@ struct SettingsView: View {
                         }
                     }
                 }
+    }
 
+    private var cameraAndAudioRigSection: some View {
                 Section {
                     Picker("Resolution", selection: $model.captureResolution) {
                         ForEach(CaptureResolution.allCases) { resolution in
@@ -674,7 +919,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Unsupported formats automatically step down per lens without changing your saved preference. Framing guides appear in preview only and are never recorded into video.")
                 }
+    }
 
+    private var cameraOverlaySection: some View {
                 Section("Camera overlay") {
                     HStack {
                         Text("Opacity")
@@ -686,7 +933,9 @@ struct SettingsView: View {
                             .frame(width: 38, alignment: .trailing)
                     }
                 }
+    }
 
+    private var scriptImportSection: some View {
                 Section {
                     Toggle("Split headings into pages", isOn: $model.splitMarkdownOnHeadings)
                         .tint(Color.accentColor)
@@ -716,7 +965,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Applies when importing Markdown (.md) and Word (.docx) files. Also supports Rich Text (.rtf), Plain Text (.txt), PowerPoint (.pptx), and Keynote (.key).")
                 }
+    }
 
+    private var speechAndSmartFollowSection: some View {
                 Section {
                     if locales.isEmpty {
                         HStack {
@@ -737,7 +988,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Smart Follow uses Apple Speech Recognition to recover naturally when you pause, ad-lib, skip, or re-read lines. Classic mode works without microphone or speech access.")
                 }
+    }
 
+    private var speechSynthesisSection: some View {
                 Section {
                     NavigationLink {
                         SpeechSynthesisSettingsView()
@@ -750,7 +1003,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Manage verified offline Kokoro voice packs, Apple System Speech fallback, and live cue isolation.")
                 }
+    }
 
+    private var aboutSection: some View {
                 Section("About") {
                     VStack(spacing: 12) {
                         Image("DanteLogo")
@@ -827,52 +1082,6 @@ struct SettingsView: View {
                     .padding(.vertical, 6)
                     .multilineTextAlignment(.center)
                 }
-            }
-            .navigationTitle("Prompter Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .buttonStyle(.glassProminent)
-                }
-            }
-        }
-        .preferredColorScheme(model.appAppearance.colorScheme)
-        .sheet(isPresented: $isShowingPaceCalibration) {
-            PaceCalibrationSheet(model: model)
-        }
-        .sheet(isPresented: $isShowingPronunciationEditor) {
-            PronunciationEditorSheet(
-                scriptID: model.selectedScriptID,
-                rawScriptText: model.activePages.joined(separator: "\n\n"),
-                localeIdentifier: model.effectiveSpeechLocaleIdentifier,
-                dictionary: Binding(
-                    get: { model.pronunciationDictionary },
-                    set: { _ in }
-                ),
-                onSave: { updated in
-                    model.savePronunciationDictionary(updated)
-                }
-            )
-            .preferredColorScheme(model.appAppearance.colorScheme)
-        }
-        .task {
-            guard locales.isEmpty else { return }
-            let supported = await Task.detached(priority: .userInitiated) {
-                let currentLocale = Locale.current
-                return SFSpeechRecognizer.supportedLocales().sorted {
-                    let first = currentLocale.localizedString(forIdentifier: $0.identifier) ?? $0.identifier
-                    let second = currentLocale.localizedString(forIdentifier: $1.identifier) ?? $1.identifier
-                    return first.localizedStandardCompare(second) == .orderedAscending
-                }
-            }.value
-            guard !Task.isCancelled else { return }
-            locales = supported
-            if !supported.contains(where: { $0.identifier == model.speechLocaleIdentifier }),
-               let fallback = Self.bestLocale(in: supported, matching: Locale.current) {
-                model.speechLocaleIdentifier = fallback.identifier
-            }
-        }
     }
 
     private func localizedName(for locale: Locale) -> String {

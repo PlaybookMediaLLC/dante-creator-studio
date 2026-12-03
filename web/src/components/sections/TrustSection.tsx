@@ -49,7 +49,7 @@ const TRUST_ITEMS: TrustItem[] = [
     label: 'Local Wi-Fi remote & director sync',
     title: 'Direct local-network pairing',
     caption:
-      'Open Remote Connection or Director Mode from any phone, tablet, or producer browser on your studio Wi-Fi — script text stays on your local network.',
+      'Open Browser Monitor or Director Console from any phone, tablet, or producer browser on your studio Wi-Fi — script text stays on your local network.',
     icon: 'wifi',
   },
   {
@@ -184,7 +184,7 @@ export function TrustSection() {
                     ))}
                   </div>
                   <strong style={{ display: 'block', fontSize: 14 }}>
-                    Local Wi-Fi Director Mode
+                    Local Wi-Fi Director Console
                   </strong>
                   <span style={{ fontSize: 12, color: 'var(--muted)' }}>
                     Open in any browser on your LAN — no cloud relay

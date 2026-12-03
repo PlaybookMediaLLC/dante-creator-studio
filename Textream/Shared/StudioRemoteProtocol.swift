@@ -634,6 +634,7 @@ nonisolated enum StudioRemoteValidationError: Error, LocalizedError, Equatable, 
     case tooManyPages(limit: Int)
     case scriptTooLarge(limit: Int)
     case batchTooLarge(limit: Int)
+    case duplicateScriptID
     case tooManySnippets(limit: Int)
     case snippetTooLarge(limit: Int)
     case snippetsBatchTooLarge(limit: Int)
@@ -652,6 +653,8 @@ nonisolated enum StudioRemoteValidationError: Error, LocalizedError, Equatable, 
             return "A script exceeds the maximum size of \(limit / 1024) KB."
         case .batchTooLarge(let limit):
             return "Total sync payload exceeds the maximum size of \(limit / (1024 * 1024)) MB."
+        case .duplicateScriptID:
+            return "Sync payload contains duplicate script identifiers."
         case .tooManySnippets(let limit):
             return "Sync payload exceeds maximum of \(limit) snippets."
         case .snippetTooLarge(let limit):
@@ -822,11 +825,16 @@ nonisolated enum StudioRemotePayloadValidator {
             return .failure(.tooManyScripts(limit: StudioBonjour.maxSyncScriptCount))
         }
         let maxTimestamp = now.addingTimeInterval(StudioBonjour.maxFutureClockSkewSeconds)
+        var seenIDs = Set<UUID>()
+        seenIDs.reserveCapacity(scripts.count)
         var totalBytes = 0
         var sanitized: [DanteScript] = []
         sanitized.reserveCapacity(scripts.count)
 
         for script in scripts {
+            guard seenIDs.insert(script.id).inserted else {
+                return .failure(.duplicateScriptID)
+            }
             let titleBytes = script.title.utf8.count
             guard titleBytes <= StudioBonjour.maxTitleBytes else {
                 return .failure(.titleTooLong(limit: StudioBonjour.maxTitleBytes))
@@ -906,6 +914,7 @@ nonisolated enum StudioRemotePayloadValidator {
             let clampedCreated = min(script.createdAt, maxTimestamp)
             let clampedUpdated = min(script.updatedAt, maxTimestamp)
             let clampedDeleted = script.deletedAt.map { min($0, maxTimestamp) }
+            let clampedPurged = script.purgedAt.map { min($0, maxTimestamp) }
             sanitized.append(
                 DanteScript(
                     id: script.id,
@@ -924,7 +933,8 @@ nonisolated enum StudioRemotePayloadValidator {
                     speakerVoiceAssignments: script.speakerVoiceAssignments,
                     linkedVariantGroupID: sanitizedGroupID,
                     hookVariants: script.hookVariants,
-                    activeHookVariantIndex: script.clampedActiveHookVariantIndex
+                    activeHookVariantIndex: script.clampedActiveHookVariantIndex,
+                    purgedAt: clampedPurged
                 )
             )
         }

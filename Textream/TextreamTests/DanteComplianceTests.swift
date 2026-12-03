@@ -266,6 +266,164 @@ final class DanteComplianceTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testApplyPresetPreservesClassicFallbackAndScreenSharePreference() {
+        let suiteName = "dante.test.preset-fallback.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = NotchSettings(defaults: defaults)
+        for preset in CreatorPreset.all {
+            settings.listeningMode = .wordTracking
+            settings.hideFromScreenShare = false
+            settings.apply(
+                preset: preset,
+                preserveClassicFallback: true,
+                preserveScreenSharePreference: true
+            )
+            XCTAssertEqual(settings.listeningMode, .classic, "Preset \(preset.id) must preserve Classic fallback")
+            XCTAssertFalse(settings.hideFromScreenShare, "Preset \(preset.id) must preserve screen-share preference")
+            XCTAssertEqual(settings.autoNextPage, preset.prefersAutoNextPage)
+        }
+    }
+
+    func testOnboardingProgressEvaluatorGuidanceModesAndNonSeedScript() {
+        // Classic mode always satisfies guidance without microphone/speech permissions
+        XCTAssertTrue(
+            StudioOnboardingProgressEvaluator.hasConfiguredGuidance(
+                listeningMode: .classic,
+                speechEngine: .apple,
+                localModelFilename: "",
+                hasInstalledLocalModel: false,
+                micAuthorized: false,
+                speechAuthorized: false
+            )
+        )
+        // Silence-paused requires microphone only
+        XCTAssertFalse(
+            StudioOnboardingProgressEvaluator.hasConfiguredGuidance(
+                listeningMode: .silencePaused,
+                speechEngine: .apple,
+                localModelFilename: "",
+                hasInstalledLocalModel: false,
+                micAuthorized: false,
+                speechAuthorized: true
+            )
+        )
+        XCTAssertTrue(
+            StudioOnboardingProgressEvaluator.hasConfiguredGuidance(
+                listeningMode: .silencePaused,
+                speechEngine: .apple,
+                localModelFilename: "",
+                hasInstalledLocalModel: false,
+                micAuthorized: true,
+                speechAuthorized: false
+            )
+        )
+        // Word tracking + local requires mic + non-empty installed model
+        XCTAssertFalse(
+            StudioOnboardingProgressEvaluator.hasConfiguredGuidance(
+                listeningMode: .wordTracking,
+                speechEngine: .local,
+                localModelFilename: "whisper.bin",
+                hasInstalledLocalModel: false,
+                micAuthorized: true,
+                speechAuthorized: false
+            )
+        )
+        XCTAssertTrue(
+            StudioOnboardingProgressEvaluator.hasConfiguredGuidance(
+                listeningMode: .wordTracking,
+                speechEngine: .local,
+                localModelFilename: "whisper.bin",
+                hasInstalledLocalModel: true,
+                micAuthorized: true,
+                speechAuthorized: false
+            )
+        )
+
+        // D16: Untouched welcome seed does not satisfy non-seed playable script
+        let welcome = DanteScript.welcomeScript(forMac: true)
+        XCTAssertFalse(
+            StudioOnboardingProgressEvaluator.hasNonSeedPlayableScript(
+                scripts: [welcome],
+                externalFileURL: nil,
+                hasPlayableExternalContent: false
+            )
+        )
+        // Editing the welcome script or adding a playable custom script satisfies D16
+        var editedWelcome = welcome
+        editedWelcome.updatedAt = DanteScript.welcomeSeedEpoch.addingTimeInterval(60)
+        XCTAssertTrue(
+            StudioOnboardingProgressEvaluator.hasNonSeedPlayableScript(
+                scripts: [editedWelcome],
+                externalFileURL: nil,
+                hasPlayableExternalContent: false
+            )
+        )
+        // Blank custom script does NOT satisfy D16
+        let blankScript = DanteScript(title: "Empty", pages: ["   \n"])
+        XCTAssertFalse(
+            StudioOnboardingProgressEvaluator.hasNonSeedPlayableScript(
+                scripts: [welcome, blankScript],
+                externalFileURL: nil,
+                hasPlayableExternalContent: false
+            )
+        )
+
+        // D15: Explicit preset backfill on upgrade
+        let suiteName = "dante.test.d15.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        XCTAssertFalse(
+            StudioOnboardingProgressEvaluator.hasExplicitlyChosenPreset(
+                defaults: defaults,
+                hasCompletedOnboarding: false,
+                hasCompletedFirstSession: false
+            )
+        )
+        XCTAssertTrue(
+            StudioOnboardingProgressEvaluator.hasExplicitlyChosenPreset(
+                defaults: defaults,
+                hasCompletedOnboarding: true,
+                hasCompletedFirstSession: false
+            )
+        )
+        // Pure evaluation does not write UserDefaults during view body reads
+        XCTAssertNil(defaults.object(forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey))
+        StudioOnboardingProgressEvaluator.backfillExplicitPresetSelectionIfNeeded(
+            defaults: defaults,
+            hasCompletedOnboarding: true,
+            hasCompletedFirstSession: false
+        )
+        XCTAssertTrue(defaults.bool(forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey))
+        // Explicit Skip Setup writes false and must remain false even though onboarding is completed
+        defaults.set(false, forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey)
+        XCTAssertFalse(
+            StudioOnboardingProgressEvaluator.hasExplicitlyChosenPreset(
+                defaults: defaults,
+                hasCompletedOnboarding: true,
+                hasCompletedFirstSession: false
+            )
+        )
+
+        // D17: Meaningful prompter progress threshold
+        XCTAssertFalse(StudioOnboardingProgressEvaluator.isMeaningfulPrompterProgress(characterOffset: 0, totalCharacterCount: 200))
+        XCTAssertTrue(StudioOnboardingProgressEvaluator.isMeaningfulPrompterProgress(characterOffset: 24, totalCharacterCount: 200))
+        XCTAssertTrue(StudioOnboardingProgressEvaluator.isMeaningfulPrompterProgress(characterOffset: 5, totalCharacterCount: 10))
+
+        // Additive 3-step CreatorJourneyProgressState
+        let journey = CreatorJourneyProgressState.evaluate(
+            hasConfiguredGuidance: true,
+            hasNonSeedPlayableScript: true,
+            hasCompletedFirstTake: false
+        )
+        XCTAssertEqual(journey.totalCount, 3)
+        XCTAssertEqual(journey.completedCount, 2)
+        XCTAssertEqual(journey.progressLabel, "2 of 3")
+        XCTAssertFalse(journey.isAllComplete)
+    }
+
     private func appendUInt32(_ data: inout Data, _ value: UInt32) {
         data.append(UInt8(value & 0xFF))
         data.append(UInt8((value >> 8) & 0xFF))

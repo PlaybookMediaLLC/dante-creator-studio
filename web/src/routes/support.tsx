@@ -57,10 +57,10 @@ export function SupportPage() {
             confirm <strong>Dante</strong> is enabled under both{' '}
             <em>Microphone</em> and <em>Speech Recognition</em>. If you switched
             USB or wireless microphones mid-session, re-select your input device
-            in <strong>Settings → Guidance → Audio &amp; pacing</strong>.
+            in <strong>Settings → Voice → Smart Follow</strong>.
           </p>
 
-          <h3>Remote Connection or Director Mode not connecting</h3>
+          <h3>Browser Monitor or Director Console not connecting</h3>
           <p>
             Ensure both devices are on the same Wi-Fi subnet (not isolated guest
             Wi-Fi) and that <em>Local Network</em> permission is granted to

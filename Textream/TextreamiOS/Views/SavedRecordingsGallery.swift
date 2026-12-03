@@ -22,17 +22,23 @@ struct SavedRecordingsGridLayout {
 }
 
 struct SavedRecordingsGallery: View {
+    enum PresentationMode: Equatable, Sendable {
+        case sheet
+        case tab
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var store: SavedRecordingsStore
     var roughCutOptions: RoughCutOptions = .default
+    var presentationMode: PresentationMode = .sheet
     @State private var selectedRecording: SavedRecording?
     @State private var isSelecting = false
     @State private var selectedIdentifiers: Set<String> = []
     @State private var deletionErrorMessage: String?
 
     var body: some View {
-        NavigationStack {
+        let baseGallery = NavigationStack {
             GeometryReader { geometry in
                 let width = geometry.size.width
                 Group {
@@ -41,7 +47,7 @@ struct SavedRecordingsGallery: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if store.authorizationState == .denied {
                         photosAccessView
-                    } else if store.recordings.isEmpty {
+                    } else if store.recordings.isEmpty && store.removedVideoTranscripts.isEmpty {
                         ContentUnavailableView(
                             "No Saved Recordings",
                             systemImage: "video",
@@ -55,7 +61,7 @@ struct SavedRecordingsGallery: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .navigationTitle("Recordings")
+            .navigationTitle(presentationMode == .tab ? "Review" : "Recordings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { galleryToolbar }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -63,6 +69,8 @@ struct SavedRecordingsGallery: View {
             }
         }
         .task { await store.loadRecordings() }
+        .onAppear { store.beginObservingPhotoLibrary() }
+        .onDisappear { store.endObservingPhotoLibrary() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, !store.isDeleting else { return }
             Task { await store.refreshIfAuthorized() }
@@ -71,9 +79,6 @@ struct SavedRecordingsGallery: View {
             selectedIdentifiers.formIntersection(identifiers)
             if identifiers.isEmpty { isSelecting = false }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .interactiveDismissDisabled(store.isDeleting || store.isEditing)
         .fullScreenCover(item: $selectedRecording) { recording in
             SavedRecordingPlayer(
                 recording: recording,
@@ -86,17 +91,28 @@ struct SavedRecordingsGallery: View {
         } message: {
             Text(deletionErrorMessage ?? "The selected recordings could not be deleted.")
         }
+
+        if presentationMode == .sheet {
+            baseGallery
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .interactiveDismissDisabled(store.isDeleting || store.isEditing)
+        } else {
+            baseGallery
+        }
     }
 
     @ToolbarContentBuilder
     private var galleryToolbar: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            if isSelecting {
-                Button("Cancel") { finishSelecting() }
-                    .disabled(store.isDeleting)
-            } else {
-                Button("Done") { dismiss() }
-                    .disabled(store.isEditing)
+        if isSelecting || presentationMode == .sheet {
+            ToolbarItem(placement: .cancellationAction) {
+                if isSelecting {
+                    Button("Cancel") { finishSelecting() }
+                        .disabled(store.isDeleting)
+                } else {
+                    Button("Done") { dismiss() }
+                        .disabled(store.isEditing)
+                }
             }
         }
         ToolbarItem(placement: .confirmationAction) {
@@ -120,70 +136,139 @@ struct SavedRecordingsGallery: View {
                     .padding(.top, 8)
             }
 
-            LazyVGrid(columns: columns, spacing: SavedRecordingsGridLayout.spacing) {
-                ForEach(store.recordings) { recording in
-                    let hydrationTaskID = "\(recording.assetIdentifier)|\(roughCutOptions.minSilenceToCutSeconds)|\(roughCutOptions.prePadSeconds)|\(roughCutOptions.postPadSeconds)"
-                    Button {
-                        handleTap(recording)
-                    } label: {
-                        recordingTile(recording)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
+            if !store.recordings.isEmpty {
+                LazyVGrid(columns: columns, spacing: SavedRecordingsGridLayout.spacing) {
+                    ForEach(store.recordings) { recording in
+                        let hydrationTaskID = "\(recording.assetIdentifier)|\(roughCutOptions.minSilenceToCutSeconds)|\(roughCutOptions.prePadSeconds)|\(roughCutOptions.postPadSeconds)"
                         Button {
-                            selectedIdentifiers = [recording.assetIdentifier]
-                            isSelecting = true
+                            handleTap(recording)
                         } label: {
-                            Label("Select", systemImage: "checkmark.circle")
+                            recordingTile(recording)
                         }
-
-                        if let metadata = store.sidecarMetadata(for: recording.assetIdentifier, options: roughCutOptions),
-                           metadata.hasSidecar {
-                            if let roughCut = metadata.roughCutSummary, roughCut.isAvailable {
-                                Section(roughCut.badgeText) {
-                                    ForEach(TakeExportFormat.roughCutFormats) { format in
-                                        ShareLink(
-                                            item: store.exportTransferable(
-                                                for: recording.assetIdentifier,
-                                                format: format,
-                                                roughCutOptions: roughCutOptions
-                                            ),
-                                            preview: SharePreview(format.label, image: Image(systemName: "scissors"))
-                                        ) {
-                                            Label(format.label, systemImage: "scissors")
-                                        }
-                                    }
-                                }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                selectedIdentifiers = [recording.assetIdentifier]
+                                isSelecting = true
+                            } label: {
+                                Label("Select", systemImage: "checkmark.circle")
                             }
 
-                            if metadata.hasWordTimings || metadata.hasMarkers {
-                                Menu("Captions & Markers", systemImage: "captions.bubble") {
-                                    ForEach(TakeExportFormat.markerAndCaptionFormats) { format in
-                                        if format.isEnabled(hasCaptions: metadata.hasWordTimings, hasMarkers: metadata.hasMarkers) {
+                            if let metadata = store.sidecarMetadata(for: recording.assetIdentifier, options: roughCutOptions),
+                               metadata.hasSidecar {
+                                if let roughCut = metadata.roughCutSummary, roughCut.isAvailable {
+                                    Section(roughCut.badgeText) {
+                                        ForEach(TakeExportFormat.roughCutFormats) { format in
                                             ShareLink(
                                                 item: store.exportTransferable(
                                                     for: recording.assetIdentifier,
                                                     format: format,
                                                     roughCutOptions: roughCutOptions
                                                 ),
-                                                preview: SharePreview(format.label, image: Image(systemName: "captions.bubble"))
+                                                preview: SharePreview(format.label, image: Image(systemName: "scissors"))
                                             ) {
-                                                Label("Export \(format.shortLabel)", systemImage: "captions.bubble")
+                                                Label(format.label, systemImage: "scissors")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if metadata.hasWordTimings || metadata.hasMarkers {
+                                    Menu("Captions & Markers", systemImage: "captions.bubble") {
+                                        ForEach(TakeExportFormat.markerAndCaptionFormats) { format in
+                                            if format.isEnabled(hasCaptions: metadata.hasWordTimings, hasMarkers: metadata.hasMarkers) {
+                                                ShareLink(
+                                                    item: store.exportTransferable(
+                                                        for: recording.assetIdentifier,
+                                                        format: format,
+                                                        roughCutOptions: roughCutOptions
+                                                    ),
+                                                    preview: SharePreview(format.label, image: Image(systemName: "captions.bubble"))
+                                                ) {
+                                                    Label("Export \(format.shortLabel)", systemImage: "captions.bubble")
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    .task(id: hydrationTaskID) {
-                        await store.hydrateSidecarMetadata(for: recording.assetIdentifier, options: roughCutOptions)
+                        .task(id: hydrationTaskID) {
+                            await store.hydrateSidecarMetadata(for: recording.assetIdentifier, options: roughCutOptions)
+                        }
                     }
                 }
+                .padding(.horizontal, SavedRecordingsGridLayout.horizontalPadding)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
             }
-            .padding(.horizontal, SavedRecordingsGridLayout.horizontalPadding)
-            .padding(.top, 8)
-            .padding(.bottom, 16)
+
+            if !store.removedVideoTranscripts.isEmpty {
+                removedVideoTranscriptsSection
+                    .padding(.horizontal, SavedRecordingsGridLayout.horizontalPadding)
+                    .padding(.bottom, 20)
+            }
+        }
+    }
+
+    private var removedVideoTranscriptsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Video Removed from Photos (Transcript Available)", systemImage: "doc.text.magnifyingglass")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("removedVideoTranscriptsHeader")
+
+            ForEach(store.removedVideoTranscripts) { item in
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.metadata.scriptTitle.isEmpty ? "Untitled Take" : item.metadata.scriptTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Text("Video removed from Photos · Transcript & markers preserved")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    if item.metadata.hasWordTimings || item.metadata.hasMarkers {
+                        Menu {
+                            ForEach(TakeExportFormat.markerAndCaptionFormats) { format in
+                                if format.isEnabled(hasCaptions: item.metadata.hasWordTimings, hasMarkers: item.metadata.hasMarkers) {
+                                    ShareLink(
+                                        item: store.exportTransferable(
+                                            for: item.assetIdentifier,
+                                            format: format,
+                                            roughCutOptions: roughCutOptions
+                                        ),
+                                        preview: SharePreview(format.label, image: Image(systemName: "captions.bubble"))
+                                    ) {
+                                        Label("Export \(format.shortLabel)", systemImage: "captions.bubble")
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Export preserved transcript")
+                    }
+                    Button(role: .destructive) {
+                        store.removeOrphanedTranscript(assetIdentifier: item.assetIdentifier)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.red)
+                    .accessibilityLabel("Delete preserved transcript")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
         }
     }
 
@@ -196,6 +281,8 @@ struct SavedRecordingsGallery: View {
                     selectedIdentifiers = Set(store.recordings.map(\.assetIdentifier))
                 }
             }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
             .disabled(store.isDeleting)
 
             Spacer(minLength: 8)
@@ -360,6 +447,8 @@ struct SavedRecordingsGallery: View {
             Spacer(minLength: 8)
             Button("Manage") { openSettings() }
                 .font(.caption.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .padding(12)
         .background(.thinMaterial, in: .rect(cornerRadius: 14))
@@ -628,7 +717,7 @@ private struct SavedRecordingPlayer: View {
         isPreparingEditor = true
         Task {
             do {
-                let sourceURL = try await store.beginEditing(recording)
+                let sourceURL = try await store.runPrepareEdit(for: recording)
                 guard UIVideoEditorController.canEditVideo(atPath: sourceURL.path) else {
                     removeEditWorkspace(containing: sourceURL)
                     throw SavedRecordingsEditError.nativeEditorUnavailable
@@ -665,14 +754,16 @@ private struct SavedRecordingPlayer: View {
             player?.play()
         case .saved(let editedURL):
             isSavingEdit = true
+            let workspaceURL = sourceURL.deletingLastPathComponent()
             Task {
                 defer {
-                    removeEditWorkspace(containing: sourceURL)
-                    SavedRecordingsStore.removeTemporaryVideo(at: editedURL)
                     isSavingEdit = false
                 }
                 do {
-                    recording = try await store.saveEditedRecording(at: editedURL)
+                    recording = try await store.runSaveEditedRecording(
+                        at: editedURL,
+                        sourceWorkspaceURL: workspaceURL
+                    )
                 } catch {
                     editingErrorMessage = error.localizedDescription
                     player?.play()

@@ -90,6 +90,7 @@ final class AppModel {
     let studioRemoteClient = StudioRemoteClient()
     let localFileSync: LocalFileSyncCoordinator
     private(set) var scripts: [DanteScript]
+    private(set) var recentlyDeletedScripts: [RecentlyDeletedScriptItem] = []
     private(set) var folders: [DanteFolder]
     @ObservationIgnored private var variantGroupIndex: [UUID: [DanteScript]] = [:]
     @ObservationIgnored private var pendingSuppressedLanguageForScript: (scriptID: UUID, languageCode: String)?
@@ -458,21 +459,31 @@ final class AppModel {
             }
         }
 
-        let loadedAll = Self.loadInitialScripts(
+        var normalizedAll = Self.loadInitialScripts(
             defaults: defaults,
             filePersistence: resolvedPersistence
         )
-        var visible = loadedAll.filter { !$0.isDeleted }
-        var normalizedAll = loadedAll
+        let expiredOnLaunch = ScriptTrashOperations.pruneExpiredTombstones(in: &normalizedAll)
+        var visible = normalizedAll.filter { !$0.isDeleted }
         if visible.isEmpty {
             let welcome = DanteScript.welcomeScript(forMac: false)
+            normalizedAll.removeAll { $0.id == welcome.id }
             normalizedAll.append(welcome)
             normalizedAll = ScriptLibraryPersistence.sorted(normalizedAll)
             visible = normalizedAll.filter { !$0.isDeleted }
         }
         self.allScripts = normalizedAll
         self.scripts = visible
+        self.recentlyDeletedScripts = ScriptTrashOperations.recentlyDeletedItems(from: normalizedAll)
         self.variantGroupIndex = ScriptLanguageVariants.buildVariantIndex(from: visible)
+        if !expiredOnLaunch.isEmpty {
+            if let resolvedPersistence {
+                resolvedPersistence.save(normalizedAll)
+            } else if let encoded = try? ScriptLibraryJSONCodec.encode(normalizedAll) {
+                defaults.set(encoded, forKey: Key.scriptLibrary)
+            }
+            RehearsalSessionStore.purgeInBackground(scriptIDs: expiredOnLaunch)
+        }
 
         let savedSelection = defaults.string(forKey: Key.selectedScriptID).flatMap(UUID.init(uuidString:))
         let initialSelected = visible.first(where: { $0.id == savedSelection }) ?? visible[0]
@@ -510,7 +521,7 @@ final class AppModel {
         fontSize = PromptFontSize(rawValue: defaults.string(forKey: Key.fontSize) ?? "") ?? .lg
         textColor = PromptColorPreset(rawValue: defaults.string(forKey: Key.textColor) ?? "") ?? .white
         cueColor = PromptColorPreset(rawValue: defaults.string(forKey: Key.cueColor) ?? "") ?? .white
-        cueBrightness = CueBrightness(rawValue: defaults.string(forKey: Key.cueBrightness) ?? "") ?? .dim
+        cueBrightness = CueBrightness(rawValue: defaults.string(forKey: Key.cueBrightness) ?? "") ?? .medium
         let savedOpacity = defaults.double(forKey: Key.overlayOpacity)
         overlayOpacity = savedOpacity > 0 ? savedOpacity : 0.52
         appAppearance = AppAppearance(rawValue: defaults.string(forKey: Key.appAppearance) ?? "") ?? .system
@@ -1327,7 +1338,8 @@ final class AppModel {
         // Re-merge against live local scripts so edits typed during async I/O are never lost.
         let previousActive = activeScript
         let previousAll = allScripts
-        let incomingByID = Dictionary(uniqueKeysWithValues: incoming.map { ($0.id, $0) })
+        let previousPurgedIDs = Set(previousAll.filter(\.isPermanentlyDeleted).map(\.id))
+        let incomingByID = Dictionary(incoming.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let filteredLocal = hardDeletedIDs.isEmpty
             ? allScripts
             : allScripts.filter { script in
@@ -1344,8 +1356,19 @@ final class AppModel {
         }
         guard nextAll != previousAll else { return false }
 
+        let expiredIDs = ScriptTrashOperations.expiredTombstoneIDs(previous: previousAll, current: nextAll)
+        let newlyPurgedIDs = Set(nextAll.compactMap { script -> UUID? in
+            guard script.isPermanentlyDeleted, !previousPurgedIDs.contains(script.id) else { return nil }
+            return script.id
+        })
+        let rehearsalPurgeIDs = hardDeletedIDs.union(expiredIDs).union(newlyPurgedIDs)
+        if !rehearsalPurgeIDs.isEmpty {
+            RehearsalSessionStore.purgeInBackground(scriptIDs: rehearsalPurgeIDs)
+        }
+
         allScripts = nextAll
         scripts = visible
+        recentlyDeletedScripts = ScriptTrashOperations.recentlyDeletedItems(from: nextAll)
         variantGroupIndex = ScriptLanguageVariants.buildVariantIndex(from: visible)
         if let active = visible.first(where: { $0.id == selectedScriptID }) {
             let clamped = max(0, min(selectedPageIndex, max(0, active.pages.count - 1)))
@@ -1365,7 +1388,7 @@ final class AppModel {
         }
 
         persistLibrary(triggerSync: false)
-        let previousPagesByID = Dictionary(uniqueKeysWithValues: previousAll.map { ($0.id, $0.pages) })
+        let previousPagesByID = Dictionary(previousAll.map { ($0.id, $0.pages) }, uniquingKeysWith: { _, latest in latest })
         let liveIDs = Set(visible.map(\.id))
         let changedIDs = Set(visible.compactMap { item -> UUID? in
             previousPagesByID[item.id] != item.pages ? item.id : nil
@@ -1377,6 +1400,7 @@ final class AppModel {
     private func refreshVisibleScripts() {
         allScripts = ScriptLibraryPersistence.sorted(allScripts)
         scripts = allScripts.filter { !$0.isDeleted }
+        recentlyDeletedScripts = ScriptTrashOperations.recentlyDeletedItems(from: allScripts)
         variantGroupIndex = ScriptLanguageVariants.buildVariantIndex(from: scripts)
     }
 
@@ -1432,7 +1456,7 @@ final class AppModel {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         allFolders[idx].name = trimmed
-        allFolders[idx].updatedAt = Date()
+        allFolders[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allFolders[idx].syncTimestamp)
         refreshVisibleFolders()
         persistLibrary()
     }
@@ -1454,7 +1478,7 @@ final class AppModel {
         if let iconName, !iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             allFolders[idx].iconName = iconName
         }
-        allFolders[idx].updatedAt = Date()
+        allFolders[idx].updatedAt = DanteScript.nextMonotonicTimestamp(after: allFolders[idx].syncTimestamp)
         refreshVisibleFolders()
         persistLibrary()
     }
@@ -1462,7 +1486,7 @@ final class AppModel {
     /// Soft-deletes ONLY the `DanteFolder` tombstone; member scripts stay untouched and appear as Unfiled.
     func deleteFolder(id: UUID) {
         guard let idx = allFolders.firstIndex(where: { $0.id == id && !$0.isDeleted }) else { return }
-        let now = Date()
+        let now = DanteScript.nextMonotonicTimestamp(after: allFolders[idx].syncTimestamp)
         allFolders[idx].deletedAt = now
         allFolders[idx].updatedAt = now
         folders = allFolders.filter { !$0.isDeleted }
@@ -1662,13 +1686,9 @@ final class AppModel {
     }
 
     func deleteScript(scriptID: UUID) {
-        guard scripts.count > 1 else { return }
-        guard let idx = allScripts.firstIndex(where: { $0.id == scriptID }) else { return }
-        let deletedSnapshot = allScripts[idx]
-        let now = DanteScript.nextMonotonicTimestamp(after: deletedSnapshot.syncTimestamp)
-        allScripts[idx].deletedAt = now
-        allScripts[idx].updatedAt = now
-        _ = RehearsalSessionStore().deleteSessions(forScriptID: scriptID)
+        guard let deletedSnapshot = ScriptTrashOperations.softDelete(id: scriptID, in: &allScripts) else {
+            return
+        }
         refreshVisibleScripts()
         if selectedScriptID == scriptID,
            let next = ScriptLanguageVariants.nextSelectionAfterDeleting(
@@ -1679,10 +1699,44 @@ final class AppModel {
         }
         persistLibrary()
         if localFileSync.isLinked(scriptID) {
+            localFileSync.cancelPendingWriteBack(for: scriptID)
             Task { @MainActor [weak self] in
-                await self?.localFileSync.unlinkScript(scriptID)
+                await self?.localFileSync.unlinkScript(scriptID, flushPendingWrite: false)
             }
         }
+    }
+
+    @discardableResult
+    func restoreScript(scriptID: UUID) -> ScriptRestoreOutcome {
+        let outcome = ScriptTrashOperations.restore(
+            id: scriptID,
+            in: &allScripts,
+            validFolderIDs: validFolderIDs,
+            fallbackLocale: speechLocaleIdentifier
+        )
+        guard let restored = outcome.restoredScript else { return outcome }
+        refreshVisibleScripts()
+        selectScript(restored)
+        persistLibrary()
+        return outcome
+    }
+
+    func permanentlyDeleteScript(scriptID: UUID) {
+        let purged = ScriptTrashOperations.permanentlyDelete(ids: [scriptID], in: &allScripts)
+        guard !purged.isEmpty else { return }
+        refreshVisibleScripts()
+        persistLibrary()
+        RehearsalSessionStore.purgeInBackground(scriptIDs: purged)
+    }
+
+    func emptyRecentlyDeleted() {
+        let ids = Set(recentlyDeletedScripts.map(\.id))
+        guard !ids.isEmpty else { return }
+        let purged = ScriptTrashOperations.permanentlyDelete(ids: ids, in: &allScripts)
+        guard !purged.isEmpty else { return }
+        refreshVisibleScripts()
+        persistLibrary()
+        RehearsalSessionStore.purgeInBackground(scriptIDs: purged)
     }
 
     // MARK: - Linked Multi-Language Variants (#43)

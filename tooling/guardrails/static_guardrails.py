@@ -385,6 +385,55 @@ def check_swift_safety_and_concurrency(
                             f"Guard with `#if canImport({imp.group(1)})` or keep Shared/ platform-agnostic."
                         )
 
+        if not is_test_file:
+            # Enforce 1,000-line ratchet on newly decomposed Studio/ files (`#146` MNT-6).
+            max_studio_lines = int(budgets.get("repo_hygiene", {}).get("swift_studio_max_file_lines", 1000))
+            if (
+                rel_inside.startswith("Textream/Studio/")
+                and not rel_inside.startswith("Textream/Studio/Legacy/")
+            ):
+                line_count = len(raw_text.splitlines())
+                if line_count > max_studio_lines:
+                    errors.append(
+                        f"Textream/{rel_inside}: {line_count} lines exceeds Studio decomposition cap ({max_studio_lines}). "
+                        "Extract focused subviews or sub-coordinators."
+                    )
+
+            # Enforce `#if DEBUG` guard on debug/test launch flags & CloudKit disable env var (`#146` SEC-5).
+            debug_only_tokens = (
+                '"DANTE_DISABLE_CLOUDKIT"',
+                '"-DanteResetOnboarding"',
+                '"-DanteSkipOnboarding"',
+                '"-DanteInitialStage"',
+                '"-DanteClassicMode"',
+                '"-DanteLegacyLayout"',
+            )
+            if any(tok in raw_text for tok in debug_only_tokens):
+                # Strip only Swift comments (// and nested /* */) while keeping string literals intact
+                # so commented-out `#if DEBUG` directives or flags cannot distort the stack.
+                comment_stripped_lines = _strip_swift_comments_preserving_strings(raw_text).splitlines()
+                debug_stack: list[bool] = []
+                for lineno, line in enumerate(comment_stripped_lines, 1):
+                    stripped = line.strip()
+                    if stripped.startswith("#if "):
+                        debug_stack.append(_condition_requires_debug(stripped[4:].strip()))
+                    elif stripped.startswith("#elseif "):
+                        if debug_stack:
+                            debug_stack[-1] = _condition_requires_debug(stripped[8:].strip())
+                    elif stripped.startswith("#else"):
+                        if debug_stack:
+                            debug_stack[-1] = False
+                    elif stripped.startswith("#endif"):
+                        if debug_stack:
+                            debug_stack.pop()
+                    else:
+                        for tok in debug_only_tokens:
+                            if tok in line:
+                                if not any(debug_stack):
+                                    errors.append(
+                                        f"Textream/{rel_inside}:{lineno}: debug/test launch flag {tok} MUST be guarded inside `#if DEBUG` (`SEC-5`)."
+                                    )
+
     return CheckOutcome(
         name="swift_safety_and_concurrency",
         passed=len(errors) == 0,
@@ -393,6 +442,95 @@ def check_swift_safety_and_concurrency(
         warnings=warnings,
         metrics={"swift_files_scanned": files_scanned, "ratchet_totals": totals},
     )
+
+
+def _strip_swift_comments_preserving_strings(text: str) -> str:
+    """Strip Swift // and nested /* ... */ comments while preserving string literals and line numbers."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if ch == '"':
+            if text[i : i + 3] == '"""':
+                out.append('"""')
+                i += 3
+                while i < n:
+                    if text[i] == "\\" and i + 1 < n:
+                        out.append(text[i : i + 2])
+                        i += 2
+                        continue
+                    if text[i : i + 3] == '"""':
+                        out.append('"""')
+                        i += 3
+                        break
+                    out.append(text[i])
+                    i += 1
+                continue
+            out.append('"')
+            i += 1
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    out.append(text[i : i + 2])
+                    i += 2
+                    continue
+                out.append(text[i])
+                if text[i] == '"' or text[i] == "\n":
+                    i += 1
+                    break
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _condition_requires_debug(cond: str) -> bool:
+    """Return True only when a Swift `#if` condition unconditionally requires `DEBUG` (rejects `!DEBUG` and `DEBUG || ...`)."""
+    cleaned = cond.strip()
+    while cleaned.startswith("(") and cleaned.endswith(")"):
+        # Only unwrap matching outer parentheses
+        depth = 0
+        matched = True
+        for idx, ch in enumerate(cleaned):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and idx < len(cleaned) - 1:
+                    matched = False
+                    break
+        if matched and depth == 0:
+            cleaned = cleaned[1:-1].strip()
+        else:
+            break
+    if cleaned.startswith("!") or "||" in cleaned:
+        return False
+    parts = [p.strip() for p in cleaned.split("&&")]
+    for part in parts:
+        p = part.strip("() ")
+        if p == "DEBUG":
+            return True
+    return False
 
 
 def extract_embedded_html(

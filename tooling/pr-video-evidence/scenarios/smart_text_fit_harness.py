@@ -42,11 +42,15 @@ SHORT_SCRIPT_PARAGRAPHS = [
 ]
 
 
-def extract_browser_server_html(ws_port: int, swift_path: Path = BROWSER_SERVER_SWIFT) -> str:
-    """Extract exact HTML from BrowserServer.generateHTML(wsPort:) in BrowserServer.swift."""
+def extract_browser_server_html(
+    ws_port: int,
+    swift_path: Path = BROWSER_SERVER_SWIFT,
+    auth_token: str = "",
+) -> str:
+    """Extract exact HTML from BrowserServer.generateHTML(wsPort:authToken:) in BrowserServer.swift."""
     source = swift_path.read_text(encoding="utf-8")
     match = re.search(
-        r'static func generateHTML\(wsPort: UInt16\) -> String \{\s*"""\n(.*?)\n\s*"""\s*\}',
+        r'static func generateHTML\(wsPort: UInt16(?:,\s*authToken: String = "")?\) -> String \{\s*"""\n(.*?)\n\s*"""\s*\}',
         source,
         re.DOTALL,
     )
@@ -60,9 +64,17 @@ def extract_browser_server_html(ws_port: int, swift_path: Path = BROWSER_SERVER_
     indent = min((len(line) - len(line.lstrip(" ")) for line in non_empty), default=0)
     dedented = "\n".join(line[indent:] if len(line) >= indent else line for line in lines)
 
-    # Substitute Swift interpolation \(wsPort) and unescape Swift double-backslash literals.
-    html = dedented.replace(r"\(wsPort)", str(ws_port))
-    html = html.replace(r"\\", "\\")
+    # Single-pass unescape of Swift double-backslash literals and interpolation substitution
+    # so backslashes inside `auth_token` are never altered.
+    def _replace_swift_token(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if tok == r"\\":
+            return "\\"
+        if tok == r"\(wsPort)":
+            return str(ws_port)
+        return auth_token
+
+    html = re.sub(r"\\\\|\\\(wsPort\)|\\\(authToken\)", _replace_swift_token, dedented)
     return html
 
 

@@ -330,6 +330,10 @@ final class SpeechFollower {
         }
     }
 
+    func clearError() {
+        errorMessage = nil
+    }
+
     func stop(resetProgress: Bool = false) {
         pause()
         if resetProgress {
