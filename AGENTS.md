@@ -137,3 +137,32 @@ When a human reviewer annotates a video or submits review comments:
 - **GitHub Actions check:** `.github/workflows/pr-video-evidence.yml` runs the `pr-video-evidence` check on every pull request to validate evidence availability, commit SHA freshness, required metadata, independent review sign-off, binary-artifact cleanliness, and applicable test results.
 - **Failure handling:** If the recording or verification pipeline fails, report the exact blocker, keep the PR in **draft**, and never fabricate evidence or bypass quality gates.
 - **Merge authorization:** Never merge any pull request without explicit human authorization.
+
+---
+
+## 6. Studio UI Feature Placement Rule & Canonical Glossary (`#146`)
+
+### 6.1 Permanent UI Feature Placement Rule
+Every new UI feature PR MUST declare **one primary home** before writing view code:
+- **Write (`⌘1`)** — distraction-free script editing (max 5 toolbar actions; creation & formatting tools live inside `New Script ▾` and `Format ▾`).
+- **Rehearse (`⌘2`)** — Speakability checks, Table Read (`⌥⌘L`), Pronunciations (`⇧⌘P`), Practice Rehearsal, Pace Calibration (30s), and Voiceover Studio (`⌥⌘V`).
+- **Film (`⌘3`)** — preflight summary, opt-in `"Test Mic"`, per-take screen-share visibility, rig status, single `Start Prompter` (`⌘↩`) CTA, and live prompter HUD.
+- **Review (`⌘4`)** — latest take summary, Recent Takes history (`⇧⌘T`), comparison, and caption/NLE exports (SRT, VTT, FCPXML, EDL, Premiere CSV).
+- **Script Inspector (`⌥⌘I`)** — per-script properties (Preset, Language, Target WPM, Project, Tags, Hooks, Linked Markdown file).
+- **Settings (`⌘,`)** — 5 global categories (`General`, `Prompter`, `Voice`, `Connections`, `Shortcuts & Hardware`); zero global settings controls in main editor chrome.
+
+### 6.2 Canonical Product Glossary
+Use these exact terms across macOS, iOS, LAN web UIs, and Creator Guide docs:
+| Canonical Term | Replaces | Notes |
+| --- | --- | --- |
+| **Script** | Document, `DOC` badge | User-authored teleprompter script |
+| **Project** | Folder, Project Folder | Sidebar script grouping |
+| **Start Prompter / Stop Prompter** | Start, Run, `▶ Go` | Primary teleprompter toggle |
+| **Take** | Session | Recorded or completed read |
+| **Smart Follow** | Word Tracking | Plain-language microcopy: `"voice-synced scrolling"` |
+| **Classic Auto-Scroll** | Classic, Auto | Fixed-pace scrolling without microphone |
+| **Browser Monitor** | Remote Connection | Local LAN teleprompter viewer |
+| **Director Console** | Director Mode | Local LAN team/producer control surface |
+| **iOS Studio Remote** | Mac Studio Remote | iPhone/iPad LAN remote control |
+| **Speakability** | Raw score badge | Inline plain English (*"2 lines are hard to say"*); numeric score inside popover |
+

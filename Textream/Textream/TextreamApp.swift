@@ -30,6 +30,7 @@ extension Notification.Name {
     static let toggleStudioInspector = Notification.Name("toggleStudioInspector")
     static let selectStudioStage = Notification.Name("selectStudioStage")
     static let openKeyboardShortcuts = Notification.Name("openKeyboardShortcuts")
+    static let openFeatureGuide = Notification.Name("openFeatureGuide")
     static let triggerTableRead = Notification.Name("triggerTableRead")
     static let openPronunciationEditor = Notification.Name("openPronunciationEditor")
     static let openVoiceoverStudio = Notification.Name("openVoiceoverStudio")
@@ -657,6 +658,10 @@ struct TextreamApp: App {
                 Button("Creator Setup Guide…") {
                     appDelegate.showMainStudioWindow(dismissSettings: false)
                     NotificationCenter.default.post(name: .openOnboarding, object: nil)
+                }
+                Button("What can Dante do?…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: false)
+                    NotificationCenter.default.post(name: .openFeatureGuide, object: nil)
                 }
                 Button("Keyboard Shortcuts…") {
                     appDelegate.showMainStudioWindow(dismissSettings: false)

@@ -96,7 +96,7 @@ enum StudioModal: Identifiable, Equatable {
     case whatMoved
     case featureGuide
     case createFolder
-    case editFolder(ScriptFolder)
+    case editFolder(DanteFolder)
 
     var id: String {
         switch self {

@@ -96,6 +96,16 @@ struct ContentView: View {
     @State private var trashNoticeTask: Task<Void, Never>? = nil
     @State private var pageUndoStack = StudioPageUndoStack()
     @State private var editorFocusRequestID: UUID? = nil
+    @State private var studioCoordinator = StudioWorkspaceCoordinator(
+        attachesToSharedServices: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+    )
+    @State private var filmAudioMeter = MacAudioMeterMonitor()
+    @State private var showOnScreenShareThisTakeOnly = false
+    @State private var previousHideFromScreenShareForTake: Bool? = nil
+    @State private var showKeyboardShortcutsSheet = false
+    @State private var showWhatMovedSheet = false
+    @State private var showFeatureGuideSheet = false
+    @State private var lastMeasuredWindowWidth: CGFloat = 1080
 
     #if !APP_STORE
     init(
@@ -1085,6 +1095,7 @@ struct ContentView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .studioWindowWillHide)) { _ in
                 tableRead.stop()
+                filmAudioMeter.stop()
                 if isRecording { stopRecording() }
                 showQuickComposer = false
                 showTakesHistory = false
@@ -1097,6 +1108,61 @@ struct ContentView: View {
                 if showSettings {
                     showSettings = false
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .toggleStudioSidebar)) { _ in
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                    isSidebarVisible.toggle()
+                    if isSidebarVisible && lastMeasuredWindowWidth < 1040 {
+                        studioCoordinator.isInspectorVisible = false
+                    }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .toggleStudioInspector)) { _ in
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                    studioCoordinator.toggleInspector(windowWidth: lastMeasuredWindowWidth)
+                    if studioCoordinator.isInspectorVisible && lastMeasuredWindowWidth < 1040 {
+                        isSidebarVisible = false
+                    }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .selectStudioStage)) { notification in
+                guard let raw = notification.object as? String,
+                      let stage = StudioStage(rawValue: raw) else { return }
+                selectStudioStage(stage)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .openKeyboardShortcuts)) { _ in
+                showKeyboardShortcutsSheet = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .openFeatureGuide)) { _ in
+                showFeatureGuideSheet = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .triggerTableRead)) { _ in
+                guard !isRunning, !settings.directorModeEnabled, hasAnyContent else { return }
+                toggleTableReadPlayback()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .openPronunciationEditor)) { _ in
+                guard !isRunning, !settings.directorModeEnabled else { return }
+                tableRead.stop()
+                showPronunciationEditor = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .openVoiceoverStudio)) { _ in
+                guard !isRunning, !settings.directorModeEnabled, hasAnyContent else { return }
+                tableRead.stop()
+                showVoiceoverStudio = true
+            }
+            .sheet(isPresented: $showKeyboardShortcutsSheet) {
+                KeyboardShortcutsSheetView()
+                    .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $showWhatMovedSheet) {
+                WhatMovedSheetView()
+                    .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $showFeatureGuideSheet) {
+                FeatureGuideSheetView { journey in
+                    handleFeatureGuideJourney(journey)
+                }
+                .preferredColorScheme(settings.appAppearance.colorScheme)
             }
             .onReceive(NotificationCenter.default.publisher(for: .newScript)) { _ in
                 guard !showSettings, !showOnboarding, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
@@ -1358,9 +1424,13 @@ struct ContentView: View {
         }
         service.onOverlayDismissed = {
             TextreamService.shared.readPages.removeAll()
+            restoreSessionScreenShareOverrideIfNeeded()
             guard !TextreamService.shared.launchedExternally else { return }
             NSApp.activate(ignoringOtherApps: true)
-            NSApp.windows.first(where: { !($0 is NSPanel) })?.makeKeyAndOrderFront(nil)
+            NSApp.windows.first(where: { !($0 is NSPanel) && $0.sheetParent == nil })?.makeKeyAndOrderFront(nil)
+        }
+        if StudioFeatureFlags.shouldForceClassicModeOnLaunch {
+            settings.listeningMode = .classic
         }
         if TextreamService.shared.launchedExternally {
             DispatchQueue.main.async {
@@ -1369,47 +1439,211 @@ struct ContentView: View {
                 }
             }
         } else {
-            isTextFocused = true
+            editorFocusRequestID = UUID()
             #if !BENCHMARK
             let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-            if !isRunningTests && !UserDefaults.standard.bool(forKey: CreatorOnboardingView.completedDefaultsKey) {
+            if StudioFeatureFlags.shouldResetOnboardingOnLaunch {
+                UserDefaults.standard.set(false, forKey: CreatorOnboardingView.completedDefaultsKey)
                 showOnboarding = true
+            } else if StudioFeatureFlags.shouldSkipOnboardingOnLaunch {
+                UserDefaults.standard.set(true, forKey: CreatorOnboardingView.completedDefaultsKey)
+            } else if !isRunningTests && !UserDefaults.standard.bool(forKey: CreatorOnboardingView.completedDefaultsKey) {
+                showOnboarding = true
+            } else if !StudioFeatureFlags.shouldSuppressWhatMovedSheet
+                        && UserDefaults.standard.bool(forKey: CreatorOnboardingView.completedDefaultsKey)
+                        && !UserDefaults.standard.bool(forKey: StudioFeatureFlags.whatMovedSeenDefaultsKey)
+                        && settings.hasCompletedFirstSession {
+                showWhatMovedSheet = true
             }
             #endif
         }
         scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
     }
 
-    // MARK: - Studio Shell (Sidebar Rail + Top Tab Bar + Canvas)
+    // MARK: - Studio Shell (Sidebar Rail + Stage Switcher + Active Stage + Inspector)
 
     private var studioShell: some View {
-        HStack(spacing: 0) {
-            if isSidebarVisible {
-                studioSidebar
-                    .frame(width: 240)
-                    .background(palette.sidebarBackground)
-            }
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            HStack(spacing: 0) {
+                if isSidebarVisible {
+                    studioSidebar
+                        .frame(width: 240)
+                        .background(palette.sidebarBackground)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Script library sidebar")
+                        .accessibilityIdentifier("macStudioSidebarLandmark")
+                }
 
-            VStack(spacing: 0) {
-                studioTopBar
+                VStack(spacing: 0) {
+                    if StudioFeatureFlags.stageLayoutEnabled {
+                        StudioStageBarView(
+                            scriptTitle: activeEditorTitle,
+                            activeStage: studioCoordinator.activeStage,
+                            isInLibrary: workspaceView == .library,
+                            isSidebarVisible: isSidebarVisible,
+                            isInspectorVisible: studioCoordinator.isInspectorVisible,
+                            isPrompterActive: isRunning,
+                            availableWidth: width,
+                            palette: palette,
+                            onToggleSidebar: {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                    isSidebarVisible.toggle()
+                                    if isSidebarVisible && width < 1040 {
+                                        studioCoordinator.isInspectorVisible = false
+                                    }
+                                }
+                            },
+                            onSelectStage: { stage in
+                                selectStudioStage(stage)
+                            },
+                            onStopPrompter: {
+                                stop()
+                            },
+                            onNewBlankScript: {
+                                createNewScript()
+                                studioCoordinator.activeStage = .write
+                            },
+                            onNewFromTemplate: { preset in
+                                createScriptFromTemplate(preset)
+                                studioCoordinator.activeStage = .write
+                            },
+                            onImportFile: {
+                                if isRecording { stopRecording() }
+                                service.openFile()
+                            },
+                            onOpenRamble: {
+                                openRambleSheet()
+                            },
+                            onOpenCommandPalette: {
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                                    showQuickComposer.toggle()
+                                }
+                            },
+                            onToggleInspector: {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                    studioCoordinator.toggleInspector(windowWidth: width)
+                                    if studioCoordinator.isInspectorVisible && width < 1040 {
+                                        isSidebarVisible = false
+                                    }
+                                }
+                            }
+                        )
+                    } else {
+                        studioTopBar
+                    }
 
-                Group {
-                    switch workspaceView {
-                    case .editor:
-                        editorCanvas
-                    case .library:
-                        libraryCanvas
+                    if let blockedReason = studioCoordinator.stageBlockedNotice {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .foregroundStyle(palette.statusWarningText)
+                            Text(blockedReason)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.textPrimary)
+                            Spacer()
+                            if isRunning {
+                                Button("Stop Prompter") { stop() }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(palette.surface)
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(palette.borderSubtle).frame(height: 1)
+                        }
+                    }
+
+                    HStack(spacing: 0) {
+                        Group {
+                            switch workspaceView {
+                            case .editor:
+                                activeStageCanvas
+                            case .library:
+                                libraryCanvas
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(palette.settingsCanvasBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                        .padding(.leading, isSidebarVisible ? 0 : 8)
+                        .padding(.trailing, (workspaceView == .editor && studioCoordinator.isInspectorVisible) ? 0 : 8)
+                        .padding(.bottom, 8)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Active studio workspace")
+                        .accessibilityIdentifier("macStudioMainStageLandmark")
+
+                        if StudioFeatureFlags.stageLayoutEnabled
+                            && workspaceView == .editor
+                            && studioCoordinator.isInspectorVisible {
+                            StudioInspectorView(
+                                activeScript: library.activeScript,
+                                isExternalFile: service.currentFileURL != nil,
+                                externalFileName: service.currentFileURL?.lastPathComponent,
+                                folders: library.folders,
+                                activePreset: activePreset,
+                                targetWPM: activeTargetWPM,
+                                metrics: activeScriptMetrics,
+                                hookVariants: service.hookVariants,
+                                linkedFileName: library.activeScript.flatMap { library.localFileSync.linkedFileDisplayName(for: $0.id) },
+                                speechLocale: settings.speechLocale,
+                                palette: palette,
+                                onApplyPreset: { preset in applyPreset(preset) },
+                                onUpdateTargetWPM: { newWPM in
+                                    if service.currentFileURL == nil {
+                                        library.updateActiveMetadata(targetWPM: newWPM)
+                                    } else {
+                                        externalFileTargetWPM = newWPM
+                                    }
+                                },
+                                onAssignFolder: { folderID in
+                                    if let id = library.activeScript?.id, service.currentFileURL == nil {
+                                        library.moveScript(id: id, toFolderID: folderID)
+                                    }
+                                },
+                                onAddTag: { tag in
+                                    if let active = library.activeScript, service.currentFileURL == nil {
+                                        var updated = active.tags
+                                        if !updated.contains(tag) {
+                                            updated.append(tag)
+                                            library.updateTags(id: active.id, tags: updated)
+                                        }
+                                    }
+                                },
+                                onRemoveTag: { tag in
+                                    if let active = library.activeScript, service.currentFileURL == nil {
+                                        let updated = active.tags.filter { $0 != tag }
+                                        library.updateTags(id: active.id, tags: updated)
+                                    }
+                                },
+                                onOpenLinkMarkdown: {
+                                    NotificationCenter.default.post(name: .linkLocalMarkdownFile, object: nil)
+                                },
+                                onClose: {
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                        studioCoordinator.isInspectorVisible = false
+                                    }
+                                }
+                            )
+                            .padding(.trailing, 8)
+                            .padding(.bottom, 8)
+                        }
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(palette.settingsCanvasBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-                .padding(.leading, isSidebarVisible ? 0 : 8)
-                .padding([.trailing, .bottom], 8)
+            }
+            .onAppear {
+                lastMeasuredWindowWidth = width
+            }
+            .onChange(of: width) { _, newWidth in
+                lastMeasuredWindowWidth = newWidth
+                if newWidth < 1040 && isSidebarVisible && studioCoordinator.isInspectorVisible {
+                    studioCoordinator.isInspectorVisible = false
+                }
             }
         }
         .overlay(alignment: .bottom) {
@@ -1457,6 +1691,188 @@ struct ContentView: View {
             }
         }
         .ignoresSafeArea(.container, edges: .top)
+    }
+
+    @ViewBuilder
+    private var activeStageCanvas: some View {
+        if !StudioFeatureFlags.stageLayoutEnabled {
+            editorCanvas
+        } else {
+            switch studioCoordinator.activeStage {
+            case .write:
+                editorCanvas
+            case .rehearse:
+                let hardCount = max(speakabilityReport.diagnostics.count, speakabilityReport.issues.count)
+                let summary: String = {
+                    if hardCount == 0 { return "Reads smoothly aloud" }
+                    if hardCount == 1 { return "1 line is hard to say" }
+                    return "\(hardCount) lines are hard to say"
+                }()
+                StudioRehearseStageView(
+                    scriptTitle: activeEditorTitle,
+                    scriptText: service.currentPageText,
+                    speakabilitySummary: summary,
+                    hardLineCount: hardCount,
+                    isTableReadPlaying: tableRead.isPlaying || tableRead.isSynthesizing,
+                    hasCalibratedPace: settings.hasCalibratedPace,
+                    calibratedWPM: settings.calibratedBaselineWPM,
+                    hasPlayableContent: hasAnyContent,
+                    isExternalFile: service.currentFileURL != nil,
+                    palette: palette,
+                    onToggleTableRead: { toggleTableReadPlayback() },
+                    onOpenPronunciations: {
+                        tableRead.stop()
+                        showPronunciationEditor = true
+                    },
+                    onOpenRehearsalStudio: {
+                        tableRead.stop()
+                        showRehearsalStudio = true
+                    },
+                    onOpenPaceCalibration: { openPaceCalibration() },
+                    onOpenVoiceoverStudio: {
+                        tableRead.stop()
+                        showVoiceoverStudio = true
+                    },
+                    onFormatForTeleprompter: {
+                        selectStudioStage(.write)
+                        DispatchQueue.main.async {
+                            NotificationCenter.default.post(name: .formatForTeleprompter, object: nil)
+                        }
+                    },
+                    onAdvanceToFilm: { selectStudioStage(.film) },
+                    onReturnToWrite: { selectStudioStage(.write) }
+                )
+            case .film:
+                StudioFilmStageView(
+                    scriptTitle: activeEditorTitle,
+                    metrics: activeScriptMetrics,
+                    pageCount: service.pages.count,
+                    settings: settings,
+                    audioMeter: filmAudioMeter,
+                    isPrompterActive: isRunning,
+                    isRecordingDictation: isRecording,
+                    hasPlayableContent: hasAnyContent,
+                    isOBSTwoWayArmed: isOBSTwoWayArmed,
+                    isOBSConnected: service.obsClient.state.isConnected,
+                    browserViewerCount: service.browserServer.connectedClients,
+                    directorClientCount: service.directorServer.connectedClients,
+                    showOnScreenShareThisTakeOnly: $showOnScreenShareThisTakeOnly,
+                    startHelpText: startPrompterHelpText,
+                    palette: palette,
+                    onStartOrStopPrompter: {
+                        if isRunning {
+                            stop()
+                        } else {
+                            run()
+                        }
+                    },
+                    onOpenSettingsTab: { tab in openSettings(tab: tab) },
+                    onBackToWrite: { selectStudioStage(.write) }
+                )
+            case .review:
+                StudioReviewStageView(
+                    takeHistoryStore: takeHistoryStore,
+                    settings: settings,
+                    scriptID: service.activeScriptID,
+                    scriptTitle: activeEditorTitle,
+                    latestTakeRecord: service.lastTakeRecord,
+                    palette: palette,
+                    onRequestExport: { record, format, fps, baseTitle, takeNumber in
+                        DispatchQueue.main.async {
+                            TextreamService.shared.exportTake(
+                                record,
+                                format: format,
+                                frameRate: fps,
+                                suggestedBaseTitle: baseTitle,
+                                takeNumber: takeNumber
+                            )
+                        }
+                    },
+                    onFilmAnotherTake: { selectStudioStage(.film) },
+                    onEditScript: { selectStudioStage(.write) }
+                )
+            }
+        }
+    }
+
+    private func selectStudioStage(_ target: StudioStage) {
+        if workspaceView != .editor {
+            workspaceView = .editor
+        }
+        if studioCoordinator.activeStage == .rehearse && target == .film && (tableRead.isPlaying || tableRead.isSynthesizing) {
+            tableRead.handoffToTeleprompter {
+                _ = studioCoordinator.transition(
+                    to: .film,
+                    isPrompterActive: isRunning,
+                    isDictationFinalizing: dictation.isFinalizing
+                )
+            }
+            return
+        }
+        _ = studioCoordinator.transition(
+            to: target,
+            isPrompterActive: isRunning,
+            isDictationFinalizing: dictation.isFinalizing,
+            onBeforeTransition: {
+                filmAudioMeter.stop()
+                if target != .rehearse {
+                    tableRead.stop()
+                }
+                if target == .write {
+                    editorFocusRequestID = UUID()
+                }
+            }
+        )
+    }
+
+    private func toggleTableReadPlayback() {
+        if tableRead.isPlaying || tableRead.isSynthesizing {
+            tableRead.stop()
+            return
+        }
+        if isRecording { stopRecording() }
+        speakabilityFormatRequest = nil
+        tableRead.localeIdentifier = effectiveSpeechLocaleIdentifier
+        tableRead.startTableRead(
+            scriptID: library.selectedScriptID,
+            pages: service.pages,
+            dictionary: library.pronunciationDictionary
+        )
+    }
+
+    private func handleFeatureGuideJourney(_ journey: FeatureGuideJourney) {
+        switch journey {
+        case .writeAndFilm:
+            workspaceView = .editor
+            selectStudioStage(.write)
+        case .importScript:
+            if isRecording { stopRecording() }
+            service.openFile()
+        case .rambleIdea:
+            openRambleSheet()
+        case .rehearseAndPace:
+            workspaceView = .editor
+            selectStudioStage(.rehearse)
+        case .organizeProjects:
+            workspaceView = .library
+            librarySegment = .all
+        case .reviewAndExport:
+            workspaceView = .editor
+            selectStudioStage(.review)
+        case .studioRig:
+            openSettings(tab: .browser)
+        case .dailyFastTrack:
+            workspaceView = .editor
+            selectStudioStage(.film)
+        }
+    }
+
+    private func restoreSessionScreenShareOverrideIfNeeded() {
+        if let previous = previousHideFromScreenShareForTake {
+            previousHideFromScreenShareForTake = nil
+            showOnScreenShareThisTakeOnly = false
+            settings.hideFromScreenShare = previous
+        }
     }
 
     // MARK: - Left Navigation Rail (Screenshot 1)
@@ -1989,30 +2405,6 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .help("iCloud Sync: \(library.syncStatus.label) (Click to sync now)")
 
-                // Appearance toggle (System / Dark / Light)
-                Menu {
-                    ForEach(AppAppearance.allCases) { appearance in
-                        Button {
-                            settings.appAppearance = appearance
-                        } label: {
-                            HStack {
-                                Label(appearance.label, systemImage: appearance.systemImage)
-                                if settings.appAppearance == appearance {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: settings.appAppearance.systemImage)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(width: 26, height: 26)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Appearance: \(settings.appAppearance.label) (System / Light / Dark)")
-
                 Button {
                     if isRecording { stopRecording() }
                     service.openFile()
@@ -2024,6 +2416,7 @@ struct ContentView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Open script or presentation")
                 .help("Open Script or Presentation (⌘O)")
 
                 Button {
@@ -2036,6 +2429,7 @@ struct ContentView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Open Creator Setup Guide")
                 .help("Creator Setup Guide")
 
                 Button {
@@ -2048,6 +2442,7 @@ struct ContentView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Open Settings")
                 .help("Settings (⌘,)")
             }
             .padding(.horizontal, 10)
@@ -2290,23 +2685,6 @@ struct ContentView: View {
                     ? "Script override: \(languageLabel) · Global default: \(ScriptLanguageVariants.localizedDisplayName(for: settings.speechLocale)) (Click to configure Guidance & Speech Settings)"
                     : "Configure Guidance & Speech Settings"
             )
-
-            // 1-click Light / Dark / System switcher
-            Button {
-                settings.appAppearance = settings.appAppearance.next()
-            } label: {
-                Image(systemName: settings.appAppearance.systemImage)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.textSecondary)
-                    .frame(width: 26, height: 26)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .help("Switch Appearance (Current: \(settings.appAppearance.label))")
 
             // Compact Cobalt-Blue Start / Stop CTA
             Button {
@@ -4575,6 +4953,43 @@ struct ContentView: View {
             .help("Dictate with " + settings.speechEngine.label + ". Moving the cursor finishes the current phrase.")
             .opacity(isRunning ? 0.45 : 1)
 
+            if StudioFeatureFlags.stageLayoutEnabled && !isRunning {
+                Button {
+                    selectStudioStage(.rehearse)
+                } label: {
+                    Text("Rehearse →")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(palette.elevatedSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(!hasAnyContent || isRecording)
+                .accessibilityLabel("Go to Rehearse stage")
+                .accessibilityIdentifier("macWriteFooterRehearseButton")
+                .help("Rehearse (⌘2)")
+
+                Button {
+                    selectStudioStage(.film)
+                } label: {
+                    Text("Film (⌘3)")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.accentText)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 5)
+                }
+                .buttonStyle(.plain)
+                .disabled(!hasAnyContent || isRecording)
+                .accessibilityLabel("Go to Film stage")
+                .accessibilityIdentifier("macWriteFooterFilmButton")
+                .help("Open Film stage preflight (⌘3)")
+            }
+
             // Primary Start Prompter CTA
             Button {
                 if isRunning {
@@ -5548,6 +5963,7 @@ struct ContentView: View {
             return
         }
         guard hasAnyContent else { return }
+        filmAudioMeter.stop()
         library.flushPendingDiskSave()
         showTakesHistory = false
         showWPMPopover = false
@@ -5557,11 +5973,16 @@ struct ContentView: View {
         #endif
         speakabilityFormatRequest = nil
         isTextFocused = false
+        if showOnScreenShareThisTakeOnly && settings.hideFromScreenShare {
+            previousHideFromScreenShareForTake = settings.hideFromScreenShare
+            settings.hideFromScreenShare = false
+        }
         service.onOverlayDismissed = {
             TextreamService.shared.readPages.removeAll()
+            restoreSessionScreenShareOverrideIfNeeded()
             guard !TextreamService.shared.launchedExternally else { return }
             NSApp.activate(ignoringOtherApps: true)
-            NSApp.windows.first(where: { !($0 is NSPanel) })?.makeKeyAndOrderFront(nil)
+            NSApp.windows.first(where: { !($0 is NSPanel) && $0.sheetParent == nil })?.makeKeyAndOrderFront(nil)
         }
         service.readPages.removeAll()
         let currentText = service.currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5795,6 +6216,8 @@ struct ContentView: View {
     private func stop() {
         service.overlayController.dismiss()
         service.readPages.removeAll()
+        restoreSessionScreenShareOverrideIfNeeded()
+        studioCoordinator.stageBlockedNotice = nil
     }
 
     // MARK: - Speakability Linter & Formatter

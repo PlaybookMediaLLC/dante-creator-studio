@@ -34,10 +34,16 @@ struct TakesHistoryView: View {
         }
     }
 
+    enum PresentationStyle: Equatable, Sendable {
+        case popover
+        case embedded
+    }
+
     let store: TakeHistoryStore
     @Bindable var settings: NotchSettings
     let scriptID: UUID?
     let scriptTitle: String
+    let presentationStyle: PresentationStyle
     let onRequestExport: (TakeTranscriptRecord, TakeExportFormat, Int, String, Int) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -54,12 +60,14 @@ struct TakesHistoryView: View {
         settings: NotchSettings? = nil,
         scriptID: UUID?,
         scriptTitle: String,
+        presentationStyle: PresentationStyle = .popover,
         onRequestExport: @escaping (TakeTranscriptRecord, TakeExportFormat, Int, String, Int) -> Void
     ) {
         self.store = store ?? .shared
         self.settings = settings ?? .shared
         self.scriptID = scriptID
         self.scriptTitle = scriptTitle
+        self.presentationStyle = presentationStyle
         self.onRequestExport = onRequestExport
         _scope = State(initialValue: scriptID != nil ? .thisScript : .allTakes)
     }
@@ -95,7 +103,7 @@ struct TakesHistoryView: View {
                     }
                     .padding(12)
                 }
-                .frame(maxHeight: 380)
+                .frame(maxHeight: presentationStyle == .embedded ? .infinity : 380)
             }
 
             if !store.isReadOnlyFutureVersion, scope == .thisScript, let scriptID, !displayedEntries.isEmpty {
@@ -105,7 +113,14 @@ struct TakesHistoryView: View {
                 footerBar(scriptID: scriptID, count: displayedEntries.count)
             }
         }
-        .frame(width: 396)
+        .frame(
+            width: presentationStyle == .popover ? 396 : nil,
+            alignment: .top
+        )
+        .frame(
+            maxWidth: presentationStyle == .embedded ? .infinity : nil,
+            maxHeight: presentationStyle == .embedded ? .infinity : nil
+        )
         .background(palette.canvasBackground)
         .onAppear {
             store.refreshSidecarAvailability()
