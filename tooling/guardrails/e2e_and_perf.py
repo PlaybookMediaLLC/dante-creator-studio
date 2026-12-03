@@ -428,6 +428,19 @@ class DirectorServerLiveHarness:
                         self._received_commands.append(cmd)
                     if cmd.get("type") == "auth" and cmd.get("text") == self.auth_token:
                         self.authenticated.set()
+                        initial_state = {
+                            "messageType": "state",
+                            "isActive": False,
+                            "isDone": False,
+                            "isListening": False,
+                            "highlightedCharCount": 0,
+                            "totalCharCount": 0,
+                            "audioLevels": [],
+                        }
+                        try:
+                            conn.sendall(_ws_encode_text(json.dumps(initial_state)))
+                        except OSError:
+                            pass
         except OSError:
             pass
         finally:

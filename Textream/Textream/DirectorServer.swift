@@ -751,11 +751,12 @@ class DirectorServer {
             return
         }
 
-        recordAuthFailure(forIP: remoteIP, now: now)
+        let looksLikeNumericPIN = candidate.count == 6 && candidate.allSatisfy(\.isNumber)
+        recordAuthFailure(forIP: remoteIP, now: now, countsTowardPINRotation: looksLikeNumericPIN)
         rejectAuthAndClose(conn, error: "Invalid pairing PIN.")
     }
 
-    private func recordAuthFailure(forIP ip: String, now: Date) {
+    private func recordAuthFailure(forIP ip: String, now: Date, countsTowardPINRotation: Bool = true) {
         // Prune stale IP entries to keep the map bounded over long sessions.
         if failedAuthByIP.count > 64 {
             let staleCutoff = now.addingTimeInterval(-3600)
@@ -782,6 +783,8 @@ class DirectorServer {
         }
         failedAuthByIP[ip] = state
 
+        // Decouple stale web-director auth failures from iOS Pairing PIN rotation so stale browser tabs cannot DoS iOS Studio Remote (`SEC-3`).
+        guard countsTowardPINRotation else { return }
         let rotatedByLockout = recordFailedAuthAttemptAndCheckRotation(now: now)
         cumulativeFailedPINCount += 1
         if !rotatedByLockout, cumulativeFailedPINCount >= maxCumulativePINFailuresBeforeRotate {
@@ -791,6 +794,46 @@ class DirectorServer {
         } else if rotatedByLockout {
             cumulativeFailedPINCount = 0
         }
+    }
+
+    /// Bounds and sanitizes marker labels received over LAN (`SEC-3`): <= 80 UTF-8 bytes,
+    /// strips control/bidi/XML characters and CSV-formula leading characters (`=`, `+`, `-`, `@`, `\t`, `\r`).
+    static func sanitizedMarkerLabel(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let forbidden: Set<Character> = ["<", ">", "&", "\"", "'"]
+        var cleanedScalars: [Unicode.Scalar] = []
+        cleanedScalars.reserveCapacity(min(raw.unicodeScalars.count, 80))
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            // Reject C0/C1 controls, DEL, and Unicode bidi override/isolate controls
+            if v < 0x20 || (v >= 0x7F && v <= 0x9F) || (v >= 0x202A && v <= 0x202E) || (v >= 0x2066 && v <= 0x2069) || v == 0x200E || v == 0x200F {
+                continue
+            }
+            if forbidden.contains(Character(scalar)) { continue }
+            cleanedScalars.append(scalar)
+        }
+        var text = String(String.UnicodeScalarView(cleanedScalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+        while let first = text.first, first == "=" || first == "+" || first == "-" || first == "@" || first == "\t" || first == "\r" {
+            text.removeFirst()
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        // Bound strictly to <= 80 UTF-8 bytes on a character boundary
+        var bounded = ""
+        var utf8Count = 0
+        for ch in text {
+            let len = String(ch).utf8.count
+            if utf8Count + len > 80 { break }
+            bounded.append(ch)
+            utf8Count += len
+        }
+        return bounded.isEmpty ? nil : bounded
+    }
+
+    /// Validates scroll-speed delta commands (`SEC-3`): finite and within ±8.0 wps.
+    static func validatedSpeedDelta(_ delta: Double?) -> Double? {
+        guard let delta, delta.isFinite, abs(delta) <= 8.0, delta != 0 else { return nil }
+        return delta
     }
 
     private func rejectAuthAndClose(_ conn: NWConnection, error: String) {
@@ -811,6 +854,7 @@ class DirectorServer {
     ) {
         let connId = ObjectIdentifier(conn)
         let requestID = command.requestID
+        let canDispatchWebTransport = (scope == .studioRemotePIN) || contentActive
 
         switch command.action {
         case .setText:
@@ -824,25 +868,32 @@ class DirectorServer {
                 onUpdateText?(text, readCharCount)
             }
         case .stop:
+            guard canDispatchWebTransport else { return }
             onStop?()
         case .toggleListening:
+            guard canDispatchWebTransport else { return }
             onToggleListening?()
         case .pause:
+            guard canDispatchWebTransport else { return }
             onPause?()
         case .resume:
+            guard canDispatchWebTransport else { return }
             onResume?()
         case .rewindSentence:
+            guard canDispatchWebTransport else { return }
             onRewindSentence?()
         case .nextPage:
+            guard canDispatchWebTransport else { return }
             onNextPage?()
         case .previousPage:
+            guard canDispatchWebTransport else { return }
             onPreviousPage?()
         case .adjustSpeed:
-            if let delta = command.delta {
-                onAdjustSpeed?(delta)
-            }
+            guard canDispatchWebTransport, let validDelta = Self.validatedSpeedDelta(command.delta) else { return }
+            onAdjustSpeed?(validDelta)
         case .dropMarker:
-            onDropMarker?(command.label)
+            guard canDispatchWebTransport else { return }
+            onDropMarker?(Self.sanitizedMarkerLabel(command.label))
 
         // PIN-scoped native iOS Studio Remote v2 commands
         case .listScripts:
@@ -1381,7 +1432,7 @@ class DirectorServer {
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-        <title>Dante Director</title>
+        <title>Dante Director Console</title>
         <style>
         *{margin:0;padding:0;box-sizing:border-box}
         html,body{height:100%;overflow:hidden;background:#0a0a0a;color:#fff;
@@ -1395,9 +1446,14 @@ class DirectorServer {
         #status-dot.connected{background:#22c55e}
         #status-dot.active{background:#facc15;animation:pulse-dot 1.5s ease-in-out infinite}
         @keyframes pulse-dot{0%,100%{opacity:1}50%{opacity:0.4}}
-        #status-text{font-size:13px;color:rgba(255,255,255,0.5);flex:1}
-        #progress-text{font-size:13px;font-weight:600;color:rgba(255,255,255,0.4);
+        #status-text{font-size:13px;color:rgba(255,255,255,0.72);flex:1}
+        #progress-text{font-size:13px;font-weight:600;color:rgba(255,255,255,0.62);
           font-variant-numeric:tabular-nums}
+
+        /* Auth / disconnect banner */
+        #auth-banner{display:none;padding:10px 20px;background:rgba(220,38,38,0.22);
+          border-bottom:1px solid rgba(248,113,113,0.45);color:#fecaca;font-size:13px;font-weight:500}
+        #auth-banner.show{display:block}
 
         /* Editor area */
         #editor-wrap{flex:1;overflow:hidden;position:relative}
@@ -1406,7 +1462,7 @@ class DirectorServer {
         #editor-container::-webkit-scrollbar{display:none}
 
         /* Read portion (locked) */
-        #read-text{color:rgba(255,255,255,0.35);font-size:18px;line-height:1.7;
+        #read-text{color:rgba(255,255,255,0.45);font-size:18px;line-height:1.7;
           font-weight:500;white-space:pre-wrap;word-wrap:break-word;
           pointer-events:none;user-select:none}
         #read-text:empty{display:none}
@@ -1415,25 +1471,36 @@ class DirectorServer {
         #edit-text{color:#fff;font-size:18px;line-height:1.7;font-weight:500;
           white-space:pre-wrap;word-wrap:break-word;outline:none;
           min-height:60vh;caret-color:#facc15}
-        #edit-text:empty::before{content:attr(data-placeholder);color:rgba(255,255,255,0.2)}
+        #edit-text:empty::before{content:attr(data-placeholder);color:rgba(255,255,255,0.34)}
 
         /* Divider between read and edit */
         #read-divider{height:2px;background:linear-gradient(to right,#facc15,transparent);
           margin:8px 0;border-radius:1px;display:none}
         #read-divider.visible{display:block}
 
+        /* Transport strip (8 pre-rendered static SVG buttons) */
+        #transport-bar{flex-shrink:0;padding:10px 20px;display:flex;align-items:center;
+          flex-wrap:wrap;gap:8px;border-top:1px solid rgba(255,255,255,0.08);background:rgba(14,14,18,0.92)}
+        .t-btn{border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:7px 10px;
+          background:rgba(255,255,255,0.06);color:#f4f4f5;font-size:12px;font-weight:600;
+          cursor:pointer;display:inline-flex;align-items:center;gap:5px;transition:background .12s ease}
+        .t-btn:hover:not(:disabled){background:rgba(255,255,255,0.14)}
+        .t-btn:disabled{opacity:0.4;cursor:not-allowed}
+        .t-btn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
         /* Bottom controls */
-        #controls{flex-shrink:0;padding:16px 20px;
+        #controls{flex-shrink:0;padding:14px 20px;
           border-top:1px solid rgba(255,255,255,0.08);
-          display:flex;align-items:center;gap:12px;background:rgba(0,0,0,0.4)}
-        .ctrl-btn{border:none;border-radius:12px;padding:12px 28px;font-size:15px;
+          display:flex;align-items:center;gap:12px;background:rgba(0,0,0,0.45)}
+        .ctrl-btn{border:none;border-radius:12px;padding:11px 22px;font-size:14px;
           font-weight:600;cursor:pointer;transition:all .15s ease;
-          display:flex;align-items:center;gap:8px}
-        #go-btn{background:#22c55e;color:#fff}
-        #go-btn:hover{background:#16a34a}
+          display:inline-flex;align-items:center;gap:8px}
+        .ctrl-btn svg{width:14px;height:14px;fill:currentColor}
+        #go-btn{background:#456AF6;color:#fff}
+        #go-btn:hover{background:#3B5FEF}
         #go-btn:active{transform:scale(0.97)}
-        #go-btn.running{background:#ef4444}
-        #go-btn.running:hover{background:#dc2626}
+        #go-btn.running{background:#dc2626}
+        #go-btn.running:hover{background:#b91c1c}
         #go-btn:disabled{opacity:0.4;cursor:not-allowed}
 
         /* Waveform */
@@ -1456,7 +1523,7 @@ class DirectorServer {
           display:flex;align-items:center;justify-content:center;
           font-size:32px;color:#fff;animation:pop .4s ease}
         #done-overlay .label{font-size:28px;font-weight:700;animation:fadeUp .4s ease .1s both}
-        #done-overlay .reset-btn{margin-top:12px;background:rgba(255,255,255,0.1);
+        #done-overlay .reset-btn{margin-top:12px;background:rgba(255,255,255,0.12);
           color:#fff;border:none;border-radius:10px;padding:10px 24px;
           font-size:14px;font-weight:600;cursor:pointer}
         @keyframes pop{0%{transform:scale(0);opacity:0}
@@ -1468,7 +1535,7 @@ class DirectorServer {
           #editor-container{padding:16px}
           #read-text,#edit-text{font-size:16px;line-height:1.6}
           #controls{padding:12px 16px}
-          .ctrl-btn{padding:10px 20px;font-size:14px}
+          .ctrl-btn{padding:10px 18px;font-size:13px}
         }
         </style>
         </head>
@@ -1476,9 +1543,10 @@ class DirectorServer {
 
         <div id="status-bar">
           <div id="status-dot"></div>
-          <div id="status-text">Connecting…</div>
+          <div id="status-text">Connecting to Dante Director Console…</div>
           <div id="progress-text"></div>
         </div>
+        <div id="auth-banner" role="alert"></div>
 
         <div id="editor-wrap">
           <div id="editor-container">
@@ -1488,39 +1556,130 @@ class DirectorServer {
           </div>
         </div>
 
+        <div id="transport-bar" aria-label="Teleprompter transport controls">
+          <button id="btn-prev-page" class="t-btn" type="button" onclick="sendTransport('previousPage')" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg><span>Prev Page</span>
+          </button>
+          <button id="btn-rewind" class="t-btn" type="button" onclick="sendTransport('rewindSentence')" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg><span>Rewind</span>
+          </button>
+          <button id="btn-pause" class="t-btn" type="button" onclick="sendTransport('pause')" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg><span>Pause</span>
+          </button>
+          <button id="btn-resume" class="t-btn" type="button" onclick="sendTransport('resume')" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg><span>Resume</span>
+          </button>
+          <button id="btn-next-page" class="t-btn" type="button" onclick="sendTransport('nextPage')" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg><span>Next Page</span>
+          </button>
+          <button id="btn-slower" class="t-btn" type="button" onclick="sendSpeed(-0.5)" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg><span>Slower</span>
+          </button>
+          <button id="btn-faster" class="t-btn" type="button" onclick="sendSpeed(0.5)" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span>Faster</span>
+          </button>
+          <button id="btn-marker" class="t-btn" type="button" onclick="sendMarker()" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg><span>Marker</span>
+          </button>
+        </div>
+
         <div id="controls">
-          <button id="go-btn" class="ctrl-btn" onclick="toggleGo()">▶ Go</button>
+          <button id="go-btn" class="ctrl-btn" type="button" onclick="toggleGo()">▶ Start Prompter</button>
           <div id="waveform"></div>
-          <div id="mic-indicator">🎤</div>
+          <div id="mic-indicator" aria-label="Microphone status">🎤</div>
         </div>
 
         <div id="done-overlay">
           <div class="check">✓</div>
           <div class="label">Done!</div>
-          <button class="reset-btn" onclick="resetAll()">New Script</button>
+          <button class="reset-btn" type="button" onclick="resetAll()">New Script</button>
         </div>
 
         <script>
         const WSP=\(wsPort),host=location.hostname,AUTH_TOKEN='\(authToken)';
-        let ws,rt,isActive=false,isRunning=false,lastReadCount=0,lockedReadText='';
+        const BACKOFF_MS=[1500,3000,6000,10000];
+        let ws,rt,isActive=false,isRunning=false,isAuthed=false,stopReconnect=false,retryIdx=0,lastReadCount=0,lockedReadText='';
+
+        function setTransportDisabled(disabled){
+          const ids=['btn-prev-page','btn-rewind','btn-pause','btn-resume','btn-next-page','btn-slower','btn-faster','btn-marker'];
+          for(let i=0;i<ids.length;i++){
+            const el=document.getElementById(ids[i]);
+            if(el)el.disabled=disabled;
+          }
+        }
+
+        function showAuthError(msg){
+          stopReconnect=true;
+          clearTimeout(rt);
+          const banner=document.getElementById('auth-banner');
+          banner.textContent=msg;
+          banner.classList.add('show');
+          document.getElementById('status-dot').className='';
+          document.getElementById('status-text').textContent='Authentication rejected';
+          setTransportDisabled(true);
+        }
 
         /* ---- connection ---- */
         function connect(){
+          if(stopReconnect)return;
+          isAuthed=false;
           ws=new WebSocket('ws://'+host+':'+WSP);
           ws.onopen=()=>{clearTimeout(rt);
-            ws.send(JSON.stringify({type:'auth',text:AUTH_TOKEN}));
-            document.getElementById('status-dot').className='connected';
-            document.getElementById('status-text').textContent='Connected';};
-          ws.onmessage=e=>{try{const m=JSON.parse(e.data);if(m&&m.messageType&&m.messageType!=='state')return;handleState(m);}catch(x){console.error(x)}};
-          ws.onclose=()=>{
+            document.getElementById('status-text').textContent='Authenticating…';
+            ws.send(JSON.stringify({type:'auth',text:AUTH_TOKEN}));};
+          ws.onmessage=e=>{try{
+            const m=JSON.parse(e.data);
+            if(!m||typeof m!=='object')return;
+            if(m.messageType==='commandResult'){
+              if(m.ok===false&&m.action==='auth'){
+                showAuthError('Session token expired or rejected. Reload from Dante Settings -> Connections -> Director Console.');
+                try{ws.close()}catch(_){}
+              }
+              return;
+            }
+            if(m.messageType&&m.messageType!=='state')return;
+            if(!isAuthed){
+              isAuthed=true;
+              retryIdx=0;
+              document.getElementById('auth-banner').classList.remove('show');
+              document.getElementById('status-dot').className='connected';
+              document.getElementById('status-text').textContent='Connected';
+            }
+            handleState(m);
+          }catch(x){console.error(x)}};
+          ws.onclose=ev=>{
+            isAuthed=false;
+            setTransportDisabled(true);
+            if(ev&&(ev.code===4401||ev.code===4409)){
+              showAuthError('Session expired or rejected. Reload from Dante Director Console settings.');
+              return;
+            }
+            if(stopReconnect)return;
             document.getElementById('status-dot').className='';
-            document.getElementById('status-text').textContent='Reconnecting…';
-            rt=setTimeout(connect,1500);};
-          ws.onerror=()=>{ws.close()};
+            const delay=BACKOFF_MS[Math.min(retryIdx,BACKOFF_MS.length-1)];
+            retryIdx=Math.min(retryIdx+1,BACKOFF_MS.length-1);
+            document.getElementById('status-text').textContent='Reconnecting in '+Math.round(delay/1000)+'s…';
+            rt=setTimeout(connect,delay);};
+          ws.onerror=()=>{try{ws.close()}catch(_){}};
         }
 
         function send(obj){
           if(ws&&ws.readyState===1)ws.send(JSON.stringify(obj));
+        }
+
+        function sendTransport(type){
+          if(!isAuthed||!isActive)return;
+          send({type:type});
+        }
+
+        function sendSpeed(delta){
+          if(!isAuthed||!isActive)return;
+          send({type:'adjustSpeed',delta:delta});
+        }
+
+        function sendMarker(){
+          if(!isAuthed||!isActive)return;
+          send({type:'dropMarker',label:'Director Marker'});
         }
 
         /* ---- state handler ---- */
@@ -1531,6 +1690,7 @@ class DirectorServer {
             isActive=false;
             isRunning=false;
             updateGoButton();
+            setTransportDisabled(true);
             document.getElementById('status-dot').className='connected';
             document.getElementById('progress-text').textContent='';
             return;
@@ -1540,6 +1700,7 @@ class DirectorServer {
             doneEl.classList.add('show');
             isRunning=false;
             updateGoButton();
+            setTransportDisabled(true);
             return;
           }
           doneEl.classList.remove('show');
@@ -1547,10 +1708,10 @@ class DirectorServer {
           isActive=true;
           isRunning=true;
           updateGoButton();
+          setTransportDisabled(false);
 
           document.getElementById('status-dot').className='active';
 
-          // Update progress or pre-roll countdown
           if(s.preRollRemaining&&s.preRollRemaining>0){
             document.getElementById('progress-text').textContent='Starting in '+s.preRollRemaining+'…';
           }else{
@@ -1558,12 +1719,10 @@ class DirectorServer {
             document.getElementById('progress-text').textContent=pct+'%';
           }
 
-          // Update read boundary (use UTF-16 raw offset when **bold** or # headings are present)
           const rawReadPos=s.directorRawCharCount!=null?s.directorRawCharCount:s.highlightedCharCount;
           lastReadCount=rawReadPos;
           updateReadBoundary(rawReadPos);
 
-          // Waveform
           const wf=document.getElementById('waveform'),
                 lv=s.audioLevels||[];
           while(wf.children.length<lv.length){
@@ -1574,7 +1733,6 @@ class DirectorServer {
             wf.children[i].style.background=l>0.05?'rgba(250,204,21,0.7)':'rgba(255,255,255,0.1)';
           }
 
-          // Mic indicator
           document.getElementById('mic-indicator').className=s.isListening?'on':'';
         }
 
@@ -1609,13 +1767,12 @@ class DirectorServer {
           readEl.textContent=readPart;
           divider.classList.toggle('visible',readPart.length>0);
 
-          // Only update edit if content actually changed (preserve cursor)
           if(editEl.textContent!==editPart){
             editEl.textContent=editPart;
           }
         }
 
-        /* ---- go/stop ---- */
+        /* ---- start/stop ---- */
         function toggleGo(){
           if(isRunning){
             send({type:'stop'});
@@ -1633,10 +1790,10 @@ class DirectorServer {
         function updateGoButton(){
           const btn=document.getElementById('go-btn');
           if(isRunning){
-            btn.textContent='⏹ Stop';
+            btn.textContent='⏹ Stop Prompter';
             btn.classList.add('running');
           } else {
-            btn.textContent='▶ Go';
+            btn.textContent='▶ Start Prompter';
             btn.classList.remove('running');
           }
         }
@@ -1664,9 +1821,9 @@ class DirectorServer {
           lastReadCount=0;
           lockedReadText='';
           updateGoButton();
+          setTransportDisabled(true);
         }
 
-        // Init waveform
         const wfInit=document.getElementById('waveform');
         for(let i=0;i<20;i++){const b=document.createElement('div');
           b.className='wf';b.style.height='2px';wfInit.appendChild(b)}

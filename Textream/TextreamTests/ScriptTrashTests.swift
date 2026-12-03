@@ -64,7 +64,7 @@ final class ScriptTrashTests: XCTestCase {
             rehearsalDirectoryURL: rehearsalDir
         )
 
-        let created = store.createNewScript(title: "Creator Deep Dive", text: "Opening hook and main story.")
+        let created = store.createScript(title: "Creator Deep Dive", pages: ["Opening hook and main story."])
         XCTAssertTrue(rehearsalStore.save(makeSampleRehearsalRecord(scriptID: created.id, title: created.title)))
         XCTAssertEqual(rehearsalStore.sessions(forScriptID: created.id).count, 1)
 
@@ -99,9 +99,9 @@ final class ScriptTrashTests: XCTestCase {
             rehearsalDirectoryURL: rehearsalDir
         )
 
-        let secret = store.createNewScript(
+        let secret = store.createScript(
             title: "Confidential Launch",
-            text: "Top secret product specs.",
+            pages: ["Top secret product specs."],
             tags: ["Confidential"]
         )
         XCTAssertTrue(rehearsalStore.save(makeSampleRehearsalRecord(scriptID: secret.id, title: secret.title)))
@@ -125,11 +125,11 @@ final class ScriptTrashTests: XCTestCase {
         XCTAssertTrue(purged.tags.isEmpty)
 
         // Stale LAN peer holding active or soft-deleted copy MUST NOT resurrect it
-        store.mergeFromLAN([stalePeerActiveCopy])
+        _ = store.mergeFromLAN(remoteScripts: [stalePeerActiveCopy])
         XCTAssertFalse(store.scripts.contains(where: { $0.id == secret.id }))
         XCTAssertFalse(store.recentlyDeletedScripts.contains(where: { $0.id == secret.id }))
 
-        store.mergeFromLAN([stalePeerSoftDeletedCopy])
+        _ = store.mergeFromLAN(remoteScripts: [stalePeerSoftDeletedCopy])
         XCTAssertFalse(store.scripts.contains(where: { $0.id == secret.id }))
         XCTAssertFalse(store.recentlyDeletedScripts.contains(where: { $0.id == secret.id }))
 

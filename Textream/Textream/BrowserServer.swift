@@ -5,8 +5,10 @@
 //  Created by Fatih Kadir Akın on 8.02.2026.
 //
 
+import AppKit
 import Foundation
 import Network
+import Security
 
 // MARK: - Browser State
 
@@ -130,21 +132,45 @@ class BrowserServer {
     private var lastSentDeckRevision: Int = -1
 
     var httpPort: UInt16 { NotchSettings.shared.browserServerPort }
-    var wsPort: UInt16 { httpPort + 1 }
-    var isRunning: Bool { httpListener != nil }
-    var connectedClients: Int { wsConnections.count }
+    var wsPort: UInt16 { httpPort < UInt16.max ? httpPort + 1 : httpPort }
+    var isRunning: Bool { httpListener != nil && wsListener != nil }
+    var connectedClients: Int { authenticatedConnections.count }
+    private(set) var lastBindError: String? = nil
+    private(set) var isLocalNetworkDenied: Bool = false
+    private(set) var authToken: String = ""
+
+    private var activeHTTPConnections: Set<ObjectIdentifier> = []
+    private var authenticatedConnections: Set<ObjectIdentifier> = []
+    private var wsPingTimer: Timer?
+    private var wakeObserver: NSObjectProtocol?
+    private var pathMonitor: NWPathMonitor?
+    private var lastPathStatus: NWPath.Status?
 
     // MARK: - Lifecycle
 
     func start() {
         stop()
+        lastBindError = nil
+        isLocalNetworkDenied = false
+        authToken = Self.generateToken()
         startHTTPListener()
         startWSListener()
+        startWSPingReaper()
+        installWakeAndNetworkObservers()
     }
 
     func stop() {
         broadcastTimer?.invalidate()
         broadcastTimer = nil
+        wsPingTimer?.invalidate()
+        wsPingTimer = nil
+        if let wakeObserver {
+            NotificationCenter.default.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        lastPathStatus = nil
 
         httpListener?.cancel()
         httpListener = nil
@@ -153,6 +179,8 @@ class BrowserServer {
 
         for conn in wsConnections { conn.cancel() }
         wsConnections.removeAll()
+        authenticatedConnections.removeAll()
+        activeHTTPConnections.removeAll()
         needsWords.removeAll()
         lastBroadcast = nil
         overlayContent = nil
@@ -256,14 +284,43 @@ class BrowserServer {
 
     // MARK: - HTTP Server
 
+    private static let maxHTTPConnections = 16
+    private static let httpIdleTimeoutSeconds: TimeInterval = 3.0
+
+    private static func generateToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if status == errSecSuccess {
+            return bytes.map { String(format: "%02x", $0) }.joined()
+        }
+        return UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    }
+
     private func startHTTPListener() {
         guard let port = NWEndpoint.Port(rawValue: httpPort) else { return }
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
         do {
-            httpListener = try NWListener(using: .tcp, on: port)
-        } catch { return }
+            httpListener = try NWListener(using: params, on: port)
+        } catch {
+            lastBindError = "Could not bind Browser Monitor HTTP port \(httpPort): \(error.localizedDescription)"
+            return
+        }
 
         httpListener?.stateUpdateHandler = { [weak self] state in
-            if case .failed = state { self?.httpListener = nil }
+            guard let self else { return }
+            switch state {
+            case .ready:
+                self.isLocalNetworkDenied = false
+            case .failed(let err):
+                self.lastBindError = err.localizedDescription
+                if case .posix(let code) = err, code == .EACCES || code == .EPERM {
+                    self.isLocalNetworkDenied = true
+                }
+                self.httpListener = nil
+            default:
+                break
+            }
         }
         httpListener?.newConnectionHandler = { [weak self] conn in
             self?.handleHTTPConnection(conn)
@@ -272,41 +329,102 @@ class BrowserServer {
     }
 
     private func handleHTTPConnection(_ conn: NWConnection) {
+        if activeHTTPConnections.count >= Self.maxHTTPConnections {
+            conn.cancel()
+            return
+        }
+        let connID = ObjectIdentifier(conn)
+        activeHTTPConnections.insert(connID)
+
+        let timeoutWork = DispatchWorkItem { [weak self, weak conn] in
+            guard let self, let conn else { return }
+            self.activeHTTPConnections.remove(ObjectIdentifier(conn))
+            conn.cancel()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.httpIdleTimeoutSeconds, execute: timeoutWork)
+
+        conn.stateUpdateHandler = { [weak self] state in
+            if case .cancelled = state {
+                timeoutWork.cancel()
+                self?.activeHTTPConnections.remove(connID)
+            } else if case .failed = state {
+                timeoutWork.cancel()
+                self?.activeHTTPConnections.remove(connID)
+            }
+        }
         conn.start(queue: .main)
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, error in
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self] _, _, _, error in
+            timeoutWork.cancel()
             guard let self else { conn.cancel(); return }
-            guard error == nil else { conn.cancel(); return }
+            guard error == nil else {
+                self.activeHTTPConnections.remove(connID)
+                conn.cancel()
+                return
+            }
 
             let response = self.buildHTTPResponse()
-            conn.send(content: response, completion: .contentProcessed { _ in
+            conn.send(content: response, completion: .contentProcessed { [weak self] _ in
+                self?.activeHTTPConnections.remove(connID)
                 conn.cancel()
             })
         }
     }
 
     private func buildHTTPResponse() -> Data {
-        let html = Self.generateHTML(wsPort: wsPort)
+        let html = Self.generateHTML(wsPort: wsPort, authToken: authToken)
         let body = Data(html.utf8)
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-cache\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nContent-Security-Policy: frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
         return Data(header.utf8) + body
     }
 
     // MARK: - WebSocket Server
 
     private static let maxConnections = 16
+    private static let maxWebSocketMessageBytes = 64 * 1024
 
     private func startWSListener() {
         guard let port = NWEndpoint.Port(rawValue: wsPort) else { return }
-        let params = NWParameters.tcp
+        let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.enableKeepalive = true
+        tcpOptions.keepaliveIdle = 15
+        tcpOptions.keepaliveInterval = 5
+        tcpOptions.keepaliveCount = 3
+
+        let params = NWParameters(tls: nil, tcp: tcpOptions)
+        params.allowLocalEndpointReuse = true
         let wsOptions = NWProtocolWebSocket.Options()
+        wsOptions.maximumMessageSize = Self.maxWebSocketMessageBytes
+        wsOptions.autoReplyPing = true
+
+        let expectedHTTPPort = httpPort
+        wsOptions.setClientRequestHandler(.main) { _, headers in
+            if let origin = headers.first(where: { $0.name.caseInsensitiveCompare("Origin") == .orderedSame })?.value {
+                guard DirectorServer.isAllowedBrowserOrigin(origin, expectedHTTPPort: expectedHTTPPort) else {
+                    return NWProtocolWebSocket.Response(status: .reject, subprotocol: nil, additionalHeaders: nil)
+                }
+            }
+            return NWProtocolWebSocket.Response(status: .accept, subprotocol: nil, additionalHeaders: nil)
+        }
         params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
         do {
             wsListener = try NWListener(using: params, on: port)
-        } catch { return }
+        } catch {
+            lastBindError = "Could not bind Browser Monitor WebSocket port \(wsPort): \(error.localizedDescription)"
+            return
+        }
 
         wsListener?.stateUpdateHandler = { [weak self] state in
-            if case .failed = state { self?.wsListener = nil }
+            guard let self else { return }
+            switch state {
+            case .ready:
+                self.isLocalNetworkDenied = false
+            case .failed(let err):
+                self.lastBindError = err.localizedDescription
+                self.wsListener = nil
+            default:
+                break
+            }
         }
         wsListener?.newConnectionHandler = { [weak self] conn in
             self?.handleWSConnection(conn)
@@ -319,26 +437,97 @@ class BrowserServer {
             conn.cancel()
             return
         }
+        let connID = ObjectIdentifier(conn)
         conn.start(queue: .main)
         wsConnections.append(conn)
-        needsWords.insert(ObjectIdentifier(conn))
+        if authToken.isEmpty {
+            authenticatedConnections.insert(connID)
+            needsWords.insert(connID)
+        }
         receiveWSMessage(conn)
 
         conn.stateUpdateHandler = { [weak self] state in
             switch state {
             case .failed, .cancelled:
                 self?.wsConnections.removeAll { $0 === conn }
-                self?.needsWords.remove(ObjectIdentifier(conn))
+                self?.authenticatedConnections.remove(connID)
+                self?.needsWords.remove(connID)
             default: break
             }
         }
     }
 
     private func receiveWSMessage(_ conn: NWConnection) {
-        conn.receiveMessage { [weak self] _, _, _, error in
+        conn.receiveMessage { [weak self] data, _, _, error in
+            guard let self else { conn.cancel(); return }
             if error != nil { conn.cancel(); return }
-            self?.receiveWSMessage(conn)
+            let connID = ObjectIdentifier(conn)
+            if !self.authenticatedConnections.contains(connID), let data, !data.isEmpty {
+                struct BrowserAuthMessage: Decodable {
+                    let type: String?
+                    let token: String?
+                }
+                if let msg = try? JSONDecoder().decode(BrowserAuthMessage.self, from: data),
+                   msg.type == "auth",
+                   let candidate = msg.token,
+                   StudioRemoteSecurity.constantTimeEquals(candidate, self.authToken) {
+                    self.authenticatedConnections.insert(connID)
+                    self.needsWords.insert(connID)
+                    if self.contentActive {
+                        self.broadcastCurrentState()
+                    } else {
+                        self.broadcastInactive()
+                    }
+                } else {
+                    conn.cancel()
+                    return
+                }
+            }
+            self.receiveWSMessage(conn)
         }
+    }
+
+    private func startWSPingReaper() {
+        wsPingTimer?.invalidate()
+        wsPingTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let pingMeta = NWProtocolWebSocket.Metadata(opcode: .ping)
+            let ctx = NWConnection.ContentContext(identifier: "ws-ping", metadata: [pingMeta])
+            for conn in self.wsConnections {
+                conn.send(content: Data(), contentContext: ctx, completion: .contentProcessed { [weak conn] err in
+                    if err != nil {
+                        DispatchQueue.main.async { conn?.cancel() }
+                    }
+                })
+            }
+        }
+    }
+
+    private func installWakeAndNetworkObservers() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, NotchSettings.shared.browserServerEnabled else { return }
+            if !self.isRunning {
+                self.start()
+            }
+        }
+
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                guard let self, NotchSettings.shared.browserServerEnabled else { return }
+                let previous = self.lastPathStatus
+                self.lastPathStatus = path.status
+                if path.status == .satisfied && (previous == .unsatisfied || !self.isRunning) {
+                    self.start()
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue.global(qos: .utility))
+        pathMonitor = monitor
     }
 
     // MARK: - Broadcasting
@@ -474,12 +663,13 @@ class BrowserServer {
     }
 
     private func broadcast(_ state: BrowserState, currentErgonomics: BrowserErgonomics?) {
-        guard !wsConnections.isEmpty, let data = try? JSONEncoder().encode(state) else { return }
+        let authed = wsConnections.filter { authenticatedConnections.contains(ObjectIdentifier($0)) }
+        guard !authed.isEmpty, let data = try? JSONEncoder().encode(state) else { return }
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let ctx = NWConnection.ContentContext(identifier: "ws", metadata: [meta])
 
         // Connections without the current script get words + emphasis + ergonomics once.
-        let fresh = wsConnections.filter { needsWords.contains(ObjectIdentifier($0)) }
+        let fresh = authed.filter { needsWords.contains(ObjectIdentifier($0)) }
         if !fresh.isEmpty, state.isActive {
             var full = state
             full.words = words
@@ -513,7 +703,7 @@ class BrowserServer {
         // Everyone else: only when something changed.
         guard data != lastBroadcast else { return }
         lastBroadcast = data
-        for conn in wsConnections where !fresh.contains(where: { $0 === conn }) || !state.isActive {
+        for conn in authed where !fresh.contains(where: { $0 === conn }) || !state.isActive {
             conn.send(content: data, contentContext: ctx, completion: .idempotent)
         }
     }
@@ -565,16 +755,22 @@ class BrowserServer {
 
     // MARK: - HTML Template
 
-    static func generateHTML(wsPort: UInt16) -> String {
+    static func generateHTML(wsPort: UInt16, authToken: String = "") -> String {
         """
         <!DOCTYPE html>
         <html lang="en">
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-        <title>Dante for Creators</title>
+        <title>Dante Browser Monitor</title>
         <style>
         *{margin:0;padding:0;box-sizing:border-box}
+        #disconnect-banner{position:fixed;top:14px;left:50%;transform:translate(-50%,-180%);opacity:0;
+          pointer-events:none;z-index:200;padding:8px 14px;border-radius:999px;
+          background:rgba(185,28,28,.92);color:#fff;font-size:13px;font-weight:600;
+          border:1px solid rgba(254,202,202,.4);will-change:transform,opacity;
+          transition:transform .2s ease,opacity .2s ease}
+        #disconnect-banner.show{transform:translate(-50%,0);opacity:1}
         :root{
           --accent:#456AF6;
           --accent-soft:rgba(69,106,246,.22);
@@ -832,6 +1028,7 @@ class BrowserServer {
         </style>
         </head>
         <body>
+        <div id="disconnect-banner" role="status" aria-live="polite">Reconnecting to Dante…</div>
 
         <div id="hud-bar" role="toolbar" aria-label="Teleprompter Smart Text Fit controls">
           <div class="hud-group">
@@ -997,7 +1194,9 @@ class BrowserServer {
         </div>
 
         <script>
-        const WSP=\(wsPort),host=location.hostname;
+        const WSP=\(wsPort),host=location.hostname,AUTH_TOKEN='\(authToken)';
+        const BROWSER_BACKOFF_MS=[1500,3000,6000,10000];
+        let browserRetryIdx=0,hasConnectedOnce=false;
         const MIRROR_KEY='dante.remote.mirror';
         const SMART_FIT_KEY='dante.remote.smartFit.v1';
         let ws,rt,prevWordKey='',prevWordsRev=-1,curWords=[],curParagraphBreaks=[],curBreaksKey='',curWordNodes=[],curCards=[],prevCardRenderKey='',scrollTgt=null,mirrored=false,resizeRaf=0;
@@ -1761,12 +1960,24 @@ class BrowserServer {
         function connect(){
           ws=new WebSocket('ws://'+host+':'+WSP);
           ws.onopen=()=>{clearTimeout(rt);
+            browserRetryIdx=0;
+            hasConnectedOnce=true;
+            if(AUTH_TOKEN){ws.send(JSON.stringify({type:'auth',token:AUTH_TOKEN}));}
+            const banner=document.getElementById('disconnect-banner');
+            if(banner)banner.classList.remove('show');
             document.getElementById('conn-status').textContent='Connected';};
           ws.onmessage=e=>{try{render(JSON.parse(e.data))}catch(x){console.error(x)}};
           ws.onclose=()=>{
-            document.getElementById('conn-status').textContent='Reconnecting…';
-            rt=setTimeout(connect,1500);};
-          ws.onerror=()=>{ws.close()};
+            const delay=BROWSER_BACKOFF_MS[Math.min(browserRetryIdx,BROWSER_BACKOFF_MS.length-1)];
+            browserRetryIdx=Math.min(browserRetryIdx+1,BROWSER_BACKOFF_MS.length-1);
+            const msg='Reconnecting in '+Math.round(delay/1000)+'s…';
+            document.getElementById('conn-status').textContent=msg;
+            if(hasConnectedOnce){
+              const banner=document.getElementById('disconnect-banner');
+              if(banner){banner.textContent=msg;banner.classList.add('show');}
+            }
+            rt=setTimeout(connect,delay);};
+          ws.onerror=()=>{try{ws.close()}catch(_){}};
         }
 
         /* ---- render ---- */
