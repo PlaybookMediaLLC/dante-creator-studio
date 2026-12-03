@@ -105,7 +105,7 @@ export function PrivacyPage() {
               exports) and can be cleared separately or purged completely at any
               time via{' '}
               <strong>
-                Settings → Speech Synthesis → Delete All Speech Synthesis &amp; Rehearsal Data
+                Settings → Voice → Speech Synthesis → Delete All Speech Synthesis &amp; Rehearsal Data
               </strong>.
             </li>
             <li>
@@ -185,7 +185,7 @@ export function PrivacyPage() {
             connection metadata (such as your IP address) under GitHub’s privacy
             statement. You can disable automatic checks or automatic background
             downloads at any time in{' '}
-            <strong>Settings → About &amp; Reset → Software updates</strong>.
+            <strong>Settings → General → About &amp; Reset → Software updates</strong>.
           </p>
 
           <h2>8. Contact</h2>

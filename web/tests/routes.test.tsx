@@ -146,4 +146,55 @@ describe('Hash-link integrity & rendered-DOM content guards', () => {
       expect(renderedText).not.toMatch(banned)
     }
   })
+
+  it('uses consolidated 5-category Settings paths and preserves all Creator Guide anchors', () => {
+    const docsSrc = readFileSync(
+      join(__dirname, '..', 'src', 'routes', 'docs', 'index.tsx'),
+      'utf8',
+    )
+    const supportSrc = readFileSync(
+      join(__dirname, '..', 'src', 'routes', 'support.tsx'),
+      'utf8',
+    )
+    const privacySrc = readFileSync(
+      join(__dirname, '..', 'src', 'routes', 'privacy.tsx'),
+      'utf8',
+    )
+    const combined = `${docsSrc}\n${supportSrc}\n${privacySrc}`
+
+    for (const anchor of [
+      'quick-start',
+      'studio-workflow',
+      'external-display',
+      'smart-follow',
+      'local-ai',
+      'presets',
+      'lan-remote',
+      'obs',
+      'exports',
+      'shortcuts',
+    ]) {
+      expect(docsSrc).toContain(`id="${anchor}"`)
+    }
+
+    for (const legacyPath of [
+      'Settings → Guidance',
+      'Settings → Remote',
+      'Settings → Director',
+      'Settings → OBS Studio',
+      'Settings → External Display',
+      'Settings → Speech Models',
+      'Settings → About &amp; Reset',
+      'Settings → Speech Synthesis',
+    ]) {
+      expect(combined).not.toContain(legacyPath)
+    }
+
+    expect(docsSrc).toContain('Settings → Prompter → External Display')
+    expect(docsSrc).toContain('Settings → Voice → Smart Follow')
+    expect(docsSrc).toContain('Settings → Connections → Browser Monitor')
+    expect(docsSrc).toContain('Settings → Connections → Director Console')
+    expect(docsSrc).toContain('Settings → Connections → OBS Studio')
+    expect(docsSrc).toContain('Settings → Shortcuts &amp; Hardware')
+  })
 })

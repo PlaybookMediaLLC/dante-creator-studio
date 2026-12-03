@@ -66,7 +66,7 @@ function IosPage() {
           </p>
           <div className="cta">
             <Link className="btn dark" to="/docs" hash="lan-remote">
-              Use Remote Connection from any browser
+              Use Browser Monitor from any browser
             </Link>
             <Link className="btn light" to="/">
               Back to Overview

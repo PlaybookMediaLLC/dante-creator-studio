@@ -5,6 +5,23 @@ import { FinalCtaBand } from '../../components/sections/FinalCtaBand'
 import { CREATOR_PRESETS } from '../../data/features'
 import { SITE } from '../../data/site'
 
+const SHORTCUT_ROWS: ReadonlyArray<readonly [string, string, string]> = [
+  ['⌘1 / ⌘2 / ⌘3 / ⌘4', 'Switch Studio Stage', 'Jump between Write, Rehearse, Film, and Review'],
+  ['⌘↩', 'Start / Stop Prompter', 'Launch or end a live teleprompter session'],
+  ['⌥⌘S', 'Toggle Sidebar', 'Show or hide the script library sidebar'],
+  ['⌥⌘I', 'Toggle Inspector', 'Show or hide per-script presets, pace, hooks, and tags'],
+  ['⌘0', 'Show Studio Window', 'Restore the main Studio window from the menu bar or Dock'],
+  ['⌘/', 'Keyboard Shortcuts', 'Open the in-app shortcut cheat sheet'],
+  ['⌘K', 'Search & Command Palette', 'Quick-compose, switch scripts, or run Studio commands'],
+  ['⇧⌘R', 'Ramble to Script', 'Speak freely and structure a teleprompter draft'],
+  ['⇧⌘F', 'Format for Teleprompter', 'Clean up pacing, spacing, and cue formatting'],
+  ['⌘E', 'Inline Edit', 'Edit the current line while the prompter is active'],
+  ['⌥⌘L', 'Audio Table Read', 'Listen back to your script during rehearsal'],
+  ['⇧⌘P', 'Pronunciation Dictionary', 'Add phonetic guides and custom speech aliases'],
+  ['⌥⌘V', 'Voiceover Studio', 'Generate offline neural voiceover drafts'],
+  ['⇧⌘T', 'Recent Takes', 'Jump straight to your take history and exports'],
+]
+
 export const Route = createFileRoute('/docs/')({
   head: () => ({
     meta: [
@@ -12,13 +29,13 @@ export const Route = createFileRoute('/docs/')({
       {
         name: 'description',
         content:
-          'Creator Guide for Dante for Creators on macOS: Smart Follow, offline speech models, creator presets, PowerPoint import, Remote Connection and Director Mode, OBS WebSocket v5, and marker exports.',
+          'Creator Guide for Dante for Creators on macOS: 4-stage studio workflow, Smart Follow, offline speech models, creator presets, document imports, Browser Monitor and Director Console, OBS WebSocket v5, keyboard shortcuts, and marker exports.',
       },
       { property: 'og:title', content: `Creator Guide & Documentation — ${SITE.name}` },
       {
         property: 'og:description',
         content:
-          'How to set up Dante for Mac: Smart Follow, offline speech models, presets, Remote Connection, OBS, and marker exports.',
+          'How to set up Dante for Mac: 4-stage studio workflow, Smart Follow, offline speech models, presets, Browser Monitor, OBS, shortcuts, and marker exports.',
       },
       { property: 'og:url', content: `${SITE.origin}/docs` },
     ],
@@ -36,23 +53,26 @@ function DocsPage() {
           <p className="eyebrow">Creator Guide · macOS</p>
           <h1>Everything you need to run a calm studio shoot.</h1>
           <p className="lede">
-            Setup guides for Smart Follow voice tracking, offline speech models,
-            creator presets, remote control over local Wi-Fi, OBS automation, and
-            marker exports for your editor.
+            Setup guides for onboarding, the 4-stage Studio workflow, Smart Follow
+            voice tracking, offline speech models, keyboard shortcuts, local Wi-Fi
+            monitoring, OBS automation, and marker exports.
           </p>
         </div>
       </BandFrame>
 
       <BandFrame>
         <div className="pad prose">
-          <h2 id="quick-start">1. Quick Start on Mac</h2>
+          <h2 id="quick-start">1. Quick Start &amp; Onboarding on Mac</h2>
           <p>
             Download the signed and Apple-notarized universal <code>.dmg</code>{' '}
             from GitHub Releases and drag <strong>Dante</strong> into your{' '}
-            <code>/Applications</code> folder. Dante for Mac is a direct
-            download — it is not on the Mac App Store, and direct builds update
-            themselves with signed in-app updates. The first time you use Smart
-            Follow, macOS asks for Microphone and Speech Recognition access.
+            <code>/Applications</code> folder. Direct builds update automatically
+            with signed in-app updates via{' '}
+            <strong>Settings → General → About &amp; Reset</strong>. On first
+            launch, a 3-step onboarding walkthrough lets you choose a creator
+            format preset, verify Microphone and Speech permissions (or pick
+            Classic Auto-Scroll with zero mic access), and run a 10-second live
+            Smart Follow preview before your first take.
           </p>
           <ul>
             <li>
@@ -65,45 +85,84 @@ function DocsPage() {
             </li>
           </ul>
 
-          <h2 id="external-display">2. External Display &amp; Glass Rigs</h2>
+          <h2 id="studio-workflow">2. The 4-Stage Studio Workflow</h2>
           <p>
-            In <strong>Settings → External Display</strong>, send the prompter to a
-            second screen. Choose <strong>Mirror</strong> for beam-splitter glass
-            rigs such as the Elgato Prompter — the image is flipped horizontally
-            by default, and you can change the mirror axis. With Auto next page
-            on, Dante counts down before moving to the next page.
+            Dante organizes every production into four focused stages in the top
+            stage bar, paired with a collapsible per-script{' '}
+            <strong>Inspector</strong> (<code>⌥⌘I</code>) for presets, target
+            WPM, project folders, tags, and hook variants:
+          </p>
+          <ul>
+            <li>
+              <strong>Write (<code>⌘1</code>):</strong> draft multi-page scripts
+              with live Speakability checks, <code>/</code> Studio Snippets,
+              Ramble-to-Script (<code>⇧⌘R</code>), and instant undo for deleted
+              pages. Deleted scripts remain recoverable in{' '}
+              <strong>Recently Deleted</strong> for 30 days.
+            </li>
+            <li>
+              <strong>Rehearse (<code>⌘2</code>):</strong> listen to an offline
+              Audio Table Read (<code>⌥⌘L</code>), inspect hard-to-say phrases,
+              manage your Pronunciation Dictionary (<code>⇧⌘P</code>), and run
+              the 30-second Speaking Pace Calibration.
+            </li>
+            <li>
+              <strong>Film (<code>⌘3</code>):</strong> verify your preflight
+              rig, run an opt-in 15-second microphone check, confirm whether the
+              overlay is hidden from screen sharing, and launch with one primary{' '}
+              <strong>Start Prompter</strong> action (<code>⌘↩</code>).
+            </li>
+            <li>
+              <strong>Review (<code>⌘4</code>):</strong> inspect your Take
+              Summary, browse Recent Takes, and export markers, captions, and
+              auto-rough-cut timelines.
+            </li>
+          </ul>
+
+          <h2 id="external-display">3. External Display &amp; Glass Rigs</h2>
+          <p>
+            In <strong>Settings → Prompter → External Display</strong>, send the
+            prompter to a second screen. Choose <strong>Mirror</strong> for
+            beam-splitter glass rigs such as the Elgato Prompter — the image is
+            flipped horizontally by default, and you can change the mirror axis.
+            With Auto next page on, Dante counts down before moving to the next
+            page. Configure Smart Text Fit, margins, eye-line guides, and fonts
+            under <strong>Settings → Prompter</strong>.
           </p>
 
-          <h2 id="smart-follow">3. Smart Follow &amp; Smart Retake</h2>
+          <h2 id="smart-follow">4. Smart Follow &amp; Smart Retake</h2>
           <p>
             Dante aligns spoken words against your script using a streaming
             Smith–Waterman engine. If you pause for emphasis or ad-lib a tangent,
             the overlay waits until you return to the script. If you stumble and
             restart a sentence, <strong>Smart Retake</strong> detects the repeat,
-            rewinds the highlight, and logs a retake marker for your editor.
+            rewinds the highlight, and logs a retake marker for your editor. If a
+            microphone disconnects mid-take, the overlay error banner offers a
+            one-click switch to Classic Auto-Scroll without losing your line.
           </p>
 
-          <h2 id="local-ai">4. Offline Speech Models (macOS)</h2>
+          <h2 id="local-ai">5. Offline Speech Models &amp; Synthesis (macOS)</h2>
           <p>
-            In <strong>Settings → Guidance</strong>, choose{' '}
+            In <strong>Settings → Voice → Smart Follow</strong>, choose{' '}
             <strong>Apple Speech</strong> for instant setup or{' '}
             <strong>Local Model</strong> to transcribe entirely on your Mac. Manage
-            downloads in <strong>Settings → Speech Models</strong>. Recommended
-            models include <strong>Nemotron 3.5 Streaming</strong> (live
-            streaming), <strong>Qwen3-ASR 1.7B</strong> (strong accents and many
-            languages), <strong>Canary 180M Flash</strong> (lowest memory), and{' '}
-            <strong>Parakeet 0.6B</strong> (fast live English). Models download
-            once from Hugging Face, are checked against a pinned checksum, and then
-            run offline.
+            downloads in <strong>Settings → Voice → Speech Models</strong>.
+            Recommended models include <strong>Nemotron 3.5 Streaming</strong>{' '}
+            (live streaming), <strong>Qwen3-ASR 1.7B</strong> (strong accents and
+            many languages), <strong>Canary 180M Flash</strong> (lowest memory),
+            and <strong>Parakeet 0.6B</strong> (fast live English). Models
+            download once from Hugging Face, are checked against a pinned
+            checksum, and then run offline.
           </p>
           <p>
             Models larger than 300 MB need Apple Silicon to keep up in real time.
             On Intel Macs, use Apple Speech or a lightweight model such as Canary
-            180M Flash. With Apple Speech, Apple may process audio on-device or on
-            its servers depending on your Mac and language.
+            180M Flash. For offline Audio Table Reads and Voiceover Studio drafts,
+            manage verified Kokoro neural voice packs under{' '}
+            <strong>Settings → Voice → Speech Synthesis</strong>.
           </p>
 
-          <h2 id="presets">5. Creator Presets, Script Cues &amp; Imports</h2>
+          <h2 id="presets">6. Creator Presets, Script Cues &amp; Imports</h2>
           <p>
             Organize multi-page scripts in the Creator Script Library and apply a
             preset in one click. Each preset sets a target speaking pace used by
@@ -121,15 +180,21 @@ function DocsPage() {
           </ul>
           <p>
             Write stage directions in square brackets — for example{' '}
-            <code>[slight smile]</code> or <code>[pause]</code>. Dante shows them
-            as cues, skips them while tracking your voice, and includes them as
-            markers in your exports.
+            <code>[slight smile]</code> or <code>[pause]</code> — and highlight
+            vocal emphasis with <code>**bold**</code>. Dante skips bracket cues
+            while tracking your voice and includes them as markers in your
+            exports. You can also test multiple intros with{' '}
+            <strong>Hook Variants</strong>, switch to{' '}
+            <strong>Talking Points</strong> bullet cards, or link a local{' '}
+            <code>.md</code> / <code>.txt</code> file for two-way editing.
           </p>
           <ul>
             <li>
-              Drop a PowerPoint <code>.pptx</code> onto the editor to turn each
-              slide’s presenter notes into a page. For Keynote or Google Slides,
-              export to <code>.pptx</code> first.
+              Drop or import Markdown (<code>.md</code>), Word (<code>.docx</code>),
+              Rich Text (<code>.rtf</code>), Plain Text (<code>.txt</code>),
+              PowerPoint (<code>.pptx</code>), or Keynote (<code>.key</code>)
+              files directly onto the editor to turn headings or slide presenter
+              notes into pages.
             </li>
             <li>
               Save and share standalone scripts as <code>.dante</code> files with{' '}
@@ -142,38 +207,42 @@ function DocsPage() {
             </li>
           </ul>
 
-          <h2 id="lan-remote">6. Remote Connection &amp; Director Mode</h2>
+          <h2 id="lan-remote">7. Browser Monitor &amp; Director Console</h2>
           <p>
-            Both modes are off by default. Turn on <strong>Settings → Remote</strong>{' '}
-            to mirror your prompter to any phone, tablet, or TV browser on the same
-            Wi-Fi, or <strong>Settings → Director</strong> so a producer can push
-            and live-edit script text from their browser. Open the address shown in
-            Settings or scan its QR code — no accounts or cloud relay. Traffic is
-            not end-to-end encrypted on the local network, so use these modes only
-            on trusted Wi-Fi.
+            Both modes are off by default. Turn on{' '}
+            <strong>Settings → Connections → Browser Monitor</strong> to mirror
+            your prompter to any phone, tablet, or TV browser on the same Wi-Fi,
+            or <strong>Settings → Connections → Director Console</strong> so a
+            producer can push live edits, adjust speed, drop markers, and control
+            transport from their browser. Open the tokenized URL shown in Settings
+            or scan its QR code — no accounts or cloud relay. Traffic is not
+            end-to-end encrypted on the local network, so use these modes only on
+            trusted private Wi-Fi.
           </p>
 
-          <h2 id="obs">7. OBS Studio WebSocket v5</h2>
+          <h2 id="obs">8. OBS Studio WebSocket v5</h2>
           <p>
-            In <strong>Settings → OBS Studio</strong>, connect to OBS’s WebSocket
-            server (default port <code>4455</code>). With auto-start and
-            auto-stop turned on, Dante starts the prompter when OBS starts
-            recording and closes it when OBS stops.
+            In <strong>Settings → Connections → OBS Studio</strong>, connect to
+            OBS’s WebSocket server (default port <code>4455</code>). With
+            auto-start and auto-stop turned on, Dante starts the prompter when OBS
+            starts recording and closes it when OBS stops.
           </p>
 
-          <h2 id="exports">8. Take Summary &amp; Exports</h2>
+          <h2 id="exports">9. Take Summary &amp; Exports</h2>
           <p>
-            When a take wraps, the <strong>Take Summary</strong> shows duration,
+            When a take wraps, the <strong>Review</strong> stage shows duration,
             average WPM, and retakes. Copying the summary adds your target pace,
-            words completed, and longest pause.
-            Choose <strong>File → Export Last Take</strong> to save:
+            words completed, and longest pause. Choose{' '}
+            <strong>File → Export Last Take</strong> (or export directly from{' '}
+            <strong>Review</strong>) to save:
           </p>
           <ul>
             <li>
-              <code>.fcpxml</code> — markers for Final Cut Pro.
+              <code>.fcpxml</code> — markers and optional auto-rough-cut silence
+              pruning for Final Cut Pro.
             </li>
             <li>
-              <code>.edl</code> — markers for DaVinci Resolve.
+              <code>.edl</code> — markers and rough-cut edits for DaVinci Resolve.
             </li>
             <li>
               <code>.csv</code> — markers for Premiere Pro.
@@ -184,9 +253,37 @@ function DocsPage() {
             </li>
           </ul>
           <p>
-            Markers cover retakes, good-take starts, page breaks, and your bracket
-            stage cues.
+            Markers cover retakes, good-take starts, hook variants, page breaks,
+            and your bracket stage cues.
           </p>
+
+          <h2 id="shortcuts">10. Keyboard Shortcuts (macOS)</h2>
+          <p>
+            All studio shortcuts are available from the menu bar and via{' '}
+            <strong>Help → Keyboard Shortcuts</strong> (<code>⌘/</code>). Configure
+            presenter clickers, foot pedals, and global hotkeys in{' '}
+            <strong>Settings → Shortcuts &amp; Hardware</strong>.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Shortcut</th>
+                <th>Action</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              {SHORTCUT_ROWS.map(([keys, action, detail]) => (
+                <tr key={keys}>
+                  <td>
+                    <code>{keys}</code>
+                  </td>
+                  <td>{action}</td>
+                  <td>{detail}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
 
           <div className="cta" style={{ marginTop: 32 }}>
             <Link className="btn light" to="/support">
