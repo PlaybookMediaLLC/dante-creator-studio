@@ -1325,7 +1325,6 @@ class TextreamService: NSObject, ObservableObject {
         savedPages = script.pages
         currentPageIndex = targetPage
         readPages = [targetPage]
-        NotchSettings.shared.hasCompletedFirstSession = true
 
         let plan = buildSessionPlanForLaunch(initialBodyPageIndex: pageIndex ?? 0)
         if plan.hasHooks, let firstStage = plan.stage(at: 0) {

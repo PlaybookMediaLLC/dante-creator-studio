@@ -1709,6 +1709,11 @@ class NotchOverlayController: NSObject {
         )
         if let result {
             TextreamService.shared.recordLastTake(result.record)
+            if !NotchSettings.shared.hasCompletedFirstSession {
+                NotchSettings.shared.hasCompletedFirstSession = true
+            }
+        } else if takeSession.hasMeaningfulContent && !NotchSettings.shared.hasCompletedFirstSession {
+            NotchSettings.shared.hasCompletedFirstSession = true
         }
         let persistedID = result?.record.id ?? takeSession.finalizedSnapshot?.record.id
         if notifyEnding && !hasNotifiedSessionEnding {
@@ -3450,6 +3455,13 @@ struct NotchOverlayView: View {
                     isRetake: false,
                     overlayContent: content
                 )
+                if !NotchSettings.shared.hasCompletedFirstSession,
+                   StudioOnboardingProgressEvaluator.isMeaningfulPrompterProgress(
+                       characterOffset: effectivePromptCharOffset,
+                       totalCharacterCount: content.promptScript.characterCount
+                   ) {
+                    NotchSettings.shared.hasCompletedFirstSession = true
+                }
             }
             .onChange(of: content.manualMarkerRevision) { _, _ in
                 guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }
@@ -4804,6 +4816,13 @@ struct FloatingOverlayView: View {
                     isRetake: false,
                     overlayContent: content
                 )
+                if !NotchSettings.shared.hasCompletedFirstSession,
+                   StudioOnboardingProgressEvaluator.isMeaningfulPrompterProgress(
+                       characterOffset: effectivePromptCharOffset,
+                       totalCharacterCount: content.promptScript.characterCount
+                   ) {
+                    NotchSettings.shared.hasCompletedFirstSession = true
+                }
             }
             .onChange(of: content.manualMarkerRevision) { _, _ in
                 guard !takeSession.isAwaitingOBSStart, !content.isPreRollActive else { return }

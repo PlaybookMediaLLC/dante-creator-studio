@@ -302,14 +302,45 @@ struct ContentView: View {
     private var setupChecklist: CreatorSetupChecklistState {
         let micAuthorized = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let speechAuthorized = SFSpeechRecognizer.authorizationStatus() == .authorized
-        let guidanceReady = settings.listeningMode == .classic || (micAuthorized && speechAuthorized) || settings.speechEngine == .local
+        let hasInstalledLocalModel = !settings.localModelFilename.isEmpty
+            && LocalSpeechModelStore.shared.model(named: settings.localModelFilename) != nil
+        let guidanceReady = StudioOnboardingProgressEvaluator.hasConfiguredGuidance(
+            listeningMode: settings.listeningMode,
+            speechEngine: settings.speechEngine,
+            localModelFilename: settings.localModelFilename,
+            hasInstalledLocalModel: hasInstalledLocalModel,
+            micAuthorized: micAuthorized,
+            speechAuthorized: speechAuthorized
+        )
+        let hasChosenPreset = StudioOnboardingProgressEvaluator.hasExplicitlyChosenPreset(
+            hasCompletedOnboarding: UserDefaults.standard.bool(forKey: CreatorOnboardingView.completedDefaultsKey),
+            hasCompletedFirstSession: settings.hasCompletedFirstSession
+        )
+        let hasCustomScript = StudioOnboardingProgressEvaluator.hasNonSeedPlayableScript(
+            scripts: library.scripts,
+            externalFileURL: service.currentFileURL,
+            hasPlayableExternalContent: service.hasPlayableContent
+        )
         return CreatorSetupChecklistState.evaluate(
-            hasChosenPreset: activePreset != nil,
+            hasChosenPreset: hasChosenPreset,
             hasConfiguredGuidance: guidanceReady,
-            hasCustomScript: library.scripts.count > 1 || service.currentFileURL != nil,
+            hasCustomScript: hasCustomScript,
             hasRunSession: settings.hasCompletedFirstSession,
             hasCalibratedPace: settings.hasCalibratedPace
         )
+    }
+
+    private var startPrompterHelpText: String {
+        if isRunning {
+            return "Stop Prompter"
+        }
+        if isRecording {
+            return "Finish or stop dictation before starting the prompter"
+        }
+        if !hasAnyContent {
+            return "Type or import script text to start the prompter"
+        }
+        return isOBSTwoWayArmed ? "Start Prompter + OBS Record (⌘↩)" : "Start Prompter (⌘↩)"
     }
 
     private var currentText: Binding<String> {
@@ -1603,6 +1634,7 @@ struct ContentView: View {
                                 if librarySegment == .recentlyDeleted {
                                     librarySegment = .all
                                 }
+                                workspaceView = .library
                             }
 
                             sidebarFolderRow(
@@ -1617,6 +1649,7 @@ struct ContentView: View {
                                 if librarySegment == .recentlyDeleted {
                                     librarySegment = .all
                                 }
+                                workspaceView = .library
                             }
                             .dropDestination(for: String.self) { items, _ in
                                 moveDraggedScripts(items, toFolderID: nil)
@@ -1793,18 +1826,43 @@ struct ContentView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityValue(
-                                group.isGrouped
-                                    ? "\(group.variants.count) linked language tracks, active \(ScriptLanguageVariants.localizedDisplayName(for: script.localeIdentifier, fallbackLocale: settings.speechLocale))"
-                                    : ""
+                                [
+                                    group.isGrouped
+                                        ? "\(group.variants.count) linked language tracks, active \(ScriptLanguageVariants.localizedDisplayName(for: script.localeIdentifier, fallbackLocale: settings.speechLocale))"
+                                        : nil,
+                                    library.localFileSync.linkedScriptIDs.contains(script.id)
+                                        ? "Linked to local file"
+                                        : nil
+                                ]
+                                .compactMap { $0 }
+                                .joined(separator: ", ")
                             )
                             .padding(.horizontal, 8)
-                            .accessibilityValue(
-                                library.localFileSync.linkedScriptIDs.contains(script.id)
-                                    ? "Linked to local file"
-                                    : ""
-                            )
                             .draggable(script.id.uuidString)
                             .contextMenu { scriptContextMenu(for: group) }
+                        }
+
+                        if sidebarGroups.count > 8 {
+                            Button {
+                                librarySegment = .all
+                                workspaceView = .library
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "ellipsis.circle")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(palette.accentText)
+                                        .frame(width: 14)
+                                    Text("Show all (\(sidebarGroups.count))")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(palette.accentText)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 8)
+                            .accessibilityIdentifier("macSidebarShowAllScriptsButton")
                         }
                     }
 
@@ -2036,44 +2094,39 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(setupChecklist.steps) { step in
-                    if step.id == CreatorSetupChecklistState.calibratePaceStepID {
-                        Button {
-                            openPaceCalibration()
-                        } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(step.isCompleted ? palette.accent : palette.textTertiary)
-                                Text(step.title)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textPrimary)
-                                    .strikethrough(step.isCompleted, color: palette.textTertiary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                if !step.isCompleted {
-                                    Text("30s")
-                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(palette.accentText)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isRunning)
-                        .accessibilityHint("Opens the 30-second speaking pace calibration test")
-                        .accessibilityIdentifier("macChecklistCalibratePaceButton")
-                    } else {
+                    Button {
+                        handleChecklistStepTap(step)
+                    } label: {
                         HStack(spacing: 7) {
                             Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
                                 .font(.system(size: 11))
-                                .foregroundStyle(step.isCompleted ? palette.accent : palette.textTertiary)
+                                .foregroundStyle(step.isCompleted ? palette.accentText : palette.textTertiary)
                             Text(step.title)
                                 .font(.system(size: 11))
-                                .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textSecondary)
+                                .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textPrimary)
                                 .strikethrough(step.isCompleted, color: palette.textTertiary)
                                 .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if step.id == CreatorSetupChecklistState.calibratePaceStepID && !step.isCompleted {
+                                Text("30s")
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(palette.accentText)
+                            } else if !step.isCompleted {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(palette.textTertiary)
+                            }
                         }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .disabled(isRunning && step.id != "session")
+                    .accessibilityHint(checklistStepAccessibilityHint(for: step))
+                    .accessibilityIdentifier(
+                        step.id == CreatorSetupChecklistState.calibratePaceStepID
+                            ? "macChecklistCalibratePaceButton"
+                            : "macChecklistStep_\(step.id)"
+                    )
                 }
             }
 
@@ -2103,6 +2156,44 @@ struct ContentView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
         )
+    }
+
+    private func handleChecklistStepTap(_ step: CreatorSetupStep) {
+        switch step.id {
+        case "preset":
+            showOnboarding = true
+        case "guidance":
+            openSettings(tab: .guidance)
+        case "script":
+            createNewScript()
+        case "session":
+            if hasAnyContent {
+                run()
+            } else {
+                showOnboarding = true
+            }
+        case CreatorSetupChecklistState.calibratePaceStepID:
+            openPaceCalibration()
+        default:
+            showOnboarding = true
+        }
+    }
+
+    private func checklistStepAccessibilityHint(for step: CreatorSetupStep) -> String {
+        switch step.id {
+        case "preset":
+            return "Opens Creator Setup to pick a format preset"
+        case "guidance":
+            return "Opens Voice Settings to configure Smart Follow or Classic Auto-Scroll"
+        case "script":
+            return "Creates a new script in the editor"
+        case "session":
+            return "Starts your first teleprompter session"
+        case CreatorSetupChecklistState.calibratePaceStepID:
+            return "Opens the 30-second speaking pace calibration test"
+        default:
+            return "Opens setup action"
+        }
     }
 
     // MARK: - Top Tab & Command Chrome Bar (Screenshot 1)
@@ -2247,7 +2338,7 @@ struct ContentView: View {
                     ? "Stop Prompter"
                     : (isOBSTwoWayArmed ? "Start Prompter and OBS Recording" : "Start Prompter")
             )
-            .help(isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start Prompter + OBS Record (⌘↩)" : "Start Prompter (⌘↩)"))
+            .help(startPrompterHelpText)
         }
         .padding(.horizontal, 12)
         .frame(height: 40)
@@ -2573,20 +2664,32 @@ struct ContentView: View {
                                 }
 
                                 if librarySegment == .all {
-                                    DanteSectionHeaderBand(
-                                        title: "Active Scripts",
-                                        count: libraryGroups.unpinned.count,
-                                        isExpanded: isAllSectionExpanded,
-                                        onToggle: { isAllSectionExpanded.toggle() },
-                                        palette: palette
-                                    )
+                                    let hasActiveFilters = library.selectedFolderFilter != .all
+                                        || library.selectedTagFilter != nil
+                                        || presetFilter != nil
+                                        || !library.searchQuery.isEmpty
+                                    let shouldShowActiveSection = !libraryGroups.unpinned.isEmpty
+                                        || libraryGroups.pinned.isEmpty
+                                        || hasActiveFilters
 
-                                    if isAllSectionExpanded {
-                                        if libraryGroups.unpinned.isEmpty {
-                                            emptyLibraryRow
-                                        } else {
-                                            ForEach(libraryGroups.unpinned) { group in
-                                                libraryScriptRow(group)
+                                    if shouldShowActiveSection {
+                                        DanteSectionHeaderBand(
+                                            title: "Active Scripts",
+                                            count: libraryGroups.unpinned.count,
+                                            isExpanded: isAllSectionExpanded,
+                                            onToggle: { isAllSectionExpanded.toggle() },
+                                            palette: palette
+                                        )
+
+                                        if isAllSectionExpanded {
+                                            if libraryGroups.unpinned.isEmpty {
+                                                if libraryGroups.pinned.isEmpty {
+                                                    emptyLibraryRow
+                                                }
+                                            } else {
+                                                ForEach(libraryGroups.unpinned) { group in
+                                                    libraryScriptRow(group)
+                                                }
                                             }
                                         }
                                     }
@@ -2652,18 +2755,15 @@ struct ContentView: View {
                 HStack(spacing: 10) {
                     Image(systemName: preset?.systemImage ?? "doc.text")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(isActive ? palette.accent : palette.textSecondary)
+                        .foregroundStyle(isActive ? palette.accentText : palette.textSecondary)
                         .frame(width: 16)
 
-                    Text(group.isPinned ? "PIN" : "DOC")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundStyle(isActive ? palette.accent : palette.textTertiary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(
-                            isActive ? palette.accentSubtle : palette.surface,
-                            in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        )
+                    if group.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(isActive ? palette.accentText : palette.textTertiary)
+                            .accessibilityLabel("Pinned")
+                    }
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(script.displayTitle)
@@ -4527,7 +4627,7 @@ struct ContentView: View {
                     ? "Stop Prompter"
                     : (isOBSTwoWayArmed ? "Start Prompter and OBS Recording" : "Start Prompter")
             )
-            .help(isRunning ? "Stop Prompter" : "Start Prompter (⌘↩)")
+            .help(startPrompterHelpText)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
@@ -5007,6 +5107,7 @@ struct ContentView: View {
     // MARK: - Actions
 
     private func applyPreset(_ preset: CreatorPreset) {
+        UserDefaults.standard.set(true, forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey)
         settings.apply(preset: preset)
         if service.currentFileURL == nil {
             library.updateActiveMetadata(
@@ -5456,7 +5557,6 @@ struct ContentView: View {
         #endif
         speakabilityFormatRequest = nil
         isTextFocused = false
-        settings.hasCompletedFirstSession = true
         service.onOverlayDismissed = {
             TextreamService.shared.readPages.removeAll()
             guard !TextreamService.shared.launchedExternally else { return }
