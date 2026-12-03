@@ -227,7 +227,7 @@ struct ScriptLibrarySheet: View {
             } message: {
                 Text("Separate tags with commas.")
             }
-            .alert("New Project Folder", isPresented: $isCreatingFolder) {
+            .alert("New Project", isPresented: $isCreatingFolder) {
                 TextField("Project name", text: $newFolderDraft)
                 Button("Cancel", role: .cancel) { newFolderDraft = "" }
                 Button("Create") {
@@ -239,7 +239,7 @@ struct ScriptLibrarySheet: View {
                     newFolderDraft = ""
                 }
             }
-            .alert("Rename Project Folder", isPresented: Binding(
+            .alert("Rename Project", isPresented: Binding(
                 get: { renamingFolder != nil },
                 set: { if !$0 { renamingFolder = nil } }
             )) {
@@ -456,7 +456,7 @@ struct ScriptLibrarySheet: View {
                             }
                             .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
                             .padding(.horizontal, 10)
-                            .frame(minHeight: 36)
+                            .frame(minWidth: 44, minHeight: 44)
                             .background(
                                 isSelected ? palette.activeTabBackground : Color.clear,
                                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -521,12 +521,14 @@ struct ScriptLibrarySheet: View {
                     Image(systemName: model.selectedTagFilter == nil ? "tag" : "tag.fill")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(model.selectedTagFilter == nil ? palette.textSecondary : palette.accent)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 34, height: 34)
                         .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
                         )
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Filter by tag")
             }
@@ -549,12 +551,14 @@ struct ScriptLibrarySheet: View {
                 Image(systemName: presetFilter == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(presetFilter == nil ? palette.textSecondary : palette.accent)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 34, height: 34)
                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(palette.borderSubtle, lineWidth: 1)
                     )
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Filter by creator preset")
         }
@@ -628,10 +632,11 @@ struct ScriptLibrarySheet: View {
                 } label: {
                     Label("New Project", systemImage: "folder.badge.plus")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .foregroundStyle(palette.accentText)
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 44, minHeight: 44)
                         .background(palette.accentSubtle, in: Capsule())
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("newProjectFolderButton")
@@ -1022,6 +1027,8 @@ struct ScriptLibrarySheet: View {
                 Capsule()
                     .strokeBorder(isSelected ? palette.accent.opacity(0.6) : palette.borderSubtle, lineWidth: 1)
             )
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

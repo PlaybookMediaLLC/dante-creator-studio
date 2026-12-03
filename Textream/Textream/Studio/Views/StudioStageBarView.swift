@@ -118,7 +118,7 @@ struct StudioStageBarView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(Color(red: 0.86, green: 0.15, blue: 0.15), in: Capsule())
+                    .background(palette.recordActionFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Stop active teleprompter")

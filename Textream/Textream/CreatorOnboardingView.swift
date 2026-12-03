@@ -39,7 +39,9 @@ struct CreatorOnboardingView: View {
     @State private var selectedPresetID: CreatorPresetID = .youtubeStudio
     @State private var micStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     @State private var speechStatus: SFSpeechRecognizerAuthorizationStatus = SFSpeechRecognizer.authorizationStatus()
+    @State private var hasMicrophoneHardware: Bool = true
     @State private var preferClassicFallback = false
+    @State private var userExplicitlyChoseClassic = false
 
     // Step 3 ("Try It") sandbox state driven by DictationManager + PromptMatcher (`COR-4`, `SIMP-4`)
     @State private var sandboxDictation = DictationManager()
@@ -65,7 +67,7 @@ struct CreatorOnboardingView: View {
         CreatorPreset.preset(for: selectedPresetID)
     }
 
-    private var hasMicrophoneHardware: Bool {
+    private static func detectMicrophoneHardware() -> Bool {
         !AVCaptureDevice.DiscoverySession(
             deviceTypes: [.microphone, .external],
             mediaType: .audio,
@@ -140,10 +142,18 @@ struct CreatorOnboardingView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshPermissions()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            stopSandbox()
+        }
         .onChange(of: TextreamService.shared.isPrompterActive) { _, isActive in
             if isActive {
                 stopSandbox()
             }
+        }
+        .onChange(of: sandboxDictation.error) { _, newError in
+            guard let newError, !newError.isEmpty, sandboxIsActive, !sandboxUsingClassicDemo else { return }
+            sandboxPreflightMessage = "\(newError) Switching to Classic Auto-Scroll preview."
+            startClassicDemo()
         }
     }
 
@@ -218,6 +228,7 @@ struct CreatorOnboardingView: View {
             } else if step == 1 {
                 if !canUseVoiceFollowNow {
                     Button("Use Classic Auto-Scroll") {
+                        userExplicitlyChoseClassic = true
                         preferClassicFallback = true
                         withAnimation(.easeInOut(duration: 0.2)) { step = 2 }
                         startSandboxIfEligible()
@@ -507,6 +518,7 @@ struct CreatorOnboardingView: View {
 
                     if !sandboxUsingClassicDemo {
                         Button("Switch to Classic") {
+                            userExplicitlyChoseClassic = true
                             preferClassicFallback = true
                             startClassicDemo()
                         }
@@ -621,6 +633,9 @@ struct CreatorOnboardingView: View {
                 if matchedWords >= 3 && !sandboxCompletedTryIt {
                     sandboxCompletedTryIt = true
                     settings.hasCompletedFirstSession = true
+                }
+                if nextChars >= practiceScript.characterCount {
+                    stopSandbox()
                 }
             }
         }
@@ -748,7 +763,11 @@ struct CreatorOnboardingView: View {
     private func refreshPermissions() {
         micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         speechStatus = SFSpeechRecognizer.authorizationStatus()
-        if micStatus == .authorized && (speechStatus == .authorized || hasAuthorizedLocalModel) {
+        hasMicrophoneHardware = Self.detectMicrophoneHardware()
+        if !userExplicitlyChoseClassic
+            && hasMicrophoneHardware
+            && micStatus == .authorized
+            && (speechStatus == .authorized || hasAuthorizedLocalModel) {
             preferClassicFallback = false
         }
     }
@@ -759,6 +778,8 @@ struct CreatorOnboardingView: View {
     ) {
         stopSandbox()
         UserDefaults.standard.set(true, forKey: Self.completedDefaultsKey)
+        // Fresh onboarding already introduces the 4-stage Studio workspace — suppress the upgrade "What Moved" sheet on subsequent launches.
+        UserDefaults.standard.set(true, forKey: StudioFeatureFlags.whatMovedSeenDefaultsKey)
         if applySelectedPreset {
             UserDefaults.standard.set(true, forKey: Self.explicitPresetChosenDefaultsKey)
             let useClassic = preferClassicFallback || !canUseVoiceFollowNow
@@ -771,6 +792,9 @@ struct CreatorOnboardingView: View {
             if useClassic {
                 settings.listeningMode = .classic
             }
+        } else {
+            // Preserve explicit "Skip Setup" so the setup checklist can still remind the creator to pick a preset.
+            UserDefaults.standard.set(false, forKey: Self.explicitPresetChosenDefaultsKey)
         }
         dismiss()
         if let nextAction {

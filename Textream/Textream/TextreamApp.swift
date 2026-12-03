@@ -286,15 +286,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             isPrompterActive: TextreamService.shared.isPrompterActive
         )
         if action == .terminate {
-            if TextreamService.shared.hasUnsavedChanges {
-                guard TextreamService.shared.confirmDiscardIfNeeded(
-                    informativeText: "Do you want to save your changes before quitting Dante for Creators?"
-                ) else { return false }
-            }
-            ScriptLibraryStore.shared.flushPendingDiskSave()
-            ScriptLibraryStore.shared.flushLinkedFilesForTermination()
-            DictationManager.stopAllActive()
-            SpeechRecognizer.stopAllActive()
             NSApp.terminate(nil)
             return false
         }
@@ -372,6 +363,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for url in urls {
             let ext = url.pathExtension.lowercased()
             if ext == DanteAppLinks.fileExtension {
+                guard TextreamService.shared.confirmDiscardIfNeeded() else { continue }
                 TextreamService.shared.openFileAtURL(url)
                 showMainStudioWindow(dismissSettings: true)
             } else if url.isFileURL && ScriptImportFormat.isSupported(url: url) {
@@ -413,6 +405,7 @@ struct TextreamApp: App {
                     .preferredColorScheme(settings.appAppearance.colorScheme)
                     .onOpenURL { url in
                         if url.pathExtension.lowercased() == DanteAppLinks.fileExtension {
+                            guard TextreamService.shared.confirmDiscardIfNeeded() else { return }
                             TextreamService.shared.openFileAtURL(url)
                             appDelegate.showMainStudioWindow(dismissSettings: true)
                         } else if url.isFileURL && ScriptImportFormat.isSupported(url: url) {
@@ -547,11 +540,14 @@ struct TextreamApp: App {
 
                 Divider()
 
-                Button("Start Prompter") {
-                    NotificationCenter.default.post(name: .startPrompter, object: nil)
+                Button(service.isPrompterActive ? "Stop Prompter" : "Start Prompter") {
+                    if service.isPrompterActive {
+                        service.overlayController.dismiss()
+                    } else {
+                        NotificationCenter.default.post(name: .startPrompter, object: nil)
+                    }
                 }
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(service.isPrompterActive)
 
                 Button("Edit Current Line") {
                     service.requestInlineEditFromMenu()

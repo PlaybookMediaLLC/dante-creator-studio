@@ -105,6 +105,7 @@ struct StudioInspectorView: View {
                                 .menuStyle(.borderlessButton)
                                 .fixedSize()
                                 .disabled(isExternalFile)
+                                .accessibilityLabel("Format preset: \(activePreset?.name ?? "Custom")")
                             }
 
                             HStack {
@@ -172,6 +173,7 @@ struct StudioInspectorView: View {
                                         .font(.caption)
                                         .foregroundStyle(palette.textSecondary)
                                     Spacer()
+                                    let currentFolder = folders.first(where: { $0.id == script.folderID })
                                     Menu {
                                         Button("Unfiled") { onAssignFolder(nil) }
                                         if !folders.isEmpty {
@@ -181,35 +183,38 @@ struct StudioInspectorView: View {
                                             }
                                         }
                                     } label: {
-                                        let currentFolder = folders.first(where: { $0.id == script.folderID })
                                         Text(currentFolder?.name ?? "Unfiled")
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(palette.textPrimary)
                                     }
                                     .menuStyle(.borderlessButton)
                                     .fixedSize()
+                                    .accessibilityLabel("Project: \(currentFolder?.name ?? "Unfiled")")
                                 }
 
                                 if !script.tags.isEmpty {
-                                    HStack(spacing: 6) {
-                                        ForEach(script.tags.prefix(5), id: \.self) { tag in
-                                            HStack(spacing: 4) {
-                                                Text("#\(tag)")
-                                                    .font(.caption)
-                                                    .foregroundStyle(palette.textPrimary)
-                                                Button {
-                                                    onRemoveTag(tag)
-                                                } label: {
-                                                    Image(systemName: "xmark")
-                                                        .font(.system(size: 9, weight: .bold))
-                                                        .foregroundStyle(palette.textTertiary)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 6) {
+                                            ForEach(script.tags, id: \.self) { tag in
+                                                HStack(spacing: 4) {
+                                                    Text("#\(tag)")
+                                                        .font(.caption)
+                                                        .foregroundStyle(palette.textPrimary)
+                                                        .fixedSize()
+                                                    Button {
+                                                        onRemoveTag(tag)
+                                                    } label: {
+                                                        Image(systemName: "xmark")
+                                                            .font(.system(size: 9, weight: .bold))
+                                                            .foregroundStyle(palette.textTertiary)
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                    .accessibilityLabel("Remove tag \(tag)")
                                                 }
-                                                .buttonStyle(.plain)
-                                                .accessibilityLabel("Remove tag \(tag)")
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 3)
+                                                .background(palette.elevatedSurface, in: Capsule())
                                             }
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 3)
-                                            .background(palette.elevatedSurface, in: Capsule())
                                         }
                                     }
                                 }
@@ -231,7 +236,7 @@ struct StudioInspectorView: View {
                     if !hookVariants.isEmpty {
                         inspectorCard(title: "Opening Hooks (\(hookVariants.count))") {
                             VStack(alignment: .leading, spacing: 8) {
-                                ForEach(Array(hookVariants.prefix(4).enumerated()), id: \.offset) { index, hookText in
+                                ForEach(Array(hookVariants.enumerated()), id: \.offset) { index, hookText in
                                     let trimmed = hookText.trimmingCharacters(in: .whitespacesAndNewlines)
                                     let isRTL = PromptTextDirection.inferred(from: trimmed) == .rightToLeft
                                     VStack(alignment: .leading, spacing: 2) {
@@ -242,6 +247,8 @@ struct StudioInspectorView: View {
                                             .font(.caption)
                                             .foregroundStyle(palette.textSecondary)
                                             .lineLimit(2)
+                                            .multilineTextAlignment(isRTL ? .trailing : .leading)
+                                            .frame(maxWidth: .infinity, alignment: isRTL ? .trailing : .leading)
                                             .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
                                     }
                                 }

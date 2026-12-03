@@ -1733,11 +1733,12 @@ struct PromptSessionView: View {
                 }
                 .buttonStyle(.glassProminent)
                 .tint(Color.accentColor)
+                .frame(minHeight: 44)
                 .accessibilityIdentifier("sessionNextChapterCTA")
             }
 
             HStack(spacing: 6) {
-                if controller.configuration.audioAnalysisEnabled {
+                if controller.configuration.audioAnalysisEnabled && controller.activeFollowMode != .classic {
                     AudioMeter(follower: controller.speechFollower)
                         .frame(width: 82, height: 18)
                 }

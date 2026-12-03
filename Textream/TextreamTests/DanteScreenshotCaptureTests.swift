@@ -1010,6 +1010,8 @@ final class DanteScreenshotCaptureTests: XCTestCase {
     private func seedDemoWorkspace() {
         let store = ScriptLibraryStore.shared
         let settings = NotchSettings.shared
+        UserDefaults.standard.set(true, forKey: CreatorOnboardingView.completedDefaultsKey)
+        UserDefaults.standard.set(true, forKey: StudioFeatureFlags.whatMovedSeenDefaultsKey)
         settings.hasDismissedSetupChecklist = false
         settings.hasCompletedFirstSession = false
         settings.listeningMode = .wordTracking

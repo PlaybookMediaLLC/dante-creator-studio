@@ -589,8 +589,11 @@ final class PromptSessionController {
     }
 
     var errorMessage: String? {
+        let captureError: String? = (isUsingClassicFallback && configuration.sessionMode == .read)
+            ? nil
+            : captureBridge.errorMessage
         let speechError = isUsingClassicFallback ? nil : speechFollower.errorMessage
-        return captureBridge.errorMessage ?? speechError ?? multiTakeStore.lastPersistenceError
+        return captureError ?? speechError ?? multiTakeStore.lastPersistenceError
     }
 
     /// Switches the active session to Classic Auto-Scroll when microphone or speech recognition
@@ -603,7 +606,11 @@ final class PromptSessionController {
         speechFollower.clearError()
         isUsingClassicFallback = true
         isPrepared = true
-        if !isPromptRunning && !isFinished && !isPreRollActive && !isInlineEditing {
+        if progressTimer == nil {
+            startProgressTimer()
+        }
+        let shouldAutoStart = configuration.sessionMode == .read || captureBridge.isRecording
+        if shouldAutoStart && !isPromptRunning && !isFinished && !isPreRollActive && !isInlineEditing {
             startPrompt()
         }
     }

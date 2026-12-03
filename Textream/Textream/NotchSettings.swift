@@ -473,12 +473,24 @@ class NotchSettings {
         didSet { defaults.set(Int(pinnedScreenID), forKey: "pinnedScreenID") }
     }
 
+    /// Minimum floating-glass dark scrim opacity (0.55 guarantees >= 4.5:1 WCAG AA contrast over pure white desktops).
+    static let minGlassScrimOpacity: Double = 0.55
+    /// Maximum pinned-overlay transparency (0.55 guarantees >= 45% dark scrim over blur for WCAG AA contrast).
+    static let maxOverlayTransparencyOpacity: Double = 0.55
+
     var floatingGlassEffect: Bool {
         didSet { defaults.set(floatingGlassEffect, forKey: "floatingGlassEffect") }
     }
 
     var glassOpacity: Double {
-        didSet { defaults.set(glassOpacity, forKey: "glassOpacity") }
+        didSet {
+            let clamped = min(0.85, max(Self.minGlassScrimOpacity, glassOpacity))
+            if glassOpacity != clamped {
+                glassOpacity = clamped
+                return
+            }
+            defaults.set(glassOpacity, forKey: "glassOpacity")
+        }
     }
 
     var overlayTransparency: Bool {
@@ -486,7 +498,14 @@ class NotchSettings {
     }
 
     var overlayTransparencyOpacity: Double {
-        didSet { defaults.set(overlayTransparencyOpacity, forKey: "overlayTransparencyOpacity") }
+        didSet {
+            let clamped = min(Self.maxOverlayTransparencyOpacity, max(0.05, overlayTransparencyOpacity))
+            if overlayTransparencyOpacity != clamped {
+                overlayTransparencyOpacity = clamped
+                return
+            }
+            defaults.set(overlayTransparencyOpacity, forKey: "overlayTransparencyOpacity")
+        }
     }
 
     var followCursorWhenUndocked: Bool {
@@ -1314,10 +1333,10 @@ class NotchSettings {
         self.pinnedScreenID = UInt32(max(0, savedPinnedScreenID))
         self.floatingGlassEffect = defaults.object(forKey: "floatingGlassEffect") as? Bool ?? false
         let savedOpacity = defaults.double(forKey: "glassOpacity")
-        self.glassOpacity = savedOpacity > 0 ? max(0.45, savedOpacity) : 0.45
+        self.glassOpacity = savedOpacity > 0 ? min(0.85, max(Self.minGlassScrimOpacity, savedOpacity)) : Self.minGlassScrimOpacity
         self.overlayTransparency = defaults.object(forKey: "overlayTransparency") as? Bool ?? false
         let savedTransparencyOpacity = defaults.double(forKey: "overlayTransparencyOpacity")
-        self.overlayTransparencyOpacity = savedTransparencyOpacity > 0 ? savedTransparencyOpacity : 0.85
+        self.overlayTransparencyOpacity = savedTransparencyOpacity > 0 ? min(Self.maxOverlayTransparencyOpacity, max(0.05, savedTransparencyOpacity)) : Self.maxOverlayTransparencyOpacity
         self.followCursorWhenUndocked = defaults.object(forKey: "followCursorWhenUndocked") as? Bool ?? false
         self.externalDisplayMode = ExternalDisplayMode(rawValue: defaults.string(forKey: "externalDisplayMode") ?? "") ?? .off
         let savedScreenID = defaults.integer(forKey: "externalScreenID")
@@ -1506,9 +1525,9 @@ class NotchSettings {
         notchDisplayMode = .followMouse
         pinnedScreenID = 0
         floatingGlassEffect = false
-        glassOpacity = 0.45
+        glassOpacity = Self.minGlassScrimOpacity
         overlayTransparency = false
-        overlayTransparencyOpacity = 0.85
+        overlayTransparencyOpacity = Self.maxOverlayTransparencyOpacity
         followCursorWhenUndocked = false
         fullscreenScreenID = 0
         externalDisplayMode = .off

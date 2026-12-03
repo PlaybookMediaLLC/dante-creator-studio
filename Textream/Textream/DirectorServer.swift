@@ -371,6 +371,56 @@ class DirectorServer {
         listener.start(queue: .main)
     }
 
+    enum HTTPRequestDisposition: Equatable, Sendable {
+        case serveIndex
+        case noContent
+        case forbidden
+        case methodNotAllowed
+        case notFound
+    }
+
+    static func validateHTTPRequest(_ data: Data?, expectedHTTPPort: UInt16) -> HTTPRequestDisposition {
+        guard let data,
+              !data.isEmpty,
+              let raw = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+            return .forbidden
+        }
+        let headerSection = raw.components(separatedBy: "\r\n\r\n").first ?? raw
+        let lines = headerSection.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else { return .forbidden }
+        let parts = requestLine.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count >= 2 else { return .forbidden }
+        let method = String(parts[0]).uppercased()
+        guard method == "GET" else { return .methodNotAllowed }
+
+        // Validate Host header against the same RFC1918 / loopback / .local origin policy to block DNS rebinding.
+        guard let hostLine = lines.dropFirst().first(where: { $0.lowercased().hasPrefix("host:") }) else {
+            return .forbidden
+        }
+        let hostValue = hostLine.dropFirst("host:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hostValue.isEmpty,
+              !hostValue.contains(where: { $0.isWhitespace || $0 == "@" || $0 == "/" || $0 == "?" || $0 == "#" || $0 == "\\" }),
+              isAllowedBrowserOrigin("http://\(hostValue)", expectedHTTPPort: expectedHTTPPort) else {
+            return .forbidden
+        }
+
+        let rawTarget = String(parts[1])
+        let pathOnly = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawTarget
+        switch pathOnly {
+        case "/", "/index.html":
+            return .serveIndex
+        case "/favicon.ico":
+            return .noContent
+        default:
+            return .notFound
+        }
+    }
+
+    static func buildEmptyHTTPResponse(status: String, extraHeaders: String = "") -> Data {
+        let header = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\n\(extraHeaders)Connection: close\r\n\r\n"
+        return Data(header.utf8)
+    }
+
     private func handleHTTPConnection(_ conn: NWConnection) {
         guard httpConnections.count < maxHTTPConnections else {
             conn.cancel()
@@ -393,14 +443,27 @@ class DirectorServer {
             conn?.cancel()
         }
 
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self, weak conn] _, _, _, error in
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self, weak conn] data, _, _, error in
             guard let self, let conn else { return }
             guard error == nil, self.httpIncluded, !self.authToken.isEmpty else {
                 conn.cancel()
                 return
             }
 
-            let response = self.buildHTTPResponse()
+            let expectedPort = self.activeHTTPPort == 0 ? self.httpPort : self.activeHTTPPort
+            let response: Data
+            switch Self.validateHTTPRequest(data, expectedHTTPPort: expectedPort) {
+            case .serveIndex:
+                response = self.buildHTTPResponse()
+            case .noContent:
+                response = Self.buildEmptyHTTPResponse(status: "204 No Content")
+            case .forbidden:
+                response = Self.buildEmptyHTTPResponse(status: "403 Forbidden")
+            case .methodNotAllowed:
+                response = Self.buildEmptyHTTPResponse(status: "405 Method Not Allowed", extraHeaders: "Allow: GET\r\n")
+            case .notFound:
+                response = Self.buildEmptyHTTPResponse(status: "404 Not Found")
+            }
             conn.send(content: response, completion: .contentProcessed { _ in
                 conn.cancel()
             })
@@ -410,7 +473,8 @@ class DirectorServer {
     private func buildHTTPResponse() -> Data {
         let html = Self.generateHTML(wsPort: activeWSPort == 0 ? wsPort : activeWSPort, authToken: authToken)
         let body = Data(html.utf8)
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n"
+        let csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src ws:; img-src 'self' data:; frame-ancestors 'none'"
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nContent-Security-Policy: \(csp)\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n"
         return Data(header.utf8) + body
     }
 
@@ -499,7 +563,7 @@ class DirectorServer {
             lastBindError = "Local Network access denied. Enable Dante in System Settings → Privacy & Security → Local Network."
         } else if case .posix(let code) = error, code == .EADDRINUSE {
             let kind = isWebSocket ? "WebSocket" : "HTTP"
-            lastBindError = "\(kind) port \(port) is already in use. Choose another port in Settings → Director."
+            lastBindError = "\(kind) port \(port) is already in use. Choose another port in Settings → Connections → Director Console."
         } else if error.localizedDescription.localizedCaseInsensitiveContains("policy") {
             isLocalNetworkDenied = true
             lastBindError = "Local Network access blocked by macOS. Check System Settings → Privacy & Security → Local Network."
@@ -1130,7 +1194,7 @@ class DirectorServer {
                 }
                 if closeAfterSend {
                     let closeMeta = NWProtocolWebSocket.Metadata(opcode: .close)
-                    closeMeta.closeCode = .protocolCode(.policyViolation)
+                    closeMeta.closeCode = .applicationCode(4401)
                     let closeCtx = NWConnection.ContentContext(
                         identifier: "ws-close",
                         isFinal: true,
@@ -1600,11 +1664,17 @@ class DirectorServer {
         const BACKOFF_MS=[1500,3000,6000,10000];
         let ws,rt,isActive=false,isRunning=false,isAuthed=false,stopReconnect=false,retryIdx=0,lastReadCount=0,lockedReadText='';
 
-        function setTransportDisabled(disabled){
+        function setTransportDisabled(disabled,pageCount){
           const ids=['btn-prev-page','btn-rewind','btn-pause','btn-resume','btn-next-page','btn-slower','btn-faster','btn-marker'];
+          const multiPage=typeof pageCount==='number'?pageCount>1:false;
           for(let i=0;i<ids.length;i++){
             const el=document.getElementById(ids[i]);
-            if(el)el.disabled=disabled;
+            if(!el)continue;
+            if(ids[i]==='btn-prev-page'||ids[i]==='btn-next-page'){
+              el.disabled=disabled||!multiPage;
+            }else{
+              el.disabled=disabled;
+            }
           }
         }
 
@@ -1708,7 +1778,7 @@ class DirectorServer {
           isActive=true;
           isRunning=true;
           updateGoButton();
-          setTransportDisabled(false);
+          setTransportDisabled(false,s.pageCount||1);
 
           document.getElementById('status-dot').className='active';
 
@@ -1839,6 +1909,21 @@ class DirectorServer {
 #if BENCHMARK
 extension DirectorServer {
     /// Cost of one 100 ms broadcast tick's JSON encode (benchmarks/PLAN.md #7).
+    static func benchEncodeCost(words: [String], totalCharCount: Int) -> (ns: UInt64, bytes: Int) {
+        var bytes = 0
+        let ns = Bench.measure(iterations: 20) {
+            let state = DirectorState(
+                highlightedCharCount: totalCharCount / 2, totalCharCount: totalCharCount,
+                isActive: true, isDone: false, isListening: true, fontColor: "#ffffff", cueColor: "#ffffff",
+                lastSpokenText: "", audioLevels: Array(repeating: 0.5, count: 30)
+            )
+            bytes = (try? JSONEncoder().encode(state))?.count ?? 0
+        }
+        return (ns, bytes)
+    }
+}
+#endif
+ncode (benchmarks/PLAN.md #7).
     static func benchEncodeCost(words: [String], totalCharCount: Int) -> (ns: UInt64, bytes: Int) {
         var bytes = 0
         let ns = Bench.measure(iterations: 20) {

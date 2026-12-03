@@ -277,9 +277,12 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     /// Explicit local user Start entry point (Play button / ⌘↩).
+    private var pendingAllowScreenShareOverride: Bool = false
+
     /// Routes through `OBSSyncCoordinator` so two-way OBS recording only triggers on deliberate user Start.
-    func startCurrentPageWithOBSSyncIfNeeded() {
+    func startCurrentPageWithOBSSyncIfNeeded(allowScreenShareOverride: Bool = false) {
         guard hasPlayableContent else { return }
+        pendingAllowScreenShareOverride = allowScreenShareOverride
         ScriptLibraryStore.shared.flushPendingDiskSave()
         activeAdHocText = nil
         obsSyncCoordinator.beginPrompterLaunch()
@@ -439,6 +442,8 @@ class TextreamService: NSObject, ObservableObject {
         let resolvedSessionLocale: String? = isNonLibrarySession
             ? nil
             : (speechLocaleIdentifier ?? (scriptID != nil ? activeScriptLocaleIdentifier : nil))
+        let allowScreenShareForThisTake = pendingAllowScreenShareOverride
+        pendingAllowScreenShareOverride = false
         // Populate or clear page metadata BEFORE show() so overlay chrome matches the launched session.
         updatePageInfo()
         overlayController.show(
@@ -460,6 +465,7 @@ class TextreamService: NSObject, ObservableObject {
             onComplete: { [weak self] in
                 guard let self else { return }
                 self.isPrompterActive = false
+                self.pendingAllowScreenShareOverride = false
                 self.clearActiveHookSessionPlan()
                 self.readPages.removeAll()
                 self.externalDisplayController.dismiss()
@@ -470,13 +476,17 @@ class TextreamService: NSObject, ObservableObject {
                 if invokeLocalDismissHandler {
                     self.onOverlayDismissed?()
                 }
+                if NSApp.activationPolicy() == .regular {
+                    self.launchedExternally = false
+                }
             },
             timelineStageIndex: isAdHocOrExternal ? 0 : timelineStageIndex,
             initialMarkerKind: isAdHocOrExternal ? .chapter : initialMarkerKind,
             hookStageBadge: isAdHocOrExternal ? nil : hookStageBadge,
             hookStageCompactBadge: isAdHocOrExternal ? nil : hookStageCompactBadge,
             hookStageAccessibilityBadge: isAdHocOrExternal ? nil : hookStageAccessibilityBadge,
-            isHookStageAutoAdvance: isAdHocOrExternal ? false : isHookStageAutoAdvance
+            isHookStageAutoAdvance: isAdHocOrExternal ? false : isHookStageAutoAdvance,
+            allowScreenShareOverride: allowScreenShareForThisTake
         )
         updatePageInfo()
 
@@ -1133,8 +1143,9 @@ class TextreamService: NSObject, ObservableObject {
     /// immediate update restart. Returns true only when changes are saved on
     /// disk or explicitly discarded by the user.
     func confirmSaveOrDiscardBeforeRestart() -> Bool {
+        ScriptLibraryStore.shared.flushPendingDiskSave()
         ScriptLibraryStore.shared.flushLinkedFilesForTermination()
-        guard hasUnsavedChanges else { return true }
+        guard currentFileURL != nil, hasUnsavedChanges else { return true }
 
         let alert = NSAlert()
         alert.messageText = "Save changes before restarting?"

@@ -101,7 +101,6 @@ struct ContentView: View {
     )
     @State private var filmAudioMeter = MacAudioMeterMonitor()
     @State private var showOnScreenShareThisTakeOnly = false
-    @State private var previousHideFromScreenShareForTake: Bool? = nil
     @State private var showKeyboardShortcutsSheet = false
     @State private var showWhatMovedSheet = false
     @State private var showFeatureGuideSheet = false
@@ -1016,14 +1015,37 @@ struct ContentView: View {
         let withNotifications = withNotificationModifiers(content)
         let withScriptState = withScriptStateModifiers(withNotifications)
         return withSpeakabilityModifiers(withScriptState)
+            .onChange(of: showSettings) { _, isPresented in
+                if isPresented {
+                    filmAudioMeter.stop()
+                }
+            }
+            .onChange(of: service.isPrompterActive) { _, isActive in
+                if isActive {
+                    filmAudioMeter.stop()
+                }
+            }
+            .onChange(of: workspaceView) { oldView, newView in
+                if oldView == .library && newView == .editor && studioCoordinator.activeStage == .write {
+                    editorFocusRequestID = UUID()
+                }
+            }
+            .onChange(of: studioCoordinator.stageBlockedNotice) { _, notice in
+                if let notice, !notice.isEmpty {
+                    postAccessibilityAnnouncement(notice)
+                }
+            }
             .onDisappear {
                 tableRead.stop()
-                service.onBeforeRemoteScriptLaunch = nil
+                filmAudioMeter.stop()
                 languageDetectionTask?.cancel()
                 speakabilityAnalysisTask?.cancel()
                 formatFeedbackTask?.cancel()
                 formatFeedbackTask = nil
-                service.canAutoStartPrompterFromOBS = nil
+                if studioCoordinator.attachesToSharedServices {
+                    service.onBeforeRemoteScriptLaunch = nil
+                    service.canAutoStartPrompterFromOBS = nil
+                }
                 if isRecording {
                     stopRecording()
                 }
@@ -1376,28 +1398,35 @@ struct ContentView: View {
     }
 
     private func handleOnAppear() {
-        service.onRequestImportURLs = { urls in
-            handleImportURLs(urls)
-        }
-        library.onActiveScriptUpdatedRemotely = { updated in
-            guard service.currentFileURL == nil else { return }
-            if service.isPrompterActive || isRecording {
-                pendingRemoteReload = true
-            } else {
-                loadScriptIntoEditor(updated, preservePageIndex: true)
+        StudioOnboardingProgressEvaluator.backfillExplicitPresetSelectionIfNeeded(
+            hasCompletedOnboarding: UserDefaults.standard.bool(forKey: CreatorOnboardingView.completedDefaultsKey),
+            hasCompletedFirstSession: settings.hasCompletedFirstSession
+        )
+        if studioCoordinator.attachesToSharedServices {
+            service.onRequestImportURLs = { urls in
+                handleImportURLs(urls)
             }
-        }
-        service.onBeforeRemoteScriptLaunch = { [self] in
-            DictationManager.stopAllActive()
-            if isRecording {
-                dictation.stop()
-                clearDictationCallbacks()
+            library.onActiveScriptUpdatedRemotely = { updated in
+                guard service.currentFileURL == nil else { return }
+                if service.isPrompterActive || isRecording {
+                    pendingRemoteReload = true
+                } else {
+                    loadScriptIntoEditor(updated, preservePageIndex: true)
+                }
             }
-            if showRambleSheet {
-                showRambleSheet = false
-            }
-            if showPaceCalibration {
-                showPaceCalibration = false
+            service.onBeforeRemoteScriptLaunch = { [self] in
+                DictationManager.stopAllActive()
+                filmAudioMeter.stop()
+                if isRecording {
+                    dictation.stop()
+                    clearDictationCallbacks()
+                }
+                if showRambleSheet {
+                    showRambleSheet = false
+                }
+                if showPaceCalibration {
+                    showPaceCalibration = false
+                }
             }
         }
         if service.currentFileURL == nil,
@@ -1419,25 +1448,27 @@ struct ContentView: View {
                 service.activeScriptLocaleIdentifier = active.localeIdentifier
             }
         }
-        service.canAutoStartPrompterFromOBS = { [self] in
-            !showSettings
-                && !showOnboarding
-                && !showQuickComposer
-                && !showRambleSheet
-                && !showPaceCalibration
-                && !showRehearsalStudio
-                && !showPronunciationEditor
-                && !showVoiceoverStudio
-                && !isRecording
-                && !settings.directorModeEnabled
-                && hasAnyContent
-        }
-        service.onOverlayDismissed = {
-            TextreamService.shared.readPages.removeAll()
-            restoreSessionScreenShareOverrideIfNeeded()
-            guard !TextreamService.shared.launchedExternally else { return }
-            NSApp.activate(ignoringOtherApps: true)
-            NSApp.windows.first(where: { !($0 is NSPanel) && $0.sheetParent == nil })?.makeKeyAndOrderFront(nil)
+        if studioCoordinator.attachesToSharedServices {
+            service.canAutoStartPrompterFromOBS = { [self] in
+                !showSettings
+                    && !showOnboarding
+                    && !showQuickComposer
+                    && !showRambleSheet
+                    && !showPaceCalibration
+                    && !showRehearsalStudio
+                    && !showPronunciationEditor
+                    && !showVoiceoverStudio
+                    && !isRecording
+                    && !settings.directorModeEnabled
+                    && hasAnyContent
+            }
+            service.onOverlayDismissed = {
+                TextreamService.shared.readPages.removeAll()
+                restoreSessionScreenShareOverrideIfNeeded()
+                guard !TextreamService.shared.launchedExternally else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.windows.first(where: { !($0 is NSPanel) && $0.sheetParent == nil })?.makeKeyAndOrderFront(nil)
+            }
         }
         if StudioFeatureFlags.shouldForceClassicModeOnLaunch {
             settings.listeningMode = .classic
@@ -1494,7 +1525,7 @@ struct ContentView: View {
                             isSidebarVisible: isSidebarVisible,
                             isInspectorVisible: studioCoordinator.isInspectorVisible,
                             isPrompterActive: isRunning,
-                            availableWidth: width,
+                            availableWidth: width - (isSidebarVisible ? 240 : 0),
                             palette: palette,
                             onToggleSidebar: {
                                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
@@ -1605,6 +1636,7 @@ struct ContentView: View {
                                 palette: palette,
                                 onApplyPreset: { preset in applyPreset(preset) },
                                 onUpdateTargetWPM: { newWPM in
+                                    service.activeTargetWPM = newWPM
                                     if service.currentFileURL == nil {
                                         library.updateActiveMetadata(targetWPM: newWPM)
                                     } else {
@@ -1675,7 +1707,11 @@ struct ContentView: View {
                         .accessibilityIdentifier("macTrashUndoButton")
                     } else if trashNoticeUndoPageAction {
                         Button("Undo") {
-                            undoDeletedPage()
+                            if let undoManager = windowUndoManager, undoManager.canUndo {
+                                undoManager.undo()
+                            } else {
+                                undoDeletedPage()
+                            }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -1840,6 +1876,7 @@ struct ContentView: View {
             tableRead.stop()
             return
         }
+        filmAudioMeter.stop()
         if isRecording { stopRecording() }
         speakabilityFormatRequest = nil
         tableRead.localeIdentifier = effectiveSpeechLocaleIdentifier
@@ -1878,11 +1915,7 @@ struct ContentView: View {
     }
 
     private func restoreSessionScreenShareOverrideIfNeeded() {
-        if let previous = previousHideFromScreenShareForTake {
-            previousHideFromScreenShareForTake = nil
-            showOnScreenShareThisTakeOnly = false
-            settings.hideFromScreenShare = previous
-        }
+        showOnScreenShareThisTakeOnly = false
     }
 
     // MARK: - Left Navigation Rail (Screenshot 1)
@@ -1903,6 +1936,7 @@ struct ContentView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Search scripts and commands")
                 .help("Quick Composer & Search (⌘K)")
 
                 Button {
@@ -1915,31 +1949,36 @@ struct ContentView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("New script")
                 .help("New Script (⌘N)")
             }
             .padding(.horizontal, 10)
             .frame(height: 40)
 
             // Brand header row
-            HStack(spacing: 8) {
-                if let icon = NSImage(named: "AppIcon") {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .frame(width: 22, height: 22)
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                }
-                Text("Dante Studio")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
-                Spacer()
-                DanteKeycapBadge(label: "⌘K", palette: palette)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-            .onTapGesture {
+            Button {
                 openQuickComposer()
+            } label: {
+                HStack(spacing: 8) {
+                    if let icon = NSImage(named: "AppIcon") {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .frame(width: 22, height: 22)
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
+                    Text("Dante Studio")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    DanteKeycapBadge(label: "⌘K", palette: palette)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dante Studio Quick Composer and Search")
+            .help("Open Quick Composer & Search (⌘K)")
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -4331,72 +4370,74 @@ struct ContentView: View {
 
     private var editorFooterBar: some View {
         HStack(spacing: 6) {
-            // Adaptive Teleprompter / Cue Cards mode pill (collapses cleanly to icon-only at 840pt)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 2) {
-                    ForEach(PrompterDisplayMode.allCases) { mode in
-                        let selected = settings.displayMode == mode
-                        Button {
-                            settings.displayMode = mode
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: mode.systemImage)
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                Text(mode == .teleprompter ? "Prompter" : "Cue Cards")
-                                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .foregroundStyle(selected ? palette.textPrimary : palette.textTertiary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(
-                                selected ? palette.activeTabBackground : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(mode.label)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
-                .padding(2)
-                .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-
-                HStack(spacing: 2) {
-                    ForEach(PrompterDisplayMode.allCases) { mode in
-                        let selected = settings.displayMode == mode
-                        Button {
-                            settings.displayMode = mode
-                        } label: {
-                            Image(systemName: mode.systemImage)
-                                .font(.system(size: 10, weight: .semibold))
+            if !StudioFeatureFlags.stageLayoutEnabled {
+                // Adaptive Teleprompter / Cue Cards mode pill (legacy chrome only; lives in Settings → Prompter when stage layout is enabled)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 2) {
+                        ForEach(PrompterDisplayMode.allCases) { mode in
+                            let selected = settings.displayMode == mode
+                            Button {
+                                settings.displayMode = mode
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: mode.systemImage)
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text(mode == .teleprompter ? "Prompter" : "Cue Cards")
+                                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
                                 .foregroundStyle(selected ? palette.textPrimary : palette.textTertiary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3.5)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
                                 .background(
                                     selected ? palette.activeTabBackground : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                                 )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(mode.label)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(mode.label)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
+                    .padding(2)
+                    .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+
+                    HStack(spacing: 2) {
+                        ForEach(PrompterDisplayMode.allCases) { mode in
+                            let selected = settings.displayMode == mode
+                            Button {
+                                settings.displayMode = mode
+                            } label: {
+                                Image(systemName: mode.systemImage)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(selected ? palette.textPrimary : palette.textTertiary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3.5)
+                                    .background(
+                                        selected ? palette.activeTabBackground : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(mode.label)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                    .padding(2)
+                    .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
                 }
-                .padding(2)
-                .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
+                .layoutPriority(1)
+                .help("Switch between continuous Teleprompter and Talking Points cue cards")
             }
-            .layoutPriority(1)
-            .help("Switch between continuous Teleprompter and Talking Points cue cards")
 
             // Left adaptive studio helper (expands on wide windows, collapses cleanly at 840px)
             ViewThatFits(in: .horizontal) {
@@ -4462,10 +4503,14 @@ struct ContentView: View {
             }
             .layoutPriority(-1)
 
-            // Live Speakability score pill + single popover anchor (hidden when disabled or empty)
+            // Live Speakability plain-English pill + single popover anchor (numeric score inside popover per #146 glossary)
             if settings.speakabilityLinterEnabled && speakabilityReport.metrics.spokenWordCount > 0 {
                 let score = speakabilityReport.metrics.speakabilityScore
                 let issueCount = speakabilityReport.diagnostics.count
+                let inlineSummary = issueCount == 0
+                    ? "Ready to read"
+                    : (issueCount == 1 ? "1 line is hard to say" : "\(issueCount) lines are hard to say")
+                let compactSummary = issueCount == 0 ? "Ready" : "\(issueCount) \(issueCount == 1 ? "line" : "lines")"
                 Button {
                     showTakesHistory = false
                     showWPMPopover = false
@@ -4476,8 +4521,8 @@ struct ContentView: View {
                             Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(speakabilityPillColor)
-                            Text(issueCount == 0 ? "Score \(score)" : "Score \(score) · \(speakabilityPillIssueSummary)")
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            Text(inlineSummary)
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(issueCount == 0 ? palette.textPrimary : speakabilityPillColor)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -4487,8 +4532,8 @@ struct ContentView: View {
                             Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(speakabilityPillColor)
-                            Text(issueCount == 0 ? "\(score)" : "\(score) · \(issueCount)")
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            Text(compactSummary)
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(issueCount == 0 ? palette.textPrimary : speakabilityPillColor)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -4690,6 +4735,7 @@ struct ContentView: View {
                 showVoiceoverStudio = true
             }
 
+            if !StudioFeatureFlags.stageLayoutEnabled {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
                     // Table Read (⌥⌘L — avoids macOS Option+Space non-breaking space typing hijack)
@@ -4880,27 +4926,27 @@ struct ContentView: View {
                 .accessibilityLabel("Audio and Studio Tools")
                 .help("Table Read, Rehearsal Studio, Voiceover Studio, and Pronunciations")
             }
-            .background {
-                // Keep all 4 Audio/Studio keyboard shortcuts registered at every window width (840pt, 1080pt, wide).
-                ZStack {
-                    Button("", action: toggleTableReadAction)
-                        .keyboardShortcut("l", modifiers: [.command, .option])
-                        .disabled(!canStopOrStartTableRead)
-                    Button("", action: openPronunciationsAction)
-                        .keyboardShortcut("p", modifiers: [.command, .shift])
-                        .disabled(!canTriggerAudioTools)
-                    Button("", action: openRehearsalAction)
-                        .keyboardShortcut("r", modifiers: [.command, .option])
-                        .disabled(!canTriggerAudioTools)
-                    Button("", action: openVoiceoverAction)
-                        .keyboardShortcut("v", modifiers: [.command, .option])
-                        .disabled(!canTriggerAudioTools || !hasAnyContent)
-                }
-                .frame(width: 0, height: 0)
-                .opacity(0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
             }
+
+            // Keep all 4 Audio/Studio keyboard shortcuts registered at every window width (840pt, 1080pt, wide).
+            ZStack {
+                Button("", action: toggleTableReadAction)
+                    .keyboardShortcut("l", modifiers: [.command, .option])
+                    .disabled(!canStopOrStartTableRead)
+                Button("", action: openPronunciationsAction)
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                    .disabled(!canTriggerAudioTools)
+                Button("", action: openRehearsalAction)
+                    .keyboardShortcut("r", modifiers: [.command, .option])
+                    .disabled(!canTriggerAudioTools)
+                Button("", action: openVoiceoverAction)
+                    .keyboardShortcut("v", modifiers: [.command, .option])
+                    .disabled(!canTriggerAudioTools || !hasAnyContent)
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
 
             // Dictate button (compact fallback keeps 840pt window unclipped even while recording)
             Button {
@@ -5724,6 +5770,7 @@ struct ContentView: View {
 
     private func clearPageUndoStack() {
         pageUndoStack.clear()
+        windowUndoManager?.removeAllActions(withTarget: service)
         if trashNoticeUndoPageAction {
             dismissTrashNotice()
         }
@@ -5868,7 +5915,7 @@ struct ContentView: View {
     private func registerPageUndoAction() {
         guard let undoManager = windowUndoManager else { return }
         undoManager.registerUndo(withTarget: service) { _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 undoDeletedPage()
             }
         }
@@ -5914,7 +5961,7 @@ struct ContentView: View {
 
         if let undoManager = windowUndoManager {
             undoManager.registerUndo(withTarget: service) { _ in
-                Task { @MainActor in
+                MainActor.assumeIsolated {
                     redoDeletedPage()
                 }
             }
@@ -5964,6 +6011,9 @@ struct ContentView: View {
     }
 
     private func run() {
+        if tableRead.isHandoffPending || AudioRoutingCoordinator.shared.isAcousticDrainPending {
+            return
+        }
         if tableRead.isPlaying || tableRead.isSynthesizing {
             tableRead.handoffToTeleprompter { run() }
             return
@@ -5983,10 +6033,8 @@ struct ContentView: View {
         #endif
         speakabilityFormatRequest = nil
         isTextFocused = false
-        if showOnScreenShareThisTakeOnly && settings.hideFromScreenShare {
-            previousHideFromScreenShareForTake = settings.hideFromScreenShare
-            settings.hideFromScreenShare = false
-        }
+        let allowScreenShareForThisTake = showOnScreenShareThisTakeOnly && settings.hideFromScreenShare
+        showOnScreenShareThisTakeOnly = false
         service.onOverlayDismissed = {
             TextreamService.shared.readPages.removeAll()
             restoreSessionScreenShareOverrideIfNeeded()
@@ -6001,7 +6049,7 @@ struct ContentView: View {
                 service.currentPageIndex = firstNonEmpty
             }
         }
-        service.startCurrentPageWithOBSSyncIfNeeded()
+        service.startCurrentPageWithOBSSyncIfNeeded(allowScreenShareOverride: allowScreenShareForThisTake)
     }
 
     // MARK: - Folders & Drag-and-Drop Helpers

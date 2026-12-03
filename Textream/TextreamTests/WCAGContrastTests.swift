@@ -3,9 +3,12 @@
 //  TextreamTests
 //
 //  Exact WCAG 2.1 sRGB linearization + alpha-compositing contrast verification (`#146` Phase 5 / TEST-6)
-//  covering all 7 remediated contrast pairs plus 5-category Settings completeness.
+//  testing real live `DantePalette`, `NotchSettings`, `WordFlowLayout`, and `CueBrightness` production values,
+//  plus 5-category Settings completeness and DirectorServer HTTP/marker security contracts.
 //
 
+import AppKit
+import SwiftUI
 import XCTest
 @testable import Textream
 
@@ -17,18 +20,35 @@ final class WCAGContrastTests: XCTestCase {
         let b: Double
         let a: Double
 
-        init(_ r255: Double, _ g255: Double, _ b255: Double, a: Double = 1.0) {
-            self.r = r255 / 255.0
-            self.g = g255 / 255.0
-            self.b = b255 / 255.0
+        init(r: Double, g: Double, b: Double, a: Double = 1.0) {
+            self.r = r
+            self.g = g
+            self.b = b
             self.a = a
+        }
+
+        init(_ color: Color) {
+            let nsColor = NSColor(color)
+            guard let srgb = nsColor.usingColorSpace(.sRGB) else {
+                XCTFail("Failed to convert SwiftUI Color to sRGB: \(color)")
+                self.r = 0; self.g = 0; self.b = 0; self.a = 1
+                return
+            }
+            self.r = Double(srgb.redComponent)
+            self.g = Double(srgb.greenComponent)
+            self.b = Double(srgb.blueComponent)
+            self.a = Double(srgb.alphaComponent)
+        }
+
+        func withAlpha(_ alpha: Double) -> SRGB {
+            SRGB(r: r, g: g, b: b, a: alpha)
         }
 
         func composited(over background: SRGB) -> SRGB {
             SRGB(
-                (r * a + background.r * (1.0 - a)) * 255.0,
-                (g * a + background.g * (1.0 - a)) * 255.0,
-                (b * a + background.b * (1.0 - a)) * 255.0,
+                r: r * a + background.r * (1.0 - a),
+                g: g * a + background.g * (1.0 - a),
+                b: b * a + background.b * (1.0 - a),
                 a: 1.0
             )
         }
@@ -47,43 +67,61 @@ final class WCAGContrastTests: XCTestCase {
         }
     }
 
-    func testAllSevenRemediatedWCAGContrastPairsMeetAA() {
-        // 1. Dark-mode accentText (#7B98FF) on Dark surface (#1C1C20) and canvasBackground (#121215)
-        let darkAccentText = SRGB(123, 152, 255)
-        let darkSurface = SRGB(28, 28, 32)
-        let darkCanvas = SRGB(18, 18, 21)
+    func testAllRemediatedProductionWCAGContrastPairsMeetAA() {
+        let darkPalette = DantePalette(colorScheme: .dark)
+        let lightPalette = DantePalette(colorScheme: .light)
+        let pureWhite = SRGB(r: 1.0, g: 1.0, b: 1.0)
+        let pureBlack = SRGB(r: 0.0, g: 0.0, b: 0.0)
+
+        // 1. Live Dark-mode accentText on Dark surface and canvasBackground >= 4.5:1
+        let darkAccentText = SRGB(darkPalette.accentText)
+        let darkSurface = SRGB(darkPalette.surface)
+        let darkCanvas = SRGB(darkPalette.canvasBackground)
         XCTAssertGreaterThanOrEqual(darkAccentText.contrastRatio(against: darkSurface), 4.5)
         XCTAssertGreaterThanOrEqual(darkAccentText.contrastRatio(against: darkCanvas), 4.5)
 
-        // 2. Light-mode Floating Glass scrim (black @ >= 0.55 over bright white desktop) vs white prompter text
-        let whiteDesktop = SRGB(255, 255, 255)
-        let lightGlassScrim = SRGB(0, 0, 0, a: 0.55).composited(over: whiteDesktop)
-        let whiteText = SRGB(255, 255, 255)
-        XCTAssertGreaterThanOrEqual(whiteText.contrastRatio(against: lightGlassScrim), 4.5)
+        // 2. Live Floating Glass dark scrim floor (NotchSettings.minGlassScrimOpacity) over bright white desktop vs white text >= 4.5:1
+        let glassScrimOverWhite = pureBlack
+            .withAlpha(NotchSettings.minGlassScrimOpacity)
+            .composited(over: pureWhite)
+        XCTAssertGreaterThanOrEqual(pureWhite.contrastRatio(against: glassScrimOverWhite), 4.5)
 
-        // 3. Default CueBrightness (.medium) unread opacity over black overlay >= 3.0:1 large-text AA
-        let blackOverlay = SRGB(0, 0, 0)
-        let mediumCue = SRGB(255, 255, 255, a: CueBrightness.medium.unreadOpacity).composited(over: blackOverlay)
-        XCTAssertGreaterThanOrEqual(mediumCue.contrastRatio(against: blackOverlay), 3.0)
+        // 3. Live pinned overlay transparency floor (1 - NotchSettings.maxOverlayTransparencyOpacity) over bright white desktop >= 3.0:1 large text
+        let pinnedScrimOpacity = 1.0 - NotchSettings.maxOverlayTransparencyOpacity
+        let pinnedOverWhite = SRGB(darkPalette.sidebarBackground)
+            .withAlpha(pinnedScrimOpacity)
+            .composited(over: pureWhite)
+        XCTAssertGreaterThanOrEqual(pureWhite.contrastRatio(against: pinnedOverWhite), 3.0)
 
-        // 4. MarqueeTextView read-word opacity (0.45 standard, 0.60 increased contrast) over black overlay
-        let readStandard = SRGB(255, 255, 255, a: 0.45).composited(over: blackOverlay)
-        let readIncreased = SRGB(255, 255, 255, a: 0.60).composited(over: blackOverlay)
-        XCTAssertGreaterThanOrEqual(readStandard.contrastRatio(against: blackOverlay), 3.5)
-        XCTAssertGreaterThanOrEqual(readIncreased.contrastRatio(against: blackOverlay), 6.0)
+        // 4. Default CueBrightness (.medium) unread opacity over black overlay >= 3.0:1 large-text AA
+        let mediumCue = pureWhite
+            .withAlpha(CueBrightness.medium.unreadOpacity)
+            .composited(over: pureBlack)
+        XCTAssertGreaterThanOrEqual(mediumCue.contrastRatio(against: pureBlack), 3.0)
 
-        // 5. Clamped glass scrim floor (0.45) over light desktop vs white prompter text >= 3.0:1 large text
-        let floorScrim = SRGB(0, 0, 0, a: 0.45).composited(over: whiteDesktop)
-        XCTAssertGreaterThanOrEqual(whiteText.contrastRatio(against: floorScrim), 3.0)
+        // 5. Live WordFlowLayout.resolvedReadWordOpacity (standard & increased contrast) over black overlay
+        let readStandard = pureWhite
+            .withAlpha(WordFlowLayout.resolvedReadWordOpacity(increasedContrast: false))
+            .composited(over: pureBlack)
+        let readIncreased = pureWhite
+            .withAlpha(WordFlowLayout.resolvedReadWordOpacity(increasedContrast: true))
+            .composited(over: pureBlack)
+        XCTAssertGreaterThanOrEqual(readStandard.contrastRatio(against: pureBlack), 3.5)
+        XCTAssertGreaterThanOrEqual(readIncreased.contrastRatio(against: pureBlack), 6.0)
 
-        // 6. Light-mode accentText (#2D4FD6) on Light surface (#FFFFFF) >= 4.5:1
-        let lightAccentText = SRGB(45, 79, 214)
-        XCTAssertGreaterThanOrEqual(lightAccentText.contrastRatio(against: whiteDesktop), 4.5)
+        // 6. Live Light-mode accentText on Light surface >= 4.5:1
+        let lightAccentText = SRGB(lightPalette.accentText)
+        let lightSurface = SRGB(lightPalette.surface)
+        XCTAssertGreaterThanOrEqual(lightAccentText.contrastRatio(against: lightSurface), 4.5)
 
-        // 7. Dark-mode textTertiary (#9696A0) on keycapBackground (#2B2B2E) >= 4.5:1
-        let darkTertiary = SRGB(150, 150, 160)
-        let darkKeycap = SRGB(43, 43, 46)
+        // 7. Live Dark-mode textTertiary on keycapBackground >= 4.5:1
+        let darkTertiary = SRGB(darkPalette.textTertiary)
+        let darkKeycap = SRGB(darkPalette.keycapBackground)
         XCTAssertGreaterThanOrEqual(darkTertiary.contrastRatio(against: darkKeycap), 4.5)
+
+        // 8. Live statusWarningText on both Light and Dark surfaces >= 4.5:1
+        XCTAssertGreaterThanOrEqual(SRGB(darkPalette.statusWarningText).contrastRatio(against: darkSurface), 4.5)
+        XCTAssertGreaterThanOrEqual(SRGB(lightPalette.statusWarningText).contrastRatio(against: lightSurface), 4.5)
     }
 
     func testFiveSettingsCategoriesCoverAllThirteenSettingsTabsWithoutDuplicates() {
@@ -94,5 +132,34 @@ final class WCAGContrastTests: XCTestCase {
         for tab in SettingsTab.allCases {
             XCTAssertTrue(tab.category.tabs.contains(tab), "\(tab) must belong to its declared category")
         }
+    }
+
+    func testDirectorServerHTTPRequestValidationBlocksDNSRebindingAndNonGET() {
+        let validIndex = Data("GET /?mirror=1 HTTP/1.1\r\nHost: 192.168.1.42:7575\r\n\r\n".utf8)
+        XCTAssertEqual(DirectorServer.validateHTTPRequest(validIndex, expectedHTTPPort: 7575), .serveIndex)
+
+        let validFavicon = Data("GET /favicon.ico HTTP/1.1\r\nHost: localhost:7575\r\n\r\n".utf8)
+        XCTAssertEqual(DirectorServer.validateHTTPRequest(validFavicon, expectedHTTPPort: 7575), .noContent)
+
+        let unknownPath = Data("GET /admin HTTP/1.1\r\nHost: localhost:7575\r\n\r\n".utf8)
+        XCTAssertEqual(DirectorServer.validateHTTPRequest(unknownPath, expectedHTTPPort: 7575), .notFound)
+
+        let postMethod = Data("POST / HTTP/1.1\r\nHost: localhost:7575\r\n\r\n".utf8)
+        XCTAssertEqual(DirectorServer.validateHTTPRequest(postMethod, expectedHTTPPort: 7575), .methodNotAllowed)
+
+        let dnsRebinding = Data("GET / HTTP/1.1\r\nHost: attacker.example.com:7575\r\n\r\n".utf8)
+        XCTAssertEqual(DirectorServer.validateHTTPRequest(dnsRebinding, expectedHTTPPort: 7575), .forbidden)
+
+        let userInfoSpoof = Data("GET / HTTP/1.1\r\nHost: evil@localhost:7575\r\n\r\n".utf8)
+        XCTAssertEqual(DirectorServer.validateHTTPRequest(userInfoSpoof, expectedHTTPPort: 7575), .forbidden)
+
+        let missingHost = Data("GET / HTTP/1.1\r\n\r\n".utf8)
+        XCTAssertEqual(DirectorServer.validateHTTPRequest(missingHost, expectedHTTPPort: 7575), .forbidden)
+    }
+
+    func testDirectorServerSanitizesZeroWidthBOMAndSpacedFormulaMarkers() {
+        XCTAssertEqual(DirectorServer.sanitizedMarkerLabel("\u{FEFF}\u{200B}= +@Good Take"), "Good Take")
+        XCTAssertEqual(DirectorServer.sanitizedMarkerLabel("Line\u{2028}One\u{061C}"), "LineOne")
+        XCTAssertNil(DirectorServer.sanitizedMarkerLabel("  =  +  -  @  "))
     }
 }

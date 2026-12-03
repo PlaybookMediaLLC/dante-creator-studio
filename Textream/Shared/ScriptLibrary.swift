@@ -349,23 +349,42 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         purgedAt: Date? = nil
     ) {
         self.id = id
-        self.title = title
-        self.pages = pages.isEmpty ? [""] : pages
-        self.presetID = presetID
-        self.targetWPM = min(max(targetWPM, 90), 240)
-        self.isPinned = isPinned
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-        self.deletedAt = deletedAt
-        self.folderID = folderID
-        self.tags = Self.normalizedTags(tags)
-        self.pageTitles = pageTitles
-        self.localeIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier)
-        self.speakerVoiceAssignments = speakerVoiceAssignments
-        self.linkedVariantGroupID = ScriptLanguageVariants.validatedGroupID(linkedVariantGroupID)
-        self.hookVariants = hookVariants
-        self.activeHookVariantIndex = Self.clampedHookVariantIndex(activeHookVariantIndex, count: hookVariants.count)
         self.purgedAt = purgedAt
+        if let purgedAt {
+            self.title = ""
+            self.pages = [""]
+            self.presetID = nil
+            self.targetWPM = ScriptMetrics.defaultWPM
+            self.isPinned = false
+            self.createdAt = createdAt
+            self.updatedAt = max(updatedAt, purgedAt)
+            self.deletedAt = deletedAt ?? purgedAt
+            self.folderID = nil
+            self.tags = []
+            self.pageTitles = []
+            self.localeIdentifier = nil
+            self.speakerVoiceAssignments = nil
+            self.linkedVariantGroupID = nil
+            self.hookVariants = []
+            self.activeHookVariantIndex = 0
+        } else {
+            self.title = title
+            self.pages = pages.isEmpty ? [""] : pages
+            self.presetID = presetID
+            self.targetWPM = min(max(targetWPM, 90), 240)
+            self.isPinned = isPinned
+            self.createdAt = createdAt
+            self.updatedAt = updatedAt
+            self.deletedAt = deletedAt
+            self.folderID = folderID
+            self.tags = Self.normalizedTags(tags)
+            self.pageTitles = pageTitles
+            self.localeIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier)
+            self.speakerVoiceAssignments = speakerVoiceAssignments
+            self.linkedVariantGroupID = ScriptLanguageVariants.validatedGroupID(linkedVariantGroupID)
+            self.hookVariants = hookVariants
+            self.activeHookVariantIndex = Self.clampedHookVariantIndex(activeHookVariantIndex, count: hookVariants.count)
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -959,7 +978,16 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
         guard let scripts = loadJSONArray(DanteScript.self, from: fileURL) else {
             return []
         }
-        return Self.sorted(scripts)
+        var byID: [UUID: DanteScript] = [:]
+        byID.reserveCapacity(scripts.count)
+        for script in scripts {
+            if let existing = byID[script.id] {
+                byID[script.id] = DanteScript.merge(local: existing, remote: script)
+            } else {
+                byID[script.id] = script
+            }
+        }
+        return Self.sorted(Array(byID.values))
     }
 
     @discardableResult

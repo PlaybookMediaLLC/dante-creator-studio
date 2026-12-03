@@ -89,6 +89,9 @@ class OverlayContent {
     /// Incremented ONLY on fresh session show, page switch, or full restart (never on inline edit).
     var contentResetRevision: Int = 0
 
+    /// Transient per-take screen-share override (never persisted to UserDefaults).
+    var allowScreenShareForThisTake: Bool = false
+
     // Mid-take inline edit state
     var isInlineEditing: Bool = false
     var inlineEditContext: PromptInlineEditContext? = nil
@@ -189,6 +192,7 @@ class OverlayContent {
 
     func resetForNewSession(bannerDismissedForLaunch: Bool = false) {
         isClassicPaused = false
+        allowScreenShareForThisTake = false
         resetTransientHookAndPreRollState()
         showPagePicker = false
         showSmartFitPopover = false
@@ -248,10 +252,19 @@ class NotchOverlayController: NSObject {
     private var previousFrontmostApp: NSRunningApplication?
     private var preInlineEditPanelFrame: NSRect?
 
-    /// Updates active prompter panel sharingType live whenever screen-share privacy changes (`#146` D22 / UX-3).
+    /// In-memory per-take screen-share override (`#146` D22 / SCC-06). Never mutates `NotchSettings.shared.hideFromScreenShare`.
+    private(set) var sessionAllowScreenShareOverride: Bool = false
+
+    private var effectivePanelSharingType: NSWindow.SharingType {
+        let shouldHide = NotchSettings.shared.hideFromScreenShare && !sessionAllowScreenShareOverride
+        return shouldHide ? .none : .readOnly
+    }
+
+    /// Updates active prompter panels' sharingType live whenever global screen-share privacy or per-take override changes.
     func syncActivePanelSharingType() {
-        let desired: NSWindow.SharingType = NotchSettings.shared.hideFromScreenShare ? .none : .readOnly
+        let desired = effectivePanelSharingType
         panel?.sharingType = desired
+        stopButtonPanel?.sharingType = desired
     }
     private var preInlineEditMovableByBackground: Bool?
     private var preInlineEditIgnoresMouseEvents: Bool?
@@ -483,7 +496,8 @@ class NotchOverlayController: NSObject {
         hookStageBadge: String? = nil,
         hookStageCompactBadge: String? = nil,
         hookStageAccessibilityBadge: String? = nil,
-        isHookStageAutoAdvance: Bool = false
+        isHookStageAutoAdvance: Bool = false,
+        allowScreenShareOverride: Bool = false
     ) {
         dismissGeneration &+= 1
         pendingDismissWorkItem?.cancel()
@@ -495,6 +509,7 @@ class NotchOverlayController: NSObject {
         forceClose(releaseLocalModel: !keepWarmLocalModel)
 
         sessionGeneration &+= 1
+        self.sessionAllowScreenShareOverride = allowScreenShareOverride
         self.activeSessionSpeechLocaleIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(speechLocaleIdentifier)
         self.isDismissing = false
         self.hasNotifiedSessionEnding = false
@@ -511,6 +526,7 @@ class NotchOverlayController: NSObject {
         overlayContent.resetForNewSession(
             bannerDismissedForLaunch: hasDismissedAccessibilityBannerForLaunch
         )
+        overlayContent.allowScreenShareForThisTake = allowScreenShareOverride
         let clampedWPM = ScriptMetrics.clampedWPM(targetWPM)
         let resolvedTitle = scriptTitle ?? TextreamService.shared.activeScriptTitle
         overlayContent.rawText = text
@@ -1510,7 +1526,7 @@ class NotchOverlayController: NSObject {
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.ignoresMouseEvents = false
-        panel.sharingType = NotchSettings.shared.hideFromScreenShare ? .none : .readOnly
+        panel.sharingType = effectivePanelSharingType
         panel.contentView = contentView
 
         panel.orderFrontRegardless()
@@ -1571,7 +1587,7 @@ class NotchOverlayController: NSObject {
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.ignoresMouseEvents = true
-        panel.sharingType = NotchSettings.shared.hideFromScreenShare ? .none : .readOnly
+        panel.sharingType = effectivePanelSharingType
         panel.contentView = contentView
 
         panel.orderFrontRegardless()
@@ -1617,7 +1633,7 @@ class NotchOverlayController: NSObject {
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.ignoresMouseEvents = false
-        panel.sharingType = settings.hideFromScreenShare ? .none : .readOnly
+        panel.sharingType = effectivePanelSharingType
         panel.contentView = contentView
         panel.setFrame(screenFrame, display: true)
         panel.orderFrontRegardless()
@@ -1673,7 +1689,7 @@ class NotchOverlayController: NSObject {
         panel.isMovableByWindowBackground = true
         panel.minSize = NSSize(width: 280, height: panelHeight)
         panel.maxSize = NSSize(width: 500, height: panelHeight + 350)
-        panel.sharingType = NotchSettings.shared.hideFromScreenShare ? .none : .readOnly
+        panel.sharingType = effectivePanelSharingType
         panel.contentView = contentView
 
         panel.orderFrontRegardless()
@@ -1734,6 +1750,8 @@ class NotchOverlayController: NSObject {
             exitInlineEdit(reactivatePreviousApp: false)
         }
         isDismissing = true
+        sessionAllowScreenShareOverride = false
+        overlayContent.allowScreenShareForThisTake = false
         overlayContent.isClassicPaused = true
         talkingPointsTimer?.cancel()
         talkingPointsTimer = nil
@@ -1955,6 +1973,8 @@ class NotchOverlayController: NSObject {
             exitInlineEdit(reactivatePreviousApp: false)
         }
         dismissGeneration &+= 1
+        sessionAllowScreenShareOverride = false
+        overlayContent.allowScreenShareForThisTake = false
         pendingDismissWorkItem?.cancel()
         pendingDismissWorkItem = nil
         overlayContent.showSmartFitPopover = false
@@ -2093,7 +2113,7 @@ class NotchOverlayController: NSObject {
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.ignoresMouseEvents = false
-        panel.sharingType = .none
+        panel.sharingType = effectivePanelSharingType
         panel.contentView = stopView
         panel.orderFrontRegardless()
         stopButtonPanel = panel
@@ -2786,6 +2806,7 @@ struct NotchOverlayView: View {
     var onTogglePause: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private let palette = DantePalette(colorScheme: .dark)
 
     private var words: [String] { content.words }
@@ -2940,6 +2961,7 @@ struct NotchOverlayView: View {
     }
 
     private func continueInClassicMode() {
+        timerWordProgress = wordProgressForCharOffset(speechRecognizer.recognizedCharCount)
         NotchSettings.shared.listeningMode = .classic
         speechRecognizer.stop()
         speechRecognizer.clearError()
@@ -3036,7 +3058,7 @@ struct NotchOverlayView: View {
             .frame(width: currentWidth, height: currentHeight, alignment: .top)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
-        .onChange(of: effectiveTextAreaHeight) { _, newHeight in
+        .onChange(of: effectiveTextAreaHeight, initial: true) { _, newHeight in
             frameTracker.visibleHeight = menuBarHeight + newHeight
         }
         .onChange(of: NotchSettings.shared.notchWidth) { _, newWidth in
@@ -3334,8 +3356,11 @@ struct NotchOverlayView: View {
 
     @ViewBuilder
     private func notchShellBackground(width: CGFloat, height: CGFloat) -> some View {
-        let isTransparent = NotchSettings.shared.overlayTransparency
-        let transparencyOpacity = NotchSettings.shared.overlayTransparencyOpacity
+        let isTransparent = NotchSettings.shared.overlayTransparency && !reduceTransparency
+        let transparencyOpacity = min(
+            NotchSettings.maxOverlayTransparencyOpacity,
+            NotchSettings.shared.overlayTransparencyOpacity
+        )
         let shape = DynamicIslandShape(
             topInset: currentTopInset,
             bottomRadius: currentBottomRadius
@@ -3730,7 +3755,7 @@ struct NotchOverlayView: View {
                 .foregroundStyle(palette.statusDanger)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        } else if !NotchSettings.shared.hideFromScreenShare {
+        } else if !NotchSettings.shared.hideFromScreenShare || content.allowScreenShareForThisTake {
             Label("Visible in screen share", systemImage: "eye.fill")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(palette.statusWarningText)
@@ -4160,6 +4185,7 @@ struct NotchOverlayView: View {
 struct GlassEffectView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
+        view.appearance = NSAppearance(named: .darkAqua)
         view.material = .hudWindow
         view.blendingMode = .behindWindow
         view.state = .active
@@ -4168,6 +4194,7 @@ struct GlassEffectView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.appearance = NSAppearance(named: .darkAqua)
         nsView.material = .hudWindow
         nsView.blendingMode = .behindWindow
         nsView.state = .active
@@ -4201,7 +4228,14 @@ struct FloatingOverlayView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var palette: DantePalette { DantePalette(colorScheme: colorScheme) }
+
+    private var usesDarkGlassSurface: Bool {
+        NotchSettings.shared.floatingGlassEffect && !reduceTransparency
+    }
+
+    private var palette: DantePalette {
+        DantePalette(colorScheme: usesDarkGlassSurface ? .dark : colorScheme)
+    }
 
     private var words: [String] { content.words }
     private var totalCharCount: Int { content.totalCharCount }
@@ -4279,7 +4313,7 @@ struct FloatingOverlayView: View {
 
     private var adaptiveHighlightColor: Color {
         let preset = NotchSettings.shared.fontColorPreset
-        if colorScheme == .light && preset == .white {
+        if !usesDarkGlassSurface && colorScheme == .light && preset == .white {
             return palette.textPrimary
         }
         return preset.color
@@ -4287,8 +4321,8 @@ struct FloatingOverlayView: View {
 
     private var adaptiveCueColor: Color {
         let preset = NotchSettings.shared.cueColorPreset
-        if colorScheme == .light && preset == .white {
-            return palette.accent
+        if !usesDarkGlassSurface && colorScheme == .light && preset == .white {
+            return palette.accentText
         }
         return preset.color
     }
@@ -4437,6 +4471,11 @@ struct FloatingOverlayView: View {
                 withAnimation(.easeIn(duration: 0.25)) {
                     appeared = false
                 }
+            }
+        }
+        .onChange(of: hasTerminalSpeechError, initial: true) { _, hasError in
+            if hasError {
+                onEnsureMinimumDoneHeight?(184)
             }
         }
         .animation(.easeInOut(duration: 0.5), value: isDone)
@@ -4698,6 +4737,7 @@ struct FloatingOverlayView: View {
     }
 
     private func continueInClassicMode() {
+        timerWordProgress = wordProgressForCharOffset(speechRecognizer.recognizedCharCount)
         NotchSettings.shared.listeningMode = .classic
         speechRecognizer.stop()
         speechRecognizer.clearError()
@@ -4707,12 +4747,12 @@ struct FloatingOverlayView: View {
     @ViewBuilder
     private var floatingShellBackground: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        if NotchSettings.shared.floatingGlassEffect && !reduceTransparency {
-            let safeOpacity = max(0.45, NotchSettings.shared.glassOpacity)
+        if usesDarkGlassSurface {
+            let safeOpacity = max(NotchSettings.minGlassScrimOpacity, NotchSettings.shared.glassOpacity)
             ZStack {
                 GlassEffectView()
                 shape
-                    .fill(palette.canvasBackground.opacity(safeOpacity))
+                    .fill(Color.black.opacity(safeOpacity))
             }
         } else {
             shape
@@ -5048,7 +5088,7 @@ struct FloatingOverlayView: View {
                 .foregroundStyle(palette.statusDanger)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        } else if !NotchSettings.shared.hideFromScreenShare {
+        } else if !NotchSettings.shared.hideFromScreenShare || content.allowScreenShareForThisTake {
             Label("Visible in screen share", systemImage: "eye.fill")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(palette.statusWarningText)

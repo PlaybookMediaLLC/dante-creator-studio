@@ -681,9 +681,10 @@ struct PromptTextView: UIViewRepresentable {
             }
 
             if readNSRange.length > 0 {
+                let readAlpha: CGFloat = UIAccessibility.isDarkerSystemColorsEnabled ? 0.60 : 0.45
                 result.addAttribute(
                     .foregroundColor,
-                    value: parent.textColor.withAlphaComponent(0.3),
+                    value: parent.textColor.withAlphaComponent(readAlpha),
                     range: readNSRange
                 )
                 if let activeNSRange {

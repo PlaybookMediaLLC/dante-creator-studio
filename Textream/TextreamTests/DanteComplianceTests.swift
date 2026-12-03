@@ -389,7 +389,23 @@ final class DanteComplianceTests: XCTestCase {
                 hasCompletedFirstSession: false
             )
         )
+        // Pure evaluation does not write UserDefaults during view body reads
+        XCTAssertNil(defaults.object(forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey))
+        StudioOnboardingProgressEvaluator.backfillExplicitPresetSelectionIfNeeded(
+            defaults: defaults,
+            hasCompletedOnboarding: true,
+            hasCompletedFirstSession: false
+        )
         XCTAssertTrue(defaults.bool(forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey))
+        // Explicit Skip Setup writes false and must remain false even though onboarding is completed
+        defaults.set(false, forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey)
+        XCTAssertFalse(
+            StudioOnboardingProgressEvaluator.hasExplicitlyChosenPreset(
+                defaults: defaults,
+                hasCompletedOnboarding: true,
+                hasCompletedFirstSession: false
+            )
+        )
 
         // D17: Meaningful prompter progress threshold
         XCTAssertFalse(StudioOnboardingProgressEvaluator.isMeaningfulPrompterProgress(characterOffset: 0, totalCharacterCount: 200))

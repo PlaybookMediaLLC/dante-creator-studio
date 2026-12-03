@@ -56,21 +56,34 @@ enum StudioOnboardingProgressEvaluator {
         }
     }
 
-    /// Returns `true` when the user explicitly chose a creator preset, backfilling once on
-    /// upgrade for existing users who already completed onboarding or a first session (`#146` D15 / API-4).
+    /// Backfills the explicit-preset flag once on app launch for existing users upgrading from
+    /// an earlier release (when the key has never been written yet). Never overwrites an explicit `false`
+    /// stored by "Skip Setup".
+    static func backfillExplicitPresetSelectionIfNeeded(
+        defaults: UserDefaults = .standard,
+        hasCompletedOnboarding: Bool,
+        hasCompletedFirstSession: Bool
+    ) {
+        guard defaults.object(forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey) == nil else {
+            return
+        }
+        if hasCompletedOnboarding || hasCompletedFirstSession {
+            defaults.set(true, forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey)
+        }
+    }
+
+    /// Pure evaluator returning `true` when the user explicitly chose a creator preset (`#146` D15 / API-4).
+    /// Respects an explicit `false` saved by "Skip Setup", and treats legacy upgraded users
+    /// (key absent + onboarding/session already completed) as configured without mutating UserDefaults in `body`.
     static func hasExplicitlyChosenPreset(
         defaults: UserDefaults = .standard,
         hasCompletedOnboarding: Bool,
         hasCompletedFirstSession: Bool
     ) -> Bool {
-        if defaults.bool(forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey) {
-            return true
+        if defaults.object(forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey) != nil {
+            return defaults.bool(forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey)
         }
-        if hasCompletedOnboarding || hasCompletedFirstSession {
-            defaults.set(true, forKey: CreatorOnboardingView.explicitPresetChosenDefaultsKey)
-            return true
-        }
-        return false
+        return hasCompletedOnboarding || hasCompletedFirstSession
     }
 
     /// Determines whether an active prompter session has made meaningful read progress (`#146` D17)

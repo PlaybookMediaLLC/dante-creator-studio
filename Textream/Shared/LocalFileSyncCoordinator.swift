@@ -1371,6 +1371,14 @@ final class LocalFileSyncCoordinator {
         }
     }
 
+    /// Synchronously cancels any pending debounced write-back for `scriptID` so a rapid delete-then-quit
+    /// never flushes deleted script content back to disk before async `unlinkScript` finishes (`SEC-P2-3`).
+    func cancelPendingWriteBack(for scriptID: UUID) {
+        writeBackTasksByID[scriptID]?.cancel()
+        writeBackTasksByID.removeValue(forKey: scriptID)
+        pendingDirtyWriteScriptIDs.remove(scriptID)
+    }
+
     // MARK: - CloudKit / LAN Remote Merge Hook (NEVER Auto-Writes Back — Security S-6)
 
     func handleLibraryScriptsMerged(liveScriptIDs: Set<UUID>, changedScriptIDs: Set<UUID>) {
@@ -1379,6 +1387,8 @@ final class LocalFileSyncCoordinator {
         for deletedID in deletedLinkedIDs {
             writeBackTasksByID[deletedID]?.cancel()
             writeBackTasksByID.removeValue(forKey: deletedID)
+            reloadToastTasksByID[deletedID]?.cancel()
+            reloadToastTasksByID.removeValue(forKey: deletedID)
             deferredReloadScriptIDs.remove(deletedID)
             pendingReprojectScriptIDs.remove(deletedID)
             inFlightWriteHashByID.removeValue(forKey: deletedID)
@@ -1388,9 +1398,10 @@ final class LocalFileSyncCoordinator {
             viewStatesByID.removeValue(forKey: deletedID)
             linkedScriptIDs.remove(deletedID)
             serializedOpTailByID.removeValue(forKey: deletedID)
+            serializedOpTokenByID.removeValue(forKey: deletedID)
             if activeWatchedScriptID == deletedID {
                 Task { @MainActor [weak self] in
-                    await self?.detachActiveWatcher()
+                    await self?.detachActiveWatcherIfMatching(deletedID)
                 }
             }
         }

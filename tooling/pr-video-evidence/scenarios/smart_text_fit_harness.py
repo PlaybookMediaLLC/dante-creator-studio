@@ -64,9 +64,17 @@ def extract_browser_server_html(
     indent = min((len(line) - len(line.lstrip(" ")) for line in non_empty), default=0)
     dedented = "\n".join(line[indent:] if len(line) >= indent else line for line in lines)
 
-    # Substitute Swift interpolations \(wsPort) / \(authToken) and unescape Swift double-backslash literals.
-    html = dedented.replace(r"\(wsPort)", str(ws_port)).replace(r"\(authToken)", auth_token)
-    html = html.replace(r"\\", "\\")
+    # Single-pass unescape of Swift double-backslash literals and interpolation substitution
+    # so backslashes inside `auth_token` are never altered.
+    def _replace_swift_token(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if tok == r"\\":
+            return "\\"
+        if tok == r"\(wsPort)":
+            return str(ws_port)
+        return auth_token
+
+    html = re.sub(r"\\\\|\\\(wsPort\)|\\\(authToken\)", _replace_swift_token, dedented)
     return html
 
 

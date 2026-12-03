@@ -51,7 +51,7 @@ const IOS_SCREENS = [
   },
 ]
 
-function IosPage() {
+export function IosPage() {
   return (
     <>
       <BandFrame variant="plain">

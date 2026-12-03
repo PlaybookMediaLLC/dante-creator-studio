@@ -962,6 +962,49 @@
   overflow-wrap: anywhere;
 }
 
+.prose .table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 18px 0 24px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.prose th,
+.prose td {
+  text-align: left;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  vertical-align: top;
+}
+
+.prose th {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+  background: var(--surface, transparent);
+}
+
+.prose tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.prose td:first-child {
+  white-space: nowrap;
+}
+
 .prose .release {
   padding-bottom: 32px;
   margin-bottom: 32px;

@@ -35,9 +35,10 @@ struct StudioFilmStageView: View {
     let onBackToWrite: () -> Void
 
     private var canTestMic: Bool {
-        settings.listeningMode != .classic
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        return settings.listeningMode != .classic
             && !isPrompterActive
-            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+            && (status == .authorized || status == .notDetermined)
     }
 
     var body: some View {
@@ -79,7 +80,7 @@ struct StudioFilmStageView: View {
                         .padding(.horizontal, 18)
                         .padding(.vertical, 10)
                         .background(
-                            isPrompterActive ? Color(red: 0.86, green: 0.15, blue: 0.15) : palette.accent,
+                            isPrompterActive ? palette.recordActionFill : palette.accent,
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                         )
                     }
@@ -158,7 +159,9 @@ struct StudioFilmStageView: View {
                                         }
                                     }
                                     .frame(height: 6)
+                                    .accessibilityElement(children: .ignore)
                                     .accessibilityLabel("Live microphone input level")
+                                    .accessibilityValue("\(Int((audioMeter.level * 100).rounded())) percent")
                                 }
 
                                 Spacer()
@@ -192,30 +195,40 @@ struct StudioFilmStageView: View {
                             .labelsHidden()
                             .disabled(isPrompterActive)
 
-                            Toggle(isOn: $showOnScreenShareThisTakeOnly) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Show in screen share for this take only")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(palette.textPrimary)
-                                    Text(
-                                        showOnScreenShareThisTakeOnly
-                                            ? "Overlay will be visible to Zoom/OBS during this take, then automatically revert to hidden."
-                                            : (settings.hideFromScreenShare
-                                                ? "Hidden from Zoom, OBS, and screen recordings (default)."
-                                                : "Always visible in screen sharing (configured in Settings → Prompter).")
-                                    )
-                                    .font(.caption)
-                                    .foregroundStyle(
-                                        showOnScreenShareThisTakeOnly || !settings.hideFromScreenShare
-                                            ? palette.statusWarningText
-                                            : palette.textSecondary
-                                    )
-                                    .fixedSize(horizontal: false, vertical: true)
+                            if settings.hideFromScreenShare {
+                                Toggle(isOn: $showOnScreenShareThisTakeOnly) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Show in screen share for this take only")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(palette.textPrimary)
+                                        Text(
+                                            showOnScreenShareThisTakeOnly
+                                                ? "Overlay will be visible to Zoom/OBS during this take, then automatically revert to hidden."
+                                                : "Hidden from Zoom, OBS, and screen recordings (default)."
+                                        )
+                                        .font(.caption)
+                                        .foregroundStyle(
+                                            showOnScreenShareThisTakeOnly
+                                                ? palette.statusWarningText
+                                                : palette.textSecondary
+                                        )
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .disabled(isPrompterActive)
+                                .accessibilityIdentifier("macFilmScreenShareThisTakeToggle")
+                            } else {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: "eye.fill")
+                                        .foregroundStyle(palette.statusWarningText)
+                                    Text("Always visible in screen sharing (configured in Settings → Prompter).")
+                                        .font(.caption)
+                                        .foregroundStyle(palette.statusWarningText)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .accessibilityIdentifier("macFilmScreenShareThisTakeToggle")
 
                             HStack {
                                 Spacer()
@@ -290,6 +303,11 @@ struct StudioFilmStageView: View {
             .padding(22)
         }
         .background(palette.canvasBackground)
+        .onChange(of: settings.listeningMode) { _, newMode in
+            if newMode == .classic {
+                audioMeter.stop()
+            }
+        }
         .onDisappear {
             audioMeter.stop()
         }

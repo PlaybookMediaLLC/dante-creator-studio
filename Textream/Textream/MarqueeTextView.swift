@@ -915,8 +915,12 @@ struct WordFlowLayout: View {
     var cueReadOpacity: Double = 0.5
     var highlightWords: Bool = true
 
+    static func resolvedReadWordOpacity(increasedContrast: Bool) -> Double {
+        increasedContrast ? 0.60 : 0.45
+    }
+
     private var readWordOpacity: Double {
-        colorSchemeContrast == .increased ? 0.60 : 0.45
+        Self.resolvedReadWordOpacity(increasedContrast: increaseContrast || colorSchemeContrast == .increased)
     }
     var paragraphBreakBeforeWordIndices: Set<Int> = []
     var showParagraphDividerDots: Bool = true
@@ -1560,7 +1564,7 @@ struct WordFlowLayout: View {
         // Partial-word emphasis (e.g. `**now**!`): AttributedString for exact subranges
         let baseOpacity: Double = !highlightWords
             ? 1.0
-            : (isFullyLit ? 0.3 : (isCurrentWord ? 0.6 : 1.0))
+            : (isFullyLit ? readWordOpacity : (isCurrentWord ? 0.70 : 1.0))
         var attributed = AttributedString(display)
         attributed.font = Font(font)
         attributed.foregroundColor = highlightColor.opacity(baseOpacity)
@@ -1777,6 +1781,7 @@ struct ElapsedTimeView: View {
 // MARK: - Audio Waveform + Progress
 
 struct AudioWaveformProgressView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let levels: [CGFloat]
     let progress: Double // 0.0 to 1.0
     var activeColor: Color = DantePalette(colorScheme: .dark).accent
@@ -1804,7 +1809,7 @@ struct AudioWaveformProgressView: View {
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(isLit ? activeColor : inactiveColor)
                     .frame(width: 3, height: max(3, level * 26))
-                    .animation(.easeOut(duration: 0.08), value: level)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: level)
             }
         }
     }

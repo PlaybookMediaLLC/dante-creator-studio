@@ -11,8 +11,9 @@ This repository (`PlaybookMediaLLC/textream`, **Dante for Creators**) enforces a
 | Shared Swift core (Smart Follow, Script Library, Presets, Sync, Exports, Protocols) | `Textream/Shared/` | `xcodebuild test` (`TextreamTests`, `TextreamiOSTests`), speech-tracking benchmark |
 | macOS app (`Textream` scheme, Universal `arm64 + x86_64`, App Sandbox + Hardened Runtime) | `Textream/Textream/` | `TextreamTests`, `TextreamUITests`, `DanteScreenshotCaptureTests.swift` |
 | iOS / iPadOS app (`TextreamiOS` scheme, iOS 26.0+) | `Textream/TextreamiOS/` | `TextreamiOSTests`, iOS Simulator (`xcrun simctl`), `.github/workflows/capture-screenshots.yml` |
-| LAN Remote & Director web surfaces | `Textream/Textream/BrowserServer.swift`, `DirectorServer.swift` | Playwright capture against live server or isolated harness |
-| Marketing & Creator Guide web site | `docs/` (`index.html`, `docs/index.html`, `support.html`, `privacy.html`) | Playwright capture against isolated HTTP server |
+| Browser Monitor & Director Console web surfaces | `Textream/Textream/BrowserServer.swift`, `DirectorServer.swift` | Playwright capture against live server or isolated harness |
+| Marketing & Creator Guide web site | `web/` (`web/src/routes/index.tsx`, `docs/index.tsx`, `support.tsx`, `privacy.tsx`, `ios.tsx`) | `npm --prefix web run test`, Playwright E2E, `python3 -B tooling/guardrails/cli.py all` |
+| Static, bundle & benchmark guardrails | `tooling/guardrails/` | `python3 -B tooling/guardrails/cli.py all` |
 | Release signing & notarization scripts | `Textream/build.sh`, `.github/workflows/release.yml`, `fastlane/` | `python3 -B -m unittest discover -s tests -p 'test_release_signing.py' -v` |
 | Speech-tracking & desktop benchmarks | `benchmarks/speech-tracking/`, `benchmarks/desktop/` | `go run run.go -check`, `go run run.go micro` |
 | Engineering PR video verification pipeline | `tooling/pr-video-evidence/` | `npm run devx:video-evidence` / `python3 tooling/pr-video-evidence/cli.py` |

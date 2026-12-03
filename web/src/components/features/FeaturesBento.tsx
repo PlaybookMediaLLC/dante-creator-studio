@@ -209,7 +209,7 @@ export function FeaturesBento() {
                 <div className="nt-ban nt-b3">
                   <span className="nt-ico">⇄</span>
                   <div className="nt-t">
-                    <b>Director Mode connected</b>
+                    <b>Director Console connected</b>
                     <span>Producer browser on local Wi-Fi</span>
                   </div>
                 </div>

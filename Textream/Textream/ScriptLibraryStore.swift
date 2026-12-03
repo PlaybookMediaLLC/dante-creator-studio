@@ -194,19 +194,35 @@ final class ScriptLibraryStore {
         return result
     }
 
+    private static func sanitizedDeletedFileHint(_ raw: String) -> String {
+        let base = URL(fileURLWithPath: raw).lastPathComponent
+        let cleaned = base.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }
+        return String(String.UnicodeScalarView(cleaned)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private static func saveDeletedLinkedFileHints(_ hints: [UUID: String], alongside libraryFileURL: URL) {
-        let url = deletedLinkedFileHintsURL(alongside: libraryFileURL)
+        var url = deletedLinkedFileHintsURL(alongside: libraryFileURL)
         if hints.isEmpty {
             try? FileManager.default.removeItem(at: url)
             return
         }
-        let raw = Dictionary(uniqueKeysWithValues: hints.map { ($0.key.uuidString, $0.value) })
+        var raw: [String: String] = [:]
+        for (id, value) in hints {
+            let safe = sanitizedDeletedFileHint(value)
+            if !safe.isEmpty {
+                raw[id.uuidString] = safe
+            }
+        }
         if let data = try? JSONEncoder().encode(raw) {
             try? FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
             try? data.write(to: url, options: [.atomic])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? url.setResourceValues(values)
         }
     }
 
@@ -774,7 +790,12 @@ final class ScriptLibraryStore {
         let previousAll = allScripts
         let previousActive = activeScript
         let previousPurgedIDs = Set(previousAll.filter(\.isPermanentlyDeleted).map(\.id))
-        let incomingByID = Dictionary(uniqueKeysWithValues: incoming.map { ($0.id, $0) })
+        let incomingByID = Dictionary(
+            incoming.map { ($0.id, $0) },
+            uniquingKeysWith: { existing, candidate in
+                candidate.syncTimestamp >= existing.syncTimestamp ? candidate : existing
+            }
+        )
         let filteredLocal = hardDeletedIDs.isEmpty
             ? allScripts
             : allScripts.filter { script in
@@ -866,7 +887,10 @@ final class ScriptLibraryStore {
         }
 
         flushPendingLibrarySave()
-        let previousPagesByID = Dictionary(uniqueKeysWithValues: previousAll.map { ($0.id, $0.pages) })
+        let previousPagesByID = Dictionary(
+            previousAll.map { ($0.id, $0.pages) },
+            uniquingKeysWith: { _, latest in latest }
+        )
         let liveIDs = Set(visible.map(\.id))
         let changedIDs = Set(visible.compactMap { script -> UUID? in
             previousPagesByID[script.id] != script.pages ? script.id : nil
@@ -1099,18 +1123,26 @@ final class ScriptLibraryStore {
         let updated = allScripts[idx]
 
         // Fast path (`#146` PERF-2): if the script already leads its pinned/unpinned partition
-        // and its folder didn't change, update `scripts` in place without re-sorting all scripts
-        // or rebuilding `variantGroupIndex`/`folderCounts`/`availableTags` on every keystroke.
+        // in visible `scripts` and its folder didn't change, update `scripts` and `variantGroupIndex`
+        // in place without re-sorting all scripts or rebuilding `folderCounts`/`availableTags` on every keystroke.
+        let visibleIdx = scripts.firstIndex(where: { $0.id == scriptID })
         let needsResort: Bool = {
-            if idx == 0 { return false }
-            let prev = allScripts[idx - 1]
-            return prev.isPinned == updated.isPinned && !prev.isDeleted
+            guard let vIdx = visibleIdx else { return true }
+            if vIdx == 0 { return false }
+            let prev = scripts[vIdx - 1]
+            return prev.isPinned == updated.isPinned
         }()
         if needsResort || folderChanged {
             allScripts = ScriptLibraryPersistence.sorted(allScripts)
             refreshDerivedVisibleScripts()
-        } else if let visibleIdx = scripts.firstIndex(where: { $0.id == scriptID }) {
+        } else if let visibleIdx {
             scripts[visibleIdx] = updated
+            if let groupID = updated.variantGroupID,
+               var bucket = variantGroupIndex[groupID],
+               let bucketIdx = bucket.firstIndex(where: { $0.id == updated.id }) {
+                bucket[bucketIdx] = updated
+                variantGroupIndex[groupID] = bucket
+            }
         } else {
             refreshDerivedVisibleScripts()
         }
@@ -1409,6 +1441,7 @@ final class ScriptLibraryStore {
             syncActiveScriptToService(next)
         }
         flushPendingLibrarySave()
+        localFileSync.cancelPendingWriteBack(for: id)
         if localFileSync.isLinked(id) {
             Task { @MainActor [weak self] in
                 await self?.localFileSync.unlinkScript(id, flushPendingWrite: false)

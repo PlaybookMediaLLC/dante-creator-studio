@@ -45,7 +45,7 @@ export const FOOTER_COLUMNS: FooterColumn[] = [
     links: [
       { label: 'Creator Guide', to: '/docs' },
       { label: 'Offline Local AI Models', to: '/docs', hash: 'local-ai' },
-      { label: 'Remote Connection & Director Mode', to: '/docs', hash: 'lan-remote' },
+      { label: 'Browser Monitor & Director Console', to: '/docs', hash: 'lan-remote' },
       { label: 'Troubleshooting', to: '/support' },
     ],
   },

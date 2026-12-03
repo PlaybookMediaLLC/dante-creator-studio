@@ -120,7 +120,7 @@ private final class ThumbnailContinuationGate: @unchecked Sendable {
     }
 }
 
-enum SavedRecordingsAuthorizationState: Equatable {
+nonisolated enum SavedRecordingsAuthorizationState: Equatable, Sendable {
     case notDetermined
     case ready
     case limited
@@ -278,6 +278,7 @@ final class SavedRecordingsStore {
     @ObservationIgnored private var hydrationInFlight: Set<String> = []
     @ObservationIgnored private var hydrationEpoch: UInt64 = 0
     @ObservationIgnored private var photoObserver: PhotoLibraryChangeObserverBridge?
+    @ObservationIgnored private var photoObserverReferenceCount: Int = 0
     @ObservationIgnored private var photoChangeRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var activeEditPrepareTask: Task<URL, Error>?
     @ObservationIgnored private var activeEditSaveTask: Task<SavedRecording, Error>?
@@ -317,13 +318,42 @@ final class SavedRecordingsStore {
 
     var hasRememberedRecordings: Bool { !recordedAssetIdentifiers.isEmpty }
 
+    /// Reloads remembered recording identifiers persisted by any `CaptureController` / `SavedRecordingsStore`
+    /// sharing `defaults` so newly saved takes appear immediately in the Review tab (`SCC-03`).
+    func reloadRememberedIdentifiersFromDefaults() {
+        let persisted = defaults.stringArray(forKey: defaultsKey) ?? []
+        recordedAssetIdentifiers = Self.normalizedIdentifiers(
+            persisted,
+            limit: Constants.maximumRememberedRecordings
+        )
+    }
+
     func remember(assetIdentifier: String) {
         guard !assetIdentifier.isEmpty else { return }
+        let persisted = defaults.stringArray(forKey: defaultsKey) ?? recordedAssetIdentifiers
         recordedAssetIdentifiers = Self.normalizedIdentifiers(
-            [assetIdentifier] + recordedAssetIdentifiers,
+            [assetIdentifier] + persisted,
             limit: Constants.maximumRememberedRecordings
         )
         defaults.set(recordedAssetIdentifiers, forKey: defaultsKey)
+    }
+
+    /// Ref-counted observer lifecycle so Photos changes during filming on another tab never trigger
+    /// thumbnail fetches or spinner resets while the gallery is unmounted (`PERF-P1-4`).
+    func beginObservingPhotoLibrary() {
+        photoObserverReferenceCount += 1
+        if authorizationState == .ready || authorizationState == .limited {
+            ensurePhotoLibraryObserverRegistered()
+        }
+    }
+
+    func endObservingPhotoLibrary() {
+        photoObserverReferenceCount = max(0, photoObserverReferenceCount - 1)
+        if photoObserverReferenceCount == 0 {
+            photoChangeRefreshTask?.cancel()
+            photoChangeRefreshTask = nil
+            photoObserver = nil
+        }
     }
 
     /// Pure classification helper enforcing `FAIL-8`:
@@ -350,17 +380,18 @@ final class SavedRecordingsStore {
     }
 
     private func ensurePhotoLibraryObserverRegistered() {
-        guard loadsFromPhotos, photoObserver == nil else { return }
+        guard loadsFromPhotos, photoObserverReferenceCount > 0, photoObserver == nil else { return }
         photoObserver = PhotoLibraryChangeObserverBridge { [weak self] in
             self?.schedulePhotoLibraryChangeRefresh()
         }
     }
 
     private func schedulePhotoLibraryChangeRefresh() {
+        guard photoObserverReferenceCount > 0 else { return }
         photoChangeRefreshTask?.cancel()
         photoChangeRefreshTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.photoObserverReferenceCount > 0 else { return }
             await self.refreshIfAuthorized()
         }
     }
@@ -370,10 +401,19 @@ final class SavedRecordingsStore {
         forget(assetIdentifiers: [assetIdentifier])
     }
 
-    func loadRecordings() async {
+    func loadRecordings(showLoadingIndicator: Bool? = nil) async {
         guard loadsFromPhotos, !isLoading, !isDeleting, !isEditing else { return }
-        isLoading = true
-        defer { isLoading = false }
+        let shouldShowSpinner = showLoadingIndicator ?? recordings.isEmpty
+        if shouldShowSpinner {
+            isLoading = true
+        }
+        defer {
+            if shouldShowSpinner {
+                isLoading = false
+            }
+        }
+
+        reloadRememberedIdentifiersFromDefaults()
 
         let status = await Self.requestReadAuthorization()
         guard !Task.isCancelled else { return }
@@ -415,12 +455,24 @@ final class SavedRecordingsStore {
             assetsByIdentifier[asset.localIdentifier] = asset
         }
 
+        let existingByID = Dictionary(
+            recordings.map { ($0.assetIdentifier, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
         var loaded: [SavedRecording] = []
         loaded.reserveCapacity(assetsByIdentifier.count)
         for identifier in identifiers {
             guard !Task.isCancelled,
-                  let asset = assetsByIdentifier[identifier],
-                  let thumbnail = await Self.requestThumbnail(for: asset) else { continue }
+                  let asset = assetsByIdentifier[identifier] else { continue }
+            let thumbnail: UIImage
+            if let cached = existingByID[identifier] {
+                thumbnail = cached.thumbnail
+            } else if let fetched = await Self.requestThumbnail(for: asset) {
+                thumbnail = fetched
+            } else {
+                continue
+            }
             loaded.append(
                 SavedRecording(
                     assetIdentifier: identifier,
@@ -433,20 +485,32 @@ final class SavedRecordingsStore {
         recordings = loaded
 
         let fetchedSet = Set(assetsByIdentifier.keys)
-        let classification = Self.classifyMissingAssets(
-            rememberedIdentifiers: identifiers,
-            fetchedIdentifiers: fetchedSet,
-            authorizationState: authorizationState,
-            hasSidecar: { sidecarPersistence.exists(for: $0) }
-        )
-        if authorizationState == .ready {
-            var orphaned: [OrphanedTakeTranscript] = []
-            for identifier in classification.removedWithTranscript {
-                if let record = sidecarPersistence.load(for: identifier) {
-                    let meta = SidecarBadgeMetadata.from(record: record, options: cachedRoughCutOptions)
-                    sidecarMetadataByAssetID[identifier] = meta
-                    orphaned.append(OrphanedTakeTranscript(assetIdentifier: identifier, metadata: meta))
+        let authState = authorizationState
+        if authState == .ready {
+            let persistence = sidecarPersistence
+            let options = cachedRoughCutOptions
+            let queue = sidecarHydrationQueue
+            let orphaned: [OrphanedTakeTranscript] = await withCheckedContinuation { continuation in
+                queue.async {
+                    let classification = Self.classifyMissingAssets(
+                        rememberedIdentifiers: identifiers,
+                        fetchedIdentifiers: fetchedSet,
+                        authorizationState: authState,
+                        hasSidecar: { persistence.exists(for: $0) }
+                    )
+                    var results: [OrphanedTakeTranscript] = []
+                    for identifier in classification.removedWithTranscript {
+                        if let record = persistence.load(for: identifier) {
+                            let meta = SidecarBadgeMetadata.from(record: record, options: options)
+                            results.append(OrphanedTakeTranscript(assetIdentifier: identifier, metadata: meta))
+                        }
+                    }
+                    continuation.resume(returning: results)
                 }
+            }
+            guard !Task.isCancelled else { return }
+            for item in orphaned {
+                sidecarMetadataByAssetID[item.assetIdentifier] = item.metadata
             }
             removedVideoTranscripts = orphaned
         } else {
@@ -459,7 +523,7 @@ final class SavedRecordingsStore {
         guard loadsFromPhotos, !isDeleting, !isEditing else { return }
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         guard status == .authorized || status == .limited else { return }
-        await loadRecordings()
+        await loadRecordings(showLoadingIndicator: false)
     }
 
     func videoAsset(for recording: SavedRecording) async -> SavedRecordingVideoAsset? {

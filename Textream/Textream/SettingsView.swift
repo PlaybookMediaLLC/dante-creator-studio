@@ -193,12 +193,16 @@ class NotchPreviewController {
 struct NotchPreviewContent: View {
     @Bindable var settings: NotchSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     let menuBarHeight: CGFloat
     var library: ScriptLibraryStore? = nil
 
     private var darkPalette: DantePalette { DantePalette(colorScheme: .dark) }
-    private var floatingPalette: DantePalette { DantePalette(colorScheme: colorScheme) }
+    private var usesDarkFloatingGlass: Bool { settings.floatingGlassEffect && !reduceTransparency }
+    private var floatingPalette: DantePalette {
+        DantePalette(colorScheme: usesDarkFloatingGlass ? .dark : colorScheme)
+    }
 
     static let previewText = """
     Good morning, and thank you for being here. [smile]
@@ -307,7 +311,8 @@ struct NotchPreviewContent: View {
 
             ZStack(alignment: .top) {
                 // Shape: concave corners flatten via cornerPhase, then cross-fade to rounded via offsetPhase
-                let isTransparent = settings.overlayTransparency && settings.overlayMode == .pinned
+                let isTransparent = settings.overlayTransparency && settings.overlayMode == .pinned && !reduceTransparency
+                let clampedTransparency = min(NotchSettings.maxOverlayTransparencyOpacity, settings.overlayTransparencyOpacity)
                 let islandShape = DynamicIslandShape(
                     topInset: 16 * (1 - cornerPhase),
                     bottomRadius: 18
@@ -317,7 +322,7 @@ struct NotchPreviewContent: View {
                         NotchBlurView()
                             .clipShape(islandShape)
                         islandShape
-                            .fill(darkPalette.sidebarBackground.opacity(1.0 - settings.overlayTransparencyOpacity))
+                            .fill(darkPalette.sidebarBackground.opacity(1.0 - clampedTransparency))
                     } else {
                         islandShape
                             .fill(darkPalette.sidebarBackground)
@@ -330,13 +335,10 @@ struct NotchPreviewContent: View {
 
                 let floatingShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
                 ZStack {
-                    if settings.floatingGlassEffect {
+                    if usesDarkFloatingGlass {
                         GlassEffectView()
                         floatingShape
-                            .fill(
-                                (floatingPalette.isDark ? floatingPalette.canvasBackground : Color.white)
-                                    .opacity(settings.glassOpacity)
-                            )
+                            .fill(Color.black.opacity(max(NotchSettings.minGlassScrimOpacity, settings.glassOpacity)))
                     } else {
                         floatingShape
                             .fill(floatingPalette.canvasBackground)
@@ -1083,60 +1085,6 @@ struct SettingsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private func sidebarNavRow(for tab: SettingsTab) -> some View {
-        let isSelected = !isSearching && selectedTab == tab
-        let isHovered = hoveredTab == tab
-        let indicator = liveIndicator(for: tab)
-
-        return Button {
-            withAnimation(.easeInOut(duration: 0.14)) {
-                searchQuery = ""
-                selectedTab = tab
-            }
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: tab.icon)
-                    .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
-                    .frame(width: 16, alignment: .center)
-
-                Text(tab.label)
-                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer(minLength: 4)
-
-                if let indicator {
-                    Circle()
-                        .fill(indicator.color)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6.5)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? palette.settingsSelectedSidebarBackground
-                            : (isHovered ? palette.surfaceHover.opacity(0.65) : Color.clear)
-                    )
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            hoveredTab = hovering ? tab : (hoveredTab == tab ? nil : hoveredTab)
-        }
-        .accessibilityLabel(tab.label)
-        .accessibilityValue(indicator?.accessibilityLabel ?? "")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func liveIndicator(for tab: SettingsTab) -> (color: Color, accessibilityLabel: String)? {
@@ -2088,10 +2036,10 @@ struct SettingsView: View {
                             title: "Transparency amount",
                             valueLabel: "\(Int(settings.overlayTransparencyOpacity * 100))%",
                             value: $settings.overlayTransparencyOpacity,
-                            range: 0.2...0.95,
+                            range: 0.05...NotchSettings.maxOverlayTransparencyOpacity,
                             step: 0.05,
-                            leadingLabel: "More transparent",
-                            trailingLabel: "Less transparent",
+                            leadingLabel: "Less transparent",
+                            trailingLabel: "More transparent",
                             palette: palette
                         )
                     }
@@ -2125,7 +2073,7 @@ struct SettingsView: View {
                             title: "Glass opacity",
                             valueLabel: "\(Int(settings.glassOpacity * 100))%",
                             value: $settings.glassOpacity,
-                            range: 0.0...0.6,
+                            range: NotchSettings.minGlassScrimOpacity...0.85,
                             step: 0.05,
                             leadingLabel: "Clearer",
                             trailingLabel: "More solid",
@@ -2345,7 +2293,7 @@ struct SettingsView: View {
 
                 SettingsToggleRow(
                     title: "Show last spoken words",
-                    subtitle: "Display recently recognized words at the bottom while using Word Tracking.",
+                    subtitle: "Display recently recognized words at the bottom while using Smart Follow.",
                     icon: "captions.bubble",
                     isOn: $settings.showLastSpokenWords,
                     palette: palette

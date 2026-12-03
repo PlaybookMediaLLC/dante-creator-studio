@@ -268,7 +268,7 @@ struct CreatorOnboardingSheet: View {
             interactivePermissionRow(
                 icon: "text.bubble.fill",
                 title: "Apple Speech Recognition",
-                detail: "Tracks each spoken word on-device in Word Tracking mode.",
+                detail: "Tracks each spoken word on-device in Smart Follow mode.",
                 status: speechStatus,
                 actionTitle: speechStatus == .denied ? "Open Settings" : "Allow",
                 action: { requestOrOpenSpeech() }
@@ -386,13 +386,14 @@ struct CreatorOnboardingSheet: View {
 
     private var tryItTextView: some View {
         let words = Self.tryItWords
+        let darkAccent = DantePalette(colorScheme: .dark).accentText
         var attributed = AttributedString()
         for (index, word) in words.enumerated() {
             var part = AttributedString(index == 0 ? word : " \(word)")
             if index < tryItWordIndex {
                 part.foregroundColor = .white.opacity(0.45)
             } else if index == tryItWordIndex && tryItActive {
-                part.foregroundColor = Color(palette.accentText)
+                part.foregroundColor = Color(darkAccent)
             } else {
                 part.foregroundColor = .white
             }

@@ -9,6 +9,8 @@ import { IosShowcaseSection } from '../src/components/sections/IosShowcaseSectio
 import { TrustSection } from '../src/components/sections/TrustSection'
 import { FOOTER_COLUMNS, HEADER_LINKS } from '../src/data/navigation'
 import { Route as CompareRoute } from '../src/routes/compare/$'
+import { DocsPage } from '../src/routes/docs/index'
+import { IosPage } from '../src/routes/ios'
 import { Route as LlmsRoute } from '../src/routes/llms[.]txt'
 import { PrivacyPage } from '../src/routes/privacy'
 import { Route as SitemapRoute } from '../src/routes/sitemap[.]xml'
@@ -127,6 +129,8 @@ describe('Hash-link integrity & rendered-DOM content guards', () => {
         <FreeEditionsSection />
         <PrivacyPage />
         <SupportPage />
+        <DocsPage />
+        <IosPage />
       </>,
     )
 
@@ -142,9 +146,16 @@ describe('Hash-link integrity & rendered-DOM content guards', () => {
       /on-device recognition is preferred/i,
       /browser remote/i,
       /lan director/i,
+      /remote connection/i,
+      /director mode/i,
     ]) {
       expect(renderedText).not.toMatch(banned)
     }
+
+    expect(container.querySelector('.table-wrap table')).not.toBeNull()
+    expect(renderedText).toContain('Browser Monitor')
+    expect(renderedText).toContain('Director Console')
+    expect(renderedText).toContain('Settings → Connections → Browser Monitor')
   })
 
   it('uses consolidated 5-category Settings paths and preserves all Creator Guide anchors', () => {

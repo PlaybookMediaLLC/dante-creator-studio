@@ -163,7 +163,7 @@ export function EveryCreatorSection() {
                 </div>
               </div>
             </div>
-            <h3>OBS, Director Mode &amp; deep links</h3>
+            <h3>OBS, Director Console &amp; deep links</h3>
             <p>
               Sync the prompter with OBS recording, direct talent from any
               browser on local Wi-Fi, or launch scripts via <code>dante://</code>{' '}

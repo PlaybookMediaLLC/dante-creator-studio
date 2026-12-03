@@ -69,6 +69,8 @@ struct SavedRecordingsGallery: View {
             }
         }
         .task { await store.loadRecordings() }
+        .onAppear { store.beginObservingPhotoLibrary() }
+        .onDisappear { store.endObservingPhotoLibrary() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, !store.isDeleting else { return }
             Task { await store.refreshIfAuthorized() }
@@ -279,6 +281,8 @@ struct SavedRecordingsGallery: View {
                     selectedIdentifiers = Set(store.recordings.map(\.assetIdentifier))
                 }
             }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
             .disabled(store.isDeleting)
 
             Spacer(minLength: 8)

@@ -34,20 +34,22 @@ final class StudioJourneyUITests: XCTestCase {
         XCTAssertTrue(mainWindow.waitForExistence(timeout: 12))
 
         let continueButton = app.buttons["macOnboardingContinueButton"]
-        if continueButton.waitForExistence(timeout: 5) {
-            continueButton.click()
-            let classicButton = app.buttons["macOnboardingUseClassicButton"]
-            let tryItButton = app.buttons["macOnboardingTryItButton"]
-            if classicButton.waitForExistence(timeout: 3) {
-                classicButton.click()
-            } else if tryItButton.waitForExistence(timeout: 3) {
-                tryItButton.click()
-            }
-            let finishButton = app.buttons["macOnboardingFinishButton"]
-            if finishButton.waitForExistence(timeout: 5) {
-                finishButton.click()
-            }
+        XCTAssertTrue(continueButton.waitForExistence(timeout: 8), "Onboarding Continue button should appear when reset")
+        continueButton.click()
+
+        let classicButton = app.buttons["macOnboardingUseClassicButton"]
+        let tryItButton = app.buttons["macOnboardingTryItButton"]
+        let step2Ready = classicButton.waitForExistence(timeout: 5) || tryItButton.waitForExistence(timeout: 5)
+        XCTAssertTrue(step2Ready, "Step 2 should present Classic Auto-Scroll or Try It action")
+        if classicButton.exists {
+            classicButton.click()
+        } else {
+            tryItButton.click()
         }
+
+        let finishButton = app.buttons["macOnboardingFinishButton"]
+        XCTAssertTrue(finishButton.waitForExistence(timeout: 8), "Step 3 Start Creating finish button should appear")
+        finishButton.click()
         app.terminate()
     }
 
@@ -61,15 +63,13 @@ final class StudioJourneyUITests: XCTestCase {
 
         // Verify Recently Deleted sidebar entry exists (`D1`)
         let recentlyDeleted = app.buttons["macSidebarRecentlyDeletedRow"]
-        if recentlyDeleted.waitForExistence(timeout: 4) {
-            recentlyDeleted.click()
-        }
+        XCTAssertTrue(recentlyDeleted.waitForExistence(timeout: 6), "Sidebar Recently Deleted entry should exist")
+        recentlyDeleted.click()
 
-        // Verify stage switcher buttons if stage layout is active
+        // Verify stage switcher buttons exist and respond
         let filmStageButton = app.buttons["macStudioStage_film"]
-        if filmStageButton.waitForExistence(timeout: 4) {
-            filmStageButton.click()
-        }
+        XCTAssertTrue(filmStageButton.waitForExistence(timeout: 6), "Film stage button should exist in stage switcher")
+        filmStageButton.click()
 
         app.terminate()
     }

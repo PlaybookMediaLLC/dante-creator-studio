@@ -2,7 +2,7 @@ import Foundation
 import Speech
 import SwiftUI
 
-enum IOSSettingsGroup: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum IOSSettingsGroup: String, CaseIterable, Identifiable, Sendable {
     case general
     case prompter
     case voice
@@ -26,7 +26,7 @@ enum IOSSettingsGroup: String, CaseIterable, Identifiable, Sendable {
         case .general:           return "Appearance, import, rough-cut export, about"
         case .prompter:          return "Display, ergonomics, mirror, Smart Text Fit, font"
         case .voice:             return "Smart Follow language, pace, speakability, voices"
-        case .connections:       return "iCloud sync, local Wi-Fi sync, Studio Remote"
+        case .connections:       return "iCloud sync, local Wi-Fi sync, iOS Studio Remote"
         case .shortcutsHardware: return "Camera rig, resolution, framing guides, overlay"
         }
     }
@@ -56,7 +56,7 @@ enum IOSSettingsGroup: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    nonisolated static func matching(query: String) -> [IOSSettingsGroup] {
+    static func matching(query: String) -> [IOSSettingsGroup] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return allCases }
         return allCases.filter { group in
@@ -116,7 +116,7 @@ struct SettingsView: View {
                         } header: {
                             Text("Categories")
                         } footer: {
-                            Text("All 21 settings sections organized into 5 groups. Pull down or use Search to jump directly to any setting.")
+                            Text("All settings organized into 5 groups. Pull down or use Search to jump directly to any setting.")
                         }
                     }
                 } else {
@@ -436,7 +436,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Pronunciation Dictionary")
                 } footer: {
-                    Text("Displays subtle phonetic guides above matched terms on the teleprompter and teaches Word Tracking how you pronounce names, acronyms, and jargon. Syncs via iCloud.")
+                    Text("Displays subtle phonetic guides above matched terms on the teleprompter and teaches Smart Follow how you pronounce names, acronyms, and jargon. Syncs via iCloud.")
                 }
     }
 

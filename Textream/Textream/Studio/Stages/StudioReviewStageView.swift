@@ -48,16 +48,22 @@ struct StudioReviewStageView: View {
             Rectangle().fill(palette.borderSubtle).frame(height: 1)
 
             if let record = latestTakeRecord,
-               let summary = takeHistoryStore.entries.first(where: { $0.id == record.id })?.summary {
+               (scriptID == nil || record.scriptID == scriptID),
+               let entry = takeHistoryStore.entries.first(where: { $0.id == record.id }) {
+                let matchingEntries = takeHistoryStore.entries.filter { scriptID == nil || $0.scriptID == scriptID }
+                let takeNumber = max(1, matchingEntries.count)
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Latest Take")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.textSecondary)
                     StudioTakeSummaryView(
-                        summary: summary,
+                        summary: entry.summary,
                         takeRecord: record,
                         palette: palette,
                         isSavedToHistory: true,
+                        onRequestExport: { format, rec in
+                            onRequestExport(rec, format, settings.takeExportFrameRate, scriptTitle, takeNumber)
+                        },
                         compact: false,
                         interactive: true
                     )

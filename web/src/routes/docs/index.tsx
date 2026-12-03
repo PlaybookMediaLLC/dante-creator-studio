@@ -45,7 +45,7 @@ export const Route = createFileRoute('/docs/')({
   component: DocsPage,
 })
 
-function DocsPage() {
+export function DocsPage() {
   return (
     <>
       <BandFrame variant="plain">
@@ -90,7 +90,7 @@ function DocsPage() {
             Dante organizes every production into four focused stages in the top
             stage bar, paired with a collapsible per-script{' '}
             <strong>Inspector</strong> (<code>⌥⌘I</code>) for presets, target
-            WPM, project folders, tags, and hook variants:
+            WPM, projects, tags, and hook variants:
           </p>
           <ul>
             <li>
@@ -264,26 +264,28 @@ function DocsPage() {
             presenter clickers, foot pedals, and global hotkeys in{' '}
             <strong>Settings → Shortcuts &amp; Hardware</strong>.
           </p>
-          <table>
-            <thead>
-              <tr>
-                <th>Shortcut</th>
-                <th>Action</th>
-                <th>Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              {SHORTCUT_ROWS.map(([keys, action, detail]) => (
-                <tr key={keys}>
-                  <td>
-                    <code>{keys}</code>
-                  </td>
-                  <td>{action}</td>
-                  <td>{detail}</td>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Shortcut</th>
+                  <th>Action</th>
+                  <th>Details</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {SHORTCUT_ROWS.map(([keys, action, detail]) => (
+                  <tr key={keys}>
+                    <td>
+                      <code>{keys}</code>
+                    </td>
+                    <td>{action}</td>
+                    <td>{detail}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
 
           <div className="cta" style={{ marginTop: 32 }}>
             <Link className="btn light" to="/support">

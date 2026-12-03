@@ -38,6 +38,15 @@ final class SpeakabilityTextView: NSTextView {
         return urls.filter { Self.importExtensions.contains($0.pathExtension.lowercased()) }
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.speakabilityCoordinator?.fulfillPendingEditorFocusIfPossible(on: self)
+        }
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         if onDropImportURLs != nil && !extractSupportedFileURLs(from: sender).isEmpty {
             return .copy
@@ -293,6 +302,14 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         updateWritingDirection(textView, text: text)
 
+        if let reqID = editorFocusRequestID {
+            context.coordinator.pendingEditorFocusRequestID = reqID
+            DispatchQueue.main.async { [weak coordinator = context.coordinator, weak textView] in
+                guard let coordinator, let textView else { return }
+                coordinator.fulfillPendingEditorFocusIfPossible(on: textView)
+            }
+        }
+
         return scrollView
     }
 
@@ -447,11 +464,10 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         // Imperative first-responder restoration (`#146` UX-5)
         if let reqID = editorFocusRequestID, coordinator.lastHandledEditorFocusRequestID != reqID {
-            coordinator.lastHandledEditorFocusRequestID = reqID
+            coordinator.pendingEditorFocusRequestID = reqID
             DispatchQueue.main.async { [weak coordinator, weak textView] in
                 guard let coordinator, let textView else { return }
-                textView.window?.makeFirstResponder(textView)
-                coordinator.parent.onConsumeEditorFocusRequest?(reqID)
+                coordinator.fulfillPendingEditorFocusIfPossible(on: textView)
             }
         }
     }
@@ -484,6 +500,20 @@ struct HighlightingTextEditor: NSViewRepresentable {
         var lastColorScheme: ColorScheme?
         var lastIncreaseContrast: Bool = false
         var lastHandledEditorFocusRequestID: UUID? = nil
+        var pendingEditorFocusRequestID: UUID? = nil
+
+        func fulfillPendingEditorFocusIfPossible(on textView: SpeakabilityTextView) {
+            guard let reqID = pendingEditorFocusRequestID,
+                  lastHandledEditorFocusRequestID != reqID,
+                  let window = textView.window else {
+                return
+            }
+            if window.firstResponder === textView || window.makeFirstResponder(textView) {
+                lastHandledEditorFocusRequestID = reqID
+                pendingEditorFocusRequestID = nil
+                parent.onConsumeEditorFocusRequest?(reqID)
+            }
+        }
         var lastFont: NSFont?
         var lastDocumentIdentity: String = ""
         var lastStyledLength: Int = 0

@@ -260,6 +260,8 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
             subtitle,
             section,
             tab.label,
+            tab.segmentedLabel,
+            tab.category.title,
             keywords.joined(separator: " ")
         ]
         .joined(separator: " ")
