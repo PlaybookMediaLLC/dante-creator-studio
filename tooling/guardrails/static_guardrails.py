@@ -385,6 +385,58 @@ def check_swift_safety_and_concurrency(
                             f"Guard with `#if canImport({imp.group(1)})` or keep Shared/ platform-agnostic."
                         )
 
+        if not is_test_file:
+            # Enforce 1,000-line ratchet on newly decomposed Studio/ files (`#146` MNT-6).
+            max_studio_lines = int(budgets.get("repo_hygiene", {}).get("swift_studio_max_file_lines", 1000))
+            if (
+                rel_inside.startswith("Textream/Studio/")
+                and not rel_inside.startswith("Textream/Studio/Legacy/")
+            ):
+                line_count = len(raw_text.splitlines())
+                if line_count > max_studio_lines:
+                    errors.append(
+                        f"Textream/{rel_inside}: {line_count} lines exceeds Studio decomposition cap ({max_studio_lines}). "
+                        "Extract focused subviews or sub-coordinators."
+                    )
+
+            # Enforce `#if DEBUG` guard on debug/test launch flags & CloudKit disable env var (`#146` SEC-5).
+            debug_only_tokens = (
+                '"DANTE_DISABLE_CLOUDKIT"',
+                '"-DanteResetOnboarding"',
+                '"-DanteSkipOnboarding"',
+                '"-DanteInitialStage"',
+                '"-DanteClassicMode"',
+                '"-DanteLegacyLayout"',
+            )
+            if any(tok in raw_text for tok in debug_only_tokens):
+                debug_stack: list[str] = []
+                for lineno, line in enumerate(raw_text.splitlines(), 1):
+                    stripped = line.strip()
+                    if stripped.startswith("//"):
+                        continue
+                    if stripped.startswith("#if "):
+                        debug_stack.append(stripped[4:].strip())
+                    elif stripped.startswith("#elseif "):
+                        if debug_stack:
+                            debug_stack[-1] = stripped[8:].strip()
+                    elif stripped.startswith("#else"):
+                        if debug_stack:
+                            debug_stack[-1] = f"!({debug_stack[-1]})"
+                    elif stripped.startswith("#endif"):
+                        if debug_stack:
+                            debug_stack.pop()
+                    else:
+                        for tok in debug_only_tokens:
+                            if tok in line:
+                                in_debug = any(
+                                    re.search(r"\bDEBUG\b", cond) and not cond.startswith("!(")
+                                    for cond in debug_stack
+                                )
+                                if not in_debug:
+                                    errors.append(
+                                        f"Textream/{rel_inside}:{lineno}: debug/test launch flag {tok} MUST be guarded inside `#if DEBUG` (`SEC-5`)."
+                                    )
+
     return CheckOutcome(
         name="swift_safety_and_concurrency",
         passed=len(errors) == 0,

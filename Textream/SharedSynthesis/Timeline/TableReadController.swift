@@ -587,9 +587,13 @@ final class TableReadController {
 
     private func updateHighlight(forSample sample: Int64) {
         if let hit = timeline?.activeHighlightRange(atSample: sample) {
-            activePageIndex = hit.pageIndex
-            activeHighlightRange = hit.rawUTF16Range
-        } else {
+            if activePageIndex != hit.pageIndex {
+                activePageIndex = hit.pageIndex
+            }
+            if activeHighlightRange != hit.rawUTF16Range {
+                activeHighlightRange = hit.rawUTF16Range
+            }
+        } else if activeHighlightRange != nil {
             activeHighlightRange = nil
         }
     }

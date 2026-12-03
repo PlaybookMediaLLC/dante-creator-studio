@@ -500,15 +500,22 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
 
     nonisolated static func isPreviewOrTestEnvironment() -> Bool {
         let env = ProcessInfo.processInfo.environment
-        if env["XCTestConfigurationFilePath"] != nil || env["DANTE_DISABLE_CLOUDKIT"] == "1" {
+        if env["XCTestConfigurationFilePath"] != nil {
             return true
         }
         #if DEBUG
+        if env["DANTE_DISABLE_CLOUDKIT"] == "1" {
+            return true
+        }
         let args = ProcessInfo.processInfo.arguments
         let previewFlags: Set<String> = [
             "-DanteThemeDark",
             "-DanteThemeLight",
             "-DanteSeedDemoScripts",
+            "-DanteResetOnboarding",
+            "-DanteSkipOnboarding",
+            "-DanteInitialStage",
+            "-DanteClassicMode",
             "-TextreamGalleryPreview",
             "-TextreamSettingsPreview",
             "-TextreamPromptPreview",

@@ -20,7 +20,8 @@
   },
   "repo_hygiene": {
     "max_tracked_file_bytes": 5242880,
-    "large_file_allowlist": []
+    "large_file_allowlist": [],
+    "swift_studio_max_file_lines": 1000
   },
   "web_bundle_budgets": {
     "client_js_total_raw_kb": 600.0,
