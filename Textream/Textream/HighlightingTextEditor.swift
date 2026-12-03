@@ -205,6 +205,11 @@ struct HighlightingTextEditor: NSViewRepresentable {
     var onSlashKeyCommand: ((SlashCommandKeyEvent) -> Bool)? = nil
     var onConsumeSlashInsertRequest: ((UUID) -> Void)? = nil
 
+    // Structural page-delete undo fallthrough (D2) & imperative editor focus request (UX-5)
+    var hasPendingStructuralUndo: Bool = false
+    var editorFocusRequestID: UUID? = nil
+    var onConsumeEditorFocusRequest: ((UUID) -> Void)? = nil
+
     var prefersIncreasedContrast: Bool {
         colorSchemeContrast == .increased || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
     }
@@ -439,6 +444,16 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 coordinator.performSlashInsert(req, on: textView)
             }
         }
+
+        // Imperative first-responder restoration (`#146` UX-5)
+        if let reqID = editorFocusRequestID, coordinator.lastHandledEditorFocusRequestID != reqID {
+            coordinator.lastHandledEditorFocusRequestID = reqID
+            DispatchQueue.main.async { [weak coordinator, weak textView] in
+                guard let coordinator, let textView else { return }
+                textView.window?.makeFirstResponder(textView)
+                coordinator.parent.onConsumeEditorFocusRequest?(reqID)
+            }
+        }
     }
 
     /// Set the text view's base writing direction based on the content's script.
@@ -468,6 +483,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         weak var scrollView: NSScrollView?
         var lastColorScheme: ColorScheme?
         var lastIncreaseContrast: Bool = false
+        var lastHandledEditorFocusRequestID: UUID? = nil
         var lastFont: NSFont?
         var lastDocumentIdentity: String = ""
         var lastStyledLength: Int = 0
@@ -558,7 +574,10 @@ struct HighlightingTextEditor: NSViewRepresentable {
         // MARK: - NSTextViewDelegate
 
         func undoManager(for view: NSTextView) -> UndoManager? {
-            editorUndoManager
+            if !editorUndoManager.canUndo && parent.hasPendingStructuralUndo {
+                return nil
+            }
+            return editorUndoManager
         }
 
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {

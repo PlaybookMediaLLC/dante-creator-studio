@@ -38,6 +38,7 @@ private enum LibrarySegment: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.undoManager) private var windowUndoManager
     @ObservedObject private var service = TextreamService.shared
     @State private var settings = NotchSettings.shared
     @State private var library = ScriptLibraryStore.shared
@@ -91,7 +92,10 @@ struct ContentView: View {
     @State private var showEmptyRecentlyDeletedConfirmation = false
     @State private var trashNoticeMessage: String? = nil
     @State private var trashNoticeRestoreScriptID: UUID? = nil
+    @State private var trashNoticeUndoPageAction = false
     @State private var trashNoticeTask: Task<Void, Never>? = nil
+    @State private var pageUndoStack = StudioPageUndoStack()
+    @State private var editorFocusRequestID: UUID? = nil
 
     #if !APP_STORE
     init(
@@ -1358,6 +1362,13 @@ struct ContentView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .accessibilityIdentifier("macTrashUndoButton")
+                    } else if trashNoticeUndoPageAction {
+                        Button("Undo") {
+                            undoDeletedPage()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("macPageDeleteUndoButton")
                     }
                     Button {
                         dismissTrashNotice()
@@ -3084,6 +3095,13 @@ struct ContentView: View {
                                 onConsumeSlashInsertRequest: { id in
                                     if slashSession.pendingInsertCommand?.id == id {
                                         slashSession.pendingInsertCommand = nil
+                                    }
+                                },
+                                hasPendingStructuralUndo: hasPendingPageUndo,
+                                editorFocusRequestID: editorFocusRequestID,
+                                onConsumeEditorFocusRequest: { id in
+                                    if editorFocusRequestID == id {
+                                        editorFocusRequestID = nil
                                     }
                                 }
                             )
@@ -4954,14 +4972,20 @@ struct ContentView: View {
 
     private func applyPreset(_ preset: CreatorPreset) {
         settings.apply(preset: preset)
-        library.updateActiveMetadata(
-            targetWPM: settings.effectiveTargetWPM(for: preset),
-            presetID: .some(preset.id)
-        )
+        if service.currentFileURL == nil {
+            library.updateActiveMetadata(
+                targetWPM: settings.effectiveTargetWPM(for: preset),
+                presetID: .some(preset.id)
+            )
+        }
     }
 
     private func createNewScript() {
+        if service.currentFileURL != nil && service.hasUnsavedChanges {
+            guard service.confirmDiscardIfNeeded() else { return }
+        }
         if isRecording { stopRecording() }
+        tableRead.stop()
         let created = library.createScript(
             title: "Untitled Script",
             pages: [""],
@@ -4972,7 +4996,11 @@ struct ContentView: View {
     }
 
     private func createScriptFromTemplate(_ preset: CreatorPreset) {
+        if service.currentFileURL != nil && service.hasUnsavedChanges {
+            guard service.confirmDiscardIfNeeded() else { return }
+        }
         if isRecording { stopRecording() }
+        tableRead.stop()
         let created = library.createScript(
             title: "\(preset.name) Script",
             pages: preset.starterPages,
@@ -4985,6 +5013,8 @@ struct ContentView: View {
 
     private func addPage() {
         if isRecording { stopRecording() }
+        tableRead.stop()
+        clearPageUndoStack()
         withAnimation(.easeInOut(duration: 0.2)) {
             service.pages.append("")
             if !service.pageTitles.isEmpty {
@@ -4993,7 +5023,9 @@ struct ContentView: View {
                 }
             }
             service.currentPageIndex = service.pages.count - 1
-            library.updateActivePages(service.pages, pageTitles: service.pageTitles)
+            if service.currentFileURL == nil {
+                library.updateActivePages(service.pages, pageTitles: service.pageTitles)
+            }
         }
     }
 
@@ -5114,8 +5146,30 @@ struct ContentView: View {
         )
     }
 
+    private var currentDocumentScope: ActiveDocumentScope {
+        if let fileURL = service.currentFileURL {
+            return .externalFile(fileURL)
+        }
+        return .library(library.selectedScriptID)
+    }
+
+    private var hasPendingPageUndo: Bool {
+        pageUndoStack.hasUndo(
+            for: currentDocumentScope,
+            remoteReloadRevision: library.remoteReloadRevision
+        )
+    }
+
+    private func clearPageUndoStack() {
+        pageUndoStack.clear()
+        if trashNoticeUndoPageAction {
+            dismissTrashNotice()
+        }
+    }
+
     private func loadScriptIntoEditor(_ script: DanteScript, preservePageIndex: Bool = false) {
         library.flushPendingDiskSave()
+        clearPageUndoStack()
         pendingRemoteReload = false
         service.pages = script.pages
         service.pageTitles = script.pageTitles
@@ -5139,6 +5193,7 @@ struct ContentView: View {
         guard library.scripts.count > 1 else { return }
         if isRecording { stopRecording() }
         tableRead.stop()
+        clearPageUndoStack()
         library.deleteScript(id: script.id)
         if service.currentFileURL == nil, let active = library.activeScript {
             loadScriptIntoEditor(active)
@@ -5176,11 +5231,16 @@ struct ContentView: View {
         }
     }
 
-    private func showTrashNotice(message: String, restoreScriptID: UUID?) {
+    private func showTrashNotice(
+        message: String,
+        restoreScriptID: UUID?,
+        undoPageAction: Bool = false
+    ) {
         trashNoticeTask?.cancel()
         withAnimation(.easeInOut(duration: 0.18)) {
             trashNoticeMessage = message
             trashNoticeRestoreScriptID = restoreScriptID
+            trashNoticeUndoPageAction = undoPageAction
         }
         trashNoticeTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(6))
@@ -5195,24 +5255,150 @@ struct ContentView: View {
         withAnimation(.easeInOut(duration: 0.18)) {
             trashNoticeMessage = nil
             trashNoticeRestoreScriptID = nil
+            trashNoticeUndoPageAction = false
         }
     }
 
     private func removePage(at index: Int) {
-        guard service.pages.count > 1 else { return }
+        guard service.pages.count > 1, service.pages.indices.contains(index) else { return }
         if isRecording { stopRecording() }
+        tableRead.stop()
+
+        let scope = currentDocumentScope
+        let revision = library.remoteReloadRevision
+        var pages = service.pages
+        var pageTitles = service.pageTitles
+        var currentIndex = service.currentPageIndex
+        var readPages = service.readPages
+
+        guard let snapshot = StudioPageUndoStack.removePage(
+            at: index,
+            pages: &pages,
+            pageTitles: &pageTitles,
+            currentPageIndex: &currentIndex,
+            readPages: &readPages,
+            scope: scope,
+            remoteReloadRevision: revision
+        ) else { return }
+
         withAnimation(.easeInOut(duration: 0.2)) {
-            service.pages.remove(at: index)
-            if index < service.pageTitles.count {
-                service.pageTitles.remove(at: index)
+            service.pages = pages
+            service.pageTitles = pageTitles
+            service.currentPageIndex = currentIndex
+            service.readPages = readPages
+            if case .library = scope, service.currentFileURL == nil {
+                library.updateActivePages(service.pages, pageTitles: service.pageTitles)
             }
-            if service.currentPageIndex >= service.pages.count {
-                service.currentPageIndex = service.pages.count - 1
-            } else if service.currentPageIndex > index {
-                service.currentPageIndex -= 1
-            }
-            library.updateActivePages(service.pages, pageTitles: service.pageTitles)
         }
+
+        pageUndoStack.pushDeletedPage(snapshot)
+        registerPageUndoAction()
+        let label = snapshot.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Page \(index + 1)"
+            : "\"\(snapshot.title)\""
+        showTrashNotice(
+            message: "Deleted \(label).",
+            restoreScriptID: nil,
+            undoPageAction: true
+        )
+    }
+
+    private func registerPageUndoAction() {
+        guard let undoManager = windowUndoManager else { return }
+        undoManager.registerUndo(withTarget: service) { _ in
+            Task { @MainActor in
+                undoDeletedPage()
+            }
+        }
+        undoManager.setActionName("Delete Page")
+    }
+
+    private func undoDeletedPage() {
+        guard !service.isPrompterActive,
+              !isRecording,
+              !dictation.isFinalizing,
+              !tableRead.isPlaying,
+              !tableRead.isSynthesizing else {
+            return
+        }
+        let scope = currentDocumentScope
+        let revision = library.remoteReloadRevision
+        guard let snapshot = pageUndoStack.popUndo(for: scope, remoteReloadRevision: revision) else {
+            return
+        }
+
+        var pages = service.pages
+        var pageTitles = service.pageTitles
+        var currentIndex = service.currentPageIndex
+        var readPages = service.readPages
+        StudioPageUndoStack.restorePage(
+            snapshot,
+            pages: &pages,
+            pageTitles: &pageTitles,
+            currentPageIndex: &currentIndex,
+            readPages: &readPages
+        )
+
+        withAnimation(.easeInOut(duration: 0.2)) {
+            service.pages = pages
+            service.pageTitles = pageTitles
+            service.currentPageIndex = currentIndex
+            service.readPages = readPages
+            if case .library = scope, service.currentFileURL == nil {
+                library.updateActivePages(service.pages, pageTitles: service.pageTitles)
+            }
+        }
+        dismissTrashNotice()
+
+        if let undoManager = windowUndoManager {
+            undoManager.registerUndo(withTarget: service) { _ in
+                Task { @MainActor in
+                    redoDeletedPage()
+                }
+            }
+            undoManager.setActionName("Delete Page")
+        }
+        postAccessibilityAnnouncement("Restored deleted page.")
+    }
+
+    private func redoDeletedPage() {
+        guard !service.isPrompterActive,
+              !isRecording,
+              !dictation.isFinalizing,
+              !tableRead.isPlaying,
+              !tableRead.isSynthesizing else {
+            return
+        }
+        let scope = currentDocumentScope
+        let revision = library.remoteReloadRevision
+        guard let snapshot = pageUndoStack.popRedo(for: scope, remoteReloadRevision: revision) else {
+            return
+        }
+
+        var pages = service.pages
+        var pageTitles = service.pageTitles
+        var currentIndex = service.currentPageIndex
+        var readPages = service.readPages
+        guard StudioPageUndoStack.removePage(
+            at: snapshot.index,
+            pages: &pages,
+            pageTitles: &pageTitles,
+            currentPageIndex: &currentIndex,
+            readPages: &readPages,
+            scope: scope,
+            remoteReloadRevision: revision
+        ) != nil else { return }
+
+        withAnimation(.easeInOut(duration: 0.2)) {
+            service.pages = pages
+            service.pageTitles = pageTitles
+            service.currentPageIndex = currentIndex
+            service.readPages = readPages
+            if case .library = scope, service.currentFileURL == nil {
+                library.updateActivePages(service.pages, pageTitles: service.pageTitles)
+            }
+        }
+        registerPageUndoAction()
     }
 
     private func run() {
