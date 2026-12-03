@@ -426,6 +426,61 @@ struct CreatorSetupChecklistState: Equatable, Sendable {
     }
 }
 
+/// Lean 3-step journey progress card (`#146` D15–D18 / `API-4`) kept separate from
+/// `CreatorSetupChecklistState` so existing 4- and 5-step checklist contracts remain intact.
+struct CreatorJourneyProgressState: Equatable, Sendable {
+    let steps: [CreatorSetupStep]
+
+    var completedCount: Int {
+        steps.filter(\.isCompleted).count
+    }
+
+    var totalCount: Int {
+        steps.count
+    }
+
+    var progress: Double {
+        guard totalCount > 0 else { return 0 }
+        return Double(completedCount) / Double(totalCount)
+    }
+
+    var progressLabel: String {
+        "\(completedCount) of \(totalCount)"
+    }
+
+    var isAllComplete: Bool {
+        totalCount > 0 && completedCount == totalCount
+    }
+
+    static let voiceOrClassicStepID = "journey.guidance"
+    static let scriptReadyStepID = "journey.script"
+    static let firstTakeStepID = "journey.firstTake"
+
+    static func evaluate(
+        hasConfiguredGuidance: Bool,
+        hasNonSeedPlayableScript: Bool,
+        hasCompletedFirstTake: Bool
+    ) -> CreatorJourneyProgressState {
+        CreatorJourneyProgressState(steps: [
+            CreatorSetupStep(
+                id: voiceOrClassicStepID,
+                title: "Set up Voice Follow or Classic Auto-Scroll",
+                isCompleted: hasConfiguredGuidance
+            ),
+            CreatorSetupStep(
+                id: scriptReadyStepID,
+                title: "Write or import your first script",
+                isCompleted: hasNonSeedPlayableScript
+            ),
+            CreatorSetupStep(
+                id: firstTakeStepID,
+                title: "Complete your first teleprompter read",
+                isCompleted: hasCompletedFirstTake
+            )
+        ])
+    }
+}
+
 // MARK: - Reusable Studio Chrome Components
 
 /// Minimal monochrome keycap badge (e.g., `⌘K`, `↩`, `Esc`).

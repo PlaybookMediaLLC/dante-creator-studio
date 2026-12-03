@@ -1541,13 +1541,23 @@ final class ScriptLibraryStore {
 }
 
 extension NotchSettings {
-    func apply(preset: CreatorPreset) {
-        listeningMode = preset.prefersWordTracking ? .wordTracking : .classic
+    func apply(
+        preset: CreatorPreset,
+        preserveClassicFallback: Bool = false,
+        preserveScreenSharePreference: Bool = false
+    ) {
+        if preserveClassicFallback {
+            listeningMode = .classic
+        } else {
+            listeningMode = preset.prefersWordTracking ? .wordTracking : .classic
+        }
         scrollSpeed = preset.recommendedScrollWordsPerSecond(forBaseline: calibratedBaselineWPM)
         fontSizePreset = preset.prefersLargeFont ? .lg : .sm
         readingPosition = preset.prefersNearCamera ? .nearTop : .centered
         showParagraphDividers = preset.prefersParagraphDividers
-        hideFromScreenShare = preset.prefersHideFromScreenShare
+        if !preserveScreenSharePreference {
+            hideFromScreenShare = preset.prefersHideFromScreenShare
+        }
         keepScreenAwake = preset.prefersKeepScreenAwake
         autoNextPage = preset.prefersAutoNextPage
         showElapsedTime = true

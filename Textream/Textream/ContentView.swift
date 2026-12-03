@@ -908,9 +908,30 @@ struct ContentView: View {
                     .preferredColorScheme(settings.appAppearance.colorScheme)
             }
             .sheet(isPresented: $showOnboarding) {
-                CreatorOnboardingView { preset in
-                    applyPreset(preset)
-                }
+                CreatorOnboardingView(
+                    onApplyPreset: { preset in
+                        let keepClassic = settings.listeningMode == .classic
+                        settings.apply(preset: preset, preserveClassicFallback: keepClassic)
+                        if service.currentFileURL == nil {
+                            library.updateActiveMetadata(
+                                targetWPM: settings.effectiveTargetWPM(for: preset),
+                                presetID: .some(preset.id)
+                            )
+                        }
+                    },
+                    onNextAction: { action in
+                        switch action {
+                        case .writeScript:
+                            workspaceView = .editor
+                        case .importScript:
+                            service.openFile()
+                        case .rambleIdea:
+                            openRambleSheet(presetID: activePreset?.id ?? .shortsReels)
+                        case .setupRig:
+                            openSettings(tab: .director)
+                        }
+                    }
+                )
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
             .sheet(

@@ -247,6 +247,12 @@ class NotchOverlayController: NSObject {
     private var hasDismissedAccessibilityBannerForLaunch = false
     private var previousFrontmostApp: NSRunningApplication?
     private var preInlineEditPanelFrame: NSRect?
+
+    /// Updates active prompter panel sharingType live whenever screen-share privacy changes (`#146` D22 / UX-3).
+    func syncActivePanelSharingType() {
+        let desired: NSWindow.SharingType = NotchSettings.shared.hideFromScreenShare ? .none : .readOnly
+        panel?.sharingType = desired
+    }
     private var preInlineEditMovableByBackground: Bool?
     private var preInlineEditIgnoresMouseEvents: Bool?
 
@@ -3143,10 +3149,24 @@ struct NotchOverlayView: View {
         return totalCharCount > 0 && effectiveCharCount >= totalCharCount
     }
 
+    private var hasTerminalSpeechError: Bool {
+        guard let err = speechRecognizer.error, !err.isEmpty else { return false }
+        return !speechRecognizer.isStarting
+    }
+
     private var effectiveTextAreaHeight: CGFloat {
         let needsDoneFloor = isDone && (listeningMode == .wordTracking || hasNextPage)
-        let floorHeight: CGFloat = content.isInlineEditing ? 190 : (needsDoneFloor ? 144 : 0)
+        let floorHeight: CGFloat = content.isInlineEditing
+            ? 190
+            : (hasTerminalSpeechError ? 156 : (needsDoneFloor ? 144 : 0))
         return max(NotchSettings.shared.textAreaHeight, floorHeight)
+    }
+
+    private func continueInClassicMode() {
+        NotchSettings.shared.listeningMode = .classic
+        speechRecognizer.stop()
+        speechRecognizer.clearError()
+        content.isClassicPaused = false
     }
 
     // Interpolated values based on expansion
@@ -3794,6 +3814,17 @@ struct NotchOverlayView: View {
                             onCancel: onDismiss
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if hasTerminalSpeechError, let error = speechRecognizer.error {
+                        PrompterErrorBannerView(
+                            headline: "Voice follow unavailable",
+                            message: error,
+                            showOpenSettings: speechRecognizer.permissionSettingsURL != nil,
+                            availableWidth: geo.size.width,
+                            palette: palette,
+                            onOpenSettings: { speechRecognizer.openPermissionSettings() },
+                            onContinueInClassic: { continueInClassicMode() }
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     } else if showsAccessibilityBanner {
                         StudioAccessibilityFallbackBanner(
                             status: content.hotkeyMonitorStatus,
@@ -3840,8 +3871,8 @@ struct NotchOverlayView: View {
 
             HStack(alignment: .center, spacing: isNarrow ? 5 : 8) {
                 if !takeSession.isAwaitingOBSStart {
-                    AudioWaveformProgressView(
-                        levels: speechRecognizer.audioLevels,
+                    OverlayWaveformLeaf(
+                        speechRecognizer: speechRecognizer,
                         progress: dockProgress,
                         activeColor: palette.accent,
                         inactiveColor: Color.white.opacity(0.16),
@@ -3909,27 +3940,18 @@ struct NotchOverlayView: View {
 
     @ViewBuilder
     private var notchStatusReadout: some View {
-        if let error = speechRecognizer.error {
-            HStack(spacing: 6) {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(palette.statusDanger)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(error)
-                if speechRecognizer.permissionSettingsURL != nil {
-                    Button("Settings") {
-                        speechRecognizer.openPermissionSettings()
-                    }
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .buttonStyle(.plain)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        if hasTerminalSpeechError {
+            Label("Voice follow paused", systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.statusDanger)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if !NotchSettings.shared.hideFromScreenShare {
+            Label("Visible in screen share", systemImage: "eye.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.statusWarningText)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
         } else if takeSession.isAwaitingOBSStart {
             HStack(spacing: 5) {
                 Circle()
@@ -4371,6 +4393,7 @@ struct GlassEffectView: NSViewRepresentable {
 // MARK: - Floating Overlay View
 
 struct FloatingOverlayView: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Bindable var content: OverlayContent
     @Bindable var speechRecognizer: SpeechRecognizer
     let baseHeight: CGFloat
@@ -4878,17 +4901,27 @@ struct FloatingOverlayView: View {
         }
     }
 
+    private var hasTerminalSpeechError: Bool {
+        guard let err = speechRecognizer.error, !err.isEmpty else { return false }
+        return !speechRecognizer.isStarting
+    }
+
+    private func continueInClassicMode() {
+        NotchSettings.shared.listeningMode = .classic
+        speechRecognizer.stop()
+        speechRecognizer.clearError()
+        content.isClassicPaused = false
+    }
+
     @ViewBuilder
     private var floatingShellBackground: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        if NotchSettings.shared.floatingGlassEffect {
+        if NotchSettings.shared.floatingGlassEffect && !reduceTransparency {
+            let safeOpacity = max(0.45, NotchSettings.shared.glassOpacity)
             ZStack {
                 GlassEffectView()
                 shape
-                    .fill(
-                        (palette.isDark ? palette.canvasBackground : Color.white)
-                            .opacity(NotchSettings.shared.glassOpacity)
-                    )
+                    .fill(palette.canvasBackground.opacity(safeOpacity))
             }
         } else {
             shape
@@ -5140,6 +5173,17 @@ struct FloatingOverlayView: View {
                             onCancel: onDismiss
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if hasTerminalSpeechError, let error = speechRecognizer.error {
+                        PrompterErrorBannerView(
+                            headline: "Voice follow unavailable",
+                            message: error,
+                            showOpenSettings: speechRecognizer.permissionSettingsURL != nil,
+                            availableWidth: geo.size.width,
+                            palette: palette,
+                            onOpenSettings: { speechRecognizer.openPermissionSettings() },
+                            onContinueInClassic: { continueInClassicMode() }
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     } else if showsAccessibilityBanner {
                         StudioAccessibilityFallbackBanner(
                             status: content.hotkeyMonitorStatus,
@@ -5182,8 +5226,8 @@ struct FloatingOverlayView: View {
 
             HStack(alignment: .center, spacing: isNarrow ? 6 : 8) {
                 if !takeSession.isAwaitingOBSStart {
-                    AudioWaveformProgressView(
-                        levels: speechRecognizer.audioLevels,
+                    OverlayWaveformLeaf(
+                        speechRecognizer: speechRecognizer,
                         progress: dockProgress,
                         activeColor: palette.accent,
                         inactiveColor: palette.borderStrong,
@@ -5201,33 +5245,24 @@ struct FloatingOverlayView: View {
             .frame(height: 28)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(palette.surface.opacity(NotchSettings.shared.floatingGlassEffect ? 0.65 : 1.0))
+            .background(palette.surface.opacity(NotchSettings.shared.floatingGlassEffect && !reduceTransparency ? 0.72 : 1.0))
         }
     }
 
     @ViewBuilder
     private var floatingStatusReadout: some View {
-        if let error = speechRecognizer.error {
-            HStack(spacing: 6) {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(palette.statusDanger)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(error)
-                if speechRecognizer.permissionSettingsURL != nil {
-                    Button("Settings") {
-                        speechRecognizer.openPermissionSettings()
-                    }
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .buttonStyle(.plain)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        if hasTerminalSpeechError {
+            Label("Voice follow paused", systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.statusDanger)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if !NotchSettings.shared.hideFromScreenShare {
+            Label("Visible in screen share", systemImage: "eye.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.statusWarningText)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
         } else if takeSession.isAwaitingOBSStart {
             HStack(spacing: 5) {
                 Circle()

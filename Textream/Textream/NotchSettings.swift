@@ -525,7 +525,14 @@ class NotchSettings {
     }
 
     var hideFromScreenShare: Bool {
-        didSet { defaults.set(hideFromScreenShare, forKey: "hideFromScreenShare") }
+        didSet {
+            defaults.set(hideFromScreenShare, forKey: "hideFromScreenShare")
+            if notifyServices {
+                Task { @MainActor in
+                    TextreamService.shared.overlayController.syncActivePanelSharingType()
+                }
+            }
+        }
     }
 
     var showElapsedTime: Bool {

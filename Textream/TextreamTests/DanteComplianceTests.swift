@@ -266,6 +266,27 @@ final class DanteComplianceTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testApplyPresetPreservesClassicFallbackAndScreenSharePreference() {
+        let suiteName = "dante.test.preset-fallback.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = NotchSettings(defaults: defaults)
+        for preset in CreatorPreset.all {
+            settings.listeningMode = .wordTracking
+            settings.hideFromScreenShare = false
+            settings.apply(
+                preset: preset,
+                preserveClassicFallback: true,
+                preserveScreenSharePreference: true
+            )
+            XCTAssertEqual(settings.listeningMode, .classic, "Preset \(preset.id) must preserve Classic fallback")
+            XCTAssertFalse(settings.hideFromScreenShare, "Preset \(preset.id) must preserve screen-share preference")
+            XCTAssertEqual(settings.autoNextPage, preset.prefersAutoNextPage)
+        }
+    }
+
     private func appendUInt32(_ data: inout Data, _ value: UInt32) {
         data.append(UInt8(value & 0xFF))
         data.append(UInt8((value >> 8) & 0xFF))

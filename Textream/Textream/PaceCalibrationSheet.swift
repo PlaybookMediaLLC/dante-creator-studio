@@ -42,8 +42,8 @@ private struct MacCalibrationEnginePlan: Equatable {
 }
 
 /// Leaf-isolated 20 Hz macOS waveform bar meter (no per-bar implicit animations)
-/// so live mic metering never invalidates the 80-word calibration passage view.
-private struct PaceCalibrationMacWaveformView: View {
+/// so live mic metering never invalidates the calibration/onboarding passage view.
+struct PaceCalibrationMacWaveformView: View {
     let dictation: DictationManager
     let isActive: Bool
     let reduceMotion: Bool
@@ -85,19 +85,23 @@ private struct PaceCalibrationMacWaveformView: View {
     }
 }
 
-/// Highlighted 80-word calibration passage keyed on `recognizedCharacterCount` so
+/// Highlighted live-followed reading passage keyed on `recognizedCharacterCount` so
 /// unchanged ASR partials never trigger CoreText/AttributedString rebuilds.
-private struct PaceCalibrationPassageView: View, Equatable {
+struct PaceCalibrationPassageView: View, Equatable {
     let script: PromptScript
     let languageCode: String
     let recognizedCharacterCount: Int
     let palette: DantePalette
+    var minHeight: CGFloat = 168
+    var accessibilityID: String = "macPaceCalibrationPassage"
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.recognizedCharacterCount == rhs.recognizedCharacterCount
             && lhs.script.text == rhs.script.text
             && lhs.languageCode == rhs.languageCode
             && lhs.palette.colorScheme == rhs.palette.colorScheme
+            && lhs.minHeight == rhs.minHeight
+            && lhs.accessibilityID == rhs.accessibilityID
     }
 
     var body: some View {
@@ -106,7 +110,7 @@ private struct PaceCalibrationPassageView: View, Equatable {
             .font(.system(size: 16, weight: .regular))
             .lineSpacing(6)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, minHeight: 168, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
             .padding(14)
             .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
@@ -114,9 +118,9 @@ private struct PaceCalibrationPassageView: View, Equatable {
                     .strokeBorder(palette.borderSubtle, lineWidth: 1)
             )
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Calibration reading passage")
+            .accessibilityLabel("Reading passage")
             .accessibilityValue(Text(localizedAccessibilityPassage))
-            .accessibilityIdentifier("macPaceCalibrationPassage")
+            .accessibilityIdentifier(accessibilityID)
     }
 
     private var localizedAccessibilityPassage: AttributedString {

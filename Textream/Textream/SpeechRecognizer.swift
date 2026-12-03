@@ -173,6 +173,65 @@ class SpeechRecognizer {
     /// against the text at the new offset.
     private var lastJumpAt: Date = .distantPast
 
+    private static let activeInstances = NSHashTable<SpeechRecognizer>.weakObjects()
+
+    static func stopAllActive() {
+        for instance in activeInstances.allObjects {
+            instance.forceStop()
+        }
+    }
+
+    init() {
+        Self.activeInstances.add(self)
+    }
+
+    deinit {
+        pendingRestart?.cancel()
+        preemptiveRestartTimer?.invalidate()
+        if let observer = configurationChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let captureEngine = audioEngine {
+            if captureEngine.isRunning {
+                captureEngine.stop()
+            }
+            captureEngine.inputNode.removeTap(onBus: 0)
+        }
+        requestLock.lock()
+        let activeRequest = recognitionRequest
+        recognitionRequest = nil
+        let activeTask = recognitionTask
+        recognitionTask = nil
+        currentLocalEngineIsActive = false
+        let activeLocalSessionID = localEngineSessionID
+        localEngineSessionID = nil
+        let ownership = localModelOwnership
+        localModelOwnership = nil
+        let leaseToRelease = liveASRLease
+        liveASRLease = nil
+        localAudioConverter = nil
+        localConverterInputFormat = nil
+        localConverterOutputFormat = nil
+        requestLock.unlock()
+
+        activeRequest?.endAudio()
+        activeTask?.cancel()
+        if let leaseToRelease {
+            SpeechResourceArbiter.shared.releaseLease(leaseToRelease)
+        }
+        if let activeLocalSessionID {
+            LocalSpeechEngine.shared.cancel(sessionID: activeLocalSessionID)
+        }
+        if let ownership {
+            LocalSpeechEngine.shared.unloadModel(ownedBy: ownership)
+        }
+    }
+
+    func clearError() {
+        error = nil
+        permissionSettingsURL = nil
+    }
+
     /// Update the source text while preserving the current recognized char count.
     /// Used by Director Mode and mid-take inline editing without resetting read progress.
     func updateText(
