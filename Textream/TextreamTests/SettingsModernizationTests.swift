@@ -228,9 +228,9 @@ final class SettingsModernizationTests: XCTestCase {
         settings.notchDisplayMode = .fixedDisplay
         settings.pinnedScreenID = 42
         settings.floatingGlassEffect = true
-        settings.glassOpacity = 0.45
+        settings.glassOpacity = 0.72
         settings.overlayTransparency = true
-        settings.overlayTransparencyOpacity = 0.55
+        settings.overlayTransparencyOpacity = 0.30
         settings.followCursorWhenUndocked = true
         settings.fullscreenScreenID = 99
         settings.externalDisplayMode = .mirror
@@ -328,9 +328,9 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(settings.notchDisplayMode, .followMouse)
         XCTAssertEqual(settings.pinnedScreenID, 0)
         XCTAssertFalse(settings.floatingGlassEffect)
-        XCTAssertEqual(settings.glassOpacity, 0.45, accuracy: 0.001)
+        XCTAssertEqual(settings.glassOpacity, NotchSettings.minGlassScrimOpacity, accuracy: 0.001)
         XCTAssertFalse(settings.overlayTransparency)
-        XCTAssertEqual(settings.overlayTransparencyOpacity, 0.85, accuracy: 0.001)
+        XCTAssertEqual(settings.overlayTransparencyOpacity, NotchSettings.maxOverlayTransparencyOpacity, accuracy: 0.001)
         XCTAssertFalse(settings.followCursorWhenUndocked)
         XCTAssertEqual(settings.fullscreenScreenID, 0)
         XCTAssertEqual(settings.externalDisplayMode, .off)

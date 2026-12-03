@@ -91,62 +91,81 @@ struct ScriptLibrarySheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                topSegmentAndFilterBar
-                if segment != .recentlyDeleted {
-                    folderFilterBar
-                    activeFiltersStrip
-                }
+            applyLibraryAlerts(to: applyFileImportAndLinkModifiers(to: libraryMainStack))
+        }
+        .preferredColorScheme(model.appAppearance.colorScheme)
+        .sheet(isPresented: $isShowingPaceCalibration) {
+            PaceCalibrationSheet(model: model)
+        }
+    }
 
-                if let restoreBannerMessage {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.uturn.backward.circle.fill")
-                            .foregroundStyle(palette.statusSuccess)
-                        Text(restoreBannerMessage)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.textPrimary)
-                        Spacer(minLength: 4)
-                        Button {
-                            self.restoreBannerMessage = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(palette.textSecondary)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Dismiss notice")
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(palette.surface)
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(palette.borderSubtle).frame(height: 1)
-                    }
-                }
-
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        if segment == .recentlyDeleted {
-                            recentlyDeletedSection
-                        } else {
-                            syncStatusStrip
-                                .padding(.horizontal, 16)
-                                .padding(.bottom, 10)
-                            wpmEstimatorCard
-                            scriptListSections
-                            templatesGridSection
-                        }
-                    }
-                }
-                .scrollDismissesKeyboard(.interactively)
+    @ViewBuilder
+    private var libraryMainStack: some View {
+        VStack(spacing: 0) {
+            topSegmentAndFilterBar
+            if segment != .recentlyDeleted {
+                folderFilterBar
+                activeFiltersStrip
             }
-            .background(palette.canvasBackground.ignoresSafeArea())
-            .searchable(text: $searchQuery, prompt: "Search scripts")
-            .navigationTitle("Scripts")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { libraryToolbarContent }
+
+            if let restoreBannerMessage {
+                restoreNoticeBanner(message: restoreBannerMessage)
+            }
+
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if segment == .recentlyDeleted {
+                        recentlyDeletedSection
+                    } else {
+                        syncStatusStrip
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 10)
+                        wpmEstimatorCard
+                        scriptListSections
+                        templatesGridSection
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .background(palette.canvasBackground.ignoresSafeArea())
+        .searchable(text: $searchQuery, prompt: "Search scripts")
+        .navigationTitle("Scripts")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { libraryToolbarContent }
+    }
+
+    @ViewBuilder
+    private func restoreNoticeBanner(message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.uturn.backward.circle.fill")
+                .foregroundStyle(palette.statusSuccess)
+            Text(message)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.textPrimary)
+            Spacer(minLength: 4)
+            Button {
+                self.restoreBannerMessage = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss notice")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(palette.surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.borderSubtle).frame(height: 1)
+        }
+    }
+
+    private func applyFileImportAndLinkModifiers<Content: View>(to content: Content) -> some View {
+        content
             .fileImporter(
                 isPresented: $isShowingFilePicker,
                 allowedContentTypes: filePickerMode.allowedContentTypes,
@@ -187,6 +206,10 @@ struct ScriptLibrarySheet: View {
                     Text("This script has different content than \"\(pending.displayName)\". Choose which version to keep when linking.")
                 }
             }
+    }
+
+    private func applyLibraryAlerts<Content: View>(to content: Content) -> some View {
+        let withEditAlerts = content
             .alert(actionError?.title ?? "Error", isPresented: Binding(
                 get: { actionError != nil },
                 set: { if !$0 { actionError = nil } }
@@ -239,6 +262,8 @@ struct ScriptLibrarySheet: View {
                     newFolderDraft = ""
                 }
             }
+
+        return withEditAlerts
             .alert("Rename Project", isPresented: Binding(
                 get: { renamingFolder != nil },
                 set: { if !$0 { renamingFolder = nil } }
@@ -276,11 +301,6 @@ struct ScriptLibrarySheet: View {
             } message: {
                 Text("All \(model.recentlyDeletedScripts.count) deleted script(s) will be permanently erased and cannot be undone.")
             }
-        }
-        .preferredColorScheme(model.appAppearance.colorScheme)
-        .sheet(isPresented: $isShowingPaceCalibration) {
-            PaceCalibrationSheet(model: model)
-        }
     }
 
     @ToolbarContentBuilder
