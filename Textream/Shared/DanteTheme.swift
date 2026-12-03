@@ -186,10 +186,10 @@ struct DantePalette: Sendable {
             : Color(red: 92.0 / 255.0, green: 92.0 / 255.0, blue: 100.0 / 255.0)
     }
 
-    /// Muted metadata / timestamps / shortcut hints (`#8E8E98` dark / `#666670` light — WCAG AA >= 4.65:1 on elevatedSurface).
+    /// Muted metadata / timestamps / shortcut hints (`#9696A0` dark / `#666670` light — WCAG AA >= 4.80:1 on keycapBackground & elevatedSurface).
     var textTertiary: Color {
         isDark
-            ? Color(red: 142.0 / 255.0, green: 142.0 / 255.0, blue: 152.0 / 255.0)
+            ? Color(red: 150.0 / 255.0, green: 150.0 / 255.0, blue: 160.0 / 255.0)
             : Color(red: 102.0 / 255.0, green: 102.0 / 255.0, blue: 112.0 / 255.0)
     }
 
@@ -200,7 +200,7 @@ struct DantePalette: Sendable {
             : Color(red: 59.0 / 255.0, green: 95.0 / 255.0, blue: 239.0 / 255.0)
     }
 
-    /// High-contrast accent ink for tinted text, icons, and badges on `surface`/`canvasBackground` (WCAG AA).
+    /// High-contrast accent ink for tinted text, icons, and badges on `surface`/`canvasBackground` (WCAG AA: 6.44–7.37:1 dark, 5.7:1+ light).
     var accentText: Color {
         isDark
             ? Color(red: 123.0 / 255.0, green: 152.0 / 255.0, blue: 255.0 / 255.0)
@@ -490,7 +490,7 @@ struct DanteKeycapBadge: View {
 
     var body: some View {
         Text(label)
-            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
             .foregroundStyle(palette.textSecondary)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)

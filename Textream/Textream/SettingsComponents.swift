@@ -361,7 +361,7 @@ struct SettingsMenuPicker<Option: Hashable & Identifiable>: View {
                                 if let icon = iconForOption?(option) {
                                     Image(systemName: icon)
                                         .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
+                                        .foregroundStyle(isSelected ? palette.accentText : palette.textSecondary)
                                         .frame(width: 15)
                                 }
                                 Text(labelForOption(option))
@@ -372,7 +372,7 @@ struct SettingsMenuPicker<Option: Hashable & Identifiable>: View {
                                 if isSelected {
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(palette.accent)
+                                        .foregroundStyle(palette.accentText)
                                 }
                             }
                             .padding(.horizontal, 10)
@@ -477,7 +477,7 @@ struct SettingsStringMenuPicker: View {
                                 if let icon = option.icon {
                                     Image(systemName: icon)
                                         .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
+                                        .foregroundStyle(isSelected ? palette.accentText : palette.textSecondary)
                                         .frame(width: 15)
                                 }
                                 Text(option.label)
@@ -488,7 +488,7 @@ struct SettingsStringMenuPicker: View {
                                 if isSelected {
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(palette.accent)
+                                        .foregroundStyle(palette.accentText)
                                 }
                             }
                             .padding(.horizontal, 10)
@@ -1135,7 +1135,7 @@ struct SettingsFontCardGrid: View {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text("Ag")
                                     .font(Font(preset.font(size: 19, weight: .semibold)))
-                                    .foregroundStyle(isSelected ? palette.accent : palette.textPrimary)
+                                    .foregroundStyle(isSelected ? palette.accentText : palette.textPrimary)
 
                                 VStack(alignment: .leading, spacing: 3) {
                                     RoundedRectangle(cornerRadius: 1.5)

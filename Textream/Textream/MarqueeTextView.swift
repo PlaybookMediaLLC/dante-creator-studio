@@ -905,6 +905,7 @@ struct WordFlowLayoutSnapshot {
 }
 
 struct WordFlowLayout: View {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     let words: [String]
     let highlightedCharCount: Int
     let font: NSFont
@@ -913,6 +914,10 @@ struct WordFlowLayout: View {
     var cueUnreadOpacity: Double = 0.2
     var cueReadOpacity: Double = 0.5
     var highlightWords: Bool = true
+
+    private var readWordOpacity: Double {
+        colorSchemeContrast == .increased ? 0.60 : 0.45
+    }
     var paragraphBreakBeforeWordIndices: Set<Int> = []
     var showParagraphDividerDots: Bool = true
     var lineSpacingOverride: CGFloat? = nil
@@ -1524,8 +1529,8 @@ struct WordFlowLayout: View {
                     .font(Font(font))
                     .foregroundStyle(highlightColor)
             }
-            let dimColor: Color = isCurrentWord ? highlightColor.opacity(0.6) : highlightColor
-            let wordColor: Color = isFullyLit ? highlightColor.opacity(0.3) : dimColor
+            let dimColor: Color = isCurrentWord ? highlightColor.opacity(0.70) : highlightColor
+            let wordColor: Color = isFullyLit ? highlightColor.opacity(readWordOpacity) : dimColor
             return Text(display)
                 .font(Font(font))
                 .foregroundStyle(wordColor)
@@ -1535,7 +1540,7 @@ struct WordFlowLayout: View {
         // Emphasized spoken word (`**bold**`)
         let empOpacity: Double = !highlightWords
             ? 1.0
-            : (isFullyLit ? 0.32 : (isCurrentWord ? 0.78 : 1.0))
+            : (isFullyLit ? readWordOpacity : (isCurrentWord ? 0.78 : 1.0))
         let empResolvedColor = emphasisColor.opacity(empOpacity)
         // WCAG 1.4.1 non-color differentiation when the active typeface has no distinct bold face (e.g. OpenDyslexic3)
         let needsNonColorCue = effectiveEmphasizedFont.fontName == font.fontName

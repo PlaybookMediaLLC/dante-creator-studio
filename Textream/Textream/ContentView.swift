@@ -655,6 +655,7 @@ struct ContentView: View {
         speakabilityFormatRequest = nil
         isTextFocused = false
         settingsInitialTab = tab
+        NotificationCenter.default.post(name: .navigateSettingsTab, object: tab)
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
             showSettings = true
         }
@@ -1976,7 +1977,7 @@ struct ContentView: View {
                                         .frame(width: 30, height: 30)
                                     Image(systemName: currentPreset.systemImage)
                                         .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(palette.accent)
+                                        .foregroundStyle(palette.accentText)
                                 }
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(currentPreset.name)
@@ -2199,7 +2200,7 @@ struct ContentView: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: group.isPinned ? "pin.fill" : "doc.text")
                                         .font(.system(size: 10, weight: .medium))
-                                        .foregroundStyle(isSelected ? palette.accent : palette.textTertiary)
+                                        .foregroundStyle(isSelected ? palette.accentText : palette.textTertiary)
                                         .frame(width: 14)
                                     Text(script.displayTitle)
                                         .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
@@ -2658,7 +2659,7 @@ struct ContentView: View {
                 HStack(spacing: 5) {
                     Image(systemName: settings.listeningMode.icon)
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.accentText)
                     Text(settings.listeningMode == .wordTracking
                          ? (settings.speechEngine == .local ? "Local AI" : languageLabel)
                          : settings.listeningMode.label)
@@ -2885,7 +2886,7 @@ struct ContentView: View {
                     } label: {
                         Image(systemName: library.selectedTagFilter == nil ? "tag" : "tag.fill")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(library.selectedTagFilter == nil ? palette.textSecondary : palette.accent)
+                            .foregroundStyle(library.selectedTagFilter == nil ? palette.textSecondary : palette.accentText)
                             .frame(width: 28, height: 28)
                             .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .overlay(
@@ -2922,7 +2923,7 @@ struct ContentView: View {
                 } label: {
                     Image(systemName: presetFilter == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(presetFilter == nil ? palette.textSecondary : palette.accent)
+                        .foregroundStyle(presetFilter == nil ? palette.textSecondary : palette.accentText)
                         .frame(width: 28, height: 28)
                         .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .overlay(
@@ -3293,7 +3294,7 @@ struct ContentView: View {
                 HStack(spacing: 8) {
                     Image(systemName: preset.systemImage)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.accentText)
                     Text(preset.name)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(palette.textPrimary)
@@ -3660,7 +3661,7 @@ struct ContentView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "wand.and.stars")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.accent)
+                                .foregroundStyle(palette.accentText)
                             Text(banner)
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(palette.textPrimary)
@@ -3767,7 +3768,7 @@ struct ContentView: View {
         VStack(spacing: 8) {
             Image(systemName: "doc.badge.arrow.up")
                 .font(.system(size: 28, weight: .light))
-                .foregroundStyle(palette.accent)
+                .foregroundStyle(palette.accentText)
             Text("Drop scripts or presentations to import")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(palette.textPrimary)
@@ -4021,7 +4022,7 @@ struct ContentView: View {
                     HStack(spacing: 5) {
                         Image(systemName: activePreset?.systemImage ?? "sparkles")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(palette.accentText)
                         Text(activePreset?.shortName ?? "Preset")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(palette.textPrimary)
@@ -4033,7 +4034,7 @@ struct ContentView: View {
                     HStack(spacing: 3) {
                         Image(systemName: activePreset?.systemImage ?? "sparkles")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(palette.accentText)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8, weight: .bold))
                             .foregroundStyle(palette.textTertiary)
@@ -4084,7 +4085,7 @@ struct ContentView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "text.badge.plus")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(palette.accentText)
                         Text("Snippets")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(palette.textPrimary)
@@ -4092,7 +4093,7 @@ struct ContentView: View {
                     }
                     Image(systemName: "text.badge.plus")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.accentText)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
@@ -4117,7 +4118,7 @@ struct ContentView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "clock.arrow.circlepath")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(activeTakeCount > 0 ? palette.accent : palette.textSecondary)
+                            .foregroundStyle(activeTakeCount > 0 ? palette.accentText : palette.textSecondary)
                         Text(activeTakeCount > 0 ? "Takes · \(activeTakeCount)" : "Takes")
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textPrimary)
@@ -4126,7 +4127,7 @@ struct ContentView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "clock.arrow.circlepath")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(activeTakeCount > 0 ? palette.accent : palette.textSecondary)
+                            .foregroundStyle(activeTakeCount > 0 ? palette.accentText : palette.textSecondary)
                         Text(activeTakeCount > 0 ? "\(activeTakeCount)" : "Takes")
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textPrimary)
@@ -4591,7 +4592,7 @@ struct ContentView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "wand.and.stars")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(palette.accentText)
                         Text(editorHasSelection ? "Format Selection" : "Format")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(palette.textPrimary)
@@ -4602,7 +4603,7 @@ struct ContentView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "wand.and.stars")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(palette.accentText)
                         Text("Format")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(palette.textPrimary)
@@ -4612,7 +4613,7 @@ struct ContentView: View {
 
                     Image(systemName: "wand.and.stars")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.accentText)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
@@ -4687,10 +4688,10 @@ struct ContentView: View {
                         HStack(spacing: 5) {
                             Image(systemName: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                                .foregroundStyle(isTableReadActive ? palette.accentText : palette.textSecondary)
                             Text(isTableReadActive ? "Stop Read" : "Table Read")
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                                .foregroundStyle(isTableReadActive ? palette.accentText : palette.textSecondary)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -4788,10 +4789,10 @@ struct ContentView: View {
                         HStack(spacing: 5) {
                             Image(systemName: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                                .foregroundStyle(isTableReadActive ? palette.accentText : palette.textSecondary)
                             Text(isTableReadActive ? "Stop" : "Read")
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                                .foregroundStyle(isTableReadActive ? palette.accentText : palette.textSecondary)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -4854,7 +4855,7 @@ struct ContentView: View {
                 } label: {
                     Image(systemName: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isTableReadActive ? palette.accent : palette.textSecondary)
+                        .foregroundStyle(isTableReadActive ? palette.accentText : palette.textSecondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 5)
                         .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -5227,7 +5228,7 @@ struct ContentView: View {
         let existingSibling = matchingSiblingVariant(for: suggestion)
         return HStack(spacing: 10) {
             Image(systemName: "character.bubble.fill")
-                .foregroundStyle(palette.accent)
+                .foregroundStyle(palette.accentText)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -5322,7 +5323,7 @@ struct ContentView: View {
                     )
                 Image(systemName: "megaphone.fill")
                     .font(.system(size: 26, weight: .medium))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.accentText)
             }
 
             VStack(spacing: 4) {
@@ -5350,7 +5351,7 @@ struct ContentView: View {
                 HStack(spacing: 8) {
                     Text(url)
                         .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.accentText)
                         .textSelection(.enabled)
 
                     Button {
@@ -6009,7 +6010,7 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(isSelected ? palette.accent : tint)
+                    .foregroundStyle(isSelected ? palette.accentText : tint)
                     .frame(width: 14)
                 Text(title)
                     .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
@@ -6498,7 +6499,7 @@ private struct ScriptImportOptionsSheet: View {
             HStack(spacing: 10) {
                 Image(systemName: linkLiveToFile ? "link.circle.fill" : "doc.text.fill")
                     .font(.system(size: 18))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.accentText)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(linkLiveToFile ? "Link \(request.format.displayName)" : "Import \(request.format.displayName)")
                         .font(.system(size: 14, weight: .semibold))

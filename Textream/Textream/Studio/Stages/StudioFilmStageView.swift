@@ -220,7 +220,7 @@ struct StudioFilmStageView: View {
                             HStack {
                                 Spacer()
                                 Button("Prompter Settings…") {
-                                    onOpenSettingsTab(.display)
+                                    onOpenSettingsTab(.teleprompter)
                                 }
                                 .buttonStyle(.borderless)
                                 .font(.caption.weight(.medium))

@@ -971,26 +971,13 @@ struct SettingsView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 12)
 
-            // Categorized Navigation List
+            // 5-Category Consolidated Navigation List (`#146` D21)
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(SettingsSidebarGroup.allCases) { group in
-                        let visibleTabs = group.tabs.filter { tab in
-                            !isSearching || matchingTabs.contains(tab)
-                        }
-                        if !visibleTabs.isEmpty {
-                            if let title = group.title {
-                                Text(title)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(palette.textTertiary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.top, 14)
-                                    .padding(.bottom, 5)
-                            }
-
-                            ForEach(visibleTabs) { tab in
-                                sidebarNavRow(for: tab)
-                            }
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(SettingsCategory.allCases) { category in
+                        let hasMatch = !isSearching || category.tabs.contains(where: { matchingTabs.contains($0) })
+                        if hasMatch {
+                            sidebarCategoryRow(for: category, matchingTabs: matchingTabs)
                         }
                     }
                 }
@@ -1167,6 +1154,81 @@ struct SettingsView: View {
         }
     }
 
+    private func liveIndicator(for category: SettingsCategory) -> (color: Color, accessibilityLabel: String)? {
+        let activeIndicators = category.tabs.compactMap { liveIndicator(for: $0) }
+        if activeIndicators.isEmpty { return nil }
+        if activeIndicators.contains(where: { $0.accessibilityLabel == "Active" || $0.accessibilityLabel == "Connected" }) {
+            return (palette.statusSuccess, "Active")
+        }
+        return activeIndicators.first
+    }
+
+    private func sidebarCategoryRow(
+        for category: SettingsCategory,
+        matchingTabs: Set<SettingsTab>
+    ) -> some View {
+        let isSelected = !isSearching && selectedTab.category == category
+        let isHovered = hoveredTab == category.defaultTab
+        let indicator = liveIndicator(for: category)
+
+        return Button {
+            withAnimation(.easeInOut(duration: 0.14)) {
+                let targetTab: SettingsTab
+                if isSearching, let firstMatch = category.tabs.first(where: { matchingTabs.contains($0) }) {
+                    targetTab = firstMatch
+                } else if selectedTab.category == category {
+                    targetTab = selectedTab
+                } else {
+                    targetTab = category.defaultTab
+                }
+                searchQuery = ""
+                selectedTab = targetTab
+            }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: category.icon)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                    .frame(width: 18, alignment: .center)
+
+                Text(category.title)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 4)
+
+                if let indicator {
+                    Circle()
+                        .fill(indicator.color)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? palette.settingsSelectedSidebarBackground
+                            : (isHovered ? palette.surfaceHover.opacity(0.65) : Color.clear)
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredTab = hovering ? category.defaultTab : (hoveredTab == category.defaultTab ? nil : hoveredTab)
+        }
+        .accessibilityLabel(category.title)
+        .accessibilityValue(indicator?.accessibilityLabel ?? "")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("macSettingsCategory_\(category.rawValue)")
+    }
+
     // MARK: - Top Bar
 
     private var settingsTopBar: some View {
@@ -1194,10 +1256,10 @@ struct SettingsView: View {
 
             // Active page header pill
             HStack(spacing: 6) {
-                Image(systemName: isSearching ? "magnifyingglass" : selectedTab.icon)
+                Image(systemName: isSearching ? "magnifyingglass" : selectedTab.category.icon)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(palette.textSecondary)
-                Text(isSearching ? "Search: \(searchQuery)" : selectedTab.label)
+                Text(isSearching ? "Search: \(searchQuery)" : "\(selectedTab.category.title) · \(selectedTab.segmentedLabel)")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
@@ -1235,11 +1297,11 @@ struct SettingsView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(showLivePreview ? palette.accent : palette.textTertiary)
+                            .fill(showLivePreview ? palette.accentText : palette.textTertiary)
                             .frame(width: 6, height: 6)
                         Text(showLivePreview ? "Live Preview" : "Preview Off")
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(showLivePreview ? palette.accent : palette.textSecondary)
+                            .foregroundStyle(showLivePreview ? palette.accentText : palette.textSecondary)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -1250,7 +1312,7 @@ struct SettingsView: View {
                     .overlay(
                         Capsule()
                             .strokeBorder(
-                                showLivePreview ? palette.accent.opacity(0.28) : palette.borderSubtle,
+                                showLivePreview ? palette.accentText.opacity(0.35) : palette.borderSubtle,
                                 lineWidth: 1
                             )
                     )
@@ -1289,21 +1351,70 @@ struct SettingsView: View {
     // MARK: - Detail Pane
 
     private func detailPane(searchResults: [SettingsSearchItem]) -> some View {
-        GeometryReader { geo in
+        let subTabs = selectedTab.category.tabs
+        return GeometryReader { geo in
             let horizontalPadding: CGFloat = geo.size.width > 760 ? 40 : 24
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 0) {
                     if isSearching {
                         searchResultsView(results: searchResults)
                     } else {
+                        if subTabs.count > 1 {
+                            HStack(spacing: 4) {
+                                ForEach(subTabs) { subTab in
+                                    let isActiveSubTab = selectedTab == subTab
+                                    let indicator = liveIndicator(for: subTab)
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.14)) {
+                                            selectedTab = subTab
+                                        }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Text(subTab.segmentedLabel)
+                                                .font(.callout.weight(isActiveSubTab ? .semibold : .medium))
+                                                .foregroundStyle(isActiveSubTab ? palette.textPrimary : palette.textSecondary)
+                                            if let indicator {
+                                                Circle()
+                                                    .fill(indicator.color)
+                                                    .frame(width: 6, height: 6)
+                                                    .accessibilityHidden(true)
+                                            }
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(isActiveSubTab ? palette.elevatedSurface : Color.clear)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(isActiveSubTab ? .isSelected : [])
+                                    .accessibilityIdentifier("macSettingsSubTab_\(subTab.rawValue)")
+                                }
+                            }
+                            .padding(3)
+                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                            )
+                            .padding(.bottom, 22)
+                        }
+
                         activeTabContent
                     }
                 }
                 .frame(maxWidth: 752, alignment: .leading)
                 .padding(.horizontal, horizontalPadding)
-                .padding(.top, 56)
+                .padding(.top, 28)
                 .padding(.bottom, 52)
                 .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .navigateSettingsTab)) { notification in
+            if let tab = notification.object as? SettingsTab {
+                searchQuery = ""
+                selectedTab = tab
             }
         }
     }
@@ -1707,15 +1818,6 @@ struct SettingsView: View {
                         )
                         library.applyCalibratedBaselineWPM(nil, previousBaselineWPM: previous)
                     }
-                )
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsToggleRow(
-                    title: "Hide from screen sharing",
-                    subtitle: "Keep the teleprompter invisible during video calls and desktop recordings.",
-                    isOn: $settings.hideFromScreenShare,
-                    palette: palette
                 )
 
                 SettingsRowDivider(palette: palette)
