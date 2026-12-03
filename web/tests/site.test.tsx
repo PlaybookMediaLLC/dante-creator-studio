@@ -261,6 +261,13 @@ describe('Site configuration, navigation & release metadata', () => {
     expect(combinedCss).not.toContain('--serif')
     expect(combinedCss.toLowerCase()).not.toContain('garamond')
     expect(combinedCss).not.toContain('PP Neue Montreal')
+
+    const indexCss = readFileSync(join(stylesDir, 'index.css'), 'utf8')
+    expect(indexCss.indexOf('./polish.css')).toBeGreaterThan(-1)
+    expect(indexCss.indexOf('./polish.css')).toBeLessThan(indexCss.indexOf('./tokens.css'))
+
+    // CSS Color 5 light-dark() only accepts <color>, never <gradient>/<image>.
+    expect(combinedCss).not.toMatch(/light-dark\(\s*(linear|radial|conic)-gradient\(/i)
   })
 })
 

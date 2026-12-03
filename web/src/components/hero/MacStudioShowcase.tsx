@@ -75,9 +75,9 @@ export function MacStudioShowcase() {
   }
 
   return (
-    <div className="mac-showcase">
+    <div className="mac-showcase well">
       <div className="mac-showcase-bar">
-        <div className="mac-showcase-tabs" role="tablist" aria-label="Dante for Mac screenshots">
+        <div className="segmented mac-showcase-tabs" role="tablist" aria-label="Dante for Mac screenshots">
           {VIEWS.map((view, idx) => {
             const selected = view.id === activeId
             return (
@@ -104,7 +104,7 @@ export function MacStudioShowcase() {
 
         <button
           type="button"
-          className="mac-showcase-mode"
+          className="btn btn-raised btn-sm mac-showcase-mode"
           onClick={() => setAppearance((prev) => (prev === 'dark' ? 'light' : 'dark'))}
           aria-label={
             appearance === 'dark'
@@ -132,7 +132,7 @@ export function MacStudioShowcase() {
             hidden={!active}
             className={`mac-showcase-panel${isSummary ? ' summary' : ''}`}
           >
-            <div className="mac-showcase-frame">
+            <div className="mac-showcase-frame tile">
               <img
                 src={isDark ? view.darkSrc : view.lightSrc}
                 srcSet={isDark ? view.darkSrcSet : view.lightSrcSet}
