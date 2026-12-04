@@ -605,6 +605,215 @@ final class DanteSynthesisKitTests: XCTestCase {
         let fast = SpeechSynthesisRequest(input: .plainText("hi"), speakingRate: 9.0)
         XCTAssertEqual(fast.speakingRate, SpeechSynthesisRequest.maxSpeakingRate)
     }
+
+    // MARK: - Issue #45: Target-WPM Calibration, Voice Filtering/Ranking & Word Markers
+
+    func testSpeechRateCalibrationIsStrictlyMonotonicAcrossRangeAndClampsSafely() {
+        // WPM -> speakingRate round-trip & clamping
+        XCTAssertEqual(SpeechRateCalibration.speakingRate(forTargetWPM: 50), 0.60, accuracy: 0.001)
+        XCTAssertEqual(SpeechRateCalibration.speakingRate(forTargetWPM: 90), 0.60, accuracy: 0.001)
+        XCTAssertEqual(SpeechRateCalibration.speakingRate(forTargetWPM: 150), 1.00, accuracy: 0.001)
+        XCTAssertEqual(SpeechRateCalibration.speakingRate(forTargetWPM: 180), 1.20, accuracy: 0.001)
+        XCTAssertEqual(SpeechRateCalibration.speakingRate(forTargetWPM: 240), 1.60, accuracy: 0.001)
+        XCTAssertEqual(SpeechRateCalibration.speakingRate(forTargetWPM: 400), 1.60, accuracy: 0.001)
+
+        // Apple utterance rate curve is strictly increasing from 0.50 to 2.00 and never chipmunks
+        var previous: Float = -1
+        for step in stride(from: 0.50, through: 2.00, by: 0.05) {
+            let mapped = SpeechRateCalibration.appleUtteranceRate(
+                forSpeakingRate: step,
+                minRate: 0.0,
+                defaultRate: 0.5,
+                maxRate: 1.0
+            )
+            XCTAssertGreaterThan(mapped, previous, "Apple utterance rate must increase monotonically at \(step)")
+            XCTAssertGreaterThanOrEqual(mapped, 0.0)
+            XCTAssertLessThanOrEqual(mapped, 1.0)
+            previous = mapped
+        }
+
+        // 180 WPM (1.20x) maps to Apple's default 0.50; 240 WPM (1.60x) stays well below 0.80 chipmunk range
+        let rate180 = SpeechRateCalibration.appleUtteranceRate(forSpeakingRate: 1.20)
+        let rate240 = SpeechRateCalibration.appleUtteranceRate(forSpeakingRate: 1.60)
+        XCTAssertEqual(rate180, 0.50, accuracy: 0.005)
+        XCTAssertLessThan(rate240, 0.68)
+        XCTAssertGreaterThan(rate240, rate180)
+    }
+
+    func testAppleVoiceFilteringExcludesPersonalNoveltyAndEloquenceAndRanksQuality() {
+        XCTAssertFalse(
+            SpeechVoiceCatalog.isAllowedAppleVoiceMetadata(
+                identifier: "com.apple.voice.personal.user",
+                isPersonalVoice: true,
+                isNoveltyVoice: false
+            )
+        )
+        XCTAssertFalse(
+            SpeechVoiceCatalog.isAllowedAppleVoiceMetadata(
+                identifier: "com.apple.speech.synthesis.voice.Bubbles",
+                isPersonalVoice: false,
+                isNoveltyVoice: true
+            )
+        )
+        XCTAssertFalse(
+            SpeechVoiceCatalog.isAllowedAppleVoiceMetadata(
+                identifier: "com.apple.eloquence.en-US.Eddy",
+                isPersonalVoice: false,
+                isNoveltyVoice: false
+            )
+        )
+        XCTAssertTrue(
+            SpeechVoiceCatalog.isAllowedAppleVoiceMetadata(
+                identifier: "com.apple.voice.premium.en-US.Zoe",
+                isPersonalVoice: false,
+                isNoveltyVoice: false
+            )
+        )
+
+        let descriptors = [
+            SpeechVoiceDescriptor(
+                id: "com.apple.voice.compact.en-US.Samantha",
+                displayName: "Samantha",
+                providerID: .appleSystemSpeech,
+                localeIdentifier: "en-US",
+                accentLabel: "English (US)",
+                qualityTier: .standard
+            ),
+            SpeechVoiceDescriptor(
+                id: "com.apple.voice.enhanced.en-US.Ava",
+                displayName: "Ava",
+                providerID: .appleSystemSpeech,
+                localeIdentifier: "en-US",
+                accentLabel: "English (US)",
+                qualityTier: .enhanced
+            ),
+            SpeechVoiceDescriptor(
+                id: "com.apple.voice.premium.en-US.Zoe",
+                displayName: "Zoe",
+                providerID: .appleSystemSpeech,
+                localeIdentifier: "en-US",
+                accentLabel: "English (US)",
+                qualityTier: .premium
+            ),
+            SpeechVoiceDescriptor(
+                id: "com.apple.voice.premium.en-GB.Daniel",
+                displayName: "Daniel",
+                providerID: .appleSystemSpeech,
+                localeIdentifier: "en-GB",
+                accentLabel: "English (UK)",
+                qualityTier: .premium
+            ),
+            SpeechVoiceDescriptor(
+                id: "com.apple.voice.compact.en-US.Alex",
+                displayName: "Alex",
+                providerID: .appleSystemSpeech,
+                localeIdentifier: "en-US",
+                accentLabel: "English (US)",
+                qualityTier: .standard
+            ),
+        ]
+
+        let ranked = SpeechVoiceCatalog.rankAppleVoiceDescriptors(
+            descriptors,
+            localeIdentifier: "en-US",
+            preferredDefaultID: "com.apple.voice.compact.en-US.Samantha"
+        )
+        XCTAssertEqual(
+            ranked.map(\.id),
+            [
+                "com.apple.voice.premium.en-US.Zoe",
+                "com.apple.voice.enhanced.en-US.Ava",
+                "com.apple.voice.compact.en-US.Samantha",
+                "com.apple.voice.compact.en-US.Alex",
+                "com.apple.voice.premium.en-GB.Daniel",
+            ]
+        )
+    }
+
+    func testAppleVoiceBuildUtteranceAppliesCalibratedRateAndIgnoresDisallowedVoiceID() {
+        let req = SpeechSynthesisRequest(
+            input: .plainText("Hello creators"),
+            localeIdentifier: "en-US",
+            voiceID: "com.apple.eloquence.en-US.Eddy",
+            speakingRate: SpeechRateCalibration.speakingRate(forTargetWPM: 240)
+        )
+        let utterance = AppleSpeechEngine.buildUtterance(for: req)
+        let expectedRate = SpeechRateCalibration.appleUtteranceRate(
+            forSpeakingRate: req.speakingRate,
+            minRate: AVSpeechUtteranceMinimumSpeechRate,
+            defaultRate: AVSpeechUtteranceDefaultSpeechRate,
+            maxRate: AVSpeechUtteranceMaximumSpeechRate
+        )
+        XCTAssertEqual(utterance.rate, expectedRate, accuracy: 0.001)
+        if let selectedVoice = utterance.voice {
+            XCTAssertTrue(SpeechVoiceCatalog.isAllowedAppleSystemVoice(selectedVoice))
+            XCTAssertFalse(selectedVoice.identifier.lowercased().hasPrefix("com.apple.eloquence."))
+        }
+    }
+
+    func testNativeMarkerByteToCanonicalSampleMappingAcrossFormatsAndEmptyFallback() {
+        // Two buffers:
+        // Buffer 0: 22.05 kHz Int16 (2 bytes/frame), 4410 bytes -> 2400 canonical samples
+        // Buffer 1: 48 kHz Float32 (4 bytes/frame), 9600 bytes -> 1200 canonical samples (2400..3600)
+        let segments = [
+            AppleSpeechEngine.NativeBufferByteSegment(
+                sourceByteStart: 0,
+                sourceByteEnd: 4410,
+                canonicalSampleStart: 0,
+                canonicalSampleEnd: 2400
+            ),
+            AppleSpeechEngine.NativeBufferByteSegment(
+                sourceByteStart: 4410,
+                sourceByteEnd: 14_010,
+                canonicalSampleStart: 2400,
+                canonicalSampleEnd: 3600
+            ),
+        ]
+        let rawMarkers = [
+            AppleSpeechEngine.RawNativeMarker(byteSampleOffset: 0, utf16Location: 0, utf16Length: 5),
+            AppleSpeechEngine.RawNativeMarker(byteSampleOffset: 2205, utf16Location: 6, utf16Length: 5),
+            AppleSpeechEngine.RawNativeMarker(byteSampleOffset: 9210, utf16Location: 12, utf16Length: 4),
+            AppleSpeechEngine.RawNativeMarker(byteSampleOffset: 99_999, utf16Location: 17, utf16Length: 3),
+        ]
+
+        let mapped = AppleSpeechEngine.mapNativeMarkersToCanonical(
+            rawMarkers,
+            bufferSegments: segments,
+            totalCanonicalSamples: 3600
+        )
+        XCTAssertEqual(mapped.count, 4)
+        XCTAssertEqual(mapped[0], SpeechWordMarker(canonicalSampleOffset: 0, utf16Location: 0, utf16Length: 5))
+        XCTAssertEqual(mapped[1], SpeechWordMarker(canonicalSampleOffset: 1200, utf16Location: 6, utf16Length: 5))
+        XCTAssertEqual(mapped[2], SpeechWordMarker(canonicalSampleOffset: 3000, utf16Location: 12, utf16Length: 4))
+        XCTAssertEqual(mapped[3], SpeechWordMarker(canonicalSampleOffset: 3600, utf16Location: 17, utf16Length: 3))
+
+        // Empty fallback
+        XCTAssertTrue(
+            AppleSpeechEngine.mapNativeMarkersToCanonical([], bufferSegments: segments, totalCanonicalSamples: 3600).isEmpty
+        )
+        XCTAssertTrue(
+            AppleSpeechEngine.mapNativeMarkersToCanonical(rawMarkers, bufferSegments: [], totalCanonicalSamples: 3600).isEmpty
+        )
+    }
+
+    func testLegacySpeechVoiceDescriptorJSONDecodesWithoutQualityTier() throws {
+        let legacyJSON = """
+        {
+          "id": "af_heart",
+          "displayName": "Heart",
+          "providerID": "fluidaudio.kokoro.v3",
+          "localeIdentifier": "en-US",
+          "accentLabel": "American English",
+          "gender": "female",
+          "isBundledWithCorePack": true,
+          "isSyntheticStockVoice": true
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(SpeechVoiceDescriptor.self, from: legacyJSON)
+        XCTAssertEqual(decoded.id, "af_heart")
+        XCTAssertEqual(decoded.qualityTier, .standard)
+        XCTAssertEqual(decoded.accessibleBadgeLabel, "Stock Voice · Heart (Synthetic)")
+    }
 }
 
 // MARK: - Deterministic URLProtocol Mock

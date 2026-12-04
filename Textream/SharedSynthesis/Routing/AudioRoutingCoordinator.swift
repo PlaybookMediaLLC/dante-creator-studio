@@ -110,9 +110,11 @@ final class AudioRoutingCoordinator {
                 forName: AVAudioSession.routeChangeNotification,
                 object: nil,
                 queue: .main
-            ) { [weak self] _ in
+            ) { [weak self] notification in
+                let rawReason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                    .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
                 Task { @MainActor [weak self] in
-                    self?.handleAudioRouteChanged()
+                    self?.handleAudioRouteChanged(iosRouteChangeReason: rawReason)
                 }
             }
         )
@@ -267,13 +269,43 @@ final class AudioRoutingCoordinator {
         refreshMicAllowanceFlag()
     }
 
+    /// Handles OS audio output route changes (`FAIL-3`):
+    /// - Enforces fail-closed private-cue emergency halts whenever recording, OBS live/desktop capture,
+    ///   or `.liveRecordingWithPrivateCues` mode is active.
+    /// - For standalone `.playbackOnly` / `.turnBasedRehearsal` Table Read (when NOT recording),
+    ///   plugging in headphones continues playing seamlessly; only `.oldDeviceUnavailable` (unplugging
+    ///   headphones) halts playback cleanly so audio never blares unexpectedly out of speakers.
+    #if os(iOS)
+    func handleAudioRouteChanged(iosRouteChangeReason: AVAudioSession.RouteChangeReason? = nil) {
+        currentOutputRoute = AudioRoutePolicy.currentDefaultOutputRoute()
+        evaluatePrivateCueEligibility()
+        let enforcesPrivateCueIsolation = isCaptureRecordingActive
+            || obsRecordingState.isLiveOrUnknown
+            || obsHasUnmutedDesktopAudioCapture
+            || mode == .liveRecordingWithPrivateCues
+        if enforcesPrivateCueIsolation {
+            if !lastPrivateCueDecision.isAllowed {
+                notifyEmergencyAudioHalt("Audio output route changed: \(lastPrivateCueDecision.reason)")
+            }
+            return
+        }
+        if iosRouteChangeReason == .oldDeviceUnavailable, isSynthesisPlaybackActive {
+            notifyEmergencyAudioHalt("Audio output device disconnected.")
+        }
+    }
+    #else
     func handleAudioRouteChanged() {
         currentOutputRoute = AudioRoutePolicy.currentDefaultOutputRoute()
         evaluatePrivateCueEligibility()
-        if !lastPrivateCueDecision.isAllowed {
+        let enforcesPrivateCueIsolation = isCaptureRecordingActive
+            || obsRecordingState.isLiveOrUnknown
+            || obsHasUnmutedDesktopAudioCapture
+            || mode == .liveRecordingWithPrivateCues
+        if enforcesPrivateCueIsolation && !lastPrivateCueDecision.isAllowed {
             notifyEmergencyAudioHalt("Audio output route changed: \(lastPrivateCueDecision.reason)")
         }
     }
+    #endif
 
     func handleSystemInterruption(reason: String) {
         notifyEmergencyAudioHalt(reason)
@@ -287,6 +319,48 @@ final class AudioRoutingCoordinator {
         if isSynthesisPlaybackActive || isAcousticDrainPending {
             abortSynthesisPlaybackImmediately()
         }
+    }
+
+    /// Serializes iOS `AVAudioSession` `.playback` setup/teardown for standalone Table Read on
+    /// `audioSessionQueue`, atomically gated on `!captureRecordingActiveLock` and `!arbiter.isRecordingOrLiveASRActive`
+    /// so Table Read can never interrupt an active `CaptureController` camera recording or live ASR (`SEC-3`, `FAIL-3`).
+    @discardableResult
+    func configureIOSPlaybackAudioSession(
+        active: Bool,
+        arbiter: SpeechResourceArbiter = .shared
+    ) async -> Bool {
+        #if os(iOS)
+        guard !captureRecordingActiveLock.withLock({ $0 }),
+              !arbiter.isRecordingOrLiveASRActive else {
+            return false
+        }
+        let recordingLock = captureRecordingActiveLock
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            audioSessionQueue.async {
+                guard !recordingLock.withLock({ $0 }),
+                      !arbiter.isRecordingOrLiveASRActive else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                let session = AVAudioSession.sharedInstance()
+                do {
+                    if active {
+                        try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+                        try session.setActive(true)
+                    } else {
+                        try session.setActive(false, options: [.notifyOthersOnDeactivation])
+                    }
+                    continuation.resume(returning: true)
+                } catch {
+                    continuation.resume(returning: false)
+                }
+            }
+        }
+        #else
+        _ = active
+        _ = arbiter
+        return !captureRecordingActiveLock.withLock({ $0 })
+        #endif
     }
 
     /// Serializes iOS `AVAudioSession` transitions during `.turnBasedRehearsal` ONLY when
