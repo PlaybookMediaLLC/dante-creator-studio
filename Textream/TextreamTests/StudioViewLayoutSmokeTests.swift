@@ -471,6 +471,67 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
         }
     }
 
+    func testRehearseStageWithPackagingAndTableReadLayoutsCleanly() {
+        let suiteName = "dante.test.rehearse.packaging.tableread.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dante-rehearse-smoke-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+        let tableRead = TableReadController(
+            routingCoordinator: AudioRoutingCoordinator(),
+            arbiter: SpeechResourceArbiter()
+        )
+        let thumbStore = ScriptThumbnailStore(directoryURL: tempDir)
+        let packaging = ScriptPackaging(
+            workingTitles: ["Audio Table-Read Meets Packaging Click Promise"],
+            selectedWorkingTitleIndex: 0,
+            viewerPromise: "Ensure the first 15 seconds sound natural aloud and pay off the title."
+        )
+        let snapshot = PackagingReferenceSnapshot(packaging: packaging)
+
+        for scheme in [ColorScheme.dark, ColorScheme.light] {
+            let palette = DantePalette(colorScheme: scheme)
+            for size in [NSSize(width: 556, height: 620), NSSize(width: 900, height: 760)] {
+                let rehearseStage = StudioRehearseStageView(
+                    scriptTitle: "Studio Rehearse Test",
+                    pages: ["# Intro\n\nWelcome **creators** [pause 2s] to Dante for Creators."],
+                    activeHook: "Stop guessing your pacing.",
+                    localeIdentifier: "en-US",
+                    tableRead: tableRead,
+                    settings: settings,
+                    speakabilitySummary: "Reads smoothly aloud",
+                    hardLineCount: 0,
+                    hasCalibratedPace: true,
+                    calibratedWPM: 155,
+                    hasPlayableContent: true,
+                    isExternalFile: false,
+                    palette: palette,
+                    onStartTableRead: {},
+                    onRereadFromHere: {},
+                    onEditInWriteAt: { _, _ in },
+                    onVoicePreferenceChanged: {},
+                    onOpenPronunciations: {},
+                    onOpenRehearsalStudio: {},
+                    onOpenPaceCalibration: {},
+                    onOpenVoiceoverStudio: {},
+                    onFormatForTeleprompter: {},
+                    onAdvanceToFilm: {},
+                    onReturnToWrite: {},
+                    packagingSnapshot: snapshot,
+                    thumbnailStore: thumbStore,
+                    thumbnailHydrationRevision: 0,
+                    onEditPackaging: {},
+                    onRequestHydrateThumbnail: { _ in }
+                )
+                assertViewLaysOut(rehearseStage, size: size)
+            }
+        }
+    }
+
     private func assertViewLaysOut<V: View>(_ view: V, size: NSSize) {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         host.frame = NSRect(origin: .zero, size: size)

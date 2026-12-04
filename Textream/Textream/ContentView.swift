@@ -1295,7 +1295,7 @@ struct ContentView: View {
     private func withLibraryNotificationReceivers<Content: View>(_ content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .triggerTableRead)) { _ in
-                guard !isRunning, !settings.directorModeEnabled,
+                guard !isRunning, !settings.directorModeEnabled, !showPackagingThumbnailLightbox,
                       tableRead.lifecycle.isSessionVisible || hasAnyContent else { return }
                 toggleTableReadPlayback()
             }
@@ -1305,17 +1305,17 @@ struct ContentView: View {
                 TableReadTransportBar.postVoiceOverAfterHalt("Stopped Table Read")
             }
             .onReceive(NotificationCenter.default.publisher(for: .openRehearsalStudio)) { _ in
-                guard !isRunning, !settings.directorModeEnabled else { return }
+                guard !isRunning, !settings.directorModeEnabled, !showPackagingThumbnailLightbox else { return }
                 tableRead.stop()
                 showRehearsalStudio = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .openPronunciationEditor)) { _ in
-                guard !isRunning, !settings.directorModeEnabled else { return }
+                guard !isRunning, !settings.directorModeEnabled, !showPackagingThumbnailLightbox else { return }
                 tableRead.stop()
                 showPronunciationEditor = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .openVoiceoverStudio)) { _ in
-                guard !isRunning, !settings.directorModeEnabled, hasAnyContent else { return }
+                guard !isRunning, !settings.directorModeEnabled, !showPackagingThumbnailLightbox, hasAnyContent else { return }
                 tableRead.stop()
                 showVoiceoverStudio = true
             }
@@ -5197,6 +5197,7 @@ struct ContentView: View {
                 && !showRehearsalStudio
                 && !showPronunciationEditor
                 && !showVoiceoverStudio
+                && !showPackagingThumbnailLightbox
                 && !settings.directorModeEnabled
                 && !isRunning
                 && !isRecording
@@ -7419,6 +7420,7 @@ private struct TableReadAwareMacEditor: View {
     @Binding var editorCaretPosition: Int
     let onUserSelectionChange: (() -> Void)?
     let onDropImportURLs: (([URL]) -> Void)?
+    let onDropThumbnailURLs: (([URL]) -> Void)?
     let documentIdentity: String
     let speakabilityDiagnostics: [SpeakabilityDiagnostic]
     let speakabilitySourceUTF16Length: Int?
@@ -7454,6 +7456,7 @@ private struct TableReadAwareMacEditor: View {
             editorCaretPosition: $editorCaretPosition,
             onUserSelectionChange: onUserSelectionChange,
             onDropImportURLs: onDropImportURLs,
+            onDropThumbnailURLs: onDropThumbnailURLs,
             documentIdentity: documentIdentity,
             speakabilityDiagnostics: speakabilityDiagnostics,
             speakabilitySourceUTF16Length: speakabilitySourceUTF16Length,

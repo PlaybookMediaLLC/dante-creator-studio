@@ -810,7 +810,7 @@ final class PerformanceAndQueryGuardrailTests: XCTestCase {
         )
     }
 
-    // MARK: - 10. Title & Thumbnail Packaging 500-Script Search & Merge Guardrail (#44)
+    // MARK: - 11. Title & Thumbnail Packaging 500-Script Search & Merge Guardrail (#44)
 
     func testPackaging500ScriptSearchAndMergePerformanceGuardrail() {
         let baseDate = Date(timeIntervalSince1970: 1_770_000_000)

@@ -2030,12 +2030,14 @@ struct RootView: View {
         && !model.isShowingStudioRemote
         && !isShowingExpandedScriptEditor
         && !isShowingSpeakabilitySheet
+        && !isShowingPackagingSheet
     }
 
     private func prepareForAudioStudioSheet() {
         tableRead.stop()
         isInlineScriptEditorFocused = false
         isShowingSpeakabilitySheet = false
+        isShowingPackagingSheet = false
         inspectedDiagnostic = nil
         dismissFormatUndoBanner()
         speakabilityFormatRequest = nil
