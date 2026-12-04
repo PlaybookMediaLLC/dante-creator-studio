@@ -454,6 +454,11 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         }
         let activeHookVariantIndex = (try? container.decodeIfPresent(Int.self, forKey: .activeHookVariantIndex)) ?? 0
 
+        let allowPackagingOverflowSentinel: Bool = {
+            guard let key = ScriptPackaging.allowPackagingOverflowSentinelKey else { return false }
+            return (decoder.userInfo[key] as? Bool) == true
+        }()
+
         self.init(
             id: id,
             title: title,
@@ -475,6 +480,9 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             purgedAt: purgedAt,
             packaging: packaging
         )
+        if allowPackagingOverflowSentinel, purgedAt == nil, let rawPackaging = packaging {
+            self.packaging = rawPackaging
+        }
     }
 
     nonisolated func encode(to encoder: Encoder) throws {

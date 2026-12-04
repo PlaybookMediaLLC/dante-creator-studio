@@ -146,6 +146,28 @@ extension LANScriptSyncBridge {
     }
 }
 
+nonisolated struct ThumbnailPushOutcome: Equatable, Sendable {
+    var uploadedIDs: Set<String>
+    var nonFatalSkippedIDs: Set<String>
+    var schemaUnavailableIDs: Set<String>
+
+    nonisolated init(
+        uploadedIDs: Set<String> = [],
+        nonFatalSkippedIDs: Set<String> = [],
+        schemaUnavailableIDs: Set<String> = []
+    ) {
+        self.uploadedIDs = uploadedIDs
+        self.nonFatalSkippedIDs = nonFatalSkippedIDs
+        self.schemaUnavailableIDs = schemaUnavailableIDs
+    }
+
+    nonisolated mutating func formUnion(_ other: ThumbnailPushOutcome) {
+        uploadedIDs.formUnion(other.uploadedIDs)
+        nonFatalSkippedIDs.formUnion(other.nonFatalSkippedIDs)
+        schemaUnavailableIDs.formUnion(other.schemaUnavailableIDs)
+    }
+}
+
 @MainActor
 protocol ScriptSyncTransport: Sendable {
     func isAvailable() async -> Bool
@@ -167,6 +189,11 @@ protocol ScriptSyncTransport: Sendable {
         thumbnailStore: ScriptThumbnailStore,
         forceVerify: Bool
     ) async throws -> Set<String>
+    func pushThumbnailsWithOutcome(
+        assetIDs: Set<String>,
+        thumbnailStore: ScriptThumbnailStore,
+        forceVerify: Bool
+    ) async throws -> ThumbnailPushOutcome
     func fetchThumbnails(
         assetIDs: Set<String>,
         thumbnailStore: ScriptThumbnailStore,
@@ -215,6 +242,18 @@ extension ScriptSyncTransport {
     ) async throws -> Set<String> {
         try await pushThumbnails(assetIDs: assetIDs, thumbnailStore: thumbnailStore, forceVerify: false)
     }
+    func pushThumbnailsWithOutcome(
+        assetIDs: Set<String>,
+        thumbnailStore: ScriptThumbnailStore,
+        forceVerify: Bool
+    ) async throws -> ThumbnailPushOutcome {
+        let uploaded = try await pushThumbnails(
+            assetIDs: assetIDs,
+            thumbnailStore: thumbnailStore,
+            forceVerify: forceVerify
+        )
+        return ThumbnailPushOutcome(uploadedIDs: uploaded)
+    }
     func fetchThumbnails(
         assetIDs: Set<String>,
         thumbnailStore: ScriptThumbnailStore,
@@ -248,6 +287,7 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
     var failingPushIDs: Set<UUID> = []
     var failingThumbnailPushIDs: Set<String> = []
     var failingThumbnailFetchIDs: Set<String> = []
+    var simulateUnknownItemThumbnailSchema = false
     var simulatedAccountOrZoneResetPending = false
     var onBeforeFetch: (() async -> Void)?
     var onBeforePush: (() -> Void)?
@@ -499,28 +539,55 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
         thumbnailStore: ScriptThumbnailStore,
         forceVerify: Bool
     ) async throws -> Set<String> {
+        try await pushThumbnailsWithOutcome(
+            assetIDs: assetIDs,
+            thumbnailStore: thumbnailStore,
+            forceVerify: forceVerify
+        ).uploadedIDs
+    }
+
+    func pushThumbnailsWithOutcome(
+        assetIDs: Set<String>,
+        thumbnailStore: ScriptThumbnailStore,
+        forceVerify: Bool
+    ) async throws -> ThumbnailPushOutcome {
         guard await isAvailable() else {
             throw NSError(domain: "DanteSync", code: 1, userInfo: [NSLocalizedDescriptionKey: "Sync offline"])
         }
-        guard !assetIDs.isEmpty else { return [] }
+        guard !assetIDs.isEmpty else { return ThumbnailPushOutcome() }
         thumbnailPushCallCount += 1
         lastPushThumbnailsForceVerify = forceVerify
-        var pushed = Set<String>()
-        for rawID in assetIDs.sorted() {
-            guard let validID = ScriptPackaging.validatedThumbnailAssetID(rawID) else { continue }
+        let validIDs = Set(assetIDs.compactMap { ScriptPackaging.validatedThumbnailAssetID($0) })
+        if simulateUnknownItemThumbnailSchema {
+            return ThumbnailPushOutcome(
+                uploadedIDs: [],
+                nonFatalSkippedIDs: validIDs,
+                schemaUnavailableIDs: validIDs
+            )
+        }
+        var outcome = ThumbnailPushOutcome()
+        for validID in validIDs.sorted() {
             guard !failingThumbnailPushIDs.contains(validID) else { continue }
             if !forceVerify, thumbnailStorage[validID] != nil {
-                pushed.insert(validID)
+                outcome.uploadedIDs.insert(validID)
                 continue
             }
-            if let data = await thumbnailStore.storedData(forAssetID: validID) {
-                thumbnailStorage[validID] = data
-                pushed.insert(validID)
-            } else if thumbnailStorage[validID] != nil {
-                pushed.insert(validID)
+            if let copy = try? await thumbnailStore.makeTemporaryUploadCopy(forAssetID: validID) {
+                defer { try? FileManager.default.removeItem(at: copy.url) }
+                if let data = try? Data(contentsOf: copy.url) {
+                    thumbnailStorage[validID] = data
+                    outcome.uploadedIDs.insert(validID)
+                    continue
+                }
+            }
+            if thumbnailStorage[validID] != nil {
+                outcome.uploadedIDs.insert(validID)
+            } else {
+                // Local file missing or corrupt (`hashMismatch`): skip non-fatally so script/folder/snippet sync never wedges.
+                outcome.nonFatalSkippedIDs.insert(validID)
             }
         }
-        return pushed
+        return outcome
     }
 
     func fetchThumbnails(
@@ -1823,23 +1890,43 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         thumbnailStore: ScriptThumbnailStore,
         forceVerify: Bool
     ) async throws -> Set<String> {
+        try await pushThumbnailsWithOutcome(
+            assetIDs: assetIDs,
+            thumbnailStore: thumbnailStore,
+            forceVerify: forceVerify
+        ).uploadedIDs
+    }
+
+    func pushThumbnailsWithOutcome(
+        assetIDs: Set<String>,
+        thumbnailStore: ScriptThumbnailStore,
+        forceVerify: Bool
+    ) async throws -> ThumbnailPushOutcome {
         let validIDs = Set(assetIDs.compactMap { ScriptPackaging.validatedThumbnailAssetID($0) })
-        guard !validIDs.isEmpty else { return [] }
+        guard !validIDs.isEmpty else { return ThumbnailPushOutcome() }
         let alreadyUploaded = forceVerify ? Set<String>() : validIDs.intersection(uploadedThumbnailAssetIDs)
         let pending = (forceVerify ? validIDs : validIDs.subtracting(uploadedThumbnailAssetIDs)).sorted()
-        guard !pending.isEmpty else { return alreadyUploaded }
-        guard let container = containerIfEntitled() else { return alreadyUploaded }
+        guard !pending.isEmpty else { return ThumbnailPushOutcome(uploadedIDs: alreadyUploaded) }
+        guard let container = containerIfEntitled() else {
+            return ThumbnailPushOutcome(uploadedIDs: alreadyUploaded, nonFatalSkippedIDs: Set(pending))
+        }
 
         let db = container.privateCloudDatabase
         do {
             try await ensureThumbnailsZoneExists(in: db)
         } catch {
             if Self.isUnknownItemError(error) {
-                return alreadyUploaded
+                let pendingSet = Set(pending)
+                return ThumbnailPushOutcome(
+                    uploadedIDs: alreadyUploaded,
+                    nonFatalSkippedIDs: pendingSet,
+                    schemaUnavailableIDs: pendingSet
+                )
             }
             throw error
         }
 
+        var outcome = ThumbnailPushOutcome(uploadedIDs: alreadyUploaded)
         var newlyUploaded = Set<String>()
         defer {
             if !newlyUploaded.isEmpty {
@@ -1853,16 +1940,17 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             let end = min(offset + Self.maxThumbnailUploadBatchCount, pending.count)
             let chunk = Array(pending[offset..<end])
             offset = end
-            let batchUploaded = try await pushThumbnailBatch(
+            let batchOutcome = try await pushThumbnailBatch(
                 chunk,
                 in: db,
                 thumbnailStore: thumbnailStore,
                 allowSplit: true,
                 allowZoneRetry: true
             )
-            newlyUploaded.formUnion(batchUploaded)
+            newlyUploaded.formUnion(batchOutcome.uploadedIDs)
+            outcome.formUnion(batchOutcome)
         }
-        return alreadyUploaded.union(newlyUploaded)
+        return outcome
     }
 
     private func pushThumbnailBatch(
@@ -1871,9 +1959,10 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         thumbnailStore: ScriptThumbnailStore,
         allowSplit: Bool,
         allowZoneRetry: Bool
-    ) async throws -> Set<String> {
-        guard !batch.isEmpty else { return [] }
+    ) async throws -> ThumbnailPushOutcome {
+        guard !batch.isEmpty else { return ThumbnailPushOutcome() }
 
+        var outcome = ThumbnailPushOutcome()
         var records: [CKRecord] = []
         var tempURLs: [URL] = []
         defer {
@@ -1883,19 +1972,20 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         }
 
         for assetID in batch {
-            // Skip missing local assets gracefully (e.g., synced metadata awaiting lazy fetch — FAIL-3).
+            // Skip missing or corrupt (`hashMismatch`) local assets non-fatally so script/folder/snippet sync never wedges (`FAIL-3`).
             guard let uploadCopy = try? await thumbnailStore.makeTemporaryUploadCopy(forAssetID: assetID),
                   let record = Self.makeThumbnailRecord(
                     assetID: assetID,
                     fileURL: uploadCopy.url,
                     byteCount: uploadCopy.byteCount
                   ) else {
+                outcome.nonFatalSkippedIDs.insert(assetID)
                 continue
             }
             tempURLs.append(uploadCopy.url)
             records.append(record)
         }
-        guard !records.isEmpty else { return [] }
+        guard !records.isEmpty else { return outcome }
 
         do {
             let result = try await db.modifyRecords(
@@ -1904,22 +1994,27 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                 savePolicy: .ifServerRecordUnchanged,
                 atomically: false
             )
-            var uploaded = Set<String>()
             var zoneResetFailedIDs: [String] = []
-            for (recordID, outcome) in result.saveResults {
+            for (recordID, saveResult) in result.saveResults {
                 guard let validID = ScriptPackaging.validatedThumbnailAssetID(recordID.recordName) else { continue }
-                switch outcome {
+                switch saveResult {
                 case .success:
-                    uploaded.insert(validID)
+                    outcome.uploadedIDs.insert(validID)
                 case .failure(let error):
                     if let ckError = error as? CKError {
                         if ckError.code == .serverRecordChanged {
                             // Content-addressed record already exists identically on server -> idempotent success.
-                            uploaded.insert(validID)
+                            outcome.uploadedIDs.insert(validID)
                             continue
                         }
                         if Self.isZoneOrTokenResetError(ckError) {
                             zoneResetFailedIDs.append(validID)
+                            continue
+                        }
+                        if Self.isUnknownItemError(ckError) {
+                            // Pre-Production schema rollout: non-fatal skip, kept in pending uploads until schema deploys.
+                            outcome.nonFatalSkippedIDs.insert(validID)
+                            outcome.schemaUnavailableIDs.insert(validID)
                             continue
                         }
                     }
@@ -1937,15 +2032,15 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                         allowSplit: false,
                         allowZoneRetry: false
                     )
-                    uploaded.formUnion(retried)
+                    outcome.formUnion(retried)
                 }
             }
-            return uploaded
+            return outcome
         } catch {
             if let ckError = error as? CKError {
                 if ckError.code == .limitExceeded, allowSplit, batch.count > 1 {
                     let mid = batch.count / 2
-                    let first = try await pushThumbnailBatch(
+                    var combined = try await pushThumbnailBatch(
                         Array(batch[..<mid]),
                         in: db,
                         thumbnailStore: thumbnailStore,
@@ -1959,7 +2054,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                         allowSplit: true,
                         allowZoneRetry: allowZoneRetry
                     )
-                    return first.union(second)
+                    combined.formUnion(second)
+                    return combined
                 }
                 if Self.isZoneOrTokenResetError(ckError), allowZoneRetry {
                     clearUploadedThumbnailIDs()
@@ -1974,7 +2070,12 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                     )
                 }
                 if Self.isUnknownItemError(ckError) {
-                    return []
+                    let attemptedIDs = Set(records.compactMap {
+                        ScriptPackaging.validatedThumbnailAssetID($0.recordID.recordName)
+                    })
+                    outcome.nonFatalSkippedIDs.formUnion(attemptedIDs)
+                    outcome.schemaUnavailableIDs.formUnion(attemptedIDs)
+                    return outcome
                 }
             }
             throw error
@@ -1996,7 +2097,12 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         do {
             try await ensureThumbnailsZoneExists(in: db)
         } catch {
-            if Self.isUnknownItemError(error) || Self.isZoneOrTokenResetError(error) {
+            if Self.isZoneOrTokenResetError(error) {
+                clearUploadedThumbnailIDs()
+                hasVerifiedThumbnailsZoneThisLaunch = false
+                return []
+            }
+            if Self.isUnknownItemError(error) {
                 return []
             }
             throw error
@@ -2044,6 +2150,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                            uploadedThumbnailAssetIDs.remove(validID) != nil {
                             didChangeUploadedSet = true
                         } else if Self.isZoneOrTokenResetError(error) {
+                            clearUploadedThumbnailIDs()
+                            didChangeUploadedSet = false
                             hasVerifiedThumbnailsZoneThisLaunch = false
                         }
                     }
@@ -2051,6 +2159,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
             } catch {
                 if Self.isUnknownItemError(error) || Self.isZoneOrTokenResetError(error) {
                     if Self.isZoneOrTokenResetError(error) {
+                        clearUploadedThumbnailIDs()
+                        didChangeUploadedSet = false
                         hasVerifiedThumbnailsZoneThisLaunch = false
                     }
                     break
@@ -2744,18 +2854,30 @@ final class ScriptSyncCoordinator {
                             }
                         }
                         if !locallyPresent.isEmpty {
-                            let pushed = (try? await transport.pushThumbnails(
-                                assetIDs: locallyPresent,
-                                thumbnailStore: thumbnailStore,
-                                forceVerify: shouldForceVerify
-                            )) ?? []
-                            let unpushed = locallyPresent.subtracting(pushed)
-                            failedThumbnailUploads = unpushed
-                            pendingThumbnailUploadIDs.subtract(pushed)
-                            pendingThumbnailUploadIDs.formUnion(unpushed)
-                            if !pushed.isEmpty {
+                            let thumbOutcome: ThumbnailPushOutcome
+                            do {
+                                thumbOutcome = try await transport.pushThumbnailsWithOutcome(
+                                    assetIDs: locallyPresent,
+                                    thumbnailStore: thumbnailStore,
+                                    forceVerify: shouldForceVerify
+                                )
+                            } catch {
+                                // Transient transport failure -> withhold referencing scripts so they retry (`COR-3`).
+                                thumbOutcome = ThumbnailPushOutcome()
+                            }
+                            let retriableFailures = locallyPresent
+                                .subtracting(thumbOutcome.uploadedIDs)
+                                .subtracting(thumbOutcome.nonFatalSkippedIDs)
+                            let permanentLocalSkips = thumbOutcome.nonFatalSkippedIDs
+                                .subtracting(thumbOutcome.schemaUnavailableIDs)
+                            failedThumbnailUploads = retriableFailures
+                            pendingThumbnailUploadIDs.subtract(thumbOutcome.uploadedIDs)
+                            pendingThumbnailUploadIDs.subtract(permanentLocalSkips)
+                            pendingThumbnailUploadIDs.formUnion(retriableFailures)
+                            pendingThumbnailUploadIDs.formUnion(thumbOutcome.schemaUnavailableIDs)
+                            if !thumbOutcome.uploadedIDs.isEmpty {
                                 let beforeDeletes = pendingCloudThumbnailDeletes
-                                pendingCloudThumbnailDeletes.subtract(pushed)
+                                pendingCloudThumbnailDeletes.subtract(thumbOutcome.uploadedIDs)
                                 if pendingCloudThumbnailDeletes != beforeDeletes {
                                     savePendingCloudThumbnailDeletes()
                                 }
@@ -2768,8 +2890,10 @@ final class ScriptSyncCoordinator {
                     }
                 }
 
-                // Never push scripts whose locally-present thumbnail upload failed (`COR-3`); withhold
-                // them from push & baseline so they retry cleanly once the thumbnail reaches CloudKit.
+                // Never push scripts whose locally-present thumbnail hit a retriable upload failure (`COR-3`);
+                // withhold them from push & baseline so they retry cleanly once the thumbnail reaches CloudKit.
+                // Non-fatal skips (e.g., pre-Production `.unknownItem` schema rollout or corrupt local file)
+                // NEVER withhold scripts or wedge folder/snippet sync.
                 let eligibleToPush = failedThumbnailUploads.isEmpty
                     ? toPush
                     : toPush.filter { script in
@@ -2780,6 +2904,7 @@ final class ScriptSyncCoordinator {
 
                 if !eligibleToPush.isEmpty {
                     let pushOutcome = try await transport.pushWithResult(scripts: eligibleToPush)
+                    await applyPendingTransportResetIfNeeded()
 
                     // Merge any server-winning .serverRecordChanged scripts back into our merged state
                     // so local state and baseline stay aligned with CloudKit.
@@ -2917,6 +3042,7 @@ final class ScriptSyncCoordinator {
             updateStatus(.idle(lastSynced: syncedAt))
             return merged
         } catch {
+            await applyPendingTransportResetIfNeeded()
             updateStatus(.offline)
             // Preserve already-fetched remote deltas even if a subsequent push failed,
             // since CloudKit's zone change token already advanced past those deltas.

@@ -1064,4 +1064,119 @@ final class ScriptPackagingTests: XCTestCase {
         XCTAssertTrue(coordinator.pendingCloudThumbnailDeleteIDsSnapshot.contains(soleB.assetID))
         XCTAssertFalse(coordinator.pendingCloudThumbnailDeleteIDsSnapshot.contains(shared.assetID))
     }
+
+    @MainActor
+    func testUnknownItemSchemaRolloutCorruptLocalThumbnailNonWedgingAndWhitespaceOverflowLANRejection() async throws {
+        let tempDir = try makeIsolatedTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let thumbStore = ScriptThumbnailStore(directoryURL: tempDir.appendingPathComponent("Thumbnails", isDirectory: true))
+        let ingested = try await thumbStore.ingestImage(data: makeTestPNGData(width: 640, height: 360, red: 0.25, green: 0.55, blue: 0.85))
+        let transport = InMemoryScriptSyncTransport(available: true)
+        let suite = "dante.test.rollout.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Pre-Production `.unknownItem` schema rollout MUST NOT withhold scripts, flip status to `.offline`, or block folders/snippets
+        transport.simulateUnknownItemThumbnailSchema = true
+        let coordinator = ScriptSyncCoordinator(transport: transport, baselineDefaults: defaults, thumbnailStore: thumbStore)
+        let script = DanteScript(
+            title: "Pre-Rollout Script",
+            pages: ["Body"],
+            packaging: ScriptPackaging(workingTitles: ["Rollout Safe"], thumbnailAssetID: ingested.assetID)
+        )
+        let folder = DanteFolder(name: "Creator Folder")
+        let snapshot = await coordinator.synchronize(
+            localScripts: [script],
+            localFolders: [folder],
+            localSnippets: [],
+            enabled: true
+        )
+        XCTAssertEqual(snapshot.scripts.count, 1)
+        if case .idle = coordinator.status {
+            // Expected: `.unknownItem` keeps sync `.idle`
+        } else {
+            XCTFail("Expected `.idle` status during non-fatal `.unknownItem` schema rollout, got \(coordinator.status)")
+        }
+        XCTAssertNotNil(transport.storedScripts().first(where: { $0.id == script.id }), "Script must push even before DanteThumbnailRecord schema deploys")
+        XCTAssertEqual(transport.folderPushCallCount, 1, "Folder sync must not be blocked by `.unknownItem` thumbnail schema")
+        XCTAssertTrue(coordinator.pendingThumbnailUploadIDsSnapshot.contains(ingested.assetID), "Asset must remain queued for automatic post-rollout upload")
+        XCTAssertNil(transport.storedThumbnail(assetID: ingested.assetID))
+
+        // Once `DanteThumbnailRecord` deploys to Production, the very next sync uploads the pending thumbnail with zero script edits
+        transport.simulateUnknownItemThumbnailSchema = false
+        _ = await coordinator.synchronize(localScripts: [script], localFolders: [folder], localSnippets: [], enabled: true)
+        XCTAssertTrue(coordinator.pendingThumbnailUploadIDsSnapshot.isEmpty)
+        XCTAssertNotNil(transport.storedThumbnail(assetID: ingested.assetID), "Pending thumbnail must auto-upload once schema deploys")
+
+        // 2. Corrupt local on-disk thumbnail (`hashMismatch`) MUST NOT wedge sync into `.offline` or block folders
+        let corruptIngest = try await thumbStore.ingestImage(data: makeTestPNGData(width: 320, height: 180, red: 0.9, green: 0.4, blue: 0.1))
+        let corruptURL = try XCTUnwrap(thumbStore.fileURL(forAssetID: corruptIngest.assetID))
+        try Data("corrupted-bytes-on-disk".utf8).write(to: corruptURL, options: .atomic)
+        let corruptScript = DanteScript(
+            title: "Corrupt Thumb Script",
+            pages: ["Body"],
+            packaging: ScriptPackaging(workingTitles: ["Still Syncs"], thumbnailAssetID: corruptIngest.assetID)
+        )
+        let folder2 = DanteFolder(name: "Second Folder")
+        _ = await coordinator.synchronize(
+            localScripts: [script, corruptScript],
+            localFolders: [folder, folder2],
+            localSnippets: [],
+            enabled: true
+        )
+        if case .idle = coordinator.status {
+            // Expected: corrupt local asset is skipped non-fatally
+        } else {
+            XCTFail("Expected `.idle` status when local thumbnail file is corrupt, got \(coordinator.status)")
+        }
+        XCTAssertNotNil(transport.storedScripts().first(where: { $0.id == corruptScript.id }))
+        XCTAssertGreaterThanOrEqual(transport.folderPushCallCount, 2)
+        XCTAssertFalse(coordinator.pendingThumbnailUploadIDsSnapshot.contains(corruptIngest.assetID))
+
+        // 3. LAN validator rejects 11 whitespace-only working titles and oversize whitespace viewerPromise
+        let decoder = StudioRemoteCodec.makeDecoder()
+        let elevenBlankTitlesJSON = """
+        [{
+          "id": "\(UUID().uuidString)",
+          "title": "Whitespace Overflow",
+          "pages": ["Body"],
+          "targetWPM": 150,
+          "isPinned": false,
+          "createdAt": "2026-02-01T00:00:00Z",
+          "updatedAt": "2026-02-01T00:00:00Z",
+          "tags": [],
+          "pageTitles": [],
+          "packaging": {
+            "workingTitles": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "],
+            "selectedWorkingTitleIndex": 0,
+            "viewerPromise": ""
+          }
+        }]
+        """
+        let decodedElevenBlanks = try decoder.decode([DanteScript].self, from: Data(elevenBlankTitlesJSON.utf8))
+        XCTAssertThrowsError(try StudioRemotePayloadValidator.validateSyncScripts(decodedElevenBlanks).get())
+
+        let hugeBlankPromise = String(repeating: " ", count: ScriptPackaging.maxViewerPromiseUTF8Bytes + 128)
+        let hugeBlankPromiseJSON = """
+        [{
+          "id": "\(UUID().uuidString)",
+          "title": "Whitespace Promise Overflow",
+          "pages": ["Body"],
+          "targetWPM": 150,
+          "isPinned": false,
+          "createdAt": "2026-02-01T00:00:00Z",
+          "updatedAt": "2026-02-01T00:00:00Z",
+          "tags": [],
+          "pageTitles": [],
+          "packaging": {
+            "workingTitles": [],
+            "selectedWorkingTitleIndex": 0,
+            "viewerPromise": "\(hugeBlankPromise)"
+          }
+        }]
+        """
+        let decodedHugeBlankPromise = try decoder.decode([DanteScript].self, from: Data(hugeBlankPromiseJSON.utf8))
+        XCTAssertThrowsError(try StudioRemotePayloadValidator.validateSyncScripts(decodedHugeBlankPromise).get())
+    }
 }

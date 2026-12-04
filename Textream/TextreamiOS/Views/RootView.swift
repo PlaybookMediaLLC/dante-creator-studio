@@ -32,6 +32,7 @@ enum IOSStudioStage: String, CaseIterable, Identifiable, Sendable {
 
 struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -922,6 +923,7 @@ struct RootView: View {
                 if showing {
                     tableRead.stop()
                     isShowingSpeakabilitySheet = false
+                    isShowingPackagingSheet = false
                     inspectedDiagnostic = nil
                 }
             }
@@ -1565,7 +1567,10 @@ struct RootView: View {
                             .background(palette.accentSubtle, in: Capsule())
                             .overlay(
                                 Capsule()
-                                    .strokeBorder(palette.accent.opacity(0.32), lineWidth: 1)
+                                    .strokeBorder(
+                                        palette.accent.opacity(0.32),
+                                        lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
+                                    )
                             )
                             .contentShape(Rectangle())
                         }
