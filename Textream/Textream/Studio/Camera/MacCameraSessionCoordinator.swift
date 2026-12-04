@@ -186,7 +186,7 @@ final class MacCameraSessionCoordinator {
                 if granted {
                     self.beginAuthorizedCapture(
                         owner: owner,
-                        preferredCameraUID: preferredCameraUID,
+                        preferredCameraUID: resolvedPreferredUID,
                         generation: expectedGeneration
                     )
                 } else {
@@ -199,7 +199,7 @@ final class MacCameraSessionCoordinator {
         case .authorized:
             beginAuthorizedCapture(
                 owner: owner,
-                preferredCameraUID: preferredCameraUID,
+                preferredCameraUID: resolvedPreferredUID,
                 generation: expectedGeneration
             )
         }
