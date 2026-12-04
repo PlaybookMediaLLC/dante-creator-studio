@@ -370,15 +370,23 @@ final class TableReadController {
                 active: true,
                 arbiter: self.arbiter
             )
-            guard self.sessionGeneration == gen,
-                  !self.routingCoordinator.isCaptureRecordingActive,
+            if sessionReady {
+                self.ownsIOSPlaybackAudioSession = true
+            }
+            guard self.sessionGeneration == gen else {
+                if !self.lifecycle.isPlaying && !self.lifecycle.isSynthesizing {
+                    self.deactivateIOSPlaybackSessionIfOwned()
+                }
+                return
+            }
+            guard !self.routingCoordinator.isCaptureRecordingActive,
                   !self.lifecycle.isEditPaused,
                   !self.lifecycle.isExternalReloadStale,
                   sessionReady else {
                 self.releaseLeaseIfHeld()
+                self.deactivateIOSPlaybackSessionIfOwned()
                 return
             }
-            self.ownsIOSPlaybackAudioSession = true
             do {
                 try self.player.play(fromCanonicalSample: resumeSample)
                 self.lifecycle.isPlaying = true
@@ -845,22 +853,30 @@ final class TableReadController {
                 active: true,
                 arbiter: arbiter
             )
+            if sessionOK {
+                ownsIOSPlaybackAudioSession = true
+            }
             guard !Task.isCancelled && sessionGeneration == generation else {
-                setSynthesizing(false)
-                lifecycle.isStreaming = false
-                releaseLeaseIfHeld()
+                if sessionGeneration == generation {
+                    setSynthesizing(false)
+                    lifecycle.isStreaming = false
+                    releaseLeaseIfHeld()
+                }
+                if !lifecycle.isPlaying && !lifecycle.isSynthesizing {
+                    deactivateIOSPlaybackSessionIfOwned()
+                }
                 return
             }
             if !sessionOK || routingCoordinator.isCaptureRecordingActive {
                 setSynthesizing(false)
                 lifecycle.isStreaming = false
                 releaseLeaseIfHeld()
+                deactivateIOSPlaybackSessionIfOwned()
                 let msg = "Table Read cannot play while camera recording is active."
                 lifecycle.errorMessage = msg
                 onSynthesisFailed?(msg)
                 return
             }
-            ownsIOSPlaybackAudioSession = true
         }
 
         let canonicalSampleRateHz = 24_000
@@ -1152,6 +1168,7 @@ final class TableReadController {
                 lifecycle.isStreaming = false
                 player.stopImmediately(notifyReason: nil)
                 releaseLeaseIfHeld()
+                deactivateIOSPlaybackSessionIfOwned()
                 lifecycle.errorMessage = error.localizedDescription
                 onSynthesisFailed?(error.localizedDescription)
                 return

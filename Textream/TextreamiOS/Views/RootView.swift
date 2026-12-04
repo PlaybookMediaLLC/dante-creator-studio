@@ -1856,8 +1856,13 @@ struct RootView: View {
     }
 
     private func applyIOSVoicePreferencesAndRestartIfActive() {
+        let changed = tableRead.localeIdentifier != model.effectiveSpeechLocaleIdentifier
+            || tableRead.selectedVoiceID != model.synthesisVoiceID
+            || tableRead.selectedAppleVoiceID != model.appleSynthesisVoiceID
+            || tableRead.preferredProvider != model.preferredSynthesisProvider
         syncIOSTableReadConfiguration()
-        guard tableRead.lifecycle.isPlaying || tableRead.lifecycle.isPaused || tableRead.lifecycle.isSynthesizing else {
+        guard changed,
+              tableRead.lifecycle.isPlaying || tableRead.lifecycle.isPaused || tableRead.lifecycle.isSynthesizing else {
             return
         }
         let anchor = tableRead.currentPlaybackAnchor()

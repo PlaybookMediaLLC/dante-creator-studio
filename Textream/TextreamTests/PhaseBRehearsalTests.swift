@@ -900,7 +900,7 @@ final class PhaseBRehearsalTests: XCTestCase {
 
         // Marker count > 8,192 cap rejected on store & load
         let tooManyMarkers = (0..<8_193).map {
-            SpeechWordMarker(canonicalSampleOffset: Int64($0), utf16Location: $0, utf16Length: 1)
+            SpeechWordMarker(canonicalSampleOffset: $0, utf16Location: $0, utf16Length: 1)
         }
         let markerOverflowMeta = CachedSegmentAudio(
             contentKey: "marker-overflow-key",

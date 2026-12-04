@@ -290,7 +290,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                     if documentChanged {
                         textView.selectedRange = NSRange(location: 0, length: 0)
                         textView.setContentOffset(.zero, animated: false)
-                        reportSelectionState(hasSelection: false, selectionRange: nil)
+                        reportSelectionState(hasSelection: false, selectionRange: nil, caretLocation: 0)
                     }
                     if lastStyleSignature != styleSignature || diagnosticsChanged {
                         applyHighlighting(to: textView, font: font, fullDocument: true)
@@ -663,12 +663,12 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 let newRange = NSRange(location: loc, length: len)
                 textView.selectedRange = newRange
                 textView.scrollRangeToVisible(newRange)
-                reportSelectionState(hasSelection: newRange.length > 0, selectionRange: newRange.length > 0 ? newRange : nil)
+                reportSelectionState(hasSelection: newRange.length > 0, selectionRange: newRange.length > 0 ? newRange : nil, caretLocation: newRange.location)
             } else {
                 let clampedLoc = min(previousSelection.location, newLength)
                 textView.selectedRange = NSRange(location: clampedLoc, length: 0)
                 textView.setContentOffset(clampedContentOffset(previousOffset, in: textView), animated: false)
-                reportSelectionState(hasSelection: false, selectionRange: nil)
+                reportSelectionState(hasSelection: false, selectionRange: nil, caretLocation: clampedLoc)
             }
 
             let canUndo = nativeRecordedUndo || fallbackUndoSnapshot != nil
@@ -699,7 +699,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 let restoredRange = NSRange(location: loc, length: len)
                 textView.selectedRange = restoredRange
                 textView.setContentOffset(clampedContentOffset(snapshot.previousOffset, in: textView), animated: false)
-                reportSelectionState(hasSelection: restoredRange.length > 0, selectionRange: restoredRange.length > 0 ? restoredRange : nil)
+                reportSelectionState(hasSelection: restoredRange.length > 0, selectionRange: restoredRange.length > 0 ? restoredRange : nil, caretLocation: restoredRange.location)
                 return
             }
 
@@ -719,7 +719,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             )
             applyHighlighting(to: textView, font: font, fullDocument: true)
             let selected = textView.selectedRange
-            reportSelectionState(hasSelection: selected.length > 0, selectionRange: selected.length > 0 ? selected : nil)
+            reportSelectionState(hasSelection: selected.length > 0, selectionRange: selected.length > 0 ? selected : nil, caretLocation: selected.location)
         }
 
         func performFocus(_ request: SpeakabilityFocusRequest, on textView: UITextView) {
@@ -762,7 +762,8 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             isUpdatingFromSwiftUI = false
             reportSelectionState(
                 hasSelection: resolved.hasSelection,
-                selectionRange: resolved.hasSelection ? finalSelection : nil
+                selectionRange: resolved.hasSelection ? finalSelection : nil,
+                caretLocation: finalSelection.location
             )
         }
 
@@ -829,7 +830,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             let newSelection = NSRange(location: clampedCaret, length: 0)
             textView.selectedRange = newSelection
             textView.scrollRangeToVisible(newSelection)
-            reportSelectionState(hasSelection: false, selectionRange: nil)
+            reportSelectionState(hasSelection: false, selectionRange: nil, caretLocation: clampedCaret)
             DispatchQueue.main.async { [weak self] in
                 self?.parent.onSlashMatchChanged?(nil)
             }
@@ -1014,14 +1015,14 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             if resetSelection {
                 textView.selectedRange = NSRange(location: 0, length: 0)
                 textView.setContentOffset(.zero, animated: false)
-                reportSelectionState(hasSelection: false, selectionRange: nil)
+                reportSelectionState(hasSelection: false, selectionRange: nil, caretLocation: 0)
             } else {
                 let loc = min(previousSelection.location, utf16Length)
                 let len = min(previousSelection.length, max(0, utf16Length - loc))
                 let clamped = NSRange(location: loc, length: len)
                 textView.selectedRange = clamped
                 textView.setContentOffset(clampedContentOffset(previousOffset, in: textView), animated: false)
-                reportSelectionState(hasSelection: clamped.length > 0, selectionRange: clamped.length > 0 ? clamped : nil)
+                reportSelectionState(hasSelection: clamped.length > 0, selectionRange: clamped.length > 0 ? clamped : nil, caretLocation: clamped.location)
             }
         }
 

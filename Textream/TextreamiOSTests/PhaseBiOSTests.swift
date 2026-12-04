@@ -490,7 +490,7 @@ struct PhaseBiOSTests {
         )
         await cache.store(metadata: meta, pcmSamples: [Float](repeating: 0.02, count: 240))
 
-        // Verify directory excludes iCloud backup and persisted segment files carry iOS file protection
+        // Verify directory and segment files exclude iCloud backup and carry iOS file protection
         let dirValues = try tempDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
         #expect(dirValues.isExcludedFromBackup == true)
 
@@ -498,6 +498,8 @@ struct PhaseBiOSTests {
         let metaURL = tempDir.appendingPathComponent("ios-protection-check.meta.json")
         #expect(FileManager.default.fileExists(atPath: pcmURL.path))
         #expect(FileManager.default.fileExists(atPath: metaURL.path))
+        #expect((try pcmURL.resourceValues(forKeys: [.isExcludedFromBackupKey])).isExcludedFromBackup == true)
+        #expect((try metaURL.resourceValues(forKeys: [.isExcludedFromBackupKey])).isExcludedFromBackup == true)
         let pcmAttrs = try FileManager.default.attributesOfItem(atPath: pcmURL.path)
         let metaAttrs = try FileManager.default.attributesOfItem(atPath: metaURL.path)
         let expectedProtection = FileProtectionType.completeUntilFirstUserAuthentication

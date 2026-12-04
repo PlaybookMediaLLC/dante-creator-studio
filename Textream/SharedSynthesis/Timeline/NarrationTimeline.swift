@@ -558,6 +558,12 @@ actor NarrationSegmentCache {
 
         let fm = FileManager.default
         try? fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        #if os(iOS)
+        var dirValues = URLResourceValues()
+        dirValues.isExcludedFromBackup = true
+        var protectedRootURL = rootDirectory
+        try? protectedRootURL.setResourceValues(dirValues)
+        #endif
 
         let pcmURL = pcmFileURL(for: metadata.contentKey)
         let metaURL = metadataURL(for: metadata.contentKey)

@@ -183,20 +183,24 @@ struct TableReadTransportBar: View {
     }
 
     private var slimKeyboardPill: some View {
-        let needsReread = lifecycle.isEditPaused || lifecycle.isExternalReloadStale
+        let synthesizing = lifecycle.isSynthesizing && !lifecycle.isPlaying
+        let needsReread = !synthesizing && (lifecycle.isEditPaused || lifecycle.isExternalReloadStale)
         let statusIcon: String = {
             if lifecycle.isPlaying { return "speaker.wave.2.fill" }
+            if synthesizing { return "waveform" }
             if needsReread { return "arrow.triangle.2.circlepath" }
             return "pause.circle.fill"
         }()
         let statusTitle: String = {
             if lifecycle.isPlaying { return "Table Read Playing" }
+            if synthesizing { return "Preparing Table Read…" }
             if lifecycle.isExternalReloadStale { return "Script updated" }
             if lifecycle.isEditPaused { return "Paused after edit" }
             return "Table Read Paused"
         }()
         let actionTitle: String = {
             if lifecycle.isPlaying { return "Pause" }
+            if synthesizing { return "Cancel" }
             if needsReread { return "Re-read" }
             return "Resume"
         }()
@@ -213,7 +217,7 @@ struct TableReadTransportBar: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     HStack(spacing: 8) {
-                        slimKeyboardPrimaryAction(title: actionTitle, needsReread: needsReread)
+                        slimKeyboardPrimaryAction(title: actionTitle, needsReread: needsReread, isSynthesizing: synthesizing)
                         stopButton(compact: true)
                     }
                 }
@@ -228,7 +232,7 @@ struct TableReadTransportBar: View {
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    slimKeyboardPrimaryAction(title: actionTitle, needsReread: needsReread)
+                    slimKeyboardPrimaryAction(title: actionTitle, needsReread: needsReread, isSynthesizing: synthesizing)
                     stopButton(compact: true)
                 }
             }
@@ -245,11 +249,14 @@ struct TableReadTransportBar: View {
         .accessibilityIdentifier("tableReadKeyboardPill")
     }
 
-    private func slimKeyboardPrimaryAction(title: String, needsReread: Bool) -> some View {
+    private func slimKeyboardPrimaryAction(title: String, needsReread: Bool, isSynthesizing: Bool) -> some View {
         Button {
             if lifecycle.isPlaying {
                 tableRead.togglePlayPause()
                 Self.postVoiceOverAfterHalt("Paused Table Read")
+            } else if isSynthesizing {
+                tableRead.stop()
+                Self.postVoiceOverAfterHalt("Stopped Table Read")
             } else if needsReread {
                 onRereadFromHere()
             } else {
