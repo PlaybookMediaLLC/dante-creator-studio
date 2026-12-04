@@ -224,7 +224,7 @@ nonisolated enum WebURLValidator {
     /// Fast O(1) heuristic for Quick Composer single-line pasted URL detection.
     /// Rejects multiline text and overly long buffers before invoking `URLComponents`.
     static func quickDetectedArticleURLString(in rawText: String) -> String? {
-        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = unwrapAngleBrackets(rawText.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !trimmed.isEmpty,
               trimmed.utf8.count <= maxURLBytes,
               !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else {
@@ -234,14 +234,14 @@ nonisolated enum WebURLValidator {
         guard lowerPrefix.hasPrefix("https://") || lowerPrefix.hasPrefix("http://") else {
             return nil
         }
-        let unwrapped = unwrapAngleBrackets(trimmed)
-        if case .success(let validated) = validate(unwrapped) {
+        switch validate(trimmed) {
+        case .success(let validated):
             return validated.url.absoluteString
+        case .failure(.insecureScheme(let suggested)) where suggested != nil:
+            return trimmed
+        default:
+            return nil
         }
-        if case .failure(.insecureScheme(let suggested)) = validate(unwrapped), suggested != nil {
-            return unwrapped
-        }
-        return nil
     }
 
     /// Validates a user-supplied or redirect-supplied public HTTPS article URL.
@@ -265,18 +265,27 @@ nonisolated enum WebURLValidator {
             }
         }
 
-        // Inspect scheme before authority parsing so `http://`, `file://`, `javascript:` map cleanly.
-        guard let schemeRange = trimmed.range(of: "://") else {
-            if let colonIdx = trimmed.firstIndex(of: ":") {
-                let candidateScheme = String(trimmed[..<colonIdx]).lowercased()
-                if !candidateScheme.isEmpty && candidateScheme.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" || $0 == ".") }) {
-                    return .failure(.unsupportedScheme(candidateScheme))
-                }
-            }
+        // Inspect scheme strictly up to the first `:` per RFC 3986 (`m-1`), preventing
+        // `javascript:alert(1)//https://x` from reflecting arbitrary payloads in error text.
+        guard let firstColon = trimmed.firstIndex(of: ":") else {
+            return .failure(.invalidURL("Enter a full https:// article URL (for example, https://example.com/post)."))
+        }
+        let rawScheme = trimmed[..<firstColon]
+        guard !rawScheme.isEmpty,
+              rawScheme.count <= 32,
+              let firstChar = rawScheme.first,
+              firstChar.isASCII && firstChar.isLetter,
+              rawScheme.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" || $0 == ".") }) else {
             return .failure(.invalidURL("Enter a full https:// article URL (for example, https://example.com/post)."))
         }
 
-        let scheme = String(trimmed[..<schemeRange.lowerBound]).lowercased()
+        let scheme = rawScheme.lowercased()
+        let afterColon = trimmed[trimmed.index(after: firstColon)...]
+        guard afterColon.hasPrefix("//") else {
+            return .failure(.unsupportedScheme(scheme))
+        }
+        let afterScheme = afterColon.dropFirst(2)
+
         if scheme == "http" {
             let upgraded = buildSafeHTTPSUpgradeCandidate(fromHTTPURL: trimmed)
             return .failure(.insecureScheme(suggestedHTTPS: upgraded))
@@ -287,7 +296,6 @@ nonisolated enum WebURLValidator {
 
         // Strictly scope `@` and `%` checks to the raw authority slice so Medium/Substack
         // paths (`/@author/post`) and percent-encoded queries (`?q=100%25`) stay valid (`SEC-4`).
-        let afterScheme = trimmed[schemeRange.upperBound...]
         let authorityEnd = afterScheme.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? afterScheme.endIndex
         let rawAuthority = afterScheme[..<authorityEnd]
         guard !rawAuthority.isEmpty else {
@@ -353,9 +361,10 @@ nonisolated enum WebURLValidator {
         if let direct = URLComponents(string: raw), direct.host != nil {
             return direct
         }
-        // Fallback for non-ASCII internationalized paths or hosts using URL(string:encodingInvalidCharacters:)
+        // Fallback for unencoded non-ASCII internationalized paths or hosts (`M-6`).
+        // Safe because ASCII controls, whitespace, `\`, BiDi chars, and `@`/`%` in authority are already rejected.
         if #available(macOS 14.0, iOS 17.0, *),
-           let parsedURL = URL(string: raw, encodingInvalidCharacters: false),
+           let parsedURL = URL(string: raw, encodingInvalidCharacters: true),
            let comps = URLComponents(url: parsedURL, resolvingAgainstBaseURL: false) {
             return comps
         }
@@ -364,9 +373,17 @@ nonisolated enum WebURLValidator {
 
     private static func buildSafeHTTPSUpgradeCandidate(fromHTTPURL httpURL: String) -> String? {
         guard httpURL.lowercased().hasPrefix("http://") else { return nil }
-        let remainder = String(httpURL.dropFirst(7))
+        let remainder = httpURL.dropFirst(7)
+        let authorityEnd = remainder.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? remainder.endIndex
+        let rawAuthority = remainder[..<authorityEnd]
+        // Reject `@` / `%` in raw authority BEFORE any `:80` URLComponents stripping (`m-2`).
+        guard !rawAuthority.isEmpty,
+              !rawAuthority.contains("@"),
+              !rawAuthority.contains("%") else {
+            return nil
+        }
+
         let candidate = "https://" + remainder
-        // Strip explicit `:80` on authority if present before validating upgrade.
         var adjusted = candidate
         if let comps = parseURLComponents(from: candidate), comps.port == 80 {
             var copy = comps
@@ -388,10 +405,11 @@ nonisolated enum WebURLValidator {
         var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return nil }
 
-        // Reject IPv6 brackets, colons, percent zone-IDs, and fullwidth/ideographic dots.
+        // Reject IPv6 brackets, colons, percent zone-IDs, path/query delimiters, and fullwidth/ideographic dots.
         for scalar in host.unicodeScalars {
             let v = scalar.value
             if scalar == "[" || scalar == "]" || scalar == ":" || scalar == "%"
+                || scalar == "/" || scalar == "?" || scalar == "#" || scalar == "@" || scalar == "\\"
                 || v == 0x3002 || v == 0xFF0E || v == 0xFF61 || v < 0x21 || v == 0x7F
                 || isDisallowedBidiOrInvisible(v) {
                 return nil
@@ -577,8 +595,12 @@ nonisolated enum WebURLValidator {
             || (v >= 0x200B && v <= 0x200F)  // Zero-width / LRM / RLM
             || v == 0x2028 || v == 0x2029    // Line / Paragraph separators
             || (v >= 0x202A && v <= 0x202E)  // BiDi embedding / override
+            || (v >= 0x2060 && v <= 0x2064)  // Word joiner / invisible math operators
             || (v >= 0x2066 && v <= 0x2069)  // BiDi isolates
+            || v == 0xE000 || v == 0xE001    // Internal ScriptImporter PUA escape sentinels
             || v == 0xFEFF                   // BOM / ZWNBSP
+            || (v >= 0xFFF9 && v <= 0xFFFB)  // Interlinear annotation anchors
+            || (v >= 0xE0000 && v <= 0xE007F) // Unicode Tags
     }
 }
 
@@ -587,8 +609,9 @@ nonisolated enum WebURLValidator {
 nonisolated enum WebTextSanitizer {
     static let maxConsecutiveCombiningMarks = 8
 
-    /// Strips NUL, C0/C1 control characters (preserving `\n` and `\t` when `allowNewlines` is true),
-    /// soft hyphens, BiDi spoofing/invisible scalars, and caps consecutive combining marks at 8 (`SEC-5`).
+    /// Strips NUL, C0/C1 control characters (preserving `\n` and `\t` when `allowNewlines` is true,
+    /// or normalizing `\n`/`\r`/`\t` to ASCII space when `allowNewlines` is false so pretty-printed HTML
+    /// never fuses adjacent words), soft hyphens, BiDi spoofing/invisible scalars, and caps combining marks (`SEC-5`).
     static func sanitize(_ input: String, allowNewlines: Bool = true) -> String {
         guard !input.isEmpty else { return "" }
         var out = String.UnicodeScalarView()
@@ -597,6 +620,11 @@ nonisolated enum WebTextSanitizer {
 
         for scalar in input.unicodeScalars {
             let v = scalar.value
+            if !allowNewlines && (v == 0x0A || v == 0x0D || v == 0x09) {
+                consecutiveCombining = 0
+                out.append(UnicodeScalar(0x20))
+                continue
+            }
             if v == 0x00 || (v < 0x20 && (!allowNewlines || (v != 0x0A && v != 0x09))) {
                 continue
             }
@@ -680,9 +708,23 @@ nonisolated struct FetchedWebDocument: Equatable, Sendable {
     let contentKind: WebDocumentContentKind
     let text: String
     let httpStatusCode: Int
+
+    nonisolated init(
+        finalURL: URL,
+        displayHost: String,
+        contentKind: WebDocumentContentKind,
+        text: String,
+        httpStatusCode: Int = 200
+    ) {
+        self.finalURL = finalURL
+        self.displayHost = displayHost
+        self.contentKind = contentKind
+        self.text = text
+        self.httpStatusCode = httpStatusCode
+    }
 }
 
-protocol WebArticleFetching: Sendable {
+nonisolated protocol WebArticleFetching: Sendable {
     nonisolated func fetch(urlString: String) async throws -> FetchedWebDocument
 }
 
@@ -694,6 +736,7 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
     static let maxRedirects = 5
     static let totalDeadlineSeconds: Double = 20.0
     static let dnsTimeoutSeconds: Double = 8.0
+    static let maxConcurrentDNSLookups = 6
 
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) DanteForCreators/1.0"
 
@@ -702,6 +745,7 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
         qos: .userInitiated,
         attributes: .concurrent
     )
+    private static let dnsInFlightCount = OSAllocatedUnfairLock<Int>(initialState: 0)
 
     private let sessionConfigurationFactory: @Sendable () -> URLSessionConfiguration
     private let hostResolver: HostAddressResolver
@@ -709,9 +753,9 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
     private let allowEmptyRemoteAddressMetricsForTesting: Bool
 
     nonisolated init(
-        sessionConfigurationFactory: @escaping @Sendable () -> URLSessionConfiguration = URLSessionWebArticleFetcher.makeDefaultConfiguration,
-        hostResolver: @escaping HostAddressResolver = URLSessionWebArticleFetcher.resolveHostAddresses,
-        proxyDetector: @escaping @Sendable (URL) -> Bool = URLSessionWebArticleFetcher.hasExplicitSystemProxy,
+        sessionConfigurationFactory: @escaping @Sendable () -> URLSessionConfiguration = { URLSessionWebArticleFetcher.makeDefaultConfiguration() },
+        hostResolver: @escaping HostAddressResolver = { try await URLSessionWebArticleFetcher.resolveHostAddresses(host: $0) },
+        proxyDetector: @escaping @Sendable (URL) -> Bool = { URLSessionWebArticleFetcher.hasExplicitSystemProxy(for: $0) },
         allowEmptyRemoteAddressMetricsForTesting: Bool = false
     ) {
         self.sessionConfigurationFactory = sessionConfigurationFactory
@@ -753,15 +797,20 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
                 throw URLImportError.timedOut
             }
 
+            // Always run pre-connect DNS validation (`SEC-B2`). If an explicit static system proxy
+            // is active, still block hosts that resolve locally to private IPs; only tolerate
+            // local `.offlineOrDNSFailure` to preserve split-DNS corporate proxy support.
             let usesProxy = proxyDetector(current.url)
-            if !usesProxy {
-                let dnsBudget = min(Self.dnsTimeoutSeconds, remaining)
+            let dnsBudget = min(Self.dnsTimeoutSeconds, remaining)
+            do {
                 let resolved = try await Self.resolveWithTimeout(
                     host: current.normalizedHost,
                     timeoutSeconds: dnsBudget,
                     resolver: hostResolver
                 )
                 try WebURLValidator.validateResolvedAddresses(resolved).get()
+            } catch URLImportError.offlineOrDNSFailure where usesProxy {
+                // Split-DNS corporate proxy resolves public hostnames remotely.
             }
 
             let hopRemaining = Self.remainingSeconds(until: deadline)
@@ -814,7 +863,11 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
             }
 
             let contentKind = try Self.resolveContentKind(response: hopResult.response, data: hopResult.data)
-            let decodedText = Self.decodeWebText(data: hopResult.data, response: hopResult.response)
+            let decodedText = Self.decodeWebText(
+                data: hopResult.data,
+                response: hopResult.response,
+                isHTML: contentKind == .html
+            )
             guard !decodedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw URLImportError.noReadableContent
             }
@@ -937,11 +990,14 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
             return false
         }
         let typeKey = kCFProxyTypeKey as String
-        let noneValue = kCFProxyTypeNone as String
         guard let proxyType = first[typeKey] as? String else {
             return false
         }
-        return proxyType != noneValue
+        // Only treat explicit static HTTP/HTTPS/SOCKS proxies as system proxies (`SEC-B2`).
+        // PAC / AutoConfiguration URLs may evaluate to DIRECT and must never bypass direct checks.
+        return proxyType == (kCFProxyTypeHTTP as String)
+            || proxyType == (kCFProxyTypeHTTPS as String)
+            || proxyType == (kCFProxyTypeSOCKS as String)
         #else
         return false
         #endif
@@ -975,6 +1031,16 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
 
     nonisolated static func resolveHostAddresses(host: String) async throws -> [ResolvedIPAddress] {
         #if canImport(Darwin)
+        // Cap concurrent blocking `getaddrinfo` pthreads to prevent libdispatch thread-pool starvation (`SEC-M2`).
+        let acquiredSlot: Bool = dnsInFlightCount.withLock { count in
+            guard count < maxConcurrentDNSLookups else { return false }
+            count += 1
+            return true
+        }
+        guard acquiredSlot else {
+            throw URLImportError.timedOut
+        }
+
         let gate = OSAllocatedUnfairLock<DNSContinuationState>(initialState: DNSContinuationState())
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -986,10 +1052,14 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
                     return true
                 }
                 guard shouldDispatch else {
+                    dnsInFlightCount.withLock { $0 = max(0, $0 - 1) }
                     continuation.resume(throwing: CancellationError())
                     return
                 }
                 dnsQueue.async {
+                    defer {
+                        dnsInFlightCount.withLock { $0 = max(0, $0 - 1) }
+                    }
                     if gate.withLock({ $0.isDone }) {
                         return
                     }
@@ -1041,7 +1111,11 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
 
         var addresses: [ResolvedIPAddress] = []
         var cursor: UnsafeMutablePointer<addrinfo>? = first
-        while let current = cursor, addresses.count < WebURLValidator.maxDNSRecords {
+        while let current = cursor {
+            if addresses.count >= WebURLValidator.maxDNSRecords {
+                // Fail closed if DNS returned more than `maxDNSRecords` entries so record #65+ cannot hide a private IP (`SEC-B3`).
+                return .failure(.privateOrBlockedHost)
+            }
             defer { cursor = current.pointee.ai_next }
             guard let sockaddrPtr = current.pointee.ai_addr else { continue }
             let family = Int32(sockaddrPtr.pointee.sa_family)
@@ -1159,6 +1233,8 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
             if cfMitigated.contains("challenge")
                 || snippet.contains("cf-browser-verification")
                 || snippet.contains("just a moment...")
+                || snippet.contains("checking your browser before accessing")
+                || snippet.contains("checking if the site connection is secure")
                 || snippet.contains("attention required! | cloudflare")
                 || snippet.contains("enable javascript and cookies to continue")
                 || snippet.contains("datadome")
@@ -1187,7 +1263,11 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
 
     // MARK: - HTML5 Charset Decoder (`FM-4`, `SEC-5`, `MNT-2`)
 
-    nonisolated static func decodeWebText(data: Data, response: HTTPURLResponse) -> String {
+    nonisolated static func decodeWebText(
+        data: Data,
+        response: HTTPURLResponse,
+        isHTML: Bool = true
+    ) -> String {
         guard !data.isEmpty else { return "" }
 
         // 1. BOM sniff (strips BOM bytes cleanly)
@@ -1209,8 +1289,10 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
             return decoded
         }
 
-        // 3. Raw-byte ASCII scan of first 2,048 bytes for HTML <meta charset> / <meta http-equiv>
-        if let metaCharset = sniffHTMLMetaCharset(in: data.prefix(2_048)),
+        // 3. Raw-byte ASCII scan of first 2,048 bytes for HTML <meta charset> / <meta http-equiv="content-type">
+        //    Only run for HTML payloads so Markdown/plainText docs mentioning `<meta>` never mis-decode (`Ponytail-M8`).
+        if isHTML,
+           let metaCharset = sniffHTMLMetaCharset(in: data.prefix(2_048)),
            let cleanMeta = sanitizeCharsetName(metaCharset),
            let decoded = decode(data: data, ianaCharsetName: cleanMeta) {
             return decoded
@@ -1243,8 +1325,8 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty, trimmed.count <= 40 else { return nil }
-        // Explicitly reject UTF-7 (`SEC-5`).
-        if trimmed == "utf-7" || trimmed == "utf7" || trimmed == "csunicode11utf7" {
+        // Explicitly reject UTF-7 and all its IANA aliases (`SEC-5`, `SEC-M1`).
+        if trimmed.contains("utf-7") || trimmed.contains("utf7") || trimmed == "csunicode11utf7" {
             return nil
         }
         for scalar in trimmed.unicodeScalars {
@@ -1278,7 +1360,24 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
         }
         #if canImport(CoreFoundation)
         let cfEncoding = CFStringConvertIANACharSetNameToEncoding(ianaCharsetName as CFString)
-        if cfEncoding != CFStringEncoding(kCFStringEncodingInvalidId) {
+        let invalidEncoding = CFStringEncoding(kCFStringEncodingInvalidId)
+        if cfEncoding != invalidEncoding {
+            let blockedEncodings: Set<CFStringEncoding> = [
+                CFStringConvertIANACharSetNameToEncoding("utf-7" as CFString),
+                CFStringConvertIANACharSetNameToEncoding("utf-7-imap" as CFString),
+                CFStringEncoding(kCFStringEncodingUTF32),
+                CFStringEncoding(kCFStringEncodingUTF32BE),
+                CFStringEncoding(kCFStringEncodingUTF32LE),
+            ]
+            if blockedEncodings.contains(cfEncoding) {
+                return nil
+            }
+            if let canonicalIANA = CFStringConvertEncodingToIANACharSetName(cfEncoding) as String? {
+                let lowerCanonical = canonicalIANA.lowercased()
+                if lowerCanonical.contains("utf-7") || lowerCanonical.contains("utf7") || lowerCanonical.contains("utf-32") {
+                    return nil
+                }
+            }
             let nsEncoding = CFStringConvertEncodingToNSStringEncoding(cfEncoding)
             return String(data: data, encoding: String.Encoding(rawValue: nsEncoding))
         }
@@ -1287,7 +1386,7 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
     }
 
     nonisolated static func sniffHTMLMetaCharset(in prefixData: Data) -> String? {
-        // ASCII-only raw-byte scan of leading 2 KiB for `<meta ... charset=...>`
+        // ASCII-only raw-byte scan of leading 2 KiB for `<meta charset=...>` or `<meta http-equiv="content-type" content="...; charset=...">`
         let ascii = String(bytes: prefixData.map { $0 < 0x80 ? $0 : 0x20 }, encoding: .ascii) ?? ""
         let lower = ascii.lowercased()
         var cursor = lower.startIndex
@@ -1295,7 +1394,16 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
         while let metaStart = lower.range(of: "<meta", range: cursor..<lower.endIndex) {
             guard let tagEnd = lower[metaStart.upperBound...].firstIndex(of: ">") else { break }
             let tagSlice = lower[metaStart.upperBound..<tagEnd]
-            if let charsetRange = tagSlice.range(of: "charset") {
+            let isContentTypeMeta = tagSlice.contains("http-equiv") && tagSlice.contains("content-type")
+            // Avoid matching arbitrary `<meta name="description" content="charset=iso-8859-1">` (`Ponytail-M8`).
+            let hasStandaloneCharsetAttr: Bool = {
+                guard let contentRange = tagSlice.range(of: "content") else { return true }
+                guard let charsetRange = tagSlice.range(of: "charset") else { return false }
+                return charsetRange.lowerBound < contentRange.lowerBound
+            }()
+
+            if (isContentTypeMeta || hasStandaloneCharsetAttr),
+               let charsetRange = tagSlice.range(of: "charset") {
                 var after = tagSlice[charsetRange.upperBound...].drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" })
                 if after.first == "=" {
                     after = after.dropFirst().drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" })
@@ -1324,8 +1432,10 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
             var terminalError: URLImportError?
             var activeMaxBytes: Int
             var isRedirectResponse = false
+            var hasCompletedBinarySniff = false
             var observedDirectRemoteAddresses: [String?] = []
             var observedAnyNonProxyNetworkLoad = false
+            var observedProxyNetworkLoad = false
             var continuation: CheckedContinuation<HopResult, Error>?
             var activeTask: URLSessionDataTask?
             var isCancelled = false
@@ -1429,6 +1539,16 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
 
             let status = http.statusCode
 
+            // Handle 3xx redirects cleanly without downloading redirect body or setting a fatal terminalError (`SEC-B1`).
+            if (300...399).contains(status) {
+                state.withLock { s in
+                    s.httpResponse = http
+                    s.isRedirectResponse = true
+                }
+                completionHandler(.cancel)
+                return
+            }
+
             // For non-2xx statuses: cancel with 0 bytes except 403/503 (capped at 64 KiB for bot/paywall detection).
             if !(200...299).contains(status) {
                 if status == 403 || status == 503 {
@@ -1454,14 +1574,20 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
             // Reject disallowed Content-Type before downloading body bytes.
             if let mime = URLSessionWebArticleFetcher.rawMIMEType(from: http),
                !URLSessionWebArticleFetcher.isAllowedMIME(mime) {
-                state.withLock { $0.terminalError = .unsupportedContentType(mime) }
+                state.withLock { s in
+                    s.httpResponse = http
+                    s.terminalError = .unsupportedContentType(mime)
+                }
                 completionHandler(.cancel)
                 return
             }
 
             // Reject declared Content-Length > 4 MiB immediately (ignore unknown `-1`).
             if http.expectedContentLength > 0 && http.expectedContentLength > Int64(maxBodyBytes) {
-                state.withLock { $0.terminalError = .responseTooLarge(maxBytes: maxBodyBytes) }
+                state.withLock { s in
+                    s.httpResponse = http
+                    s.terminalError = .responseTooLarge(maxBytes: maxBodyBytes)
+                }
                 completionHandler(.cancel)
                 return
             }
@@ -1482,6 +1608,10 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
 
         nonisolated func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             let shouldCancel: Bool = state.withLock { s in
+                // Do not mutate state for queued chunks arriving after an early abort (`m-2`).
+                if s.terminalError != nil || s.isCancelled {
+                    return true
+                }
                 let limit = s.activeMaxBytes
                 // For 403/503 error snippets, cap silently at 64 KiB without throwing responseTooLarge.
                 if let status = s.httpResponse?.statusCode, (status == 403 || status == 503) {
@@ -1495,15 +1625,16 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
                     s.terminalError = .responseTooLarge(maxBytes: maxBodyBytes)
                     return true
                 }
-                // Early binary magic check on first chunk when MIME was absent (`SEC-5`).
-                let wasEmpty = s.receivedData.isEmpty
                 s.receivedData.append(data)
-                if wasEmpty,
-                   let http = s.httpResponse,
-                   URLSessionWebArticleFetcher.rawMIMEType(from: http) == nil,
-                   let binaryMIME = URLSessionWebArticleFetcher.looksLikeBinaryPayload(s.receivedData) {
-                    s.terminalError = .unsupportedContentType(binaryMIME)
-                    return true
+                // Early multi-chunk binary magic sniff across the first 512 bytes regardless of Content-Type (`SEC-5`, `m-2`).
+                if !s.hasCompletedBinarySniff {
+                    if let binaryMIME = URLSessionWebArticleFetcher.looksLikeBinaryPayload(s.receivedData) {
+                        s.terminalError = .unsupportedContentType(binaryMIME)
+                        return true
+                    }
+                    if s.receivedData.count >= 512 {
+                        s.hasCompletedBinarySniff = true
+                    }
                 }
                 return false
             }
@@ -1517,20 +1648,31 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
             task: URLSessionTask,
             didFinishCollecting metrics: URLSessionTaskMetrics
         ) {
-            // Extract strictly Sendable primitives BEFORE acquiring OSAllocatedUnfairLock (`MNT-3`).
-            var directAddresses: [String?] = []
+            // Extract strictly Sendable immutable primitives BEFORE acquiring OSAllocatedUnfairLock (`MNT-3`).
+            var collectedDirectAddresses: [String?] = []
             var sawNonProxyNetworkLoad = false
+            var sawProxyNetworkLoad = false
             for tx in metrics.transactionMetrics {
                 guard tx.resourceFetchType == .networkLoad else { continue }
-                if !tx.isProxyConnection {
+                if tx.isProxyConnection {
+                    sawProxyNetworkLoad = true
+                } else {
                     sawNonProxyNetworkLoad = true
-                    directAddresses.append(tx.remoteAddress)
+                    collectedDirectAddresses.append(tx.remoteAddress)
                 }
             }
-            guard sawNonProxyNetworkLoad else { return }
+            guard sawNonProxyNetworkLoad || sawProxyNetworkLoad else { return }
+            let immutableDirectAddresses = collectedDirectAddresses
+            let immutableSawNonProxy = sawNonProxyNetworkLoad
+            let immutableSawProxy = sawProxyNetworkLoad
             state.withLock { s in
-                s.observedAnyNonProxyNetworkLoad = true
-                s.observedDirectRemoteAddresses.append(contentsOf: directAddresses)
+                if immutableSawNonProxy {
+                    s.observedAnyNonProxyNetworkLoad = true
+                    s.observedDirectRemoteAddresses.append(contentsOf: immutableDirectAddresses)
+                }
+                if immutableSawProxy {
+                    s.observedProxyNetworkLoad = true
+                }
             }
         }
 
@@ -1544,6 +1686,7 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
                 isRedirect: Bool,
                 isCancelled: Bool,
                 sawNonProxyLoad: Bool,
+                sawProxyLoad: Bool,
                 directAddresses: [String?]
             )? = state.withLock { s in
                 guard !s.hasCompleted, let cont = s.continuation else { return nil }
@@ -1558,34 +1701,21 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
                     s.isRedirectResponse,
                     s.isCancelled,
                     s.observedAnyNonProxyNetworkLoad,
+                    s.observedProxyNetworkLoad,
                     s.observedDirectRemoteAddresses
                 )
             }
             guard let snapshot else { return }
 
-            // Preserve explicit terminal errors recorded before calling `dataTask.cancel()` (`FM-3`).
-            if let forcedError = snapshot.forcedError {
-                snapshot.cont.resume(throwing: forcedError)
+            // 1. Honor explicit user/task cancellation immediately.
+            if snapshot.isCancelled {
+                snapshot.cont.resume(throwing: CancellationError())
                 return
             }
 
-            // On 403/503 snippet truncation we deliberately cancelled after 64 KiB; return the captured response.
-            if let http = snapshot.response, (http.statusCode == 403 || http.statusCode == 503), !snapshot.isCancelled {
-                snapshot.cont.resume(returning: HopResult(data: snapshot.data, response: http))
-                return
-            }
-
-            if let error {
-                let nsError = error as NSError
-                if snapshot.isCancelled || (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) {
-                    snapshot.cont.resume(throwing: CancellationError())
-                } else {
-                    snapshot.cont.resume(throwing: Self.mapURLError(nsError))
-                }
-                return
-            }
-
-            // Fail-closed TOCTOU DNS-rebinding verification on non-proxy loads (`SEC-2`, `FM-1`).
+            // 2. Fail-closed TOCTOU DNS-rebinding & proxy verification MUST run BEFORE inspecting
+            //    any HTTP status, redirect, 403/503 snippet, or error so rebound private IPs cannot
+            //    leak internal status codes or act as a port/HTTP oracle (`SEC-B1`, `SEC-B2`).
             if !allowEmptyRemoteAddressMetricsForTesting {
                 if snapshot.sawNonProxyLoad {
                     for remoteOpt in snapshot.directAddresses {
@@ -1594,11 +1724,48 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
                             return
                         }
                     }
-                } else if !usesSystemProxy {
-                    // Direct connection expected but no verified public remoteAddress was collected -> fail closed.
-                    snapshot.cont.resume(throwing: URLImportError.privateOrBlockedHost)
+                } else if snapshot.response != nil || snapshot.forcedError != nil {
+                    // Require confirmed static proxy usage when no verified direct public remoteAddress exists.
+                    guard usesSystemProxy && snapshot.sawProxyLoad else {
+                        snapshot.cont.resume(throwing: URLImportError.privateOrBlockedHost)
+                        return
+                    }
+                }
+            }
+
+            // 3. Return verified 3xx redirect responses cleanly to the outer single-hop loop (`SEC-B1`).
+            if snapshot.isRedirect, let http = snapshot.response {
+                snapshot.cont.resume(returning: HopResult(data: Data(), response: http))
+                return
+            }
+
+            // 4. Preserve explicit terminal errors recorded before calling `dataTask.cancel()` (`FM-3`).
+            if let forcedError = snapshot.forcedError {
+                snapshot.cont.resume(throwing: forcedError)
+                return
+            }
+
+            // 5. On 403/503 snippet truncation we deliberately cancelled after 64 KiB; return the captured response.
+            if let http = snapshot.response, (http.statusCode == 403 || http.statusCode == 503) {
+                let isNormalOrIntentionalCancel: Bool = {
+                    guard let error else { return true }
+                    let nsError = error as NSError
+                    return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+                }()
+                if isNormalOrIntentionalCancel {
+                    snapshot.cont.resume(returning: HopResult(data: snapshot.data, response: http))
                     return
                 }
+            }
+
+            if let error {
+                let nsError = error as NSError
+                if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+                    snapshot.cont.resume(throwing: CancellationError())
+                } else {
+                    snapshot.cont.resume(throwing: Self.mapURLError(nsError))
+                }
+                return
             }
 
             guard let response = snapshot.response else {
@@ -1637,7 +1804,7 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
                  NSURLErrorRedirectToNonExistentLocation:
                 return .tooManyRedirects
             default:
-                return .networkFailure("Could not connect to this website (\(nsError.localizedDescription)).")
+                return .networkFailure("Could not connect to this website. Check the link and try again.")
             }
         }
     }

@@ -46,7 +46,8 @@ struct RootView: View {
     @State private var dropImportError: String? = nil
     @State private var openStudioRemoteAfterSheetDismiss = false
     @State private var openRambleAfterQuickComposerDismiss = false
-    @State private var openURLImporterAfterSheetDismiss = false
+    @State private var openURLImporterAfterLibraryDismiss = false
+    @State private var openURLImporterAfterQuickComposerDismiss = false
     @State private var openQuickComposerAfterURLImporterDismiss = false
     @State private var urlImportSessionID = UUID()
     @State private var pendingRamblePresetID: CreatorPresetID?
@@ -623,8 +624,8 @@ struct RootView: View {
                 if openStudioRemoteAfterSheetDismiss {
                     openStudioRemoteAfterSheetDismiss = false
                     model.isShowingStudioRemote = true
-                } else if openURLImporterAfterSheetDismiss {
-                    openURLImporterAfterSheetDismiss = false
+                } else if openURLImporterAfterLibraryDismiss {
+                    openURLImporterAfterLibraryDismiss = false
                     openURLImporterSheet(
                         initialURL: model.pendingImportURLString,
                         folderID: model.pendingImportFolderID
@@ -639,7 +640,7 @@ struct RootView: View {
                     onImportFromURL: { folderID in
                         model.pendingImportURLString = ""
                         model.pendingImportFolderID = folderID
-                        openURLImporterAfterSheetDismiss = true
+                        openURLImporterAfterLibraryDismiss = true
                     }
                 )
             }
@@ -650,8 +651,8 @@ struct RootView: View {
                         presetID: pendingRamblePresetID,
                         initialText: pendingRambleInitialText
                     )
-                } else if openURLImporterAfterSheetDismiss {
-                    openURLImporterAfterSheetDismiss = false
+                } else if openURLImporterAfterQuickComposerDismiss {
+                    openURLImporterAfterQuickComposerDismiss = false
                     openURLImporterSheet(
                         initialURL: model.pendingImportURLString,
                         folderID: model.pendingImportFolderID
@@ -668,7 +669,7 @@ struct RootView: View {
                     onImportFromURL: { initialURL, folderID in
                         model.pendingImportURLString = initialURL ?? ""
                         model.pendingImportFolderID = folderID
-                        openURLImporterAfterSheetDismiss = true
+                        openURLImporterAfterQuickComposerDismiss = true
                     }
                 )
                 .presentationDetents([.medium, .large])
@@ -1820,10 +1821,22 @@ struct RootView: View {
 
     private func openURLImporterSheet(initialURL: String, folderID: UUID?) {
         guard !model.isShowingSession,
+              !model.isShowingURLImporter,
               !model.isShowingRambleSheet,
               !model.isShowingRehearsalStudio,
               !model.isShowingVoiceoverStudio,
-              !model.isShowingPronunciationEditor else { return }
+              !model.isShowingPronunciationEditor,
+              !model.isShowingSettings,
+              !model.isShowingOnboarding,
+              !model.isShowingStudioRemote,
+              !model.isShowingSnippetsSheet,
+              !isShowingExpandedScriptEditor,
+              !isShowingPaceCalibration,
+              !isShowingSpeakabilitySheet else {
+            model.pendingImportURLString = ""
+            model.pendingImportFolderID = nil
+            return
+        }
         tableRead.stop()
         isInlineScriptEditorFocused = false
         isShowingSpeakabilitySheet = false

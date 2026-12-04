@@ -115,8 +115,10 @@ nonisolated enum HTMLReadabilityExtractor {
             case .paragraph(let text):
                 let clean = WebTextSanitizer.sanitize(text).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !clean.isEmpty else { continue }
-                blocks.append(.paragraph([StyledTextSegment(text: clean, isBold: false)]))
-                wordCount += countWords(clean)
+                let segments = parseMarkdownBoldSegments(clean)
+                guard !segments.isEmpty else { continue }
+                blocks.append(.paragraph(segments))
+                wordCount += countWords(segments.map(\.text).joined())
             }
         }
 
@@ -134,6 +136,32 @@ nonisolated enum HTMLReadabilityExtractor {
             isLikelyTruncatedByPaywall: false,
             detectedWordCount: wordCount
         )
+    }
+
+    private static func parseMarkdownBoldSegments(_ text: String) -> [StyledTextSegment] {
+        guard text.contains("**") else {
+            return [StyledTextSegment(text: text, isBold: false)]
+        }
+        var segments: [StyledTextSegment] = []
+        var cursor = text.startIndex
+        while let openRange = text.range(of: "**", range: cursor..<text.endIndex) {
+            if let closeRange = text.range(of: "**", range: openRange.upperBound..<text.endIndex) {
+                if openRange.lowerBound > cursor {
+                    segments.append(StyledTextSegment(text: String(text[cursor..<openRange.lowerBound]), isBold: false))
+                }
+                let boldText = String(text[openRange.upperBound..<closeRange.lowerBound])
+                if !boldText.isEmpty {
+                    segments.append(StyledTextSegment(text: boldText, isBold: true))
+                }
+                cursor = closeRange.upperBound
+            } else {
+                break
+            }
+        }
+        if cursor < text.endIndex {
+            segments.append(StyledTextSegment(text: String(text[cursor..<text.endIndex]), isBold: false))
+        }
+        return segments
     }
 
     static func extractPlainText(
@@ -220,10 +248,12 @@ nonisolated enum HTMLReadabilityExtractor {
             }
         }
 
-        // Detect paywalls, login walls, and JS-only SPA shells (`COR-5`).
+        // Detect paywalls, login walls, and JS-only SPA shells (`COR-5`, `B-6`).
+        let hasPaywallGateCopy = containsPaywallGateCopy(parsed.bodyTextSample)
+            || containsPaywallGateCopy(parsed.bodyTailSample)
         let hasPaywallSignal = jsonLD.isAccessibleForFree == false
             || parsed.hasPaywallMarkerNode
-            || containsPaywallGateCopy(parsed.bodyTextSample)
+            || hasPaywallGateCopy
 
         if extracted.wordCount < 40 {
             if parsed.hasVisiblePasswordInput || hasPaywallSignal {
@@ -232,7 +262,9 @@ nonisolated enum HTMLReadabilityExtractor {
             if parsed.hasSPAShellRoot && parsed.scriptTagCount > 0 {
                 throw URLImportError.javascriptRequired
             }
-            throw URLImportError.noReadableContent
+            if extracted.wordCount < 10 {
+                throw URLImportError.noReadableContent
+            }
         }
 
         if extracted.wordCount < 80 && parsed.hasVisiblePasswordInput {
@@ -243,11 +275,7 @@ nonisolated enum HTMLReadabilityExtractor {
             throw URLImportError.paywalledOrLoginRequired
         }
 
-        let likelyTruncated = hasPaywallSignal && (
-            parsed.hasPaywallMarkerNode
-            || containsPaywallGateCopy(parsed.bodyTextSample)
-            || jsonLD.isAccessibleForFree == false
-        )
+        let likelyTruncated = hasPaywallSignal
 
         let finalTitle = resolveFinalTitle(
             articleH1: extracted.firstArticleH1,
@@ -346,6 +374,7 @@ nonisolated enum HTMLReadabilityExtractor {
         var hasSPAShellRoot: Bool
         var scriptTagCount: Int
         var bodyTextSample: String
+        var bodyTailSample: String
     }
 
     private nonisolated struct NodeStats: Sendable {
@@ -387,6 +416,10 @@ nonisolated enum HTMLReadabilityExtractor {
         "div", "span", "a", "p", "iframe", "script", "section", "aside", "header", "footer", "nav", "i", "b", "strong", "em",
     ]
 
+    private static let chromeContainerTags: Set<String> = [
+        "nav", "header", "footer", "aside", "dialog",
+    ]
+
     private static func parseHTMLToFlatArena(_ html: String) -> ParsedHTMLArena {
         let bytes = Array(html.utf8)
         let n = bytes.count
@@ -394,6 +427,7 @@ nonisolated enum HTMLReadabilityExtractor {
         var nodes: [DOMNode] = [DOMNode(kind: .document, parent: -1)]
         nodes.reserveCapacity(min(8_192, max(256, n / 40)))
         var openStack: [Int] = [0]
+        var chromeFlagStack: [Bool] = [false]
         var overflowDepth = 0
 
         var bodyIndex: Int? = nil
@@ -407,8 +441,11 @@ nonisolated enum HTMLReadabilityExtractor {
         var hasSPAShellRoot = false
         var scriptTagCount = 0
         var bodyTextSample = ""
+        var bodyTailChunks: [String] = []
+        var bodyTailBytes = 0
         var inBody = false
         var hiddenDepth = 0
+        var chromeDepth = 0
 
         // Foreign / template skip counter (`COR-2`): prevents `<svg/>` from swallowing page or burning DOM budget.
         var skipContainerTag: String? = nil
@@ -427,9 +464,21 @@ nonisolated enum HTMLReadabilityExtractor {
             let decoded = decodeHTMLEntities(rawString)
             guard !decoded.isEmpty else { return }
 
-            if inBody && hiddenDepth == 0 && bodyTextSample.count < 8_192 {
-                bodyTextSample.append(decoded)
-                bodyTextSample.append(" ")
+            if inBody && hiddenDepth == 0 {
+                if bodyTextSample.utf8.count < 8_192 {
+                    let remaining = 8_192 - bodyTextSample.utf8.count
+                    bodyTextSample.append(WebTextSanitizer.truncateToUTF8Bytes(decoded, maxBytes: remaining))
+                    bodyTextSample.append(" ")
+                }
+                // Maintain a bounded ~4 KiB tail window so paywall gates at the bottom of long previews are detected.
+                let tailSlice = decoded.utf8.count > 1_024
+                    ? String(decoded.suffix(512))
+                    : decoded
+                bodyTailChunks.append(tailSlice)
+                bodyTailBytes += tailSlice.utf8.count
+                while bodyTailBytes > 4_096 && bodyTailChunks.count > 1 {
+                    bodyTailBytes -= bodyTailChunks.removeFirst().utf8.count
+                }
             }
 
             let parent = currentParent()
@@ -441,6 +490,9 @@ nonisolated enum HTMLReadabilityExtractor {
         func popOpenNode() {
             guard openStack.count > 1 else { return }
             let popped = openStack.removeLast()
+            if chromeFlagStack.count > 1, chromeFlagStack.removeLast(), chromeDepth > 0 {
+                chromeDepth -= 1
+            }
             if nodes[popped].isHidden && hiddenDepth > 0 {
                 hiddenDepth -= 1
             }
@@ -610,12 +662,14 @@ nonisolated enum HTMLReadabilityExtractor {
                     continue
                 }
 
-                // Attribute name
+                // Attribute name (bounded to 64 bytes to prevent pathological long-attr allocation, `m-2`)
                 let attrNameStart = j
                 while j < n && !isASCIIWhitespace(bytes[j]) && bytes[j] != 0x3D && bytes[j] != 0x3E && bytes[j] != 0x2F {
                     j += 1
                 }
-                let attrName = asciiLowercasedString(bytes[attrNameStart..<j])
+                let attrName = (j - attrNameStart) <= 64
+                    ? asciiLowercasedString(bytes[attrNameStart..<j])
+                    : ""
                 while j < n && isASCIIWhitespace(bytes[j]) { j += 1 }
 
                 var attrVal = ""
@@ -732,22 +786,31 @@ nonisolated enum HTMLReadabilityExtractor {
                 continue
             }
 
+            let idVal = attrs["id"] ?? ""
+            let classVal = attrs["class"] ?? ""
+            let roleVal = (attrs["role"] ?? "").lowercased()
             let elementHidden = isElementHidden(attrs: attrs)
             let isCurrentlyHidden = hiddenDepth > 0 || elementHidden
+            let isPaywallElement = hasPaywallClassOrID(id: idVal, classAttr: classVal)
+            let isElementChrome = !isPaywallElement && (
+                chromeContainerTags.contains(tagName)
+                || prunedRoles.contains(roleVal)
+                || splitIdentifierTokens(classVal).contains(where: { $0 == "modal" || $0 == "hidden" || $0 == "popup" })
+            )
 
+            // Ignore password inputs inside site chrome (e.g. header login dropdowns / hidden modals) (`Ponytail-M6`).
             if tagName == "input",
                let inputType = attrs["type"]?.lowercased(),
                inputType == "password",
-               !isCurrentlyHidden {
+               !isCurrentlyHidden,
+               chromeDepth == 0 {
                 hasVisiblePasswordInput = true
             }
 
-            let idVal = attrs["id"] ?? ""
-            let classVal = attrs["class"] ?? ""
             if idVal == "root" || idVal == "__next" || idVal == "app" || idVal == "__nuxt" {
                 hasSPAShellRoot = true
             }
-            if !isCurrentlyHidden && hasPaywallClassOrID(id: idVal, classAttr: classVal) {
+            if !isCurrentlyHidden && chromeDepth == 0 && isPaywallElement {
                 hasPaywallMarkerNode = true
             }
 
@@ -780,7 +843,7 @@ nonisolated enum HTMLReadabilityExtractor {
             var node = DOMNode(kind: .element(tag: tagName), parent: parent)
             node.idAttr = idVal
             node.classAttr = classVal
-            node.roleAttr = (attrs["role"] ?? "").lowercased()
+            node.roleAttr = roleVal
             node.isHidden = elementHidden
             node.isAnchor = (tagName == "a")
             node.attrs = attrs
@@ -796,6 +859,10 @@ nonisolated enum HTMLReadabilityExtractor {
 
             if !isVoid {
                 openStack.append(nodeIndex)
+                chromeFlagStack.append(isElementChrome)
+                if isElementChrome {
+                    chromeDepth += 1
+                }
                 if elementHidden {
                     hiddenDepth += 1
                 }
@@ -813,7 +880,8 @@ nonisolated enum HTMLReadabilityExtractor {
             hasPaywallMarkerNode: hasPaywallMarkerNode,
             hasSPAShellRoot: hasSPAShellRoot,
             scriptTagCount: scriptTagCount,
-            bodyTextSample: bodyTextSample
+            bodyTextSample: bodyTextSample,
+            bodyTailSample: bodyTailChunks.joined(separator: " ")
         )
     }
 
@@ -1062,7 +1130,7 @@ nonisolated enum HTMLReadabilityExtractor {
             for sep in separators {
                 if let range = trimmed.range(of: sep, options: .backwards) {
                     let suffix = trimmed[range.upperBound...].trimmingCharacters(in: .whitespaces)
-                    if suffix.lowercased().contains(lowerSite) || lowerSite.contains(suffix.lowercased()) {
+                    if suffix.lowercased().contains(lowerSite) || (suffix.count >= 2 && lowerSite.contains(suffix.lowercased())) {
                         let prefix = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
                         if prefix.count >= 4 { return prefix }
                     }
@@ -1173,14 +1241,19 @@ nonisolated enum HTMLReadabilityExtractor {
 
         // Score candidate containers across `<article>`, `<main>`, `<section>`, `<div>`, `<td>`, `<tr>`, `<table>`, `<body>`.
         var scores: [Int: Double] = [:]
-        var visitStack: [Int] = [rootIdx]
+        var visitStack: [(idx: Int, insideBlockquote: Bool)] = [(rootIdx, false)]
 
-        while let idx = visitStack.popLast() {
+        while let item = visitStack.popLast() {
+            let idx = item.idx
             if isPruned[idx] { continue }
             let node = nodes[idx]
+            let isBQ = node.tagName == "blockquote"
+            let nextInsideBQ = item.insideBlockquote || isBQ
             if let tag = node.tagName {
-                if tag == "p" || tag == "blockquote" || tag == "li" || isTextHeavyDivOrCell(idx: idx, nodes: nodes, isPruned: isPruned) {
-                    let text = directVisibleText(of: idx, nodes: nodes, isPruned: isPruned)
+                let shouldScoreBlockquote = isBQ && !item.insideBlockquote
+                if tag == "p" || shouldScoreBlockquote || tag == "li" || isTextHeavyDivOrCell(idx: idx, nodes: nodes, isPruned: isPruned) {
+                    // Bound visible-text extraction to 2,048 chars during scoring to prevent O(depth * N) amplification (`SEC-M3`).
+                    let text = directVisibleText(of: idx, nodes: nodes, isPruned: isPruned, maxChars: 2_048)
                     let trimmedLen = text.count
                     if trimmedLen >= 25 {
                         let commas = text.reduce(0) { $0 + (($1 == "," || $1 == "、" || $1 == "，" || $1 == ";") ? 1 : 0) }
@@ -1200,7 +1273,7 @@ nonisolated enum HTMLReadabilityExtractor {
                 }
             }
             for child in node.children.reversed() {
-                visitStack.append(child)
+                visitStack.append((child, nextInsideBQ))
             }
         }
 
@@ -1224,11 +1297,13 @@ nonisolated enum HTMLReadabilityExtractor {
             bestContainer = findSemanticFallback(from: rootIdx, nodes: nodes, isPruned: isPruned) ?? rootIdx
         }
 
-        // Include qualifying sibling containers (multi-section press releases & newsletter `<tr>` rows, `COR-4`).
+        // Include qualifying sibling containers using raw-to-raw score comparison so newsletter `<tr>`
+        // rows and multi-section press releases aren't starved by semantic bonuses (`Ponytail-M4`).
+        let winnerRawScore = scores[bestContainer] ?? 1.0
         let selectedRoots = collectWinningRoots(
             winner: bestContainer,
             scores: scores,
-            bestScore: max(1.0, bestScore),
+            winnerRawScore: max(1.0, winnerRawScore),
             nodes: nodes,
             stats: stats,
             isPruned: isPruned
@@ -1275,7 +1350,8 @@ nonisolated enum HTMLReadabilityExtractor {
         "nav", "navbar", "navigation", "menu", "sidebar", "footer", "breadcrumb", "breadcrumbs",
         "cookie", "consent", "gdpr", "banner", "promo", "sponsor", "sponsored", "advert", "advertisement",
         "ad", "ads", "social", "share", "sharing", "related", "recommended", "trending", "popular",
-        "newsletter", "subscribe", "signup", "comment", "comments", "disqus", "outbrain", "taboola",
+        "newsletter-signup", "newsletter-box", "newsletter-form", "newsletter-cta",
+        "subscribe", "signup", "comment", "comments", "disqus", "outbrain", "taboola",
         "modal", "popup", "overlay", "toast", "author-bio", "pagination", "pager", "skip-link", "paywall",
         "regwall", "metered", "piano",
     ]
@@ -1344,15 +1420,29 @@ nonisolated enum HTMLReadabilityExtractor {
         return hasNegative && !hasPositive
     }
 
+    private static let paywallExactTokens: Set<String> = [
+        "paywall", "paywall-gate", "paywall-banner", "paywall-overlay", "paywall-container",
+        "subscribe-wall", "subscriber-only", "regwall", "signin-wall",
+        "member-only", "locked-content", "substack-paywall", "piano-offer", "metered-content",
+    ]
+
     private static func hasPaywallClassOrID(id: String, classAttr: String) -> Bool {
-        let combined = "\(id) \(classAttr)".lowercased()
+        let combined = "\(id) \(classAttr)"
         guard !combined.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
-        let markers = [
-            "paywall", "subscribe-wall", "subscriber-only", "regwall",
-            "signin-wall", "member-only", "locked-content", "substack-paywall",
-            "piano-offer", "metered-content",
-        ]
-        return markers.contains { combined.contains($0) }
+        let tokens = splitIdentifierTokens(combined)
+        for token in tokens {
+            if stateTokenPrefixes.contains(where: { token.hasPrefix($0) }) {
+                continue
+            }
+            if paywallExactTokens.contains(token) {
+                return true
+            }
+            // Match `-paywall` / `paywall-gate` / `paywall-cta` / `regwall` without matching prose IDs like `paywall-architecture`.
+            if token.hasSuffix("-paywall") || token.hasSuffix("-regwall") || token.hasPrefix("paywall-gate") || token.hasPrefix("paywall-cta") || token.hasPrefix("paywall-modal") {
+                return true
+            }
+        }
+        return false
     }
 
     private static func splitIdentifierTokens(_ raw: String) -> [String] {
@@ -1393,35 +1483,51 @@ nonisolated enum HTMLReadabilityExtractor {
         return weight
     }
 
+    private static let blockChildTagsForDivOrCell: Set<String> = [
+        "p", "div", "article", "section", "table", "tr", "td", "th", "tbody", "thead", "tfoot",
+        "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "dl", "blockquote", "figure",
+        "header", "footer", "aside", "nav", "hr", "pre",
+    ]
+
     private static func isTextHeavyDivOrCell(idx: Int, nodes: [DOMNode], isPruned: [Bool]) -> Bool {
         guard let tag = nodes[idx].tagName, (tag == "div" || tag == "td") else { return false }
-        var hasDirectText = false
+        var visibleChars = 0
         for child in nodes[idx].children {
             if isPruned[child] { continue }
             switch nodes[child].kind {
             case .text(let s):
-                if s.trimmingCharacters(in: .whitespacesAndNewlines).count >= 25 {
-                    hasDirectText = true
-                }
+                visibleChars += s.trimmingCharacters(in: .whitespacesAndNewlines).count
             case .element(let childTag):
-                if childTag == "p" || childTag == "div" || childTag == "article" || childTag == "section" || childTag == "table" {
+                if blockChildTagsForDivOrCell.contains(childTag) {
                     return false
+                }
+                if visibleChars < 25 {
+                    visibleChars += directVisibleText(of: child, nodes: nodes, isPruned: isPruned, maxChars: 64).count
                 }
             case .document:
                 break
             }
         }
-        return hasDirectText
+        return visibleChars >= 25
     }
 
-    private static func directVisibleText(of idx: Int, nodes: [DOMNode], isPruned: [Bool]) -> String {
+    private static func directVisibleText(
+        of idx: Int,
+        nodes: [DOMNode],
+        isPruned: [Bool],
+        maxChars: Int = 8_192
+    ) -> String {
         var out = ""
+        out.reserveCapacity(min(256, maxChars))
         var stack: [Int] = [idx]
         while let cur = stack.popLast() {
             if isPruned[cur] { continue }
             switch nodes[cur].kind {
             case .text(let s):
                 out.append(s)
+                if out.count >= maxChars {
+                    return collapseInlineWhitespace(String(out.prefix(maxChars))).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
             case .element, .document:
                 for child in nodes[cur].children.reversed() {
                     stack.append(child)
@@ -1458,7 +1564,7 @@ nonisolated enum HTMLReadabilityExtractor {
     private static func collectWinningRoots(
         winner: Int,
         scores: [Int: Double],
-        bestScore: Double,
+        winnerRawScore: Double,
         nodes: [DOMNode],
         stats: [NodeStats],
         isPruned: [Bool]
@@ -1466,12 +1572,12 @@ nonisolated enum HTMLReadabilityExtractor {
         let parent = nodes[winner].parent
         guard parent >= 0 else { return [winner] }
         let winnerTag = nodes[winner].tagName
-        // For newsletter `<td>` winners inside a `<tr>`, step up to sibling `<tr>`s in the layout table (`COR-4`).
+        // For newsletter `<td>` winners inside a `<tr>`, step up to sibling `<tr>`s in the layout table (`COR-4`, `Ponytail-M4`).
         if winnerTag == "td",
            nodes[parent].tagName == "tr",
            nodes[parent].parent >= 0 {
             let tableParent = nodes[parent].parent
-            let threshold = max(10.0, bestScore * 0.20)
+            let threshold = max(2.0, winnerRawScore * 0.20)
             var qualifyingRows: [Int] = []
             for siblingRow in nodes[tableParent].children {
                 guard !isPruned[siblingRow], nodes[siblingRow].tagName == "tr" else { continue }
@@ -1479,7 +1585,7 @@ nonisolated enum HTMLReadabilityExtractor {
                     qualifyingRows.append(siblingRow)
                     continue
                 }
-                let rowScore = scores[siblingRow] ?? nodes[siblingRow].children.compactMap({ scores[$0] }).max() ?? 0
+                let rowScore = max(scores[siblingRow] ?? 0, nodes[siblingRow].children.compactMap({ scores[$0] }).max() ?? 0)
                 if rowScore >= threshold && stats[siblingRow].linkDensity < 0.45 && stats[siblingRow].textChars >= 40 {
                     qualifyingRows.append(siblingRow)
                 }
@@ -1487,9 +1593,9 @@ nonisolated enum HTMLReadabilityExtractor {
             if !qualifyingRows.isEmpty { return qualifyingRows }
         }
 
-        // Multi-section press releases / release notes: merge high-scoring sibling `<section>`/`<div>` containers.
+        // Multi-section press releases / release notes: merge qualifying sibling `<section>`/`<div>` containers.
         if winnerTag == "section" || winnerTag == "div" {
-            let threshold = max(10.0, bestScore * 0.25)
+            let threshold = max(2.0, winnerRawScore * 0.25)
             var result: [Int] = []
             for sibling in nodes[parent].children {
                 guard !isPruned[sibling], nodes[sibling].tagName == winnerTag else { continue }
@@ -1545,10 +1651,19 @@ nonisolated enum HTMLReadabilityExtractor {
                 continue
             }
 
-            // Skip photo-credit `<figcaption>` noise (`COR-8`).
+            // Skip photo-credit `<figcaption>` noise (`COR-8`), but emit substantive direct caption prose.
             if tag == "figcaption" {
                 let caption = extractInlinePlainText(from: idx, nodes: nodes, isPruned: isPruned)
                 if looksLikePhotoCreditCaption(caption) {
+                    continue
+                }
+                let hasParagraphChild = node.children.contains { nodes[$0].tagName == "p" }
+                if !hasParagraphChild {
+                    let cleanCaption = WebTextSanitizer.sanitize(collapseInlineWhitespace(caption))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if cleanCaption.count >= 25 {
+                        blocks.append(.paragraph([StyledTextSegment(text: cleanCaption, isBold: false)]))
+                    }
                     continue
                 }
             }
@@ -1721,9 +1836,9 @@ nonisolated enum HTMLReadabilityExtractor {
                     consecutiveBRs += 1
                     continue
                 }
-                // Strip inline `<sup>` footnote citations like `[1]`, `[a]`, `[citation needed]` (`COR-1`).
+                // Strip inline `<sup>` footnote citations like `[1]`, `[a]`, `[citation needed]` (`COR-1`, `SEC-M3`).
                 if tag == "sup" {
-                    let supText = directVisibleText(of: item.idx, nodes: nodes, isPruned: isPruned)
+                    let supText = directVisibleText(of: item.idx, nodes: nodes, isPruned: isPruned, maxChars: 64)
                     if looksLikeFootnoteCitation(supText) {
                         continue
                     }
@@ -1853,14 +1968,41 @@ nonisolated enum HTMLReadabilityExtractor {
         var out: [UInt8] = []
         out.reserveCapacity(n)
         var i = 0
+        var inInlineCode = false
+        var inCodeFence = false
+
         while i < n {
-            if bytes[i] == 0x3C /* '<' */ {
+            // Respect Markdown fenced code blocks (```) and inline backticks (`<script>`).
+            if bytes[i] == 0x60 /* '`' */ {
+                if !inInlineCode && i + 2 < n && bytes[i + 1] == 0x60 && bytes[i + 2] == 0x60 {
+                    inCodeFence.toggle()
+                    out.append(0x60); out.append(0x60); out.append(0x60)
+                    i += 3
+                    continue
+                }
+                if !inCodeFence {
+                    inInlineCode.toggle()
+                }
+                out.append(0x60)
+                i += 1
+                continue
+            }
+            if bytes[i] == 0x0A {
+                inInlineCode = false
+            }
+
+            if !inCodeFence && !inInlineCode && bytes[i] == 0x3C /* '<' */ {
                 if let tag = matchRawTagOpener(bytes: bytes, at: i, names: ["script", "style"]) {
+                    if tag.selfClosing {
+                        i = tag.afterOpenOffset
+                        continue
+                    }
                     if let closePos = findRawTextClosingTag(bytes: bytes, from: tag.afterOpenOffset, tagName: tag.name) {
                         i = closePos.afterCloseOffset
                         continue
                     } else {
-                        break
+                        i = tag.afterOpenOffset
+                        continue
                     }
                 }
             }
@@ -1870,7 +2012,7 @@ nonisolated enum HTMLReadabilityExtractor {
         return String(decoding: out, as: UTF8.self)
     }
 
-    private static func matchRawTagOpener(bytes: [UInt8], at start: Int, names: [String]) -> (name: String, afterOpenOffset: Int)? {
+    private static func matchRawTagOpener(bytes: [UInt8], at start: Int, names: [String]) -> (name: String, afterOpenOffset: Int, selfClosing: Bool)? {
         let n = bytes.count
         for name in names {
             let target = Array(name.utf8)
@@ -1886,7 +2028,9 @@ nonisolated enum HTMLReadabilityExtractor {
                 if bytes[after] == 0x3E || isASCIIWhitespace(bytes[after]) || bytes[after] == 0x2F {
                     var j = after
                     while j < n && bytes[j] != 0x3E { j += 1 }
-                    return (name, j < n ? j + 1 : n)
+                    guard j < n else { return nil }
+                    let selfClosing = j > after && bytes[j - 1] == 0x2F
+                    return (name, j + 1, selfClosing)
                 }
             }
         }

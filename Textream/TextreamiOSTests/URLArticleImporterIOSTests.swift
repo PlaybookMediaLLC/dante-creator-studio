@@ -13,7 +13,7 @@ import os
 import Testing
 @testable import TextreamiOS
 
-private final class IOSStubArticleFetcher: WebArticleFetching, Sendable {
+private nonisolated final class IOSStubArticleFetcher: WebArticleFetching, Sendable {
     private let stateLock: OSAllocatedUnfairLock<(callCount: Int, handler: @Sendable (String) async throws -> FetchedWebDocument)>
 
     init(handler: @escaping @Sendable (String) async throws -> FetchedWebDocument) {

@@ -57,6 +57,13 @@ nonisolated enum WebHeadingSplitLevel: String, CaseIterable, Identifiable, Equat
         }
     }
 
+    var shortLabel: String {
+        switch self {
+        case .h1AndH2:     return "H1 & H2"
+        case .h1ThroughH3: return "H1–H3"
+        }
+    }
+
     var maxHeadingLevel: Int {
         switch self {
         case .h1AndH2:     return 2
@@ -349,6 +356,10 @@ nonisolated enum URLArticleScriptConverter {
         let perSectionTarget = max(1, min(4, maxTalkingPointCards / max(1, sections.count)))
         var remainingBudget = maxTalkingPointCards
         var totalSentencesScored = 0
+        let perSectionSentenceLimit = min(
+            maxSentencesScoredPerSection,
+            max(12, maxSentencesScoredTotal / max(1, sections.count))
+        )
 
         var renderedSections: [(title: String, markdown: String)] = []
 
@@ -362,6 +373,7 @@ nonisolated enum URLArticleScriptConverter {
                 titleKeywords: titleKeywords,
                 languageHint: article.languageHint,
                 maxCards: capForThisSection,
+                perSectionSentenceLimit: perSectionSentenceLimit,
                 totalSentencesScored: &totalSentencesScored
             )
             guard !cards.isEmpty else { continue }
@@ -413,18 +425,30 @@ nonisolated enum URLArticleScriptConverter {
         titleKeywords: Set<String>,
         languageHint: String?,
         maxCards: Int,
+        perSectionSentenceLimit: Int,
         totalSentencesScored: inout Int
     ) -> [OutlineCard] {
         guard maxCards > 0 else { return [] }
         let sectionKeywords = titleKeywords.union(extractKeywords(from: section.title))
 
-        // Collect candidate points: author bullets get a structural bonus; prose sentences scored deterministically.
+        // Collect candidate points with strict per-section and global bounds (`SEC-M3`, `M-5`).
         var candidates: [ScoredSentence] = []
+        var shortFallbackCandidates: [ScoredSentence] = []
         var orderIndex = 0
+        var scoredInSection = 0
 
         for rawBullet in section.bulletItems {
-            let trimmed = clampBulletLine(rawBullet)
-            guard !trimmed.isEmpty else { continue }
+            guard scoredInSection < perSectionSentenceLimit,
+                  totalSentencesScored < maxSentencesScoredTotal else {
+                break
+            }
+            let boundedRaw = rawBullet.count > 1_024 ? String(rawBullet.prefix(1_024)) : rawBullet
+            let trimmed = clampBulletLine(cleanTalkingPointLine(boundedRaw))
+            guard !trimmed.isEmpty,
+                  TalkingPointsParser.effectiveWordCount(for: trimmed) > 0,
+                  trimmed.contains(where: { $0.isLetter || $0.isNumber }) else {
+                continue
+            }
             let tokens = extractKeywords(from: trimmed)
             let score = scorePoint(
                 trimmed,
@@ -435,24 +459,26 @@ nonisolated enum URLArticleScriptConverter {
             )
             candidates.append(ScoredSentence(originalIndex: orderIndex, text: trimmed, score: score, tokenSet: tokens))
             orderIndex += 1
+            scoredInSection += 1
+            totalSentencesScored += 1
         }
 
-        var scoredInSection = 0
         for (paraIdx, paragraph) in section.proseParagraphs.enumerated() {
-            guard scoredInSection < maxSentencesScoredPerSection,
+            guard scoredInSection < perSectionSentenceLimit,
                   totalSentencesScored < maxSentencesScoredTotal else {
                 break
             }
-            let sentences = splitSentences(paragraph, languageHint: languageHint)
+            let boundedPara = paragraph.count > 4_096 ? String(paragraph.prefix(4_096)) : paragraph
+            let sentences = splitSentences(boundedPara, languageHint: languageHint)
             for (sentIdx, rawSent) in sentences.enumerated() {
-                guard scoredInSection < maxSentencesScoredPerSection,
+                guard scoredInSection < perSectionSentenceLimit,
                       totalSentencesScored < maxSentencesScoredTotal else {
                     break
                 }
                 let cleaned = clampBulletLine(cleanTalkingPointLine(rawSent))
-                guard !cleaned.isEmpty else { continue }
+                guard !cleaned.isEmpty, cleaned.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
                 let effWords = TalkingPointsParser.effectiveWordCount(for: cleaned)
-                guard effWords >= 3.0 else { continue }
+                guard effWords >= 1.0 else { continue }
 
                 let tokens = extractKeywords(from: cleaned)
                 let score = scorePoint(
@@ -462,13 +488,21 @@ nonisolated enum URLArticleScriptConverter {
                     keywords: sectionKeywords,
                     tokens: tokens
                 )
-                candidates.append(ScoredSentence(originalIndex: orderIndex, text: cleaned, score: score, tokenSet: tokens))
+                let scored = ScoredSentence(originalIndex: orderIndex, text: cleaned, score: score, tokenSet: tokens)
+                if effWords >= 3.0 {
+                    candidates.append(scored)
+                } else {
+                    shortFallbackCandidates.append(scored)
+                }
                 orderIndex += 1
                 scoredInSection += 1
                 totalSentencesScored += 1
             }
         }
 
+        if candidates.isEmpty {
+            candidates = shortFallbackCandidates
+        }
         guard !candidates.isEmpty else { return [] }
 
         // Select top non-redundant points in O(S * K) where K <= maxTalkingPointCards (`PERF-3`).
@@ -563,7 +597,7 @@ nonisolated enum URLArticleScriptConverter {
         let tokenizer = NLTokenizer(unit: .sentence)
         tokenizer.string = trimmed
         if let languageHint, !languageHint.isEmpty {
-            let primary = ScriptLanguageVariants.primaryLanguageCode(from: languageHint)
+            let primary = ScriptLanguageVariants.primaryLanguageCode(languageHint)
             if !primary.isEmpty {
                 tokenizer.setLanguage(NLLanguage(rawValue: primary))
             }
@@ -677,15 +711,24 @@ nonisolated enum URLArticleScriptConverter {
     }
 
     private static func stripLeadingMarkdownBlockPrefix(_ raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespaces)
-        // Strip leading fences, horizontal rules, heading hashes, quote markers, or list markers.
-        while true {
+        // Zero-copy Substring slicing guarantees strict O(n) complexity on repeated `> ` prefixes (`SEC-B4`).
+        var s: Substring = raw[...]
+        func dropLeadingSpaces() {
+            while let first = s.first, first == " " || first == "\t" {
+                s = s.dropFirst()
+            }
+        }
+        dropLeadingSpaces()
+
+        while !s.isEmpty {
             if s.hasPrefix("```") || s.hasPrefix("~~~") || s.hasPrefix("---") || s.hasPrefix("***") || s.hasPrefix("___") {
-                s = String(s.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                s = s.dropFirst(3)
+                dropLeadingSpaces()
                 continue
             }
             if s.hasPrefix("> ") || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("+ ") || s.hasPrefix("• ") {
-                s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                s = s.dropFirst(2)
+                dropLeadingSpaces()
                 continue
             }
             if s.hasPrefix("#") {
@@ -693,7 +736,8 @@ nonisolated enum URLArticleScriptConverter {
                 if hashes <= 6 {
                     let after = s.dropFirst(hashes)
                     if after.first == " " || after.first == "\t" {
-                        s = String(after).trimmingCharacters(in: .whitespaces)
+                        s = after
+                        dropLeadingSpaces()
                         continue
                     }
                 }
@@ -702,21 +746,23 @@ nonisolated enum URLArticleScriptConverter {
             if !digits.isEmpty && digits.count <= 4 {
                 let rest = s.dropFirst(digits.count)
                 if rest.hasPrefix(". ") || rest.hasPrefix(") ") {
-                    s = String(rest.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                    s = rest.dropFirst(2)
+                    dropLeadingSpaces()
                     continue
                 }
             }
             break
         }
-        return s
+        return String(s).trimmingCharacters(in: .whitespaces)
     }
 
     private static func clampBulletLine(_ line: String) -> String {
-        let effWords = TalkingPointsParser.effectiveWordCount(for: line)
-        guard effWords > maxBulletEffectiveWords else { return line }
+        let bounded = line.count > 1_024 ? String(line.prefix(1_024)) : line
+        let effWords = TalkingPointsParser.effectiveWordCount(for: bounded)
+        guard effWords > maxBulletEffectiveWords else { return bounded }
 
         // Clamp cleanly on word/character boundary without breaking CJK or mid-word Latin.
-        let words = line.split(whereSeparator: \.isWhitespace)
+        let words = bounded.split(whereSeparator: \.isWhitespace)
         if words.count > 1 {
             var kept: [Substring] = []
             var running = 0.0
@@ -729,12 +775,12 @@ nonisolated enum URLArticleScriptConverter {
                 running += wCount
             }
             let joined = kept.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: ",;:—–- "))
-            return joined.isEmpty ? line : "\(joined)…"
+            return joined.isEmpty ? bounded : "\(joined)…"
         } else {
             // Unspaced CJK / Thai sentence
             let maxChars = Int(maxBulletEffectiveWords * 2.2)
-            guard line.count > maxChars else { return line }
-            return String(line.prefix(maxChars)) + "…"
+            guard bounded.count > maxChars else { return bounded }
+            return String(bounded.prefix(maxChars)) + "…"
         }
     }
 
@@ -750,7 +796,9 @@ nonisolated enum URLArticleScriptConverter {
         var result = Set<String>()
         for token in tokens {
             let stripped = token.trimmingCharacters(in: .punctuationCharacters)
-            guard stripped.count >= 2, !stopWords.contains(stripped) else { continue }
+            guard !stripped.isEmpty else { continue }
+            let isCJKToken = stripped.unicodeScalars.first?.isPromptCJK == true
+            guard (isCJKToken || stripped.count >= 2), !stopWords.contains(stripped) else { continue }
             result.insert(stripped)
         }
         return result
@@ -904,7 +952,7 @@ final class URLScriptImportViewModel {
     let targetWPM: Int
 
     @ObservationIgnored private let fetcher: any WebArticleFetching
-    @ObservationIgnored private let fetchTaskBox = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+    @ObservationIgnored nonisolated private let fetchTaskBox = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
     @ObservationIgnored private var requestGeneration: UInt64 = 0
 
     init(
@@ -925,7 +973,7 @@ final class URLScriptImportViewModel {
         self.fetcher = fetcher
     }
 
-    nonisolated deinit {
+    deinit {
         let task = fetchTaskBox.withLock { slot -> Task<Void, Never>? in
             let existing = slot
             slot = nil
@@ -1012,7 +1060,7 @@ final class URLScriptImportViewModel {
                     let article = try HTMLReadabilityExtractor.extract(from: fetched)
                     try Task.checkCancellation()
                     let resolvedLevel: WebHeadingSplitLevel =
-                        (article.headingCounts.h1AndH2 == 0 && article.headingCounts.h3 >= 2)
+                        (article.headingCounts.h1AndH2 == 0 && article.headingCounts.h3 >= 1)
                         ? .h1ThroughH3
                         : .h1AndH2
                     let opts = URLScriptImportOptions(
@@ -1031,35 +1079,30 @@ final class URLScriptImportViewModel {
                     detached.cancel()
                 }
 
-                await MainActor.run {
-                    guard let self, self.requestGeneration == generation, !Task.isCancelled else { return }
-                    self.clearTaskBoxIfMatching(generation: generation)
-                    let (article, resolvedLevel, converted) = outcome
-                    self.headingSplitLevel = resolvedLevel
-                    self.editableTitle = converted.title
-                    self.phase = .preview(article)
-                    self.previewResult = converted
-                    self.selectedPreviewPageIndex = 0
-                }
+                guard let self, self.requestGeneration == generation, !Task.isCancelled else { return }
+                self.clearTaskBoxIfMatching(generation: generation)
+                let (article, resolvedLevel, converted) = outcome
+                self.headingSplitLevel = resolvedLevel
+                self.editableTitle = converted.title
+                self.phase = .preview(article)
+                self.previewResult = converted
+                self.selectedPreviewPageIndex = 0
             } catch is CancellationError {
-                await MainActor.run {
-                    guard let self, self.requestGeneration == generation else { return }
-                    if case .fetching = self.phase {
-                        self.phase = .idle
-                    }
+                guard let self, self.requestGeneration == generation else { return }
+                self.clearTaskBoxIfMatching(generation: generation)
+                if case .fetching = self.phase {
+                    self.phase = .idle
                 }
             } catch let importError as URLImportError {
-                await MainActor.run {
-                    guard let self, self.requestGeneration == generation else { return }
-                    self.previewResult = nil
-                    self.phase = .error(importError)
-                }
+                guard let self, self.requestGeneration == generation else { return }
+                self.clearTaskBoxIfMatching(generation: generation)
+                self.previewResult = nil
+                self.phase = .error(importError)
             } catch {
-                await MainActor.run {
-                    guard let self, self.requestGeneration == generation else { return }
-                    self.previewResult = nil
-                    self.phase = .error(.networkFailure("Could not fetch this webpage. Please try again."))
-                }
+                guard let self, self.requestGeneration == generation else { return }
+                self.clearTaskBoxIfMatching(generation: generation)
+                self.previewResult = nil
+                self.phase = .error(.networkFailure("Could not fetch this webpage. Please try again."))
             }
         }
 
@@ -1115,6 +1158,10 @@ final class URLScriptImportViewModel {
     func clearSensitiveStateOnDismiss() {
         cancelFetch()
         urlInput = ""
+        editableTitle = ""
+        previewResult = nil
+        phase = .idle
+        hasCommitted = false
     }
 
     private func clearTaskBoxIfMatching(generation: UInt64) {
@@ -1134,16 +1181,17 @@ final class URLScriptImportViewModel {
             preserveBoldEmphasis: preserveBoldEmphasis,
             targetWPM: targetWPM
         )
-        do {
-            let converted = try URLArticleScriptConverter.convert(article, options: opts)
+        if let converted = try? URLArticleScriptConverter.convert(article, options: opts) {
             previewResult = converted
             selectedPreviewPageIndex = max(0, min(selectedPreviewPageIndex, max(0, converted.pages.count - 1)))
-        } catch let err as URLImportError {
-            previewResult = nil
-            phase = .error(err)
-        } catch {
-            previewResult = nil
-            phase = .error(.noReadableContent)
+        } else if mode == .talkingPoints {
+            // Preserve the fetched `.preview(article)` instead of discarding it on local mode toggle (`M-5`).
+            var fallbackOpts = opts
+            fallbackOpts.mode = .cleanFullText
+            if let fallback = try? URLArticleScriptConverter.convert(article, options: fallbackOpts) {
+                previewResult = fallback
+                selectedPreviewPageIndex = max(0, min(selectedPreviewPageIndex, max(0, fallback.pages.count - 1)))
+            }
         }
     }
 }

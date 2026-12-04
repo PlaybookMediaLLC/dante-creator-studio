@@ -498,7 +498,7 @@ struct QuickComposerOverlay: View {
                     } label: {
                         HStack(spacing: 5) {
                             DanteKeycapBadge(label: "⌘↩", palette: palette)
-                            Text(detectedArticleURL != nil ? "Import URL" : "Start")
+                            Text(detectedArticleURL != nil ? "Import URL" : "Start Prompter")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(palette.textSecondary)
                         }

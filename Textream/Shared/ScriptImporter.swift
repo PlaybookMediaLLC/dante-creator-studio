@@ -1369,11 +1369,25 @@ nonisolated enum ScriptImporter {
         while let start = text[cursor...].firstIndex(of: "\u{E000}") {
             out.append(contentsOf: text[cursor..<start])
             let afterStart = text.index(after: start)
-            if let end = text[afterStart...].firstIndex(of: "\u{E001}"),
-               let idx = Int(text[afterStart..<end]),
+            // Bound digit scan to at most 10 ASCII digits so untrusted `\u{E000}` floods stay O(n) (`SEC-B4`).
+            var scan = afterStart
+            var digitCount = 0
+            while scan < text.endIndex && digitCount < 10 {
+                let ch = text[scan]
+                if ch >= "0" && ch <= "9" {
+                    digitCount += 1
+                    scan = text.index(after: scan)
+                } else {
+                    break
+                }
+            }
+            if digitCount > 0,
+               scan < text.endIndex,
+               text[scan] == "\u{E001}",
+               let idx = Int(text[afterStart..<scan]),
                escapedChars.indices.contains(idx) {
                 out.append(escapedChars[idx])
-                cursor = text.index(after: end)
+                cursor = text.index(after: scan)
             } else {
                 out.append("\u{E000}")
                 cursor = afterStart
@@ -1427,14 +1441,17 @@ nonisolated enum ScriptImporter {
                     return result
                 }
             }
-            result.append(contentsOf: text[cursor...openBracket])
-            cursor = afterOpen
+            // No `[` between `openBracket` and `closeBracket` can pair with `closeBracket` to form `[...](...)`.
+            // Advancing directly past `closeBracket` guarantees strict O(n) complexity (`SEC-B4`).
+            result.append(contentsOf: text[cursor..<afterClose])
+            cursor = afterClose
         }
         result.append(contentsOf: text[cursor..<text.endIndex])
         return result
     }
 
     private nonisolated static func normalizeInlineHTML(_ input: String, preserveBold: Bool) -> String {
+        guard input.contains("<") else { return input }
         var text = input
         let brReplacements = ["<br>", "<br/>", "<br />", "<BR>", "<BR/>", "<BR />"]
         for tag in brReplacements {

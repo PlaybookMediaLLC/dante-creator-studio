@@ -42,16 +42,48 @@ struct URLImportSheetView: View {
         self.onCommitImport = onCommitImport
     }
 
+    init(
+        initialURLString: String,
+        initialFolderID: UUID?,
+        defaultSplitHeadings: Bool,
+        defaultPreserveBold: Bool,
+        targetWPM: Int,
+        folders: [DanteFolder],
+        currentDisplayMode: PrompterDisplayMode,
+        onCancel: @escaping () -> Void,
+        onPasteManually: @escaping () -> Void,
+        onCommitImport: @escaping (_ result: URLImportedScriptResult, _ folderID: UUID?, _ switchToTalkingPoints: Bool) -> Bool
+    ) {
+        _viewModel = State(
+            initialValue: URLScriptImportViewModel(
+                initialURLString: initialURLString,
+                initialFolderID: initialFolderID,
+                defaultSplitHeadings: defaultSplitHeadings,
+                defaultPreserveBold: defaultPreserveBold,
+                targetWPM: targetWPM
+            )
+        )
+        self.folders = folders
+        self.currentDisplayMode = currentDisplayMode
+        self.onCancel = onCancel
+        self.onPasteManually = onPasteManually
+        self.onCommitImport = onCommitImport
+    }
+
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
     }
 
+    private var isIncreasedContrast: Bool {
+        colorSchemeContrast == .increased || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
+
     private var strokeColor: Color {
-        colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle
+        isIncreasedContrast ? palette.borderStrong : palette.borderSubtle
     }
 
     private var borderWidth: CGFloat {
-        colorSchemeContrast == .increased ? 1.5 : 1.0
+        isIncreasedContrast ? 1.5 : 1.0
     }
 
     var body: some View {
@@ -94,18 +126,27 @@ struct URLImportSheetView: View {
         .onChange(of: viewModel.phase) { _, newPhase in
             switch newPhase {
             case .fetching(let host):
+                isStatusBannerFocused = false
                 postVoiceOverAnnouncement("Fetching article from \(host)")
             case .preview:
+                isStatusBannerFocused = false
                 if let res = viewModel.previewResult {
                     let pageLabel = res.pages.count == 1 ? "1 page" : "\(res.pages.count) pages"
                     postVoiceOverAnnouncement("Article ready: \(res.title), \(pageLabel), \(res.metrics.spokenWordCount) words")
-                    isStatusBannerFocused = true
+                    Task { @MainActor in
+                        await Task.yield()
+                        isStatusBannerFocused = true
+                    }
                 }
             case .error(let err):
+                isStatusBannerFocused = false
                 postVoiceOverAnnouncement("\(err.headline). \(err.localizedDescription)")
-                isStatusBannerFocused = true
+                Task { @MainActor in
+                    await Task.yield()
+                    isStatusBannerFocused = true
+                }
             case .idle:
-                break
+                isStatusBannerFocused = false
             }
         }
     }
@@ -118,6 +159,7 @@ struct URLImportSheetView: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(palette.accentText)
                 .frame(width: 28, height: 28)
+                .accessibilityHidden(true)
                 .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
@@ -162,6 +204,7 @@ struct URLImportSheetView: View {
                     Image(systemName: "link")
                         .font(.caption)
                         .foregroundStyle(palette.textTertiary)
+                        .accessibilityHidden(true)
                     TextField("https://example.com/article", text: $viewModel.urlInput)
                         .textFieldStyle(.plain)
                         .font(.callout)
@@ -214,13 +257,20 @@ struct URLImportSheetView: View {
                     }
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("macURLImportStopButton")
-                } else if viewModel.extractedArticle == nil {
+                } else if case .idle = viewModel.phase {
                     Button("Fetch") {
                         viewModel.fetch()
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(!viewModel.canFetch)
                     .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("macURLImportFetchButton")
+                } else if case .error = viewModel.phase {
+                    Button("Fetch") {
+                        viewModel.fetch()
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!viewModel.canFetch)
                     .accessibilityIdentifier("macURLImportFetchButton")
                 } else {
                     Button("Refetch") {
@@ -263,6 +313,7 @@ struct URLImportSheetView: View {
                 .font(.caption)
                 .foregroundStyle(palette.accentText)
                 .padding(.top, 2)
+                .accessibilityHidden(true)
             Text(text)
                 .font(.caption)
                 .foregroundStyle(palette.textSecondary)
@@ -299,6 +350,7 @@ struct URLImportSheetView: View {
                 Image(systemName: error.suggestsManualPaste ? "lock.doc" : "exclamationmark.triangle.fill")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(palette.statusWarningText)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(error.headline)
                         .font(.callout.weight(.semibold))
@@ -309,6 +361,8 @@ struct URLImportSheetView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityFocused($isStatusBannerFocused)
 
             HStack(spacing: 8) {
                 if error.suggestedHTTPSURL != nil {
@@ -317,6 +371,7 @@ struct URLImportSheetView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("macURLImportUpgradeHTTPSButton")
                 }
 
@@ -345,9 +400,8 @@ struct URLImportSheetView: View {
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.statusWarningText.opacity(0.45), lineWidth: borderWidth)
+                .strokeBorder(palette.statusWarningText.opacity(isIncreasedContrast ? 0.85 : 0.45), lineWidth: borderWidth)
         )
-        .accessibilityFocused($isStatusBannerFocused)
         .accessibilityIdentifier("macURLImportErrorCard")
     }
 
@@ -374,8 +428,8 @@ struct URLImportSheetView: View {
                     .textFieldStyle(.plain)
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
+                    .multilineTextAlignment(.leading)
                     .environment(\.layoutDirection, titleRTL ? .rightToLeft : .leftToRight)
-                    .multilineTextAlignment(titleRTL ? .trailing : .leading)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -401,6 +455,7 @@ struct URLImportSheetView: View {
                             Image(systemName: mode.systemImage)
                                 .font(.callout.weight(.semibold))
                                 .foregroundStyle(selected ? palette.accentText : palette.textSecondary)
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(mode.displayName)
                                     .font(.caption.weight(.semibold))
@@ -420,7 +475,10 @@ struct URLImportSheetView: View {
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(selected ? palette.accentText.opacity(0.6) : strokeColor, lineWidth: borderWidth)
+                                .strokeBorder(
+                                    selected ? palette.accentText.opacity(isIncreasedContrast ? 1.0 : 0.65) : strokeColor,
+                                    lineWidth: borderWidth
+                                )
                         )
                     }
                     .buttonStyle(.plain)
@@ -511,6 +569,7 @@ struct URLImportSheetView: View {
                         HStack(spacing: 4) {
                             Button {
                                 viewModel.selectedPreviewPageIndex = max(0, viewModel.selectedPreviewPageIndex - 1)
+                                postVoiceOverAnnouncement("Page \(viewModel.selectedPreviewPageIndex + 1) of \(result.pages.count)")
                             } label: {
                                 Image(systemName: "chevron.left")
                                     .font(.caption.weight(.semibold))
@@ -522,6 +581,7 @@ struct URLImportSheetView: View {
 
                             Button {
                                 viewModel.selectedPreviewPageIndex = min(result.pages.count - 1, viewModel.selectedPreviewPageIndex + 1)
+                                postVoiceOverAnnouncement("Page \(viewModel.selectedPreviewPageIndex + 1) of \(result.pages.count)")
                             } label: {
                                 Image(systemName: "chevron.right")
                                     .font(.caption.weight(.semibold))
@@ -544,8 +604,8 @@ struct URLImportSheetView: View {
                     Text(viewModel.activePreviewPageText)
                         .font(.callout)
                         .foregroundStyle(palette.textPrimary)
-                        .frame(maxWidth: .infinity, alignment: previewRTL ? .trailing : .leading)
-                        .multilineTextAlignment(previewRTL ? .trailing : .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .multilineTextAlignment(.leading)
                         .environment(\.layoutDirection, previewRTL ? .rightToLeft : .leftToRight)
                         .textSelection(.enabled)
                         .padding(12)
@@ -566,6 +626,7 @@ struct URLImportSheetView: View {
             Image(systemName: icon)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.statusWarningText)
+                .accessibilityHidden(true)
             Text(text)
                 .font(.caption)
                 .foregroundStyle(palette.textPrimary)
@@ -577,7 +638,7 @@ struct URLImportSheetView: View {
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(palette.statusWarningText.opacity(0.45), lineWidth: 1)
+                .strokeBorder(palette.statusWarningText.opacity(isIncreasedContrast ? 0.85 : 0.45), lineWidth: borderWidth)
         )
     }
 
@@ -640,15 +701,17 @@ struct URLImportSheetView: View {
         if let types = pasteboard.types, !concealedTypes.isDisjoint(with: Set(types)) {
             return
         }
-        guard let raw = pasteboard.string(forType: .string), raw.utf8.count <= WebURLValidator.maxURLBytes else {
+        guard let raw = pasteboard.string(forType: .string) else {
             return
         }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        viewModel.urlInput = trimmed
-        if case .success = WebURLValidator.validate(trimmed) {
-            viewModel.fetch()
+        guard !trimmed.isEmpty, trimmed.utf8.count <= WebURLValidator.maxURLBytes else {
+            return
         }
+        // Populate URL input without auto-fetching so the creator can inspect before making a network request (`SEC-M4`).
+        viewModel.urlInput = trimmed
+        isURLFieldFocused = true
+        postVoiceOverAnnouncement("URL pasted. Press Return or click Fetch to import.")
     }
 
     private func summaryBadge(for result: URLImportedScriptResult) -> String {
@@ -662,14 +725,6 @@ struct URLImportSheetView: View {
     }
 
     private func postVoiceOverAnnouncement(_ message: String) {
-        guard let element: Any = NSApp?.mainWindow ?? NSApp else { return }
-        NSAccessibility.post(
-            element: element,
-            notification: .announcementRequested,
-            userInfo: [
-                .announcement: message,
-                .priority: NSAccessibilityPriorityLevel.high.rawValue,
-            ]
-        )
+        AccessibilityNotification.Announcement(message).post()
     }
 }

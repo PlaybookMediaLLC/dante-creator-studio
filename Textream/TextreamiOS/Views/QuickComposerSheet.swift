@@ -13,6 +13,7 @@ import UniformTypeIdentifiers
 
 struct QuickComposerSheet: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dismiss) private var dismiss
     @Bindable var model: AppModel
     var onOpenRamble: ((CreatorPresetID, String) -> Void)? = nil
@@ -207,21 +208,30 @@ struct QuickComposerSheet: View {
 
             // Smart pasted-URL detection strip (`Issue #40`, `UX-3`, `UX-6`)
             if let detectedURL = detectedArticleURL, let onImportFromURL {
-                HStack(spacing: 10) {
-                    Image(systemName: "globe")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.accentText)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Article URL detected")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.textPrimary)
-                        Text("Extract clean headings or Talking Points cue cards.")
-                            .font(.caption2)
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(2)
+                let bannerLayout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                    : AnyLayout(HStackLayout(spacing: 10))
+                bannerLayout {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "globe")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.accentText)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Article URL detected")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Extract clean headings or Talking Points cue cards.")
+                                .font(.caption2)
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                    Spacer(minLength: 6)
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        Spacer(minLength: 6)
+                    }
                     Button {
                         let targetFolder = selectedFolderID
                         isFocused = false
@@ -231,9 +241,11 @@ struct QuickComposerSheet: View {
                         Text("Import URL")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 36)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .frame(minWidth: 44, minHeight: 44)
                             .background(palette.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("iosQuickComposerImportDetectedURLButton")
@@ -387,6 +399,8 @@ struct QuickComposerSheet: View {
                             .foregroundStyle(.white)
                             .frame(width: 36, height: 34)
                             .background(palette.accent, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(

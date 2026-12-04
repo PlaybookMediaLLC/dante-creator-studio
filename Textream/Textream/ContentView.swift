@@ -89,6 +89,7 @@ struct ContentView: View {
     @State private var urlImportInitialString = ""
     @State private var urlImportInitialFolderID: UUID? = nil
     @State private var urlImportSessionID = UUID()
+    @State private var openQuickComposerAfterURLImportDismiss = false
     @State private var rambleInitialPresetID: CreatorPresetID = .shortsReels
     @State private var pendingStartPrompterAfterRambleDismiss = false
     @State private var pendingOpenModelsSettingsAfterRambleDismiss = false
@@ -655,6 +656,7 @@ struct ContentView: View {
             showRambleSheet = false
         }
         if showQuickComposer { showQuickComposer = false }
+        if showURLImportSheet { showURLImportSheet = false }
         if showTakesHistory { showTakesHistory = false }
         if showWPMPopover { showWPMPopover = false }
         if showSpeakabilityPopover { showSpeakabilityPopover = false }
@@ -707,16 +709,30 @@ struct ContentView: View {
         showPaceCalibration = true
     }
 
-    private func openURLImportSheet(initialURL: String? = nil, folderID: UUID? = nil) {
+    private func openURLImportSheet(
+        initialURL: String? = nil,
+        folderID: UUID? = nil,
+        inheritActiveFolderFilterWhenNil: Bool = true
+    ) {
         guard !showSettings,
               !showOnboarding,
               !showAbout,
               !hasBlockingSheetPresented,
+              !showKeyboardShortcutsSheet,
+              !showFeatureGuideSheet,
+              !showWhatMovedSheet,
+              !showSnippetsManager,
+              !showFolderEditorSheet,
+              pendingImportRequest == nil,
               !settings.directorModeEnabled,
               !isRunning else { return }
         if isRecording {
             stopRecording {
-                openURLImportSheet(initialURL: initialURL, folderID: folderID)
+                openURLImportSheet(
+                    initialURL: initialURL,
+                    folderID: folderID,
+                    inheritActiveFolderFilterWhenNil: inheritActiveFolderFilterWhenNil
+                )
             }
             return
         }
@@ -732,7 +748,7 @@ struct ContentView: View {
         speakabilityFormatRequest = nil
         isTextFocused = false
         urlImportInitialString = initialURL ?? ""
-        urlImportInitialFolderID = folderID ?? activeFolderFilterID
+        urlImportInitialFolderID = folderID ?? (inheritActiveFolderFilterWhenNil ? activeFolderFilterID : nil)
         urlImportSessionID = UUID()
         showURLImportSheet = true
     }
@@ -746,19 +762,14 @@ struct ContentView: View {
         if service.currentFileURL != nil && service.hasUnsavedChanges {
             guard service.confirmDiscardIfNeeded() else { return false }
         }
-        var created = library.createScript(
+        let created = library.createScript(
             title: result.title,
             pages: result.pages,
             presetID: activePreset?.id,
             folderID: folderID,
-            pageTitles: result.pageTitles
+            pageTitles: result.pageTitles,
+            inheritActiveFolderFilterWhenNil: false
         )
-        if folderID == nil && created.folderID != nil {
-            library.moveScript(id: created.id, toFolderID: nil)
-            if let moved = library.activeScript, moved.id == created.id {
-                created = moved
-            }
-        }
         if switchToTalkingPoints && result.mode == .talkingPoints {
             settings.displayMode = .talkingPoints
         }
@@ -801,7 +812,11 @@ struct ContentView: View {
             },
             onDismiss: dismissQuickComposer,
             onImportFromURL: { initialURL, folderID in
-                openURLImportSheet(initialURL: initialURL, folderID: folderID)
+                openURLImportSheet(
+                    initialURL: initialURL,
+                    folderID: folderID,
+                    inheritActiveFolderFilterWhenNil: false
+                )
             }
         )
     }
@@ -1090,27 +1105,29 @@ struct ContentView: View {
                 onDismiss: {
                     urlImportInitialString = ""
                     urlImportInitialFolderID = nil
+                    if openQuickComposerAfterURLImportDismiss {
+                        openQuickComposerAfterURLImportDismiss = false
+                        if !isRunning && !settings.directorModeEnabled && !showSettings {
+                            openQuickComposer()
+                        }
+                    }
                 }
             ) {
                 let importDefaults = settings.defaultImportOptions
                 URLImportSheetView(
-                    viewModel: URLScriptImportViewModel(
-                        initialURLString: urlImportInitialString,
-                        initialFolderID: urlImportInitialFolderID,
-                        defaultSplitHeadings: importDefaults.splitMarkdownHeadings,
-                        defaultPreserveBold: importDefaults.preserveBoldEmphasis,
-                        targetWPM: library.activeScript?.targetWPM ?? settings.effectiveBaselineWPM
-                    ),
+                    initialURLString: urlImportInitialString,
+                    initialFolderID: urlImportInitialFolderID,
+                    defaultSplitHeadings: importDefaults.splitMarkdownHeadings,
+                    defaultPreserveBold: importDefaults.preserveBoldEmphasis,
+                    targetWPM: library.activeScript?.targetWPM ?? settings.effectiveBaselineWPM,
                     folders: library.folders,
                     currentDisplayMode: settings.displayMode,
                     onCancel: {
                         showURLImportSheet = false
                     },
                     onPasteManually: {
+                        openQuickComposerAfterURLImportDismiss = true
                         showURLImportSheet = false
-                        DispatchQueue.main.async {
-                            openQuickComposer()
-                        }
                     },
                     onCommitImport: { result, folderID, switchToTalkingPoints in
                         handleURLImportCommit(
@@ -1273,9 +1290,11 @@ struct ContentView: View {
                 selectStudioStage(stage)
             }
             .onReceive(NotificationCenter.default.publisher(for: .openKeyboardShortcuts)) { _ in
+                guard !hasBlockingSheetPresented else { return }
                 showKeyboardShortcutsSheet = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .openFeatureGuide)) { _ in
+                guard !hasBlockingSheetPresented else { return }
                 showFeatureGuideSheet = true
             }
     }
@@ -6315,6 +6334,7 @@ struct ContentView: View {
     }
 
     private func handleImportURLs(_ urls: [URL]) {
+        guard !hasBlockingSheetPresented else { return }
         let fileURLs = urls.filter(\.isFileURL)
         guard !fileURLs.isEmpty else { return }
         if service.currentFileURL != nil {

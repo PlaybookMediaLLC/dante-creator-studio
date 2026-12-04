@@ -12,6 +12,29 @@ import SwiftUI
 import XCTest
 @testable import Textream
 
+private nonisolated struct StudioTestHangingFetcher: WebArticleFetching, Sendable {
+    nonisolated func fetch(urlString: String) async throws -> FetchedWebDocument {
+        try await Task.sleep(nanoseconds: 5_000_000_000)
+        throw CancellationError()
+    }
+}
+
+private nonisolated struct StudioTestInstantHTMLFetcher: WebArticleFetching, Sendable {
+    let html: String
+
+    nonisolated func fetch(urlString: String) async throws -> FetchedWebDocument {
+        guard let url = URL(string: urlString) ?? URL(string: "https://example.com/post") else {
+            throw URLImportError.invalidURL("Invalid test URL")
+        }
+        return FetchedWebDocument(
+            finalURL: url,
+            displayHost: url.host ?? "example.com",
+            contentKind: .html,
+            text: html
+        )
+    }
+}
+
 @MainActor
 final class StudioViewLayoutSmokeTests: XCTestCase {
 
@@ -156,25 +179,11 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
         errorVM.handleInitialURLOnAppear()
 
         // 3. Fetching phase (cancelled right after layout)
-        struct HangingFetcher: WebArticleFetching, Sendable {
-            nonisolated func fetch(urlString: String) async throws -> FetchedWebDocument {
-                try await Task.sleep(nanoseconds: 5_000_000_000)
-                throw CancellationError()
-            }
-        }
-        let fetchingVM = URLScriptImportViewModel(initialURLString: "https://example.com/live", fetcher: HangingFetcher())
+        let fetchingVM = URLScriptImportViewModel(initialURLString: "https://example.com/live", fetcher: StudioTestHangingFetcher())
         fetchingVM.fetch()
         defer { fetchingVM.cancelFetch() }
 
         // 4. Preview LTR & RTL phases
-        struct InstantHTMLFetcher: WebArticleFetching, Sendable {
-            let html: String
-            nonisolated func fetch(urlString: String) async throws -> FetchedWebDocument {
-                let url = URL(string: urlString) ?? URL(string: "https://example.com/post")!
-                return FetchedWebDocument(finalURL: url, displayHost: url.host ?? "example.com", contentKind: .html, text: html)
-            }
-        }
-
         let ltrHTML = """
         <html lang="en"><head><title>Studio Script Guide</title></head><body><article>
           <h1>Studio Script Guide</h1>
@@ -184,7 +193,7 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
           <p>Keep sentences conversational and punchy so Smart Follow tracks your natural voice smoothly.</p>
         </article></body></html>
         """
-        let ltrVM = URLScriptImportViewModel(initialURLString: "https://example.com/ltr", fetcher: InstantHTMLFetcher(html: ltrHTML))
+        let ltrVM = URLScriptImportViewModel(initialURLString: "https://example.com/ltr", fetcher: StudioTestInstantHTMLFetcher(html: ltrHTML))
         ltrVM.fetch()
         for _ in 0..<100 where ltrVM.previewResult == nil {
             try await Task.sleep(nanoseconds: 10_000_000)
@@ -197,7 +206,7 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
           <p>ابدأ كل مقطع بجملة واضحة ومباشرة تجذب انتباه المشاهد خلال الثواني الأولى وتشرح الفكرة ببساطة.</p>
         </article></body></html>
         """
-        let rtlVM = URLScriptImportViewModel(initialURLString: "https://example.com/rtl", fetcher: InstantHTMLFetcher(html: rtlHTML))
+        let rtlVM = URLScriptImportViewModel(initialURLString: "https://example.com/rtl", fetcher: StudioTestInstantHTMLFetcher(html: rtlHTML))
         rtlVM.fetch()
         for _ in 0..<100 where rtlVM.previewResult == nil {
             try await Task.sleep(nanoseconds: 10_000_000)

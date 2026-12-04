@@ -35,15 +35,11 @@ struct URLImportSheet: View {
     ) {
         self.model = model
         let defaults = model.defaultImportOptions
-        let resolvedFolderID: UUID? = {
-            if let initialFolderID { return initialFolderID }
-            if case .folder(let id) = model.selectedFolderFilter { return id }
-            return nil
-        }()
+        // Honor caller's resolved project selection directly (including explicit `Unfiled` == nil).
         _viewModel = State(
             initialValue: URLScriptImportViewModel(
                 initialURLString: initialURLString,
-                initialFolderID: resolvedFolderID,
+                initialFolderID: initialFolderID,
                 defaultSplitHeadings: defaults.splitMarkdownHeadings,
                 defaultPreserveBold: defaults.preserveBoldEmphasis,
                 targetWPM: model.activeTargetWPM,
@@ -58,12 +54,16 @@ struct URLImportSheet: View {
         DantePalette(colorScheme: colorScheme)
     }
 
+    private var isIncreasedContrast: Bool {
+        colorSchemeContrast == .increased
+    }
+
     private var strokeColor: Color {
-        colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle
+        isIncreasedContrast ? palette.borderStrong : palette.borderSubtle
     }
 
     private var borderWidth: CGFloat {
-        colorSchemeContrast == .increased ? 1.5 : 1.0
+        isIncreasedContrast ? 1.5 : 1.0
     }
 
     private var selectedFolder: DanteFolder? {
@@ -130,18 +130,27 @@ struct URLImportSheet: View {
         .onChange(of: viewModel.phase) { _, newPhase in
             switch newPhase {
             case .fetching(let host):
+                isStatusBannerFocused = false
                 announce("Fetching article from \(host)")
             case .preview:
+                isStatusBannerFocused = false
                 if let res = viewModel.previewResult {
                     let pageLabel = res.pages.count == 1 ? "1 page" : "\(res.pages.count) pages"
                     announce("Article ready: \(res.title), \(pageLabel), \(res.metrics.spokenWordCount) words")
-                    isStatusBannerFocused = true
+                    Task { @MainActor in
+                        await Task.yield()
+                        isStatusBannerFocused = true
+                    }
                 }
             case .error(let err):
+                isStatusBannerFocused = false
                 announce("\(err.headline). \(err.localizedDescription)")
-                isStatusBannerFocused = true
+                Task { @MainActor in
+                    await Task.yield()
+                    isStatusBannerFocused = true
+                }
             case .idle:
-                break
+                isStatusBannerFocused = false
             }
         }
     }
@@ -203,19 +212,21 @@ struct URLImportSheet: View {
             let actionRow = Group {
                 PasteButton(payloadType: String.self) { items in
                     guard let first = items.first else { return }
-                    let capped = WebTextSanitizer.truncateToUTF8Bytes(
-                        first.trimmingCharacters(in: .whitespacesAndNewlines),
-                        maxBytes: 2_048
-                    )
-                    guard !capped.isEmpty else { return }
-                    viewModel.urlInput = capped
-                    if case .success = WebURLValidator.validate(capped) {
-                        isURLFieldFocused = false
-                        viewModel.fetch()
+                    let trimmed = first.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    // Reject oversized clipboard strings without silent truncation or auto-fetch (`SEC-M4`, `M-9`).
+                    guard trimmed.utf8.count <= WebURLValidator.maxURLBytes else {
+                        viewModel.urlInput = ""
+                        announce("Clipboard URL is longer than \(WebURLValidator.maxURLBytes) characters.")
+                        return
                     }
+                    viewModel.urlInput = trimmed
+                    isURLFieldFocused = true
+                    announce("URL pasted. Tap Fetch Article to continue.")
                 }
                 .labelStyle(.titleAndIcon)
                 .buttonBorderShape(.roundedRectangle(radius: 10))
+                .disabled(viewModel.isFetching)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("iosURLImportPasteButton")
 
@@ -226,9 +237,10 @@ struct URLImportSheet: View {
                     } label: {
                         Label("Stop", systemImage: "stop.fill")
                             .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
+                    .controlSize(.large)
                     .accessibilityIdentifier("iosURLImportStopButton")
                 } else if viewModel.previewResult != nil {
                     Button {
@@ -237,9 +249,10 @@ struct URLImportSheet: View {
                     } label: {
                         Label("Refetch", systemImage: "arrow.clockwise")
                             .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
+                    .controlSize(.large)
                     .disabled(!viewModel.canFetch)
                     .accessibilityIdentifier("iosURLImportFetchButton")
                 } else {
@@ -249,9 +262,10 @@ struct URLImportSheet: View {
                     } label: {
                         Label("Fetch Article", systemImage: "arrow.down.doc")
                             .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .disabled(!viewModel.canFetch)
                     .accessibilityIdentifier("iosURLImportFetchButton")
                 }
@@ -277,6 +291,7 @@ struct URLImportSheet: View {
             Label("Turn any public article into a script", systemImage: "doc.text.magnifyingglass")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 6) {
                 guidanceRow(icon: "sparkles", text: "Strips navigation, ads, cookie banners, and sidebars automatically.")
@@ -319,7 +334,7 @@ struct URLImportSheet: View {
                 Text("Reading clean text from \(host)")
                     .font(.caption)
                     .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
@@ -350,6 +365,8 @@ struct URLImportSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityFocused($isStatusBannerFocused)
 
             VStack(alignment: .leading, spacing: 8) {
                 if error.suggestedHTTPSURL != nil {
@@ -357,7 +374,7 @@ struct URLImportSheet: View {
                         viewModel.applySuggestedHTTPSAndFetch()
                     }
                     .buttonStyle(.borderedProminent)
-                    .frame(minHeight: 44)
+                    .controlSize(.large)
                     .accessibilityIdentifier("iosURLImportUpgradeHTTPSButton")
                 }
 
@@ -366,7 +383,7 @@ struct URLImportSheet: View {
                         viewModel.fetch()
                     }
                     .buttonStyle(.borderedProminent)
-                    .frame(minHeight: 44)
+                    .controlSize(.large)
                     .accessibilityIdentifier("iosURLImportRetryButton")
                 }
 
@@ -377,7 +394,7 @@ struct URLImportSheet: View {
                         dismiss()
                     }
                     .buttonStyle(.bordered)
-                    .frame(minHeight: 44)
+                    .controlSize(.large)
                     .accessibilityIdentifier("iosURLImportManualPasteButton")
                 }
             }
@@ -387,9 +404,8 @@ struct URLImportSheet: View {
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(palette.statusWarningText.opacity(0.45), lineWidth: borderWidth)
+                .strokeBorder(palette.statusWarningText.opacity(isIncreasedContrast ? 0.85 : 0.45), lineWidth: borderWidth)
         )
-        .accessibilityFocused($isStatusBannerFocused)
         .accessibilityIdentifier("iosURLImportErrorCard")
     }
 
@@ -405,13 +421,14 @@ struct URLImportSheet: View {
                 Text("\(result.sourceHost) · \(summaryBadge(for: result))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityFocused($isStatusBannerFocused)
 
                 TextField("Script title", text: $viewModel.editableTitle)
                     .font(.headline)
                     .foregroundStyle(palette.textPrimary)
+                    .multilineTextAlignment(.leading)
                     .environment(\.layoutDirection, titleRTL ? .rightToLeft : .leftToRight)
-                    .multilineTextAlignment(titleRTL ? .trailing : .leading)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .frame(minHeight: 44)
@@ -510,69 +527,94 @@ struct URLImportSheet: View {
                     .accessibilityIdentifier("iosURLImportSplitToggle")
 
                 if viewModel.splitHeadings && article.headingCounts.hasBothH2AndH3 {
-                    HStack(spacing: 8) {
-                        Text("Split level")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.textSecondary)
-                        Spacer()
-                        ForEach(WebHeadingSplitLevel.allCases) { level in
-                            let selected = viewModel.headingSplitLevel == level
-                            Button(level.label) {
-                                viewModel.headingSplitLevel = level
-                            }
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .foregroundStyle(selected ? palette.accentText : palette.textSecondary)
-                            .background(
-                                selected ? palette.accentSubtle : palette.elevatedSurface,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(selected ? palette.accentText : strokeColor, lineWidth: 1)
-                            )
-                            .accessibilityAddTraits(selected ? .isSelected : [])
+                    let levelButtons = ForEach(WebHeadingSplitLevel.allCases) { level in
+                        let selected = viewModel.headingSplitLevel == level
+                        Button(level.shortLabel) {
+                            viewModel.headingSplitLevel = level
+                        }
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minWidth: 44, minHeight: 44)
+                        .foregroundStyle(selected ? palette.accentText : palette.textSecondary)
+                        .background(
+                            selected ? palette.accentSubtle : palette.elevatedSurface,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(selected ? palette.accentText : strokeColor, lineWidth: borderWidth)
+                        )
+                        .accessibilityLabel(level.displayName)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Split level")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.textSecondary)
+                            VStack(spacing: 6) { levelButtons }
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            Text("Split level")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.textSecondary)
+                            Spacer()
+                            levelButtons
                         }
                     }
                 }
             }
 
             if !model.folders.isEmpty {
-                HStack {
-                    Text("Project")
-                        .font(.subheadline)
-                        .foregroundStyle(palette.textPrimary)
-                    Spacer()
-                    Menu {
-                        Button {
-                            viewModel.selectedFolderID = nil
-                        } label: {
-                            Label("Unfiled", systemImage: viewModel.selectedFolderID == nil ? "checkmark" : "tray")
-                        }
-                        Divider()
-                        ForEach(model.folders) { folder in
-                            Button {
-                                viewModel.selectedFolderID = folder.id
-                            } label: {
-                                Label(folder.name, systemImage: viewModel.selectedFolderID == folder.id ? "checkmark" : folder.iconName)
-                            }
-                        }
+                let projectPickerMenu = Menu {
+                    Button {
+                        viewModel.selectedFolderID = nil
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: selectedFolder?.iconName ?? "folder")
-                                .font(.caption)
-                            Text(selectedFolder?.name ?? "Unfiled")
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption2)
-                        }
-                        .foregroundStyle(palette.accentText)
-                        .frame(minHeight: 44)
+                        Label("Unfiled", systemImage: viewModel.selectedFolderID == nil ? "checkmark" : "tray")
                     }
-                    .accessibilityLabel("Project: \(selectedFolder?.name ?? "Unfiled")")
-                    .accessibilityIdentifier("iosURLImportProjectPicker")
+                    Divider()
+                    ForEach(model.folders) { folder in
+                        Button {
+                            viewModel.selectedFolderID = folder.id
+                        } label: {
+                            Label(folder.displayName, systemImage: viewModel.selectedFolderID == folder.id ? "checkmark" : folder.iconName)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: selectedFolder?.iconName ?? "folder")
+                            .font(.caption)
+                            .accessibilityHidden(true)
+                        Text(selectedFolder?.displayName ?? "Unfiled")
+                            .font(.subheadline.weight(.medium))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2)
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(palette.accentText)
+                    .frame(minHeight: 44)
+                }
+                .accessibilityLabel("Project: \(selectedFolder?.displayName ?? "Unfiled")")
+                .accessibilityIdentifier("iosURLImportProjectPicker")
+
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Project")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.textPrimary)
+                        projectPickerMenu
+                    }
+                } else {
+                    HStack {
+                        Text("Project")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.textPrimary)
+                        Spacer()
+                        projectPickerMenu
+                    }
                 }
             }
 
@@ -608,47 +650,70 @@ struct URLImportSheet: View {
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.statusWarningText.opacity(0.45), lineWidth: borderWidth)
+                .strokeBorder(palette.statusWarningText.opacity(isIncreasedContrast ? 0.85 : 0.45), lineWidth: borderWidth)
         )
     }
 
     private func previewCard(result: URLImportedScriptResult, isRTL: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text("PREVIEW")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(palette.textTertiary)
-                if result.pages.count > 1 {
-                    let headingSuffix = viewModel.activePreviewPageTitle.isEmpty ? "" : " · \(viewModel.activePreviewPageTitle)"
-                    Text("Page \(viewModel.selectedPreviewPageIndex + 1) of \(result.pages.count)\(headingSuffix)")
-                        .font(.caption2.monospacedDigit().weight(.medium))
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if result.pages.count > 1 {
-                    HStack(spacing: 0) {
-                        Button {
-                            viewModel.selectedPreviewPageIndex = max(0, viewModel.selectedPreviewPageIndex - 1)
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.caption.weight(.semibold))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .disabled(viewModel.selectedPreviewPageIndex <= 0)
-                        .accessibilityLabel("Previous preview page")
+        let headingSuffix = viewModel.activePreviewPageTitle.isEmpty ? "" : " · \(viewModel.activePreviewPageTitle)"
+        let pageLabel = "Page \(viewModel.selectedPreviewPageIndex + 1) of \(result.pages.count)\(headingSuffix)"
 
-                        Button {
-                            viewModel.selectedPreviewPageIndex = min(result.pages.count - 1, viewModel.selectedPreviewPageIndex + 1)
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
+        let pagerControls = HStack(spacing: 0) {
+            Button {
+                viewModel.selectedPreviewPageIndex = max(0, viewModel.selectedPreviewPageIndex - 1)
+                announce("Page \(viewModel.selectedPreviewPageIndex + 1) of \(result.pages.count)")
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.caption.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(viewModel.selectedPreviewPageIndex <= 0)
+            .accessibilityLabel("Previous preview page")
+
+            Button {
+                viewModel.selectedPreviewPageIndex = min(result.pages.count - 1, viewModel.selectedPreviewPageIndex + 1)
+                announce("Page \(viewModel.selectedPreviewPageIndex + 1) of \(result.pages.count)")
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(viewModel.selectedPreviewPageIndex >= result.pages.count - 1)
+            .accessibilityLabel("Next preview page")
+        }
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("PREVIEW")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.textTertiary)
+                        if result.pages.count > 1 {
+                            Text(pageLabel)
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            pagerControls
                         }
-                        .disabled(viewModel.selectedPreviewPageIndex >= result.pages.count - 1)
-                        .accessibilityLabel("Next preview page")
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        Text("PREVIEW")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.textTertiary)
+                        if result.pages.count > 1 {
+                            Text(pageLabel)
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if result.pages.count > 1 {
+                            pagerControls
+                        }
                     }
                 }
             }
@@ -661,10 +726,10 @@ struct URLImportSheet: View {
             Text(viewModel.activePreviewPageText)
                 .font(.callout)
                 .foregroundStyle(palette.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .multilineTextAlignment(.leading)
                 .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
-                .multilineTextAlignment(isRTL ? .trailing : .leading)
                 .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: isRTL ? .trailing : .leading)
                 .padding(12)
         }
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -678,12 +743,13 @@ struct URLImportSheet: View {
     // MARK: - Helpers
 
     private func summaryBadge(for result: URLImportedScriptResult) -> String {
-        if result.mode == .talkingPoints {
-            let cards = result.talkingPointCardCount == 1 ? "1 card" : "\(result.talkingPointCardCount) cards"
-            return "\(cards) · \(result.metrics.summaryLabel)"
+        if let count = result.talkingPointCardCount, result.mode == .talkingPoints {
+            let cardUnit = count == 1 ? "card" : "cards"
+            let pagePart = result.pages.count > 1 ? "\(result.pages.count) pages · " : ""
+            return "\(pagePart)\(count) \(cardUnit) · ~\(result.metrics.formattedDuration)"
         }
-        let pages = result.pages.count == 1 ? "1 page" : "\(result.pages.count) pages"
-        return "\(pages) · \(result.metrics.summaryLabel)"
+        let pageUnit = result.pages.count == 1 ? "page" : "pages"
+        return "\(result.pages.count) \(pageUnit) · \(result.metrics.summaryLabel)"
     }
 
     private func commitImport() {

@@ -18,30 +18,27 @@ import XCTest
 
 // MARK: - Deterministic Offline Mock URLProtocol (Lock-Protected, Zero @unchecked Sendable)
 
-private struct MockURLReply: Sendable {
+private nonisolated struct MockURLReply: Sendable {
     let statusCode: Int
     let headers: [String: String]
     let chunks: [Data]
     let error: Error?
-    let delayNanoseconds: UInt64
 
     init(
         statusCode: Int = 200,
         headers: [String: String] = ["Content-Type": "text/html; charset=utf-8"],
         body: Data = Data(),
         chunks: [Data]? = nil,
-        error: Error? = nil,
-        delayNanoseconds: UInt64 = 0
+        error: Error? = nil
     ) {
         self.statusCode = statusCode
         self.headers = headers
         self.chunks = chunks ?? (body.isEmpty ? [] : [body])
         self.error = error
-        self.delayNanoseconds = delayNanoseconds
     }
 }
 
-private final class MockArticleURLProtocol: URLProtocol {
+private nonisolated final class MockArticleURLProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest) -> MockURLReply
 
     private static let handlerLock = OSAllocatedUnfairLock<Handler?>(initialState: nil)
@@ -75,9 +72,6 @@ private final class MockArticleURLProtocol: URLProtocol {
         }
 
         let reply = handler(request)
-        if reply.delayNanoseconds > 0 {
-            usleep(useconds_t(min(reply.delayNanoseconds / 1_000, 500_000)))
-        }
         if cancelledLock.withLock({ $0 }) { return }
 
         if let error = reply.error {
@@ -109,7 +103,7 @@ private final class MockArticleURLProtocol: URLProtocol {
     }
 }
 
-private final class StubArticleFetcher: WebArticleFetching, Sendable {
+private nonisolated final class StubArticleFetcher: WebArticleFetching, Sendable {
     private let stateLock: OSAllocatedUnfairLock<(callCount: Int, response: @Sendable (String) async throws -> FetchedWebDocument)>
 
     init(response: @escaping @Sendable (String) async throws -> FetchedWebDocument) {
@@ -141,7 +135,8 @@ final class URLArticleImporterTests: XCTestCase {
     private func makeTestFetcher(
         resolvedIPs: [ResolvedIPAddress] = [.ipv4(0x5DB8_D822)], // 93.184.216.34 (public)
         resolver: HostAddressResolver? = nil,
-        proxyDetector: @escaping @Sendable (URL) -> Bool = { _ in false }
+        proxyDetector: @escaping @Sendable (URL) -> Bool = { _ in false },
+        allowEmptyRemoteAddressMetricsForTesting: Bool = true
     ) -> URLSessionWebArticleFetcher {
         let configFactory: @Sendable () -> URLSessionConfiguration = {
             let config = URLSessionWebArticleFetcher.makeDefaultConfiguration()
@@ -153,7 +148,7 @@ final class URLArticleImporterTests: XCTestCase {
             sessionConfigurationFactory: configFactory,
             hostResolver: effectiveResolver,
             proxyDetector: proxyDetector,
-            allowEmptyRemoteAddressMetricsForTesting: true
+            allowEmptyRemoteAddressMetricsForTesting: allowEmptyRemoteAddressMetricsForTesting
         )
     }
 
@@ -598,7 +593,10 @@ final class URLArticleImporterTests: XCTestCase {
         XCTAssertTrue(combined.contains("(sic)"))
         XCTAssertTrue(combined.contains("(5m)"))
         let prompt = PromptScript(combined)
-        XCTAssertTrue(prompt.stageCues.isEmpty, "Imported web prose must not hijack Dante bracket stage cues")
+        XCTAssertTrue(
+            prompt.annotationRanges.isEmpty && prompt.rawAnnotationUTF16Ranges.isEmpty,
+            "Imported web prose must not hijack Dante bracket stage cues"
+        )
     }
 
     func testNewsletterNestedTableExtractionStripsUnsubscribeFooter() throws {
@@ -814,7 +812,10 @@ final class URLArticleImporterTests: XCTestCase {
         XCTAssertLessThanOrEqual(parsedSplit.cards.count, URLArticleScriptConverter.maxTalkingPointCards)
         XCTAssertTrue(parsedSplit.cards.allSatisfy { !$0.spokenText.isEmpty })
         XCTAssertTrue(parsedSplit.cards.allSatisfy { $0.sectionTitle != nil })
-        XCTAssertTrue(parsedSplit.cards.allSatisfy { $0.targetDurationSeconds == nil }, "Brackets from article text must not hijack Talking Points timers")
+        XCTAssertTrue(
+            parsedSplit.cards.allSatisfy { $0.explicitDurationSeconds == nil && $0.stageCues.isEmpty },
+            "Brackets from article text must not hijack Talking Points timers or stage cues"
+        )
 
         // Split OFF -> single page
         let singleDeck = try URLArticleScriptConverter.convert(
@@ -969,5 +970,353 @@ final class URLArticleImporterTests: XCTestCase {
         // Rollback allows retry (e.g. user cancelled .dante discard alert)
         vm.rollbackCommitGuard()
         XCTAssertNotNil(vm.beginCommit())
+    }
+
+    // MARK: - Hardening & Security Regression Tests (Post-Review)
+
+    func testPrettyPrintedHTMLPreservesWordSpacingAndMarkdownBoldHandling() throws {
+        // 1. Pretty-printed HTML with embedded newlines/tabs must map whitespace to spaces (zero word fusion)
+        let multilineHTML = """
+        <html lang="en">
+        <head><title>Pretty\n\tPrinted\r\nTitle</title></head>
+        <body>
+          <article>
+            <h1>Pretty\n\tPrinted\r\nTitle</h1>
+            <p>
+              Hello
+              world\tfrom
+              clean
+              multiline
+              HTML
+              paragraphs
+              for
+              teleprompter
+              creators.
+            </p>
+          </article>
+        </body>
+        </html>
+        """
+        let htmlArticle = try HTMLReadabilityExtractor.extract(from: fetchedHTML(multilineHTML))
+        XCTAssertEqual(htmlArticle.title, "Pretty Printed Title")
+        let htmlConverted = try URLArticleScriptConverter.convert(
+            htmlArticle,
+            options: URLScriptImportOptions(mode: .cleanFullText)
+        )
+        XCTAssertTrue(htmlConverted.pages[0].contains("Hello world from clean multiline HTML"))
+        XCTAssertFalse(htmlConverted.pages[0].contains("Helloworld"))
+
+        // 2. Markdown bold preserved when preserveBoldEmphasis is true, stripped when false or Talking Points,
+        //    and inline code mentioning `<script>` stays intact.
+        let mdURL = try XCTUnwrap(URL(string: "https://example.com/guides/bold.md"))
+        let mdDoc = FetchedWebDocument(
+            finalURL: mdURL,
+            displayHost: "example.com",
+            contentKind: .markdown,
+            text: """
+            # Bold Guide
+
+            Always emphasize **clear pacing** when explaining `<script>` tags to creators who record live takes.
+
+            ## Key Habit
+
+            Read **short sentences** out loud before filming so every transition sounds natural on camera.
+            """
+        )
+        let mdArticle = try HTMLReadabilityExtractor.extract(from: mdDoc)
+
+        let withBold = try URLArticleScriptConverter.convert(
+            mdArticle,
+            options: URLScriptImportOptions(mode: .cleanFullText, preserveBoldEmphasis: true)
+        )
+        let withBoldText = withBold.pages.joined(separator: "\n")
+        XCTAssertTrue(withBoldText.contains("**clear pacing**"))
+        XCTAssertTrue(withBoldText.contains("<script>"))
+
+        let withoutBold = try URLArticleScriptConverter.convert(
+            mdArticle,
+            options: URLScriptImportOptions(mode: .cleanFullText, preserveBoldEmphasis: false)
+        )
+        let withoutBoldText = withoutBold.pages.joined(separator: "\n")
+        XCTAssertFalse(withoutBoldText.contains("**"))
+        XCTAssertTrue(withoutBoldText.contains("clear pacing"))
+
+        let talkingPoints = try URLArticleScriptConverter.convert(
+            mdArticle,
+            options: URLScriptImportOptions(mode: .talkingPoints, preserveBoldEmphasis: true)
+        )
+        XCTAssertFalse(talkingPoints.pages.joined(separator: "\n").contains("**"))
+    }
+
+    func testFailClosedRemoteAddressMetricsAndStaticProxyDNSValidation() async {
+        // 1. Fail-closed remoteAddress check (`allowEmptyRemoteAddressMetricsForTesting: false`):
+        //    MockArticleURLProtocol produces no URLSessionTaskTransactionMetrics remoteAddress,
+        //    so ALL HTTP outcomes (200, 302, 403, 404, 503) must fail closed with `.privateOrBlockedHost`.
+        let strictFetcher = makeTestFetcher(allowEmptyRemoteAddressMetricsForTesting: false)
+        let strictCases: [MockURLReply] = [
+            MockURLReply(statusCode: 200, body: Data("<html><body><article><p>Public article text with enough words for testing.</p></article></body></html>".utf8)),
+            MockURLReply(statusCode: 302, headers: ["Location": "https://example.com/next"]),
+            MockURLReply(statusCode: 403, headers: ["cf-mitigated": "challenge"], body: Data("Just a moment".utf8)),
+            MockURLReply(statusCode: 404, body: Data("Not found".utf8)),
+            MockURLReply(statusCode: 503, body: Data("Service unavailable".utf8)),
+        ]
+        for (index, reply) in strictCases.enumerated() {
+            MockArticleURLProtocol.install { _ in reply }
+            do {
+                _ = try await strictFetcher.fetch(urlString: "https://example.com/strict-\(index)")
+                XCTFail("Expected fail-closed .privateOrBlockedHost for case \(index)")
+            } catch let err as URLImportError {
+                XCTAssertEqual(err, .privateOrBlockedHost, "Case \(index) must fail closed when remoteAddress metrics are absent")
+            } catch {
+                XCTFail("Unexpected error for case \(index): \(error)")
+            }
+        }
+
+        // Pre-connect offline URLError with no HTTP response still reports `.offlineOrDNSFailure` cleanly.
+        MockArticleURLProtocol.install { _ in MockURLReply(error: URLError(.notConnectedToInternet)) }
+        do {
+            _ = try await strictFetcher.fetch(urlString: "https://example.com/strict-offline")
+            XCTFail("Expected .offlineOrDNSFailure")
+        } catch let err as URLImportError {
+            XCTAssertEqual(err, .offlineOrDNSFailure)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        // 2. Behind an explicit static proxy: locally resolving a private IP MUST STILL be blocked,
+        //    while local split-DNS `.offlineOrDNSFailure` is tolerated so the proxy can resolve remotely.
+        let proxyPrivateFetcher = makeTestFetcher(
+            resolvedIPs: [.ipv4(0x0A00_0001)], // 10.0.0.1
+            proxyDetector: { _ in true }
+        )
+        MockArticleURLProtocol.install { _ in
+            MockURLReply(statusCode: 200, body: Data("<html><body><article><p>Secret intranet page</p></article></body></html>".utf8))
+        }
+        do {
+            _ = try await proxyPrivateFetcher.fetch(urlString: "https://intranet.example.com/secret")
+            XCTFail("Expected privateOrBlockedHost even with static system proxy")
+        } catch let err as URLImportError {
+            XCTAssertEqual(err, .privateOrBlockedHost)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        let proxySplitDNSFetcher = makeTestFetcher(
+            resolver: { _ in throw URLImportError.offlineOrDNSFailure },
+            proxyDetector: { _ in true }
+        )
+        MockArticleURLProtocol.install { _ in
+            MockURLReply(statusCode: 200, body: Data("<html><head><title>Proxy Story</title></head><body><article><h1>Proxy Story</h1><p>This split-DNS public article resolves through an explicit corporate proxy cleanly.</p></article></body></html>".utf8))
+        }
+        do {
+            let doc = try await proxySplitDNSFetcher.fetch(urlString: "https://external.example.com/story")
+            XCTAssertEqual(doc.displayHost, "external.example.com")
+        } catch {
+            XCTFail("Split-DNS behind explicit static proxy should succeed: \(error)")
+        }
+    }
+
+    func testCharsetUTF7AliasesRejectedAndMetaSniffDisabledForNonHTML() throws {
+        for alias in ["utf-7", "UTF-7", "unicode-1-1-utf-7", "utf-7-imap", "csunicode11utf7", "utf7"] {
+            XCTAssertNil(
+                URLSessionWebArticleFetcher.sanitizeCharsetName(alias),
+                "UTF-7 alias '\(alias)' must be rejected"
+            )
+        }
+
+        // Markdown / plain text containing `<meta charset="windows-1252">` must NOT trigger HTML meta sniffing
+        let url = try XCTUnwrap(URL(string: "https://example.com/guide.md"))
+        let mdResp = try XCTUnwrap(HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "text/markdown"]
+        ))
+        let mdUTF8 = "# HTML Meta Tip\n\nExample: `<meta charset=\"windows-1252\">` — Café\n"
+        let decoded = URLSessionWebArticleFetcher.decodeWebText(
+            data: Data(mdUTF8.utf8),
+            response: mdResp,
+            isHTML: false
+        )
+        XCTAssertEqual(decoded, mdUTF8)
+    }
+
+    func testURLErrorMappingAndNoSensitiveQueryReflection() async {
+        let fetcher = makeTestFetcher()
+        let secretQuery = "secret_session_token_9911"
+        let errorCases: [(URLError.Code, URLImportError)] = [
+            (.notConnectedToInternet, .offlineOrDNSFailure),
+            (.cannotFindHost, .offlineOrDNSFailure),
+            (.timedOut, .timedOut),
+            (.serverCertificateUntrusted, .tlsError),
+        ]
+
+        for (code, expected) in errorCases {
+            MockArticleURLProtocol.install { _ in
+                MockURLReply(error: URLError(code))
+            }
+            do {
+                _ = try await fetcher.fetch(urlString: "https://example.com/article?token=\(secretQuery)")
+                XCTFail("Expected \(expected) for URLError.\(code)")
+            } catch let err as URLImportError {
+                XCTAssertEqual(err, expected)
+                XCTAssertFalse((err.errorDescription ?? "").contains(secretQuery))
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+
+        // Fallback URLError must never reflect request URL / query tokens in networkFailure detail
+        MockArticleURLProtocol.install { req in
+            MockURLReply(error: URLError(.unknown, userInfo: [
+                NSLocalizedDescriptionKey: "Failed loading \(req.url?.absoluteString ?? "")"
+            ]))
+        }
+        do {
+            _ = try await fetcher.fetch(urlString: "https://example.com/article?token=\(secretQuery)")
+            XCTFail("Expected networkFailure")
+        } catch let err as URLImportError {
+            if case .networkFailure(let detail) = err {
+                XCTAssertFalse(detail.contains(secretQuery), "Error message must never echo URL/query tokens")
+            } else {
+                XCTFail("Expected networkFailure, got \(err)")
+            }
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testMalformedAndDisallowedRedirectStatusesRejected() async {
+        let fetcher = makeTestFetcher()
+        let cases: [(Int, [String: String])] = [
+            (300, ["Location": "https://example.com/alt"]),
+            (305, ["Location": "https://proxy.example.com/alt"]),
+            (302, [:]),
+            (302, ["Location": "   "]),
+            (302, ["Location": "https://example.com/bad\r\nX-Test: 1"]),
+        ]
+        for (index, item) in cases.enumerated() {
+            MockArticleURLProtocol.install { _ in
+                MockURLReply(statusCode: item.0, headers: item.1)
+            }
+            do {
+                _ = try await fetcher.fetch(urlString: "https://example.com/redir-\(index)")
+                XCTFail("Expected redirect rejection for case \(index) (HTTP \(item.0))")
+            } catch let err as URLImportError {
+                if case .redirectBlocked = err {
+                    // Expected
+                } else {
+                    XCTFail("Expected .redirectBlocked for case \(index), got \(err)")
+                }
+            } catch {
+                XCTFail("Unexpected error for case \(index): \(error)")
+            }
+        }
+    }
+
+    func testNewsletterMultiRowTableAndHeaderPasswordInputAntiFalsePositive() throws {
+        let html = """
+        <html lang="en">
+        <head><title>Sunday Creator Notes</title></head>
+        <body>
+          <header>
+            <nav>
+              <form action="/login"><input type="password" name="pw" /><button>Sign in</button></form>
+            </nav>
+          </header>
+          <table width="100%">
+            <tr><td><h2>Opening Beat</h2></td></tr>
+            <tr><td><span>Every great video starts with one concrete visual promise that hooks viewers immediately.</span></td></tr>
+            <tr><td><h2>Middle Structure</h2><p>Deliver three concise stories with real examples instead of abstract advice so retention stays high.</p></td></tr>
+            <tr><td><figure><figcaption>Figure 1: Keep your camera lens at natural eye level for relaxed delivery.</figcaption></figure></td></tr>
+          </table>
+        </body>
+        </html>
+        """
+        let article = try HTMLReadabilityExtractor.extract(from: fetchedHTML(html))
+        let result = try URLArticleScriptConverter.convert(
+            article,
+            options: URLScriptImportOptions(mode: .cleanFullText, splitOnHeadings: true)
+        )
+        let combined = result.pages.joined(separator: "\n")
+        XCTAssertTrue(combined.contains("concrete visual promise"))
+        XCTAssertTrue(combined.contains("three concise stories"))
+        XCTAssertTrue(combined.contains("natural eye level"))
+        XCTAssertFalse(article.isLikelyTruncatedByPaywall)
+    }
+
+    @MainActor
+    func testLinearTimeAdversarialStressTalkingPointsCapAndViewModelCancelCleanup() async throws {
+        // 1. O(n) stress on ScriptImporter.parseMarkdown (`unwrapMarkdownLinks` + `restoreEscapedTokens`)
+        let linkStress = String(repeating: "[label](unclosed ", count: 5_000) + "Final clean spoken line."
+        let escapeStress = String(repeating: "\\*", count: 5_000) + " Clean spoken text."
+        let parsedLinks = try ScriptImporter.parseMarkdown(linkStress)
+        XCTAssertFalse(parsedLinks.pages.isEmpty)
+        let parsedEscapes = try ScriptImporter.parseMarkdown(escapeStress)
+        XCTAssertFalse(parsedEscapes.pages.isEmpty)
+
+        // 2. O(n) stress on `stripLeadingMarkdownBlockPrefix` (`"> "` x 20k) + nested blockquotes + 24-card Talking Points cap + Jaccard dedup
+        let quotePrefix = String(repeating: "> ", count: 20_000) + "Spoken insight survives deep quote stripping cleanly."
+        let mdDoc = FetchedWebDocument(
+            finalURL: try XCTUnwrap(URL(string: "https://example.com/quote-stress.md")),
+            displayHost: "example.com",
+            contentKind: .markdown,
+            text: "# Quote Stress\n\n\(quotePrefix)\n"
+        )
+        let quoteArticle = try HTMLReadabilityExtractor.extract(from: mdDoc)
+        let quoteDeck = try URLArticleScriptConverter.convert(quoteArticle, options: URLScriptImportOptions(mode: .talkingPoints))
+        XCTAssertTrue(quoteDeck.pages.joined(separator: "\n").contains("Spoken insight survives"))
+
+        var manySectionsHTML = "<html><head><title>Thirty Tips</title></head><body><article><h1>Thirty Tips</h1>"
+        for i in 1...30 {
+            manySectionsHTML += "<h2>Tip Number \(i)</h2><p>Actionable studio technique number \(i) improves pacing and vocal clarity on camera. Duplicate studio technique number \(i) improves pacing and vocal clarity on camera.</p>"
+        }
+        manySectionsHTML += "</article></body></html>"
+        let manyArticle = try HTMLReadabilityExtractor.extract(from: fetchedHTML(manySectionsHTML))
+        let cappedDeck = try URLArticleScriptConverter.convert(manyArticle, options: URLScriptImportOptions(mode: .talkingPoints))
+        let parsedCapped = TalkingPointsParser.parse(pages: cappedDeck.pages)
+        XCTAssertLessThanOrEqual(parsedCapped.cards.count, URLArticleScriptConverter.maxTalkingPointCards)
+
+        // 3. Single H3 auto-selects .h1ThroughH3 split level
+        let singleH3HTML = """
+        <html><head><title>Short Notes</title></head><body><article>
+          <h1>Short Notes</h1>
+          <p>Intro beat for our video script.</p>
+          <h3>Only Subheading</h3>
+          <p>Detailed follow-up beat with clear phrasing for camera delivery.</p>
+        </article></body></html>
+        """
+        let singleH3URL = try XCTUnwrap(URL(string: "https://example.com/single-h3"))
+        let singleH3Stub = StubArticleFetcher { _ in
+            FetchedWebDocument(finalURL: singleH3URL, displayHost: "example.com", contentKind: .html, text: singleH3HTML)
+        }
+        let h3VM = URLScriptImportViewModel(initialURLString: "https://example.com/single-h3", fetcher: singleH3Stub)
+        h3VM.fetch()
+        for _ in 0..<100 where h3VM.previewResult == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(h3VM.headingSplitLevel, .h1ThroughH3)
+
+        // 4. Mid-flight cancelFetch() resets to .idle and clearSensitiveStateOnDismiss() wipes all transient state
+        let slowStub = StubArticleFetcher { _ in
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            throw CancellationError()
+        }
+        let cancelVM = URLScriptImportViewModel(initialURLString: "https://example.com/private-draft?token=abc123", fetcher: slowStub)
+        cancelVM.fetch()
+        XCTAssertTrue(cancelVM.isFetching)
+        cancelVM.cancelFetch()
+        XCTAssertFalse(cancelVM.isFetching)
+        XCTAssertEqual(cancelVM.phase, .idle)
+
+        cancelVM.urlInput = "http://example.com/private-draft?token=abc123"
+        cancelVM.fetch()
+        XCTAssertNotNil(cancelVM.currentError?.suggestedHTTPSURL)
+        cancelVM.clearSensitiveStateOnDismiss()
+        XCTAssertEqual(cancelVM.urlInput, "")
+        XCTAssertEqual(cancelVM.editableTitle, "")
+        XCTAssertNil(cancelVM.previewResult)
+        XCTAssertNil(cancelVM.currentError)
+        XCTAssertEqual(cancelVM.phase, .idle)
     }
 }
