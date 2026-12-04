@@ -105,6 +105,9 @@ struct ContentView: View {
     @State private var showWhatMovedSheet = false
     @State private var showFeatureGuideSheet = false
     @State private var lastMeasuredWindowWidth: CGFloat = 1080
+    @State private var lastMeasuredWindowHeight: CGFloat = 720
+    @AppStorage("dante.packagingHeaderExpanded") private var isPackagingHeaderExpanded = false
+    @State private var packagingFocusRequestID: UUID? = nil
 
     #if !APP_STORE
     init(
@@ -1506,6 +1509,7 @@ struct ContentView: View {
     private var studioShell: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
+            let height = geometry.size.height
             HStack(spacing: 0) {
                 if isSidebarVisible {
                     studioSidebar
@@ -1670,7 +1674,14 @@ struct ContentView: View {
                                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                                         studioCoordinator.isInspectorVisible = false
                                     }
-                                }
+                                },
+                                packagingSnapshot: activePackagingSnapshot,
+                                thumbnailStore: library.thumbnailStore,
+                                thumbnailHydrationRevision: library.thumbnailHydrationRevision,
+                                onEditPackaging: { openPackagingEditor() },
+                                onAttachThumbnailData: { data in attachThumbnailFromData(data) },
+                                onRequestHydrateThumbnail: { assetID in library.hydrateThumbnailIfNeeded(assetID: assetID) },
+                                onPackagingError: { message in showTrashNotice(message: message, restoreScriptID: nil) }
                             )
                             .padding(.trailing, 8)
                             .padding(.bottom, 8)
@@ -1680,12 +1691,16 @@ struct ContentView: View {
             }
             .onAppear {
                 lastMeasuredWindowWidth = width
+                lastMeasuredWindowHeight = height
             }
             .onChange(of: width) { _, newWidth in
                 lastMeasuredWindowWidth = newWidth
                 if newWidth < 1040 && isSidebarVisible && studioCoordinator.isInspectorVisible {
                     studioCoordinator.isInspectorVisible = false
                 }
+            }
+            .onChange(of: height) { _, newHeight in
+                lastMeasuredWindowHeight = newHeight
             }
         }
         .overlay(alignment: .bottom) {
@@ -1786,7 +1801,12 @@ struct ContentView: View {
                         }
                     },
                     onAdvanceToFilm: { selectStudioStage(.film) },
-                    onReturnToWrite: { selectStudioStage(.write) }
+                    onReturnToWrite: { selectStudioStage(.write) },
+                    packagingSnapshot: activePackagingSnapshot,
+                    thumbnailStore: library.thumbnailStore,
+                    thumbnailHydrationRevision: library.thumbnailHydrationRevision,
+                    onEditPackaging: { openPackagingEditor() },
+                    onRequestHydrateThumbnail: { assetID in library.hydrateThumbnailIfNeeded(assetID: assetID) }
                 )
             case .film:
                 StudioFilmStageView(
@@ -1813,7 +1833,12 @@ struct ContentView: View {
                         }
                     },
                     onOpenSettingsTab: { tab in openSettings(tab: tab) },
-                    onBackToWrite: { selectStudioStage(.write) }
+                    onBackToWrite: { selectStudioStage(.write) },
+                    packagingSnapshot: activePackagingSnapshot,
+                    thumbnailStore: library.thumbnailStore,
+                    thumbnailHydrationRevision: library.thumbnailHydrationRevision,
+                    onEditPackaging: { openPackagingEditor() },
+                    onRequestHydrateThumbnail: { assetID in library.hydrateThumbnailIfNeeded(assetID: assetID) }
                 )
             case .review:
                 StudioReviewStageView(
@@ -1841,7 +1866,67 @@ struct ContentView: View {
         }
     }
 
-    private func selectStudioStage(_ target: StudioStage) {
+    private var activePackagingSnapshot: PackagingReferenceSnapshot? {
+        guard service.currentFileURL == nil else { return nil }
+        return PackagingReferenceSnapshot(packaging: library.activeScript?.normalizedPackaging)
+    }
+
+    private var isCompactPackagingHeight: Bool {
+        let editorWidth = lastMeasuredWindowWidth - (isSidebarVisible ? 240 : 0) - (studioCoordinator.isInspectorVisible ? 268 : 0)
+        return editorWidth < 560 || lastMeasuredWindowHeight < 620
+    }
+
+    private func openPackagingEditor() {
+        isPackagingHeaderExpanded = true
+        selectStudioStage(.write, focusEditor: false)
+        packagingFocusRequestID = UUID()
+    }
+
+    private func attachThumbnailFromURL(_ url: URL) {
+        guard service.currentFileURL == nil else {
+            let msg = "Import this external .dante file into your library to attach a thumbnail."
+            showTrashNotice(message: msg, restoreScriptID: nil)
+            LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
+            return
+        }
+        let targetID = library.selectedScriptID
+        Task { @MainActor in
+            do {
+                _ = try await library.attachThumbnail(fromFileURL: url, toScriptID: targetID)
+                LinkedFileActionsMac.postVoiceOverAnnouncement("Thumbnail attached", highPriority: false)
+            } catch is CancellationError {
+                return
+            } catch {
+                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                showTrashNotice(message: msg, restoreScriptID: nil)
+                LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
+            }
+        }
+    }
+
+    private func attachThumbnailFromData(_ data: Data) {
+        guard service.currentFileURL == nil else {
+            let msg = "Import this external .dante file into your library to attach a thumbnail."
+            showTrashNotice(message: msg, restoreScriptID: nil)
+            LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
+            return
+        }
+        let targetID = library.selectedScriptID
+        Task { @MainActor in
+            do {
+                _ = try await library.attachThumbnail(data: data, toScriptID: targetID)
+                LinkedFileActionsMac.postVoiceOverAnnouncement("Thumbnail attached", highPriority: false)
+            } catch is CancellationError {
+                return
+            } catch {
+                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                showTrashNotice(message: msg, restoreScriptID: nil)
+                LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
+            }
+        }
+    }
+
+    private func selectStudioStage(_ target: StudioStage, focusEditor: Bool = true) {
         if workspaceView != .editor {
             workspaceView = .editor
         }
@@ -1864,7 +1949,7 @@ struct ContentView: View {
                 if target != .rehearse {
                     tableRead.stop()
                 }
-                if target == .write {
+                if target == .write && focusEditor {
                     editorFocusRequestID = UUID()
                 }
             }
@@ -3495,16 +3580,48 @@ struct ContentView: View {
                     .frame(height: 1)
             }
 
-            if service.currentFileURL == nil {
-                HookVariantsStripView(
-                    variants: service.hookVariants,
-                    activeIndex: service.activeHookVariantIndex,
+            if service.currentFileURL == nil, let activeScript {
+                ScriptPreProductionStripView(
+                    scriptID: activeScript.id,
+                    packaging: activeScript.packaging,
+                    thumbnailStore: library.thumbnailStore,
+                    hydrationRevision: library.thumbnailHydrationRevision,
+                    hookVariants: service.hookVariants,
+                    activeHookVariantIndex: service.activeHookVariantIndex,
                     targetWPM: activeTargetWPM,
                     filmAllHookVariants: $service.filmAllHookVariants,
+                    isPackagingExpanded: $isPackagingHeaderExpanded,
                     isDisabled: isRunning || isRecording,
+                    isCompactHeight: isCompactPackagingHeight,
                     palette: palette,
                     reduceMotion: reduceMotion,
-                    onSelectVariant: { index in
+                    packagingFocusRequestID: packagingFocusRequestID,
+                    onCommitPackaging: { ownerScriptID, nextPackaging, immediateDiskWrite in
+                        _ = library.updatePackaging(
+                            forScriptID: ownerScriptID,
+                            packaging: nextPackaging,
+                            immediateDiskWrite: immediateDiskWrite
+                        )
+                    },
+                    onPromoteTitle: { cleanTitle in
+                        _ = library.promoteWorkingTitleToScriptTitle(cleanTitle)
+                    },
+                    onAttachThumbnailURL: { url in
+                        attachThumbnailFromURL(url)
+                    },
+                    onAttachThumbnailData: { data in
+                        attachThumbnailFromData(data)
+                    },
+                    onRemoveThumbnail: {
+                        library.removeThumbnail(fromScriptID: activeScript.id)
+                    },
+                    onRequestHydrateThumbnail: { assetID in
+                        library.hydrateThumbnailIfNeeded(assetID: assetID)
+                    },
+                    onPackagingError: { message in
+                        showTrashNotice(message: message, restoreScriptID: nil)
+                    },
+                    onSelectHookVariant: { index in
                         guard service.hookVariants.indices.contains(index) else { return }
                         service.activeHookVariantIndex = index
                         library.updateActiveHookVariants(
@@ -3513,7 +3630,7 @@ struct ContentView: View {
                             immediateDiskWrite: true
                         )
                     },
-                    onAddVariant: {
+                    onAddHookVariant: {
                         guard service.hookVariants.count < DanteScript.maxHookVariantsCount else { return }
                         var candidate = service.hookVariants
                         candidate.append("")
@@ -3526,7 +3643,7 @@ struct ContentView: View {
                         service.hookVariants = candidate
                         service.activeHookVariantIndex = newIndex
                     },
-                    onUpdateVariant: { index, newValue in
+                    onUpdateHookVariant: { index, newValue in
                         guard service.hookVariants.indices.contains(index) else { return }
                         var candidate = service.hookVariants
                         candidate[index] = newValue
@@ -3540,7 +3657,7 @@ struct ContentView: View {
                             service.filmAllHookVariants = false
                         }
                     },
-                    onRemoveVariant: { index in
+                    onRemoveHookVariant: { index in
                         guard service.hookVariants.indices.contains(index) else { return }
                         var candidate = service.hookVariants
                         candidate.remove(at: index)
@@ -3567,7 +3684,6 @@ struct ContentView: View {
                         }
                     }
                 )
-                .id(activeScript?.id)
             }
 
             if breakdown.shouldDisplayBar {
@@ -3614,6 +3730,9 @@ struct ContentView: View {
                                     if isRecording { stopRecording() }
                                 },
                                 onDropImportURLs: { urls in
+                                    handleImportURLs(urls)
+                                },
+                                onDropThumbnailURLs: { urls in
                                     handleImportURLs(urls)
                                 },
                                 documentIdentity: editorDocumentIdentity,
@@ -6154,6 +6273,18 @@ struct ContentView: View {
     private func handleImportURLs(_ urls: [URL]) {
         let fileURLs = urls.filter(\.isFileURL)
         guard !fileURLs.isEmpty else { return }
+        if fileURLs.allSatisfy({ ScriptThumbnailStore.isSupportedImageFileURL($0) }),
+           let firstImage = fileURLs.first {
+            if service.currentFileURL == nil {
+                isPackagingHeaderExpanded = true
+                attachThumbnailFromURL(firstImage)
+            } else {
+                let msg = "Import this external .dante file into your library to attach a thumbnail."
+                showTrashNotice(message: msg, restoreScriptID: nil)
+                LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
+            }
+            return
+        }
         if service.currentFileURL != nil {
             guard service.confirmDiscardIfNeeded() else { return }
         }

@@ -33,6 +33,11 @@ struct StudioFilmStageView: View {
     let onStartOrStopPrompter: () -> Void
     let onOpenSettingsTab: (SettingsTab) -> Void
     let onBackToWrite: () -> Void
+    var packagingSnapshot: PackagingReferenceSnapshot? = nil
+    var thumbnailStore: ScriptThumbnailStore? = nil
+    var thumbnailHydrationRevision: Int = 0
+    var onEditPackaging: (() -> Void)? = nil
+    var onRequestHydrateThumbnail: ((String) -> Void)? = nil
 
     private var canTestMic: Bool {
         let status = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -96,6 +101,21 @@ struct StudioFilmStageView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(palette.borderSubtle, lineWidth: 1)
                 )
+
+                if let packagingSnapshot, packagingSnapshot.hasContent {
+                    PackagingReferenceBanner(
+                        snapshot: packagingSnapshot,
+                        style: .preShootCard,
+                        thumbnailStore: thumbnailStore,
+                        hydrationRevision: thumbnailHydrationRevision,
+                        palette: palette,
+                        compact: false,
+                        onRequestHydrateThumbnail: onRequestHydrateThumbnail,
+                        onAction: isPrompterActive ? nil : onEditPackaging,
+                        actionLabel: "Edit"
+                    )
+                    .accessibilityIdentifier("macFilmPackagingBanner")
+                }
 
                 if !hasPlayableContent && !isPrompterActive {
                     HStack(spacing: 10) {
