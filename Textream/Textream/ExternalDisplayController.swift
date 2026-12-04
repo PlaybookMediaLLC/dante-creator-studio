@@ -195,6 +195,7 @@ struct ExternalDisplayView: View {
     var onPreviousCard: (() -> Void)? = nil
     var onNextCard: (() -> Void)? = nil
     var onTogglePause: (() -> Void)? = nil
+    var onToggleCameraPreview: (() -> Void)? = nil
 
     private var activeStateSource: OverlayContent {
         preRollSource ?? content
@@ -917,6 +918,23 @@ struct ExternalDisplayView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Edit current line")
                         .help("Edit current line (E / ⌘E)")
+                    }
+
+                    if handlesAutoNextPage, let onToggleCameraPreview {
+                        let cameraDisabled = isAwaitingOBSStart || isInlineEditingHere
+                        Button(action: onToggleCameraPreview) {
+                            Image(systemName: content.isCameraPreviewVisible ? "video.fill" : "video")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(content.isCameraPreviewVisible ? .yellow.opacity(0.9) : .white.opacity(0.75))
+                                .frame(width: 40, height: 40)
+                                .background(content.isCameraPreviewVisible ? .white.opacity(0.24) : .white.opacity(0.15))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(cameraDisabled)
+                        .opacity(cameraDisabled ? 0.35 : 1)
+                        .accessibilityLabel(content.isCameraPreviewVisible ? "Hide framing preview" : "Show framing preview")
+                        .help(content.isCameraPreviewVisible ? "Hide framing preview (⌥⌘K)" : "Show framing preview (⌥⌘K)")
                     }
 
                     if handlesAutoNextPage || listeningMode != .classic {

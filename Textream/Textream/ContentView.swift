@@ -1011,6 +1011,30 @@ struct ContentView: View {
             }
     }
 
+    private var isFilmFramingEligible: Bool {
+        workspaceView == .editor
+            && studioCoordinator.activeStage == .film
+            && !isRunning
+            && !isRecording
+            && !showSettings
+            && !settings.directorModeEnabled
+            && !showQuickComposer
+            && !showRambleSheet
+            && !showPaceCalibration
+            && !showRehearsalStudio
+            && !showPronunciationEditor
+            && !showVoiceoverStudio
+            && !showOnboarding
+            && !showAbout
+            && !showTakesHistory
+            && !showSnippetsManager
+            && !showFolderEditorSheet
+            && pendingImportRequest == nil
+            && !showKeyboardShortcutsSheet
+            && !showWhatMovedSheet
+            && !showFeatureGuideSheet
+    }
+
     private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
         let withNotifications = withNotificationModifiers(content)
         let withScriptState = withScriptStateModifiers(withNotifications)
@@ -1023,6 +1047,14 @@ struct ContentView: View {
             .onChange(of: service.isPrompterActive) { _, isActive in
                 if isActive {
                     filmAudioMeter.stop()
+                }
+            }
+            .onChange(of: isFilmFramingEligible) { _, eligible in
+                if !eligible {
+                    MacCameraSessionCoordinator.shared.stop(
+                        owner: .filmPreflight,
+                        reason: .filmStageIneligible
+                    )
                 }
             }
             .onChange(of: workspaceView) { oldView, newView in
@@ -1038,6 +1070,10 @@ struct ContentView: View {
             .onDisappear {
                 tableRead.stop()
                 filmAudioMeter.stop()
+                MacCameraSessionCoordinator.shared.stop(
+                    owner: .filmPreflight,
+                    reason: .windowHidden
+                )
                 languageDetectionTask?.cancel()
                 speakabilityAnalysisTask?.cancel()
                 formatFeedbackTask?.cancel()
@@ -1124,6 +1160,10 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: .studioWindowWillHide)) { _ in
                 tableRead.stop()
                 filmAudioMeter.stop()
+                MacCameraSessionCoordinator.shared.stop(
+                    owner: .filmPreflight,
+                    reason: .windowHidden
+                )
                 if isRecording { stopRecording() }
                 showQuickComposer = false
                 showTakesHistory = false
@@ -1131,6 +1171,44 @@ struct ContentView: View {
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 showAbout = false
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .toggleFramingPreview)) { _ in
+                if isRunning {
+                    service.overlayController.toggleCameraPreview()
+                    return
+                }
+                guard !showSettings,
+                      !showOnboarding,
+                      !showAbout,
+                      !showQuickComposer,
+                      !showRambleSheet,
+                      !showPaceCalibration,
+                      !showRehearsalStudio,
+                      !showPronunciationEditor,
+                      !showVoiceoverStudio,
+                      !showTakesHistory,
+                      !showSnippetsManager,
+                      !showFolderEditorSheet,
+                      pendingImportRequest == nil,
+                      !showKeyboardShortcutsSheet,
+                      !showWhatMovedSheet,
+                      !showFeatureGuideSheet,
+                      !isRecording,
+                      !settings.directorModeEnabled else { return }
+                let coordinator = MacCameraSessionCoordinator.shared
+                if coordinator.activeOwner == .filmPreflight && coordinator.state != .idle {
+                    coordinator.stop(owner: .filmPreflight, reason: .userToggledOff)
+                    return
+                }
+                if workspaceView != .editor || studioCoordinator.activeStage != .film {
+                    selectStudioStage(.film)
+                }
+                if workspaceView == .editor && studioCoordinator.activeStage == .film {
+                    coordinator.start(
+                        owner: .filmPreflight,
+                        preferredCameraUID: settings.selectedCameraUID
+                    )
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .studioWindowDidReopen)) { _ in
                 if showSettings {
@@ -1417,6 +1495,10 @@ struct ContentView: View {
             service.onBeforeRemoteScriptLaunch = { [self] in
                 DictationManager.stopAllActive()
                 filmAudioMeter.stop()
+                MacCameraSessionCoordinator.shared.stop(
+                    owner: .filmPreflight,
+                    reason: .prompterStarting
+                )
                 if isRecording {
                     dictation.stop()
                     clearDictationCallbacks()
@@ -1795,6 +1877,7 @@ struct ContentView: View {
                     pageCount: service.pages.count,
                     settings: settings,
                     audioMeter: filmAudioMeter,
+                    cameraCoordinator: MacCameraSessionCoordinator.shared,
                     isPrompterActive: isRunning,
                     isRecordingDictation: isRecording,
                     hasPlayableContent: hasAnyContent,
@@ -1861,6 +1944,12 @@ struct ContentView: View {
             isDictationFinalizing: dictation.isFinalizing,
             onBeforeTransition: {
                 filmAudioMeter.stop()
+                if target != .film {
+                    MacCameraSessionCoordinator.shared.stop(
+                        owner: .filmPreflight,
+                        reason: .filmStageIneligible
+                    )
+                }
                 if target != .rehearse {
                     tableRead.stop()
                 }
@@ -6011,11 +6100,19 @@ struct ContentView: View {
     }
 
     private func run() {
-        if tableRead.isHandoffPending || AudioRoutingCoordinator.shared.isAcousticDrainPending {
+        if tableRead.isHandoffPending
+            || AudioRoutingCoordinator.shared.isAcousticDrainPending
+            || MacCameraSessionCoordinator.shared.isHandoffPending {
             return
         }
         if tableRead.isPlaying || tableRead.isSynthesizing {
             tableRead.handoffToTeleprompter { run() }
+            return
+        }
+        if MacCameraSessionCoordinator.shared.activeOwner == .filmPreflight {
+            MacCameraSessionCoordinator.shared.handoffToPrompter(timeout: .milliseconds(800)) {
+                run()
+            }
             return
         }
         if isRecording {

@@ -34,6 +34,7 @@ extension Notification.Name {
     static let triggerTableRead = Notification.Name("triggerTableRead")
     static let openPronunciationEditor = Notification.Name("openPronunciationEditor")
     static let openVoiceoverStudio = Notification.Name("openVoiceoverStudio")
+    static let toggleFramingPreview = Notification.Name("toggleFramingPreview")
 }
 
 enum AppWindowCloseAction: Equatable, Sendable {
@@ -294,6 +295,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // LAN servers, and OBS connection alive; stop only non-prompter studio audio
         // and flush pending saves cleanly in the background.
         DictationManager.stopAllActive()
+        MacCameraSessionCoordinator.shared.stop(owner: .filmPreflight, reason: .windowHidden)
         let activePrompterRecognizer = TextreamService.shared.isPrompterActive
             ? TextreamService.shared.overlayController.speechRecognizer
             : nil
@@ -347,6 +349,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         TakeHistoryStore.shared.flushBackgroundIO()
         TextreamService.shared.obsClient.disconnect()
         TextreamService.shared.overlayController.teardownMonitorsForTermination()
+        MacCameraSessionCoordinator.shared.stopAll(reason: .appTerminating, waitForTerminationDrain: true)
         // Release the local model while the process is still fully alive: the
         // native Metal backend asserts if its device tears down during static
         // destruction while a model is still loaded (upstream ggml constraint).
@@ -563,6 +566,21 @@ struct TextreamApp: App {
                 }
                 .keyboardShortcut("e", modifiers: .command)
                 .disabled(!service.canEditCurrentLineInline)
+
+                Button("Toggle Framing Preview") {
+                    if service.isPrompterActive {
+                        service.overlayController.toggleCameraPreview()
+                    } else {
+                        appDelegate.showMainStudioWindow(dismissSettings: true)
+                        NotificationCenter.default.post(name: .toggleFramingPreview, object: nil)
+                    }
+                }
+                .keyboardShortcut("k", modifiers: [.command, .option])
+                .disabled(
+                    (!service.isPrompterActive && settings.directorModeEnabled)
+                        || service.overlayController.takeSession.isAwaitingOBSStart
+                        || service.overlayController.overlayContent.isInlineEditing
+                )
             }
             CommandGroup(after: .textEditing) {
                 Divider()
