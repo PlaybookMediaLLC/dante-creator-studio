@@ -40,6 +40,7 @@ final class TakeSessionController {
     private(set) var scriptID: UUID? = nil
     private(set) var scriptTitle: String = "Untitled Script"
     private(set) var targetWPM: Int = ScriptMetrics.defaultWPM
+    private(set) var localeIdentifier: String? = nil
     private(set) var paceSnapshot: PaceSnapshot? = nil
     private(set) var isOBSAnchored: Bool = false
     private(set) var isAwaitingOBSStart: Bool = false
@@ -79,7 +80,8 @@ final class TakeSessionController {
         obsAnchored: Bool = false,
         awaitingOBSStart: Bool = false,
         awaitingPreRoll: Bool = false,
-        initialMarkerKind: TakeMarkerKind = .chapter
+        initialMarkerKind: TakeMarkerKind = .chapter,
+        localeIdentifier: String? = nil
     ) {
         let safeWPM = ScriptMetrics.clampedWPM(targetWPM)
         self.scriptID = scriptID
@@ -87,6 +89,7 @@ final class TakeSessionController {
             ? "Untitled Script"
             : scriptTitle
         self.targetWPM = safeWPM
+        self.localeIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier)
 
         self.pacingEngine = PacingCoachEngine(
             script: script,
@@ -280,7 +283,8 @@ final class TakeSessionController {
             targetWPM: targetWPM,
             scriptID: scriptID,
             obsOutputFilename: pendingOBSOutputFilename,
-            createdAt: createdAt
+            createdAt: createdAt,
+            localeIdentifier: localeIdentifier
         )
     }
 
@@ -320,7 +324,8 @@ final class TakeSessionController {
             targetWPM: targetWPM,
             scriptID: scriptID,
             obsOutputFilename: pendingOBSOutputFilename,
-            createdAt: createdAt
+            createdAt: createdAt,
+            localeIdentifier: localeIdentifier
         )
 
         #if !BENCHMARK

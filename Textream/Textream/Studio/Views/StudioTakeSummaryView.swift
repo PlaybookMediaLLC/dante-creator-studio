@@ -138,6 +138,45 @@ struct StudioTakeSummaryView: View {
                             .help("Export Markers Only (.fcpxml)")
                         }
 
+                        if !compact, !record.wordTimings.isEmpty {
+                            Menu {
+                                ForEach(TakeExportFormat.transcriptFormats) { format in
+                                    Button(format.label) {
+                                        triggerExport(format, record: record)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "doc.text")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(palette.textSecondary)
+                                    Text("JSON")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(palette.textTertiary)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(palette.surface)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                                )
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .accessibilityLabel("Export Word-Aligned Transcript JSON")
+                            .accessibilityHint("Choose Clean Pass JSON, Full Take JSON, or Premiere Pro Static Transcript JSON")
+                            .help("Export exact-spelling word-aligned transcript (.json)")
+                        }
+
                         if activeRoughCutSummary != nil {
                             Menu {
                                 ForEach(TakeExportFormat.roughCutFormats) { format in
