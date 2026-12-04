@@ -844,7 +844,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         /// without touching `textStorage` or `selectedRange` (IME- and VoiceOver-safe, `#96`, `#45`).
         /// Reuses pooled `UIView` overlays and scrolls only when the active word exits the comfortable
         /// visible margin band (`PERF-6`, `UX-6`).
-        private func applyPlaybackTemporaryHighlight(
+        func applyPlaybackTemporaryHighlight(
             to textView: UITextView,
             range: NSRange?,
             increaseContrast: Bool

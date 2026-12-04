@@ -608,6 +608,371 @@ final class PhaseBRehearsalTests: XCTestCase {
         XCTAssertLessThan(bigReport.elapsedMilliseconds, 250.0)
     }
 
+    // MARK: - #45 Audio Table-Read Rehearsal (Markup, 3-Tier Alignment, Timeline, Cache, Drain, Arbiter, WPM)
+
+    func testSpeechSynthesisPlannerStripsBoldATXHeadingsAndIncludesActiveHook() throws {
+        let rawPage = """
+        # Intro Chapter
+        ## Section [0:45]
+        Welcome **creators** to **Dante**. This is un**believ**able in C# and #hashtag!
+        [B-ROLL: studio wide 4s] [LOCKED: **Stay** focused.]
+        """
+        let units = try SpeechSynthesisPlanner.plan(
+            pages: [rawPage],
+            scriptID: UUID(),
+            dictionary: PronunciationDictionary(),
+            activeHook: "Stop **guessing** your pacing [pause 1s] right now."
+        )
+        XCTAssertGreaterThanOrEqual(units.count, 2)
+
+        // Active hook lives at sentinel pageIndex = -1 (`COR-4`)
+        let hookUnits = units.filter { $0.pageIndex == SpeechSynthesisPlanner.activeHookPageIndex }
+        XCTAssertEqual(hookUnits.count, 1)
+        XCTAssertFalse(hookUnits[0].synthesisText.contains("**"))
+        XCTAssertFalse(hookUnits[0].synthesisText.contains("[pause"))
+        XCTAssertTrue(hookUnits[0].synthesisText.contains("guessing"))
+
+        // Body omits ATX `# Intro Chapter` & `## Section [0:45]`, strips paired `**`, keeps `unbelievable`, `C#`, `#hashtag`, `[LOCKED:]` text
+        let bodyText = units.filter { $0.pageIndex == 0 }.map(\.synthesisText).joined(separator: " ")
+        XCTAssertFalse(bodyText.contains("Intro Chapter"))
+        XCTAssertFalse(bodyText.contains("Section"))
+        XCTAssertFalse(bodyText.contains("**"))
+        XCTAssertTrue(bodyText.contains("creators"))
+        XCTAssertTrue(bodyText.contains("Dante."))
+        XCTAssertTrue(bodyText.contains("unbelievable"))
+        XCTAssertTrue(bodyText.contains("C#"))
+        XCTAssertTrue(bodyText.contains("#hashtag"))
+        XCTAssertTrue(bodyText.contains("Stay"))
+        XCTAssertTrue(bodyText.contains("focused."))
+
+        // Exact UTF-16 word spans map back cleanly to the uncollapsed raw page (`COR-1`, `SIMP-4`)
+        let nsRaw = rawPage as NSString
+        for unit in units where unit.pageIndex == 0 {
+            for mapping in unit.wordMappings {
+                let rawSlice = nsRaw.substring(with: mapping.rawUTF16Range)
+                XCTAssertFalse(rawSlice.isEmpty)
+                XCTAssertFalse(rawSlice.contains("# Intro"))
+            }
+        }
+
+        // Legacy StageCueParser.extractSpokenSlices remains unchanged for callers that expect raw markup preserved
+        let rawSlices = StageCueParser.extractSpokenSlices(from: "# Heading\n\nKeep **bold**.")
+        XCTAssertTrue(rawSlices.map(\.text).joined().contains("# Heading"))
+    }
+
+    func testTableReadAlignmentBuilderTier2AppleMarkersDegenerateFallbackAndTier3Proportional() {
+        let mappings = [
+            PlannedWordMapping(spokenWordIndex: 0, originalText: "Hello", rewrittenText: "Hello", rawUTF16Location: 0, rawUTF16Length: 5),
+            PlannedWordMapping(spokenWordIndex: 1, originalText: "NVIDIA", rewrittenText: "En Vidia", rawUTF16Location: 6, rawUTF16Length: 6),
+            PlannedWordMapping(spokenWordIndex: 2, originalText: "world!", rewrittenText: "world!", rawUTF16Location: 13, rawUTF16Length: 6),
+        ]
+        // Non-zero PCM signal (1.0s @ 24 kHz with 0.1s leading/trailing silence)
+        var pcm = [Float](repeating: 0, count: 24_000)
+        for i in 2_400..<21_600 {
+            pcm[i] = 0.25 * sinf(Float(i) * 0.1)
+        }
+
+        // Tier 2: valid Apple markers including a duplicate range and lexicon rewrite ("NVIDIA" -> "En Vidia")
+        let normalized = "Hello En Vidia world!"
+        let markers: [SpeechWordMarker] = [
+            SpeechWordMarker(canonicalSampleOffset: 2_400, utf16Location: 0, utf16Length: 5),
+            SpeechWordMarker(canonicalSampleOffset: 2_800, utf16Location: 0, utf16Length: 5), // duplicate coalesced to earliest
+            SpeechWordMarker(canonicalSampleOffset: 8_000, utf16Location: 6, utf16Length: 2), // "En"
+            SpeechWordMarker(canonicalSampleOffset: 11_000, utf16Location: 9, utf16Length: 5), // "Vidia"
+            SpeechWordMarker(canonicalSampleOffset: 16_000, utf16Location: 15, utf16Length: 6), // "world!"
+        ]
+        let tier2 = TableReadAlignmentBuilder.alignSegment(
+            tokenIDs: nil,
+            predictedDurations: nil,
+            wordMarkers: markers,
+            normalizedText: normalized,
+            pcmSamples: pcm,
+            chunkStartSample: 10_000,
+            wordMappings: mappings,
+            vocabularyMap: [:]
+        )
+        XCTAssertFalse(tier2.isExactProviderAlignment, "Apple Tier 2 alignment MUST stay .segmentEstimated (SEC-7)")
+        XCTAssertEqual(tier2.wordAlignments?.count, 3)
+        XCTAssertEqual(tier2.wordAlignments?[0].startSample, 12_400)
+        XCTAssertEqual(tier2.wordAlignments?[0].rawUTF16Range, NSRange(location: 0, length: 5))
+        XCTAssertEqual(tier2.wordAlignments?[1].rawUTF16Range, NSRange(location: 6, length: 6))
+        XCTAssertEqual(tier2.wordAlignments?[2].startSample, 26_000)
+
+        // Degenerate markers (all at sample offset 0 -> < 2 distinct offsets) fall back cleanly to Tier 3 adaptive RMS
+        let degenerateMarkers = [
+            SpeechWordMarker(canonicalSampleOffset: 0, utf16Location: 0, utf16Length: 5),
+            SpeechWordMarker(canonicalSampleOffset: 0, utf16Location: 6, utf16Length: 2),
+            SpeechWordMarker(canonicalSampleOffset: 0, utf16Location: 15, utf16Length: 6),
+        ]
+        XCTAssertNil(TableReadAlignmentBuilder.alignAppleMarkers(
+            wordMarkers: degenerateMarkers,
+            normalizedText: normalized,
+            pcmSampleCount: pcm.count,
+            chunkStartSample: 0,
+            wordMappings: mappings
+        ))
+
+        let tier3 = TableReadAlignmentBuilder.alignSegment(
+            tokenIDs: nil,
+            predictedDurations: nil,
+            wordMarkers: degenerateMarkers,
+            normalizedText: normalized,
+            pcmSamples: pcm,
+            chunkStartSample: 0,
+            wordMappings: mappings,
+            vocabularyMap: [:]
+        )
+        XCTAssertFalse(tier3.isExactProviderAlignment)
+        XCTAssertEqual(tier3.wordAlignments?.count, 3)
+        XCTAssertGreaterThanOrEqual(tier3.wordAlignments?[0].startSample ?? 0, 1_500, "Adaptive RMS should skip leading silence")
+        XCTAssertLessThanOrEqual(tier3.wordAlignments?[2].endSample ?? 24_000, 22_800, "Adaptive RMS should trim trailing silence")
+
+        // CJK single-chunk marker projects cleanly across multiple CJK words (`COR-1`)
+        let cjkMappings = [
+            PlannedWordMapping(spokenWordIndex: 0, originalText: "你好", rewrittenText: "你好", rawUTF16Location: 0, rawUTF16Length: 2),
+            PlannedWordMapping(spokenWordIndex: 1, originalText: "世界", rewrittenText: "世界", rawUTF16Location: 2, rawUTF16Length: 2),
+        ]
+        let cjkOutcome = TableReadAlignmentBuilder.alignSegment(
+            tokenIDs: nil,
+            predictedDurations: nil,
+            wordMarkers: [],
+            normalizedText: "你好世界",
+            pcmSamples: pcm,
+            chunkStartSample: 0,
+            wordMappings: cjkMappings,
+            vocabularyMap: [:]
+        )
+        XCTAssertEqual(cjkOutcome.wordAlignments?.count, 2)
+        XCTAssertLessThan(cjkOutcome.wordAlignments?[0].endSample ?? 0, cjkOutcome.wordAlignments?[1].endSample ?? 0)
+    }
+
+    func testNarrationTimelineBinarySearchPauseHoldAndBOSSilenceHighlightSemantics() {
+        // Segment 0: explicit leading 0, audio 0..18_000 (BOS silence 0..2_000, words 2_000..10_000 & 10_000..18_000),
+        // explicit trailing [pause 2s] = 48_000 samples -> segment ends at 66_000
+        let seg0 = NarrationSegment(
+            id: "seg-0",
+            pageIndex: 0,
+            rawUTF16Location: 0,
+            rawUTF16Length: 11,
+            spokenText: "Hello world",
+            explicitLeadingSilenceSamples: 0,
+            explicitTrailingSilenceSamples: 48_000,
+            leadingSilenceTrimSamples: 0,
+            audioStartSample: 0,
+            audioSampleCount: 18_000,
+            contentKey: "k0",
+            wordAlignments: [
+                AlignedWordSpan(wordText: "Hello", rawUTF16Location: 0, rawUTF16Length: 5, startSample: 2_000, endSample: 10_000),
+                AlignedWordSpan(wordText: "world", rawUTF16Location: 6, rawUTF16Length: 5, startSample: 10_000, endSample: 18_000),
+            ],
+            speakerRole: nil,
+            timingProvenance: .segmentEstimated
+        )
+        let seg1 = NarrationSegment(
+            id: "seg-1",
+            pageIndex: 0,
+            rawUTF16Location: 25,
+            rawUTF16Length: 4,
+            spokenText: "Next",
+            explicitLeadingSilenceSamples: 0,
+            explicitTrailingSilenceSamples: 0,
+            leadingSilenceTrimSamples: 0,
+            audioStartSample: 66_000,
+            audioSampleCount: 14_000,
+            contentKey: "k1",
+            wordAlignments: [
+                AlignedWordSpan(wordText: "Next", rawUTF16Location: 25, rawUTF16Length: 4, startSample: 66_000, endSample: 80_000),
+            ],
+            speakerRole: nil,
+            timingProvenance: .segmentEstimated
+        )
+        let timeline = NarrationTimeline(
+            scriptID: UUID(),
+            sourceRevisionHash: "rev-1",
+            sampleRateHz: 24_000,
+            segments: [seg0, seg1],
+            totalSamples: 80_000,
+            timingProvenance: .segmentEstimated,
+            isStale: false
+        )
+
+        // Inside leading BOS silence -> highlights words[0] cleanly (`COR-1`)
+        XCTAssertEqual(timeline.activeHighlightRange(atSample: 500)?.rawUTF16Range, NSRange(location: 0, length: 5))
+        // Inside word 0 and word 1
+        XCTAssertEqual(timeline.activeHighlightRange(atSample: 5_000)?.rawUTF16Range, NSRange(location: 0, length: 5))
+        XCTAssertEqual(timeline.activeHighlightRange(atSample: 14_000)?.rawUTF16Range, NSRange(location: 6, length: 5))
+        // Inside trailing [pause 2s] silence hold -> returns nil (no stale lingering highlight!)
+        XCTAssertNil(timeline.activeHighlightRange(atSample: 30_000))
+        // Segment 1 active word
+        XCTAssertEqual(timeline.activeHighlightRange(atSample: 70_000)?.rawUTF16Range, NSRange(location: 25, length: 4))
+        // Past end -> nil
+        XCTAssertNil(timeline.activeHighlightRange(atSample: 80_000))
+    }
+
+    func testNarrationSegmentCacheV2ValidationRejectsTraversalOversizeAndNonFinitePCM() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-cache-v2-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let cache = NarrationSegmentCache(rootDirectory: tempDir)
+
+        // Path-traversal content keys are strictly rejected (`SEC-5`)
+        let traversalMeta = CachedSegmentAudio(
+            contentKey: "../escape-attempt",
+            sampleRateHz: 24_000,
+            pcmSampleCount: 100,
+            tokenIDs: nil,
+            predictedDurations: nil,
+            normalizedText: "Test",
+            timingProvenance: .segmentEstimated,
+            droppedLeadingSilenceSamples: 0
+        )
+        await cache.store(metadata: traversalMeta, pcmSamples: [Float](repeating: 0.1, count: 100))
+        let loadedTraversal = await cache.load(contentKey: "../escape-attempt")
+        XCTAssertNil(loadedTraversal)
+
+        // Non-finite PCM (NaN / Inf) rejected on store & load
+        let nanMeta = CachedSegmentAudio(
+            contentKey: "valid-nan-key",
+            sampleRateHz: 24_000,
+            pcmSampleCount: 4,
+            tokenIDs: nil,
+            predictedDurations: nil,
+            normalizedText: "Hi",
+            timingProvenance: .segmentEstimated,
+            droppedLeadingSilenceSamples: 0
+        )
+        await cache.store(metadata: nanMeta, pcmSamples: [0.1, Float.nan, 0.2, 0.3])
+        let loadedNaN = await cache.load(contentKey: "valid-nan-key")
+        XCTAssertNil(loadedNaN)
+
+        // Valid v2 entry with wordMarkers persists & reloads cleanly
+        let goodMeta = CachedSegmentAudio(
+            contentKey: "valid-v2-markers",
+            sampleRateHz: 24_000,
+            pcmSampleCount: 1_200,
+            tokenIDs: nil,
+            predictedDurations: nil,
+            wordMarkers: [SpeechWordMarker(canonicalSampleOffset: 200, utf16Location: 0, utf16Length: 4)],
+            normalizedText: "Test",
+            timingProvenance: .segmentEstimated,
+            droppedLeadingSilenceSamples: 0
+        )
+        await cache.store(metadata: goodMeta, pcmSamples: [Float](repeating: 0.05, count: 1_200))
+        let loadedGood = await cache.load(contentKey: "valid-v2-markers")
+        XCTAssertEqual(loadedGood?.metadata.wordMarkers.count, 1)
+        XCTAssertEqual(loadedGood?.metadata.wordMarkers.first?.canonicalSampleOffset, 200)
+
+        // Legacy v1 JSON (missing `wordMarkers` field) decodes resiliently with `wordMarkers == []`
+        let legacyJSON = """
+        {"contentKey":"legacy-v1","sampleRateHz":24000,"pcmSampleCount":100,"timingProvenance":"segment_estimated","droppedLeadingSilenceSamples":0}
+        """
+        let decodedLegacy = try JSONDecoder().decode(CachedSegmentAudio.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decodedLegacy.wordMarkers, [])
+    }
+
+    @MainActor
+    func testTableReadPausedDrainHandoffArbiterPreemptionLiveWPMEditPauseAndExternalReload() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-tr45-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let cache = NarrationSegmentCache(rootDirectory: tempDir)
+        let coord = AudioRoutingCoordinator()
+        let arbiter = SpeechResourceArbiter()
+        let mockEngine = PhaseB45RecordingMockEngine()
+        let controller = TableReadController(
+            engine: mockEngine,
+            cache: cache,
+            routingCoordinator: coord,
+            arbiter: arbiter
+        )
+
+        var persistedWPM: Int?
+        controller.onTargetWPMChanged = { persistedWPM = $0 }
+
+        var synthFailedCount = 0
+        controller.onSynthesisFailed = { _ in synthFailedCount += 1 }
+
+        let scriptID = UUID()
+        let pages = ["First sentence for rehearsal.", "Second sentence on page two."]
+        controller.startTableRead(
+            scriptID: scriptID,
+            pages: pages,
+            autoPlay: false,
+            targetWPM: 165,
+            activeHook: "Hook opening line."
+        )
+        try await waitUntil { !controller.lifecycle.isSynthesizing && controller.timeline != nil }
+
+        // Hook segment is placed at pageIndex = -1 followed by pages 0 and 1
+        let timeline = try XCTUnwrap(controller.timeline)
+        XCTAssertEqual(timeline.segments.first?.pageIndex, SpeechSynthesisPlanner.activeHookPageIndex)
+        XCTAssertTrue(timeline.segments.contains(where: { $0.pageIndex == 0 }))
+        XCTAssertTrue(timeline.segments.contains(where: { $0.pageIndex == 1 }))
+        XCTAssertEqual(controller.lifecycle.targetWPM, 165)
+        XCTAssertFalse(controller.isPlayerEngineRunning, "AVAudioEngine must stay stopped when not playing (PERF-3)")
+
+        // Live target WPM change updates controller state and invokes persistence callback (`AC-2`)
+        controller.adjustLiveTargetWPM(190, debounceNanoseconds: 10_000_000)
+        XCTAssertEqual(controller.lifecycle.targetWPM, 190)
+        XCTAssertEqual(persistedWPM, 190)
+
+        // Pause-for-edit + Re-read from Here re-plans the FULL script with start anchor (never truncating prior pages!)
+        controller.lifecycle.isPaused = true
+        controller.pauseForUserEdit(
+            pages: ["First edited sentence.", "Second sentence on page two."],
+            activeHook: "Hook opening line.",
+            caretAnchor: TableReadStartAnchor(pageIndex: 1, rawUTF16Location: 0)
+        )
+        XCTAssertTrue(controller.lifecycle.isEditPaused)
+        XCTAssertTrue(controller.timeline?.isStale == true)
+
+        controller.rereadFromHere(
+            scriptID: scriptID,
+            pages: ["First edited sentence.", "Second sentence on page two."],
+            activeHook: "Hook opening line.",
+            anchor: TableReadStartAnchor(pageIndex: 1, rawUTF16Location: 0),
+            autoPlay: false
+        )
+        try await waitUntil { !controller.lifecycle.isSynthesizing && controller.timeline?.isStale == false }
+        let fullTimeline = try XCTUnwrap(controller.timeline)
+        XCTAssertTrue(fullTimeline.segments.contains(where: { $0.pageIndex == SpeechSynthesisPlanner.activeHookPageIndex }))
+        XCTAssertTrue(fullTimeline.segments.contains(where: { $0.pageIndex == 0 }))
+        XCTAssertTrue(fullTimeline.segments.contains(where: { $0.pageIndex == 1 }))
+
+        // External file reload while paused marks timeline cleanly stale without blocking sync (`SEC-6`)
+        controller.lifecycle.isPaused = true
+        controller.handleExternalReloadWhilePaused(
+            pages: ["Externally reloaded line.", "Second sentence on page two."],
+            activeHook: "Hook opening line."
+        )
+        XCTAssertTrue(controller.lifecycle.isExternalReloadStale)
+        XCTAssertTrue(controller.timeline?.isStale == true)
+
+        // Paused-while-draining handoffToTeleprompter keeps AudioInputGate CLOSED until drain completes (`SEC-2`, `FAIL-6`)
+        _ = coord.beginSynthesisPlayback()
+        coord.finishSynthesisPlaybackAndDrain(outputLatency: 0.18)
+        XCTAssertTrue(coord.isAcousticDrainPending)
+        XCTAssertFalse(coord.isMicrophoneCaptureAllowed)
+
+        var handoffCompleted = false
+        controller.handoffToTeleprompter { handoffCompleted = true }
+        XCTAssertFalse(handoffCompleted, "Handoff must wait for pending acoustic drain")
+        XCTAssertTrue(controller.lifecycle.isHandoffPending)
+        XCTAssertFalse(coord.isMicrophoneCaptureAllowed, "Handoff must NOT prematurely open AudioInputGate via abortSynthesisPlaybackImmediately")
+
+        try await waitUntil(timeoutSeconds: 2.0) { handoffCompleted }
+        XCTAssertTrue(coord.isMicrophoneCaptureAllowed)
+        XCTAssertFalse(controller.lifecycle.isHandoffPending)
+
+        // SpeechResourceArbiter recording lease blocks Table Read resurrection without firing spurious onSynthesisFailed when idle
+        let recordingLease = try XCTUnwrap(arbiter.acquireLease(priority: .recording, label: "camera-rec"))
+        XCTAssertEqual(synthFailedCount, 0, "Idle controller preemption must not fire onSynthesisFailed (COR-6)")
+
+        controller.startTableRead(scriptID: scriptID, pages: pages, autoPlay: false)
+        try await waitUntil { !controller.lifecycle.isSynthesizing }
+        XCTAssertNotNil(controller.lifecycle.errorMessage)
+        XCTAssertFalse(controller.lifecycle.isPlaying)
+        arbiter.releaseLease(recordingLease)
+    }
+
     // MARK: - Helpers
 
     @MainActor
@@ -618,6 +983,68 @@ final class PhaseBRehearsalTests: XCTestCase {
         }
         XCTAssertTrue(condition(), "Timed out waiting for condition")
     }
+}
+
+private final class PhaseB45RecordingMockEngine: SpeechSynthesisEngine, Sendable {
+    nonisolated let providerID: SpeechSynthesisProviderID = .appleSystemSpeech
+
+    func initialize() async throws {}
+
+    func capabilities() async -> SpeechSynthesisCapabilities {
+        SpeechSynthesisCapabilities(
+            providerID: .appleSystemSpeech,
+            supportedLocales: ["en-US"],
+            supportsCustomLexicon: true,
+            supportsPhonemeInput: false,
+            supportsSSML: false,
+            supportsPunctuationPauses: false,
+            supportsWordDurationTimings: false,
+            supportsIncrementalChunking: false,
+            nativeSampleRateHz: 24_000,
+            isOfflineReady: true,
+            fallbackReason: nil
+        )
+    }
+
+    func synthesize(_ request: SpeechSynthesisRequest) async throws -> SpeechSynthesisResult {
+        let samples = [Float](repeating: 0.05, count: 4_800)
+        let chunk = SpeechSynthesisChunk(
+            requestID: request.id,
+            chunkIndex: 0,
+            pcmSamples: samples,
+            sampleRateHz: 24_000,
+            normalizedText: request.input.rawText,
+            phonemes: nil,
+            droppedLeadingSilenceFrames: 0,
+            timingProvenance: .segmentEstimated,
+            isFinal: true
+        )
+        return SpeechSynthesisResult(
+            pcmSamples: samples,
+            sampleRateHz: 24_000,
+            channelCount: 1,
+            provider: .appleSystemSpeech,
+            modelRevision: "apple-avspeech-system-v2",
+            voiceID: request.voiceID,
+            chunks: [chunk],
+            timingProvenance: .segmentEstimated
+        )
+    }
+
+    nonisolated func synthesizeChunks(_ request: SpeechSynthesisRequest) -> BoundedSynthesisStream {
+        BoundedSynthesisStream(onCancel: {}) { continuation in
+            Task {
+                if let res = try? await self.synthesize(request), let first = res.chunks.first {
+                    continuation.yield(first)
+                }
+                continuation.finish()
+            }
+        }
+    }
+
+    nonisolated func cancel(requestID: UUID) {}
+    nonisolated func preempt(reason: PreemptionReason) {}
+    func unload() async {}
 }
 
 private final class PhaseBMockSynthesisEngine: SpeechSynthesisEngine, @unchecked Sendable {

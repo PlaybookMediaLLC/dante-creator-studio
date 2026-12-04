@@ -440,7 +440,8 @@ final class TableReadController {
         pages: [String],
         activeHook: String? = nil,
         dictionary: PronunciationDictionary = PronunciationDictionary(),
-        anchor: TableReadStartAnchor? = nil
+        anchor: TableReadStartAnchor? = nil,
+        autoPlay: Bool = true
     ) {
         let resolvedAnchor = anchor ?? editResumeAnchor ?? currentPlaybackAnchor()
         startTableRead(
@@ -448,7 +449,7 @@ final class TableReadController {
             pages: pages,
             dictionary: dictionary,
             selection: .wholeScript,
-            autoPlay: true,
+            autoPlay: autoPlay,
             targetWPM: targetWPM,
             activeHook: activeHook,
             startAnchor: resolvedAnchor

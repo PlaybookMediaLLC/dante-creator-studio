@@ -9,7 +9,9 @@
 //
 
 import CoreGraphics
+import DanteSynthesisKit
 import Foundation
+import Observation
 import XCTest
 @testable import Textream
 
@@ -547,5 +549,153 @@ final class PerformanceAndQueryGuardrailTests: XCTestCase {
             max(0.050, smallElapsed * 30.0),
             "RoughCutBuilder scaling appears super-linear: 2k=\(smallElapsed * 1000)ms vs 20k=\(largeElapsed * 1000)ms"
         )
+    }
+
+    // MARK: - 7. Audio Table-Read Performance & Memory Guardrails (`#45`, `PERF-1`, `PERF-2`, `PERF-5`, `TEST-4`)
+
+    @MainActor
+    func testTableReadPlanner10kWordsBinarySearchSlidingWindow24MBAndObservableClockIsolation() throws {
+        // 1. 10,000-word script + 100-entry PronunciationDictionary plans linearly and fast (`PERF-5`)
+        let script1k = "# Chapter One\n\n" + makeLongProse(wordCount: 1_000)
+        let script10k = "# Chapter One\n\n" + makeLongProse(wordCount: 10_000)
+        let dictEntries = (0..<100).map { idx in
+            PronunciationEntry(
+                term: "BrandTerm\(idx)",
+                synthesisSpokenAlias: "Brand Spoken \(idx)",
+                scope: .personal
+            )
+        }
+        let dict = PronunciationDictionary(entries: dictEntries)
+        let scriptID = UUID()
+
+        // Warm up regex/ICU caches
+        _ = try SpeechSynthesisPlanner.plan(pages: [script1k], scriptID: scriptID, dictionary: dict)
+
+        let t1k = CFAbsoluteTimeGetCurrent()
+        let units1k = try SpeechSynthesisPlanner.plan(pages: [script1k], scriptID: scriptID, dictionary: dict)
+        let elapsed1k = max(0.001, CFAbsoluteTimeGetCurrent() - t1k)
+
+        let t10k = CFAbsoluteTimeGetCurrent()
+        let units10k = try SpeechSynthesisPlanner.plan(pages: [script10k], scriptID: scriptID, dictionary: dict)
+        let elapsed10k = CFAbsoluteTimeGetCurrent() - t10k
+
+        XCTAssertFalse(units1k.isEmpty)
+        XCTAssertGreaterThan(units10k.count, units1k.count * 5)
+        #if DEBUG
+        let plannerBudget = 1.25
+        #else
+        let plannerBudget = 0.25
+        #endif
+        XCTAssertLessThan(elapsed10k, plannerBudget, "10k-word SpeechSynthesisPlanner regressed: \(elapsed10k * 1000)ms")
+        XCTAssertLessThan(
+            elapsed10k,
+            max(0.080, elapsed1k * 25.0),
+            "SpeechSynthesisPlanner scaling looks super-linear: 1k=\(elapsed1k * 1000)ms vs 10k=\(elapsed10k * 1000)ms"
+        )
+
+        // 2. O(log S + log W) NarrationTimeline.activeHighlightRange across 1,000 segments / 10,000 words (`PERF-2`)
+        var segments: [NarrationSegment] = []
+        segments.reserveCapacity(1_000)
+        var cursor: Int64 = 0
+        for s in 0..<1_000 {
+            var words: [AlignedWordSpan] = []
+            words.reserveCapacity(10)
+            let segStart = cursor
+            for w in 0..<10 {
+                words.append(AlignedWordSpan(
+                    wordText: "w\(w)",
+                    rawUTF16Location: s * 60 + w * 5,
+                    rawUTF16Length: 4,
+                    startSample: cursor,
+                    endSample: cursor + 2_400
+                ))
+                cursor += 2_400
+            }
+            segments.append(NarrationSegment(
+                id: "s-\(s)",
+                pageIndex: 0,
+                rawUTF16Location: s * 60,
+                rawUTF16Length: 55,
+                spokenText: "segment \(s)",
+                explicitLeadingSilenceSamples: 0,
+                explicitTrailingSilenceSamples: 0,
+                leadingSilenceTrimSamples: 0,
+                audioStartSample: segStart,
+                audioSampleCount: 24_000,
+                contentKey: "ck-\(s)",
+                wordAlignments: words,
+                speakerRole: nil,
+                timingProvenance: .segmentEstimated
+            ))
+        }
+        let timeline = NarrationTimeline(
+            scriptID: scriptID,
+            sourceRevisionHash: "perf-10k",
+            sampleRateHz: 24_000,
+            segments: segments,
+            totalSamples: cursor,
+            timingProvenance: .segmentEstimated,
+            isStale: false
+        )
+        let lookupStart = CFAbsoluteTimeGetCurrent()
+        var hits = 0
+        for i in 0..<50_000 {
+            let sample = Int64((i * 479) % Int(cursor))
+            if timeline.activeHighlightRange(atSample: sample) != nil {
+                hits += 1
+            }
+        }
+        let lookupElapsed = CFAbsoluteTimeGetCurrent() - lookupStart
+        XCTAssertEqual(hits, 50_000)
+        #if DEBUG
+        let lookupBudget = 0.40
+        #else
+        let lookupBudget = 0.08
+        #endif
+        XCTAssertLessThan(lookupElapsed, lookupBudget, "50k O(log N) activeHighlightRange lookups regressed: \(lookupElapsed * 1000)ms")
+
+        // 3. Sliding-window LRU holds resident 48 kHz AVAudioPCMBuffer bytes strictly <= 24 MB across 35 MB of streamed segments (`PERF-1`)
+        let player = NarrationAudioPlayer(routingCoordinator: AudioRoutingCoordinator())
+        player.beginStreamingSession(sampleRateHz: 24_000, autoPlay: false)
+        // Each 5s canonical 24 kHz segment (120,000 samples) resamples to 240,000 frames @ 48 kHz = ~960 KB.
+        // 40 segments (~38.4 MB uncompressed) MUST evict old segments and stay <= 24 MB!
+        let fiveSecondSegment = [Float](repeating: 0.05, count: 120_000)
+        for idx in 0..<40 {
+            try player.appendStreamedSegment(
+                canonicalPCM: fiveSecondSegment,
+                leadingSilenceSamples: 0,
+                trailingSilenceSamples: 0,
+                contentKey: "perf-seg-\(idx)"
+            )
+            XCTAssertLessThanOrEqual(
+                player.cachedBufferBytes,
+                NarrationAudioPlayer.maxCachedOutputBufferBytes,
+                "Sliding-window LRU exceeded 24 MB budget at segment \(idx): \(player.cachedBufferBytes) bytes"
+            )
+        }
+        player.finalizeStreamingSession()
+        XCTAssertLessThanOrEqual(player.cachedBufferBytes, NarrationAudioPlayer.maxCachedOutputBufferBytes)
+        player.releaseCachedBuffers()
+        XCTAssertEqual(player.cachedBufferBytes, 0)
+
+        // 4. 3-box @Observable clock isolation: 60 Hz clock ticks MUST NOT invalidate lifecycle observers (`PERF-2`)
+        let controller = TableReadController(
+            routingCoordinator: AudioRoutingCoordinator(),
+            arbiter: SpeechResourceArbiter()
+        )
+        var lifecycleInvalidated = false
+        withObservationTracking {
+            _ = controller.lifecycle.isPlaying
+            _ = controller.lifecycle.targetWPM
+            _ = controller.lifecycle.isSessionVisible
+        } onChange: {
+            lifecycleInvalidated = true
+        }
+        for tick in 1...60 {
+            controller.clock.currentSampleOffset = Int64(tick * 800)
+            controller.clock.elapsedSeconds = Double(tick) / 30.0
+            controller.clock.progress = Double(tick) / 60.0
+        }
+        XCTAssertFalse(lifecycleInvalidated, "30 Hz clock updates must NEVER invalidate TableReadLifecycleState observers")
     }
 }

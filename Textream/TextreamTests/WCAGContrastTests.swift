@@ -165,4 +165,23 @@ final class WCAGContrastTests: XCTestCase {
         XCTAssertEqual(DirectorServer.sanitizedMarkerLabel("Line\u{2028}One\u{061C}"), "LineOne")
         XCTAssertNil(DirectorServer.sanitizedMarkerLabel("  =  +  -  @  "))
     }
+
+    func testTableReadHighlightAndDockTokensMeetWCAGAA() {
+        let dark = DantePalette(colorScheme: .dark)
+        let light = DantePalette(colorScheme: .light)
+
+        // Active word highlight wash + underline + dock WPM pill text (`#45`, `UX-6`)
+        let darkElevated = SRGB(dark.elevatedSurface)
+        let lightElevated = SRGB(light.elevatedSurface)
+        XCTAssertGreaterThanOrEqual(SRGB(dark.accentText).contrastRatio(against: darkElevated), 4.5)
+        XCTAssertGreaterThanOrEqual(SRGB(light.accentText).contrastRatio(against: lightElevated), 4.5)
+        XCTAssertGreaterThanOrEqual(SRGB(dark.textPrimary).contrastRatio(against: darkElevated), 7.0)
+        XCTAssertGreaterThanOrEqual(SRGB(light.textPrimary).contrastRatio(against: lightElevated), 7.0)
+
+        // Word highlight wash composited over surface keeps textPrimary >= 4.5:1 in both appearances
+        let darkHighlightBg = SRGB(dark.accentText).withAlpha(0.22).composited(over: SRGB(dark.surface))
+        let lightHighlightBg = SRGB(light.accentText).withAlpha(0.22).composited(over: SRGB(light.surface))
+        XCTAssertGreaterThanOrEqual(SRGB(dark.textPrimary).contrastRatio(against: darkHighlightBg), 4.5)
+        XCTAssertGreaterThanOrEqual(SRGB(light.textPrimary).contrastRatio(against: lightHighlightBg), 4.5)
+    }
 }

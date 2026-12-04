@@ -77,7 +77,7 @@ final class NarrationAudioPlayer {
     private var pendingScheduledBufferCount: Int = 0
     private var nextSegmentToSchedule: Int = 0
     private var activePlaybackSegmentIndex: Int = 0
-    private var isWaitingForStreamData: Bool = false
+    private(set) var isWaitingForStreamData: Bool = false
     private var underrunResumeSample: Int64 = 0
     private var pendingAutoPlayOnFirstSegment: Bool = false
     private var pendingAutoPlayStartSample: Int64 = 0

@@ -226,6 +226,47 @@ final class PhaseCProductionTests: XCTestCase {
         XCTAssertNotNil(manifest.truePeakDBTP)
     }
 
+    func testVoiceoverExporterPreservesSegmentEstimatedWhenAppleChunkContainsWordMarkers() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-vo-markers-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = NarrationAssetStore(rootDirectory: tempDir.appendingPathComponent("assets"))
+        let markerEngine = PhaseCAppleMarkerMockEngine()
+        let scriptID = UUID()
+
+        let rev = try await VoiceoverExporter.renderRevision(
+            scriptID: scriptID,
+            pages: ["Welcome creators to Dante for Creators."],
+            engine: markerEngine,
+            assetStore: store
+        )
+        XCTAssertEqual(rev.timingProvenance, .segmentEstimated)
+        XCTAssertTrue(rev.segments.allSatisfy { $0.timingProvenance == .segmentEstimated })
+
+        var opts = VoiceoverExportOptions()
+        opts.includeWAV = false
+        opts.includeM4A = false
+        opts.includeSRT = false
+        opts.includeVTT = false
+        opts.includeFCPXML = false
+        opts.includeTranscriptJSON = true
+        let bundle = try await VoiceoverExporter.exportBundle(
+            revision: rev,
+            scriptTitle: "Apple Marker Provenance Check",
+            pages: ["Welcome creators to Dante for Creators."],
+            assetStore: store,
+            baseExportDirectory: tempDir.appendingPathComponent("exports"),
+            options: opts
+        )
+        let tData = try Data(contentsOf: try XCTUnwrap(bundle.transcriptJSONURL))
+        let isoDecoder = JSONDecoder()
+        isoDecoder.dateDecodingStrategy = .iso8601
+        let tDoc = try isoDecoder.decode(TranscriptJSONDocument.self, from: tData)
+        // SEC-7: Tier 2 Apple word markers are strictly UI-only and MUST NOT upgrade export provenance or fabricate export word timings
+        XCTAssertEqual(tDoc.timingProvenance, DanteTimingProvenance.segmentEstimated.rawValue)
+        XCTAssertTrue(tDoc.segments.allSatisfy { $0.words.isEmpty })
+    }
+
     func testVoiceoverExporterDuplicateSentencesSingleSpeakerADAndSilentManifest() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-vo-edge-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -720,6 +761,78 @@ private final class PhaseCMockSynthesisEngine: SpeechSynthesisEngine, @unchecked
             channelCount: 1,
             provider: .appleSystemSpeech,
             modelRevision: "mock-phase-c",
+            voiceID: request.voiceID,
+            chunks: [chunk],
+            timingProvenance: .segmentEstimated
+        )
+    }
+
+    nonisolated func synthesizeChunks(_ request: SpeechSynthesisRequest) -> BoundedSynthesisStream {
+        BoundedSynthesisStream(onCancel: {}) { continuation in
+            Task {
+                if let res = try? await self.synthesize(request), let first = res.chunks.first {
+                    continuation.yield(first)
+                }
+                continuation.finish()
+            }
+        }
+    }
+
+    nonisolated func cancel(requestID: UUID) {}
+    nonisolated func preempt(reason: PreemptionReason) {}
+    func unload() async {}
+}
+
+private final class PhaseCAppleMarkerMockEngine: SpeechSynthesisEngine, Sendable {
+    nonisolated let providerID: SpeechSynthesisProviderID = .appleSystemSpeech
+
+    func initialize() async throws {}
+
+    func capabilities() async -> SpeechSynthesisCapabilities {
+        SpeechSynthesisCapabilities(
+            providerID: .appleSystemSpeech,
+            supportedLocales: ["en-US"],
+            supportsCustomLexicon: true,
+            supportsPhonemeInput: false,
+            supportsSSML: false,
+            supportsPunctuationPauses: false,
+            supportsWordDurationTimings: false,
+            supportsIncrementalChunking: false,
+            nativeSampleRateHz: 24_000,
+            isOfflineReady: true,
+            fallbackReason: nil
+        )
+    }
+
+    func synthesize(_ request: SpeechSynthesisRequest) async throws -> SpeechSynthesisResult {
+        let sr = 24_000
+        let count = 12_000
+        let samples = (0..<count).map { i in
+            0.2 * sinf(2.0 * Float.pi * 440.0 * Float(i) / Float(sr))
+        }
+        let text = request.input.rawText
+        let markers = [
+            SpeechWordMarker(canonicalSampleOffset: 1_200, utf16Location: 0, utf16Length: min(7, (text as NSString).length)),
+            SpeechWordMarker(canonicalSampleOffset: 6_000, utf16Location: min(8, (text as NSString).length), utf16Length: max(1, min(8, (text as NSString).length - min(8, (text as NSString).length)))),
+        ]
+        let chunk = SpeechSynthesisChunk(
+            requestID: request.id,
+            chunkIndex: 0,
+            pcmSamples: samples,
+            sampleRateHz: sr,
+            normalizedText: text,
+            phonemes: nil,
+            droppedLeadingSilenceFrames: 0,
+            timingProvenance: .segmentEstimated,
+            isFinal: true,
+            wordMarkers: markers
+        )
+        return SpeechSynthesisResult(
+            pcmSamples: samples,
+            sampleRateHz: sr,
+            channelCount: 1,
+            provider: .appleSystemSpeech,
+            modelRevision: "apple-avspeech-system-v2",
             voiceID: request.voiceID,
             chunks: [chunk],
             timingProvenance: .segmentEstimated
