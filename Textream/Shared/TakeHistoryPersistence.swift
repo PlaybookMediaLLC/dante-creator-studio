@@ -294,7 +294,8 @@ struct TakeHistoryPersistence: Sendable {
             markers: record.markers,
             scriptID: scriptID,
             obsAnchored: resolvedOBSAnchored ? true : nil,
-            obsOutputFilename: resolvedFilename
+            obsOutputFilename: resolvedFilename,
+            localeIdentifier: record.localeIdentifier
         )
 
         let entry = PersistedTakeEntry(
