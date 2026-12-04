@@ -534,7 +534,7 @@ struct URLImportSheet: View {
                         }
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12)
-                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minWidth: 44, minHeight: 44)
+                        .frame(minWidth: 44, maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minHeight: 44)
                         .foregroundStyle(selected ? palette.accentText : palette.textSecondary)
                         .background(
                             selected ? palette.accentSubtle : palette.elevatedSurface,
