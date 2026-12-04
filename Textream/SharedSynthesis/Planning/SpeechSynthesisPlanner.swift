@@ -16,6 +16,7 @@
 //    words like `"best."` or `"items."`) and combining-mark-safe conservative chunk limits.
 //
 
+import CryptoKit
 import DanteSynthesisKit
 import Foundation
 
@@ -81,6 +82,8 @@ nonisolated enum SpeechSynthesisPlanner {
     static let maxPredictedFramesPerUnit = 1_600
     static let maxMarkupInputBytes = 256_000
     static let maxMarkupNestingDepth = 16
+    /// Disjoint synthetic page index used for an active A/B Hook Variant so body pages remain `0..<pages.count`.
+    static let activeHookPageIndex = -1
 
     private static let versionRegex = try? NSRegularExpression(
         pattern: "(?<![\\p{L}\\p{N}_])v(\\d+(?:\\.\\d+)+)(?![\\p{L}\\p{N}_])",
@@ -114,6 +117,115 @@ nonisolated enum SpeechSynthesisPlanner {
         ("Dr.", "Doctor"),
         ("vs.", "versus"),
     ]
+
+    private static let defaultPreG2PLowerKeys: Set<String> = Set(
+        defaultPreG2PRewrites.map { $0.pattern.lowercased() }
+    )
+
+    private nonisolated struct CompiledPreG2PProgram: Sendable {
+        let lookupByLower: [String: String]
+        let regex: NSRegularExpression?
+        let isEnglish: Bool
+
+        static let defaultEnglish: CompiledPreG2PProgram = build(
+            rules: SpeechSynthesisPlanner.defaultPreG2PRewrites,
+            isEnglish: true
+        )
+
+        static func compile(
+            userRewrites: [(String, String)],
+            isEnglish: Bool,
+            hasCustomEntryFor: (String) -> Bool
+        ) -> CompiledPreG2PProgram {
+            if isEnglish && userRewrites.isEmpty && !SpeechSynthesisPlanner.defaultPreG2PLowerKeys.contains(where: hasCustomEntryFor) {
+                return defaultEnglish
+            }
+            var combined: [(pattern: String, replacement: String)] = []
+            combined.reserveCapacity(userRewrites.count + (isEnglish ? SpeechSynthesisPlanner.defaultPreG2PRewrites.count : 0))
+            combined.append(contentsOf: userRewrites.map { ($0.0, $0.1) })
+            if isEnglish {
+                for entry in SpeechSynthesisPlanner.defaultPreG2PRewrites where !hasCustomEntryFor(entry.pattern) {
+                    combined.append(entry)
+                }
+            }
+            return build(rules: combined, isEnglish: isEnglish)
+        }
+
+        private static func build(
+            rules: [(pattern: String, replacement: String)],
+            isEnglish: Bool
+        ) -> CompiledPreG2PProgram {
+            let sortedRules = rules
+                .filter { !$0.pattern.isEmpty }
+                .sorted { lhs, rhs in
+                    if lhs.pattern.count != rhs.pattern.count { return lhs.pattern.count > rhs.pattern.count }
+                    return lhs.pattern < rhs.pattern
+                }
+
+            var lookupByLower: [String: String] = [:]
+            var alternationParts: [String] = []
+            lookupByLower.reserveCapacity(sortedRules.count)
+            alternationParts.reserveCapacity(sortedRules.count)
+
+            for rule in sortedRules {
+                let key = rule.pattern.lowercased()
+                if lookupByLower[key] == nil {
+                    lookupByLower[key] = rule.replacement
+                    alternationParts.append(NSRegularExpression.escapedPattern(for: rule.pattern))
+                }
+            }
+
+            let compiledRegex: NSRegularExpression?
+            if !alternationParts.isEmpty {
+                let alternation = "(?<![\\p{L}\\p{N}_])(?:\(alternationParts.joined(separator: "|")))(?![\\p{L}\\p{N}_])"
+                compiledRegex = try? NSRegularExpression(pattern: alternation, options: [.caseInsensitive])
+            } else {
+                compiledRegex = nil
+            }
+            return CompiledPreG2PProgram(lookupByLower: lookupByLower, regex: compiledRegex, isEnglish: isEnglish)
+        }
+
+        func apply(to text: String) -> String {
+            var result = text
+            if let regex {
+                let ns = result as NSString
+                let matches = regex.matches(in: result, options: [], range: NSRange(location: 0, length: ns.length))
+                if !matches.isEmpty {
+                    var mutable = result
+                    for match in matches.reversed() {
+                        if let swiftRange = Range(match.range, in: mutable) {
+                            let matchedLower = mutable[swiftRange].lowercased()
+                            if let repl = lookupByLower[matchedLower] {
+                                mutable.replaceSubrange(swiftRange, with: repl)
+                            }
+                        }
+                    }
+                    result = mutable
+                }
+            }
+
+            guard isEnglish else { return result }
+            let ns = result as NSString
+            let matches = SpeechSynthesisPlanner.versionRegex?.matches(
+                in: result,
+                options: [],
+                range: NSRange(location: 0, length: ns.length)
+            ) ?? []
+            if !matches.isEmpty {
+                var mutable = result
+                for match in matches.reversed() {
+                    if let fullRange = Range(match.range, in: mutable),
+                       let numRange = Range(match.range(at: 1), in: mutable)
+                    {
+                        let digits = String(mutable[numRange]).replacingOccurrences(of: ".", with: " point ")
+                        mutable.replaceSubrange(fullRange, with: "version \(digits)")
+                    }
+                }
+                result = mutable
+            }
+            return result
+        }
+    }
 
     private static let forbiddenWordIPAScalars: Set<Unicode.Scalar> = [".", "!", "?", "/"]
 
@@ -232,15 +344,201 @@ nonisolated enum SpeechSynthesisPlanner {
             .joined(separator: " ")
     }
 
+    /// Extracts spoken slices using `StageCueParser` while excising full-line ATX `# Chapter Heading`
+    /// lines (outside multiline stage cues) and stripping balanced `**bold**` delimiters inside word
+    /// tokens without splitting `un**believ**able` or detaching `**bold**.` (`COR-3`, `SIMP-4`).
+    static func extractSpokenSlicesStrippingMarkup(from rawText: String) -> [SpokenSourceSlice] {
+        guard rawText.contains("#") || rawText.contains("**") else {
+            return StageCueParser.extractSpokenSlices(from: rawText)
+        }
+
+        let tokens = PromptMarkupParser.editorHighlightTokens(in: rawText)
+        guard !tokens.isEmpty else {
+            return StageCueParser.extractSpokenSlices(from: rawText)
+        }
+
+        let bracketStructure = StageCueParser.scanBracketStructure(in: rawText)
+        let stageCueRanges = bracketStructure.stageCueUTF16Ranges
+        func isInsideStageCue(_ utf16Offset: Int) -> Bool {
+            stageCueRanges.contains { utf16Offset >= $0.location && utf16Offset < ($0.location + $0.length) }
+        }
+
+        var headingRanges: [NSRange] = []
+        var boldDelimiterRanges: [NSRange] = []
+        for token in tokens {
+            guard token.nsRange.length > 0, !isInsideStageCue(token.nsRange.location) else { continue }
+            switch token.kind {
+            case .headingPrefix, .headingContent:
+                headingRanges.append(token.nsRange)
+            case .emphasisDelimiter:
+                boldDelimiterRanges.append(token.nsRange)
+            case .emphasisContent, .lockedDelimiter, .lockedContent:
+                break
+            }
+        }
+
+        // Mask excised ATX heading lines with equal-length ASCII spaces so all raw UTF-16 coordinates remain exact!
+        let workingText: String
+        if !headingRanges.isEmpty {
+            var utf16 = Array(rawText.utf16)
+            let total = utf16.count
+            for r in headingRanges {
+                let lo = max(0, min(total, r.location))
+                let hi = max(lo, min(total, r.location + r.length))
+                for idx in lo..<hi {
+                    utf16[idx] = 0x20
+                }
+            }
+            workingText = String(decoding: utf16, as: UTF16.self)
+        } else {
+            workingText = rawText
+        }
+
+        let baseSlices = StageCueParser.extractSpokenSlices(from: workingText)
+        guard !boldDelimiterRanges.isEmpty, !baseSlices.isEmpty else {
+            return baseSlices
+        }
+
+        boldDelimiterRanges.sort { $0.location < $1.location }
+        let rawUTF16 = Array(rawText.utf16)
+        let rawTotal = rawUTF16.count
+
+        func isBoldDelimiterUTF16(_ offset: Int) -> Bool {
+            var lo = 0
+            var hi = boldDelimiterRanges.count - 1
+            while lo <= hi {
+                let mid = (lo + hi) >> 1
+                let r = boldDelimiterRanges[mid]
+                if offset < r.location {
+                    hi = mid - 1
+                } else if offset >= r.location + r.length {
+                    lo = mid + 1
+                } else {
+                    return true
+                }
+            }
+            return false
+        }
+
+        var cleanedSlices: [SpokenSourceSlice] = []
+        cleanedSlices.reserveCapacity(baseSlices.count)
+
+        for slice in baseSlices {
+            if slice.rawWordSpans.isEmpty {
+                cleanedSlices.append(slice)
+                continue
+            }
+
+            var cleanedSpans: [SpokenWordRawSpan] = []
+            cleanedSpans.reserveCapacity(slice.rawWordSpans.count)
+
+            for span in slice.rawWordSpans {
+                let spanStart = max(0, min(rawTotal, span.rawUTF16Location))
+                let spanEnd = max(spanStart, min(rawTotal, span.rawUTF16Location + span.rawUTF16Length))
+                guard spanEnd > spanStart else { continue }
+
+                // Fast path: no bold delimiter overlaps this word span
+                let overlapsBold = boldDelimiterRanges.contains { r in
+                    r.location < spanEnd && (r.location + r.length) > spanStart
+                }
+                guard overlapsBold else {
+                    cleanedSpans.append(span)
+                    continue
+                }
+
+                // Strip matched `**` delimiter offsets inside the word without splitting it,
+                // preserving `\[`/`\]` unescaping and narrowing leading/trailing `**` off the highlight span.
+                var keptUTF16: [UInt16] = []
+                keptUTF16.reserveCapacity(spanEnd - spanStart)
+                var narrowedStart: Int?
+                var narrowedEnd = spanStart
+                var i = spanStart
+                while i < spanEnd {
+                    if isBoldDelimiterUTF16(i) {
+                        i += 1
+                        continue
+                    }
+                    // Preserve escaped literal brackets `\[` / `\]`
+                    if rawUTF16[i] == 0x5C, i + 1 < spanEnd, !isBoldDelimiterUTF16(i + 1),
+                       (rawUTF16[i + 1] == 0x5B || rawUTF16[i + 1] == 0x5D)
+                    {
+                        if narrowedStart == nil { narrowedStart = i }
+                        keptUTF16.append(rawUTF16[i + 1])
+                        narrowedEnd = i + 2
+                        i += 2
+                        continue
+                    }
+                    if narrowedStart == nil { narrowedStart = i }
+                    keptUTF16.append(rawUTF16[i])
+                    narrowedEnd = i + 1
+                    i += 1
+                }
+
+                guard let finalStart = narrowedStart, !keptUTF16.isEmpty else { continue }
+                let cleanedText = String(decoding: keptUTF16, as: UTF16.self)
+                guard !cleanedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                cleanedSpans.append(
+                    SpokenWordRawSpan(
+                        text: cleanedText,
+                        rawUTF16Location: finalStart,
+                        rawUTF16Length: max(1, narrowedEnd - finalStart)
+                    )
+                )
+            }
+
+            if let first = cleanedSpans.first, let last = cleanedSpans.last {
+                let sStart = first.rawUTF16Location
+                let sEnd = last.rawUTF16Location + last.rawUTF16Length
+                cleanedSlices.append(
+                    SpokenSourceSlice(
+                        rawUTF16Location: sStart,
+                        rawUTF16Length: max(0, sEnd - sStart),
+                        text: cleanedSpans.map(\.text).joined(separator: " "),
+                        rawWordSpans: cleanedSpans,
+                        precedingSilenceSeconds: slice.precedingSilenceSeconds,
+                        trailingSilenceSeconds: slice.trailingSilenceSeconds,
+                        attachedOverlayCues: slice.attachedOverlayCues
+                    )
+                )
+            } else if slice.precedingSilenceSeconds > 0 || slice.trailingSilenceSeconds > 0 {
+                cleanedSlices.append(
+                    SpokenSourceSlice(
+                        rawUTF16Location: slice.rawUTF16Location,
+                        rawUTF16Length: slice.rawUTF16Length,
+                        text: "",
+                        rawWordSpans: [],
+                        precedingSilenceSeconds: slice.precedingSilenceSeconds,
+                        trailingSilenceSeconds: slice.trailingSilenceSeconds,
+                        attachedOverlayCues: slice.attachedOverlayCues
+                    )
+                )
+            }
+        }
+        return cleanedSlices
+    }
+
     static func plan(
         pages: [String],
         scriptID: UUID? = nil,
         localeIdentifier: String = "en-US",
         speakingRate: Double = 1.0,
         dictionary: PronunciationDictionary = PronunciationDictionary(),
-        allowedVocabulary: Set<Character>? = nil
+        allowedVocabulary: Set<Character>? = nil,
+        activeHook: String? = nil
     ) throws -> [PlannedSynthesisUnit] {
         var units: [PlannedSynthesisUnit] = []
+        if let activeHook, !activeHook.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let hookUnits = try planPage(
+                rawText: activeHook,
+                pageIndex: activeHookPageIndex,
+                scriptID: scriptID,
+                localeIdentifier: localeIdentifier,
+                speakingRate: speakingRate,
+                dictionary: dictionary,
+                allowedVocabulary: allowedVocabulary
+            )
+            units.append(contentsOf: hookUnits)
+        }
         for (pageIdx, rawPage) in pages.enumerated() {
             let pageUnits = try planPage(
                 rawText: rawPage,
@@ -271,10 +569,11 @@ nonisolated enum SpeechSynthesisPlanner {
             _ = try sanitizePastedMarkup(rawText)
         }
 
-        let spokenSlices = StageCueParser.extractSpokenSlices(from: rawText)
+        let spokenSlices = extractSpokenSlicesStrippingMarkup(from: rawText)
         guard !spokenSlices.isEmpty else { return [] }
 
         let resolvedEntries = dictionary.resolvedEntries(for: scriptID, localeIdentifier: localeIdentifier)
+        let resolvedTermKeys = Set(resolvedEntries.map(\.normalizedTermKey))
         let isEnglish = localeIdentifier.lowercased().hasPrefix("en")
         let effectiveMaxChars = conservativeCharLimit(forSpeakingRate: speakingRate)
 
@@ -315,16 +614,12 @@ nonisolated enum SpeechSynthesisPlanner {
                     continue
                 }
 
-                let matchedEntries = dictionary.matchedEntries(
-                    in: cleanedForSpeech,
-                    scriptID: scriptID,
-                    localeIdentifier: localeIdentifier
-                )
-                let lexiconHash = dictionary.segmentLexiconHash(
-                    for: cleanedForSpeech,
-                    scriptID: scriptID,
-                    localeIdentifier: localeIdentifier
-                )
+                let matchedEntries: [PronunciationEntry] = resolvedEntries.isEmpty
+                    ? []
+                    : resolvedEntries.filter { entry in
+                        PronunciationDictionary.containsWholeTerm(entry.term, in: cleanedForSpeech)
+                    }
+                let lexiconHash = Self.hashMatchedLexiconEntries(matchedEntries)
 
                 var englishIPA: [String: String] = [:]
                 var appleOverrides: [String: String] = [:]
@@ -352,23 +647,16 @@ nonisolated enum SpeechSynthesisPlanner {
                     }
                 }
 
-                let rewritten = applyPreG2PRewrites(
-                    text: cleanedForSpeech,
+                let rewriteProgram = CompiledPreG2PProgram.compile(
                     userRewrites: userSpokenRewrites,
                     isEnglish: isEnglish,
-                    hasCustomEntryFor: { term in
-                        resolvedEntries.contains { $0.normalizedTermKey == term.lowercased() }
-                    }
+                    hasCustomEntryFor: { resolvedTermKeys.contains($0.lowercased()) }
                 )
-
+                let rewritten = rewriteProgram.apply(to: cleanedForSpeech)
                 let wordMaps = buildWordMappings(
                     rawWordSpans: sub.wordSpans,
                     baseUTF16Offset: baseUTF16Offset,
-                    userRewrites: userSpokenRewrites,
-                    isEnglish: isEnglish,
-                    hasCustomEntryFor: { term in
-                        resolvedEntries.contains { $0.normalizedTermKey == term.lowercased() }
-                    }
+                    program: rewriteProgram
                 )
 
                 let unitID = "p\(pageIndex)-u\(units.count)-\(baseUTF16Offset + sub.rawUTF16Location)"
@@ -407,71 +695,30 @@ nonisolated enum SpeechSynthesisPlanner {
         isEnglish: Bool = true,
         hasCustomEntryFor: (String) -> Bool = { _ in false }
     ) -> String {
-        var combined: [(pattern: String, replacement: String)] = []
-        combined.append(contentsOf: userRewrites.map { ($0.0, $0.1) })
-        if isEnglish {
-            for entry in defaultPreG2PRewrites where !hasCustomEntryFor(entry.pattern) {
-                combined.append(entry)
+        let program = CompiledPreG2PProgram.compile(
+            userRewrites: userRewrites,
+            isEnglish: isEnglish,
+            hasCustomEntryFor: hasCustomEntryFor
+        )
+        return program.apply(to: text)
+    }
+
+    private static func hashMatchedLexiconEntries(_ matched: [PronunciationEntry]) -> String {
+        guard !matched.isEmpty else { return "none" }
+        let canonical = matched
+            .sorted { $0.normalizedTermKey < $1.normalizedTermKey }
+            .map { e in
+                [
+                    e.normalizedTermKey,
+                    e.synthesisSpokenAlias ?? "",
+                    e.synthesisIPA ?? "",
+                    (e.mandarinPinyin ?? []).joined(separator: ","),
+                    (e.mandarinBopomofo ?? []).joined(separator: ","),
+                ].joined(separator: "|")
             }
-        }
-
-        // Longest pattern first so multi-word brands match before substrings
-        let sortedRules = combined
-            .filter { !$0.pattern.isEmpty }
-            .sorted { lhs, rhs in
-                if lhs.pattern.count != rhs.pattern.count { return lhs.pattern.count > rhs.pattern.count }
-                return lhs.pattern < rhs.pattern
-            }
-
-        var lookupByLower: [String: String] = [:]
-        var alternationParts: [String] = []
-        for rule in sortedRules {
-            let key = rule.pattern.lowercased()
-            if lookupByLower[key] == nil {
-                lookupByLower[key] = rule.replacement
-                alternationParts.append(NSRegularExpression.escapedPattern(for: rule.pattern))
-            }
-        }
-
-        var result = text
-        if !alternationParts.isEmpty {
-            let alternation = "(?<![\\p{L}\\p{N}_])(?:\(alternationParts.joined(separator: "|")))(?![\\p{L}\\p{N}_])"
-            if let regex = try? NSRegularExpression(pattern: alternation, options: [.caseInsensitive]) {
-                let ns = result as NSString
-                let matches = regex.matches(in: result, options: [], range: NSRange(location: 0, length: ns.length))
-                if !matches.isEmpty {
-                    var mutable = result
-                    for match in matches.reversed() {
-                        if let swiftRange = Range(match.range, in: mutable) {
-                            let matchedLower = mutable[swiftRange].lowercased()
-                            if let repl = lookupByLower[matchedLower] {
-                                mutable.replaceSubrange(swiftRange, with: repl)
-                            }
-                        }
-                    }
-                    result = mutable
-                }
-            }
-        }
-
-        guard isEnglish else { return result }
-
-        // Semantic version strings like `v1.9.4` -> `version 1 point 9 point 4`
-        let ns = result as NSString
-        let matches = versionRegex?.matches(in: result, options: [], range: NSRange(location: 0, length: ns.length)) ?? []
-        if !matches.isEmpty {
-            var mutable = result
-            for match in matches.reversed() {
-                if let fullRange = Range(match.range, in: mutable),
-                   let numRange = Range(match.range(at: 1), in: mutable) {
-                    let digits = String(mutable[numRange]).replacingOccurrences(of: ".", with: " point ")
-                    mutable.replaceSubrange(fullRange, with: "version \(digits)")
-                }
-            }
-            result = mutable
-        }
-
-        return result
+            .joined(separator: "\n")
+        let digest = SHA256.hash(data: Data(canonical.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     /// Splits a `SpokenSourceSlice` on sentence boundaries using its raw-anchored `rawWordSpans`
@@ -633,21 +880,14 @@ nonisolated enum SpeechSynthesisPlanner {
     private static func buildWordMappings(
         rawWordSpans: [SpokenWordRawSpan],
         baseUTF16Offset: Int,
-        userRewrites: [(String, String)],
-        isEnglish: Bool,
-        hasCustomEntryFor: (String) -> Bool
+        program: CompiledPreG2PProgram
     ) -> [PlannedWordMapping] {
         var mappings: [PlannedWordMapping] = []
         mappings.reserveCapacity(rawWordSpans.count)
         for (idx, span) in rawWordSpans.enumerated() {
             // Skip pure-punctuation standalone tokens (e.g. em-dash "—") so they never shift word alignment
             guard span.text.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
-            let wordRewritten = applyPreG2PRewrites(
-                text: span.text,
-                userRewrites: userRewrites,
-                isEnglish: isEnglish,
-                hasCustomEntryFor: hasCustomEntryFor
-            )
+            let wordRewritten = program.apply(to: span.text)
             mappings.append(PlannedWordMapping(
                 spokenWordIndex: idx,
                 originalText: span.text,

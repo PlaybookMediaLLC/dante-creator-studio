@@ -77,23 +77,60 @@ nonisolated struct NarrationTimeline: Equatable, Codable, Sendable {
     }
 
     /// Resolves the active raw UTF-16 range (word-level if aligned, otherwise sentence-level)
-    /// at the given playback sample offset.
+    /// at the given playback sample offset in O(log S + log W) time.
+    /// - Returns `nil` during explicit `[pause Ns]` silent holds (`sampleOffset < audioStartSample`
+    ///   or `sampleOffset >= audioEndSample`) so full sentences never flash during pauses (`COR-5`).
+    /// - Anchors on `words[0]` during utterance-initial leading silence before word 0 starts.
     func activeHighlightRange(atSample sampleOffset: Int64) -> (pageIndex: Int, rawUTF16Range: NSRange)? {
-        guard !isStale, !segments.isEmpty else { return nil }
-        for seg in segments {
+        guard !isStale, !segments.isEmpty, sampleOffset >= 0 else { return nil }
+        guard let segIdx = segmentIndex(atSample: sampleOffset) else { return nil }
+        let seg = segments[segIdx]
+
+        // Explicit `[pause Ns]` hold before or after spoken audio -> clear highlight (`COR-5`)
+        guard sampleOffset >= seg.audioStartSample && sampleOffset < seg.audioEndSample else {
+            return nil
+        }
+
+        if let words = seg.wordAlignments, !words.isEmpty {
+            if sampleOffset < words[0].startSample {
+                return (seg.pageIndex, words[0].rawUTF16Range)
+            }
+            var lo = 0
+            var hi = words.count - 1
+            var candidate = 0
+            while lo <= hi {
+                let mid = (lo + hi) >> 1
+                let w = words[mid]
+                if sampleOffset < w.startSample {
+                    hi = mid - 1
+                } else if sampleOffset >= w.endSample {
+                    candidate = mid
+                    lo = mid + 1
+                } else {
+                    return (seg.pageIndex, w.rawUTF16Range)
+                }
+            }
+            return (seg.pageIndex, words[candidate].rawUTF16Range)
+        }
+        return (seg.pageIndex, seg.rawUTF16Range)
+    }
+
+    /// Binary-searches `segments` in O(log S) for the segment covering `sampleOffset`.
+    func segmentIndex(atSample sampleOffset: Int64) -> Int? {
+        guard !segments.isEmpty, sampleOffset >= 0 else { return nil }
+        var lo = 0
+        var hi = segments.count - 1
+        while lo <= hi {
+            let mid = (lo + hi) >> 1
+            let seg = segments[mid]
             let segStart = seg.audioStartSample - seg.explicitLeadingSilenceSamples
             let segEnd = seg.audioEndSample + seg.explicitTrailingSilenceSamples
-            if sampleOffset >= segStart && sampleOffset < segEnd {
-                if let words = seg.wordAlignments, !words.isEmpty {
-                    if let activeWord = words.first(where: { sampleOffset >= $0.startSample && sampleOffset < $0.endSample }) {
-                        return (seg.pageIndex, activeWord.rawUTF16Range)
-                    }
-                    if sampleOffset >= seg.audioStartSample && sampleOffset < seg.audioEndSample,
-                       let nearest = words.last(where: { $0.startSample <= sampleOffset }) {
-                        return (seg.pageIndex, nearest.rawUTF16Range)
-                    }
-                }
-                return (seg.pageIndex, seg.rawUTF16Range)
+            if sampleOffset < segStart {
+                hi = mid - 1
+            } else if sampleOffset >= segEnd {
+                lo = mid + 1
+            } else {
+                return mid
             }
         }
         return nil
@@ -377,6 +414,7 @@ nonisolated struct CachedSegmentAudio: Codable, Sendable {
     let normalizedText: String?
     let timingProvenance: DanteTimingProvenance
     let droppedLeadingSilenceSamples: Int
+    let wordMarkers: [SpeechWordMarker]
 
     init(
         contentKey: String,
@@ -386,7 +424,8 @@ nonisolated struct CachedSegmentAudio: Codable, Sendable {
         predictedDurations: [Int32]?,
         normalizedText: String?,
         timingProvenance: DanteTimingProvenance,
-        droppedLeadingSilenceSamples: Int = 0
+        droppedLeadingSilenceSamples: Int = 0,
+        wordMarkers: [SpeechWordMarker] = []
     ) {
         self.contentKey = contentKey
         self.sampleRateHz = sampleRateHz
@@ -396,12 +435,41 @@ nonisolated struct CachedSegmentAudio: Codable, Sendable {
         self.normalizedText = normalizedText
         self.timingProvenance = timingProvenance
         self.droppedLeadingSilenceSamples = droppedLeadingSilenceSamples
+        self.wordMarkers = wordMarkers
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case contentKey
+        case sampleRateHz
+        case pcmSampleCount
+        case tokenIDs
+        case predictedDurations
+        case normalizedText
+        case timingProvenance
+        case droppedLeadingSilenceSamples
+        case wordMarkers
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        contentKey = try container.decode(String.self, forKey: .contentKey)
+        sampleRateHz = try container.decode(Int.self, forKey: .sampleRateHz)
+        pcmSampleCount = try container.decode(Int.self, forKey: .pcmSampleCount)
+        tokenIDs = try container.decodeIfPresent([Int32].self, forKey: .tokenIDs)
+        predictedDurations = try container.decodeIfPresent([Int32].self, forKey: .predictedDurations)
+        normalizedText = try container.decodeIfPresent(String.self, forKey: .normalizedText)
+        timingProvenance = try container.decode(DanteTimingProvenance.self, forKey: .timingProvenance)
+        droppedLeadingSilenceSamples = try container.decodeIfPresent(Int.self, forKey: .droppedLeadingSilenceSamples) ?? 0
+        wordMarkers = try container.decodeIfPresent([SpeechWordMarker].self, forKey: .wordMarkers) ?? []
     }
 }
 
 /// Content-addressed LRU disk cache under `Caches/Dante for Creators/NarrationCache/`.
 /// Evicts atomic `(key.f32, key.meta.json)` pairs together so no orphaned half-entries remain on disk.
 actor NarrationSegmentCache {
+    static let maxSegmentPCMBytes: Int = 16 * 1024 * 1024
+    static let maxMarkersPerSegment: Int = 8_192
+
     let rootDirectory: URL
     let maxBytes: UInt64
 
@@ -421,18 +489,33 @@ actor NarrationSegmentCache {
         self.maxBytes = maxBytes
     }
 
+    static func isValidContentKey(_ key: String) -> Bool {
+        guard !key.isEmpty, key.utf8.count <= 128 else { return false }
+        return key.utf8.allSatisfy { b in
+            (48...57).contains(b) || (65...90).contains(b) || (97...122).contains(b) || b == 95 || b == 45
+        }
+    }
+
     func load(contentKey: String) -> (metadata: CachedSegmentAudio, pcmSamples: [Float])? {
+        guard Self.isValidContentKey(contentKey) else { return nil }
         let metaURL = metadataURL(for: contentKey)
         let pcmURL = pcmFileURL(for: contentKey)
         guard let metaData = try? Data(contentsOf: metaURL),
               let meta = try? JSONDecoder().decode(CachedSegmentAudio.self, from: metaData),
-              let pcmData = try? Data(contentsOf: pcmURL) else {
+              meta.contentKey == contentKey,
+              meta.sampleRateHz >= 8_000,
+              meta.sampleRateHz <= 192_000,
+              meta.wordMarkers.count <= Self.maxMarkersPerSegment,
+              let pcmData = try? Data(contentsOf: pcmURL),
+              pcmData.count <= Self.maxSegmentPCMBytes,
+              pcmData.count % MemoryLayout<Float>.size == 0 else {
             return nil
         }
         let sampleCount = pcmData.count / MemoryLayout<Float>.size
         guard sampleCount == meta.pcmSampleCount else { return nil }
         var samples = [Float](repeating: 0, count: sampleCount)
         _ = samples.withUnsafeMutableBytes { pcmData.copyBytes(to: $0) }
+        guard samples.allSatisfy(\.isFinite) else { return nil }
 
         let now = Date()
         try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: pcmURL.path)
@@ -441,6 +524,15 @@ actor NarrationSegmentCache {
     }
 
     func store(metadata: CachedSegmentAudio, pcmSamples: [Float]) {
+        guard Self.isValidContentKey(metadata.contentKey),
+              metadata.wordMarkers.count <= Self.maxMarkersPerSegment else {
+            return
+        }
+        let pcmByteCount = pcmSamples.count * MemoryLayout<Float>.size
+        guard pcmByteCount <= Self.maxSegmentPCMBytes, pcmSamples.allSatisfy(\.isFinite) else {
+            return
+        }
+
         let fm = FileManager.default
         try? fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
 
@@ -451,6 +543,22 @@ actor NarrationSegmentCache {
         if let metaData = try? JSONEncoder().encode(metadata) {
             try? pcmData.write(to: pcmURL, options: .atomic)
             try? metaData.write(to: metaURL, options: .atomic)
+            #if os(iOS)
+            try? fm.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: pcmURL.path
+            )
+            try? fm.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: metaURL.path
+            )
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            var protectedPCMURL = pcmURL
+            var protectedMetaURL = metaURL
+            try? protectedPCMURL.setResourceValues(values)
+            try? protectedMetaURL.setResourceValues(values)
+            #endif
             enforceLRULimit()
         }
     }
