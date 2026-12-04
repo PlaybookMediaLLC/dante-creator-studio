@@ -85,6 +85,10 @@ struct ContentView: View {
     #endif
     @State private var showRambleSheet = false
     @State private var showPaceCalibration = false
+    @State private var showURLImportSheet = false
+    @State private var urlImportInitialString = ""
+    @State private var urlImportInitialFolderID: UUID? = nil
+    @State private var urlImportSessionID = UUID()
     @State private var rambleInitialPresetID: CreatorPresetID = .shortsReels
     @State private var pendingStartPrompterAfterRambleDismiss = false
     @State private var pendingOpenModelsSettingsAfterRambleDismiss = false
@@ -197,17 +201,22 @@ struct ContentView: View {
             && service.currentPageText.contains(where: { !$0.isWhitespace && !$0.isNewline })
     }
 
+    private var hasBlockingSheetPresented: Bool {
+        showRambleSheet
+            || showPaceCalibration
+            || showRehearsalStudio
+            || showPronunciationEditor
+            || showVoiceoverStudio
+            || showURLImportSheet
+    }
+
     private var canHandleFormatShortcut: Bool {
         workspaceView == .editor
             && !showSettings
             && !showOnboarding
             && !showAbout
             && !showQuickComposer
-            && !showRambleSheet
-            && !showPaceCalibration
-            && !showRehearsalStudio
-            && !showPronunciationEditor
-            && !showVoiceoverStudio
+            && !hasBlockingSheetPresented
             && !showSnippetsManager
             && !showFolderEditorSheet
             && !showTakesHistory
@@ -410,7 +419,7 @@ struct ContentView: View {
             .accessibilityHidden(showSettings)
 
             #if !APP_STORE
-            if !showSettings && !showQuickComposer && !isRunning && !isRecording {
+            if !showSettings && !showQuickComposer && !showURLImportSheet && !isRunning && !isRecording {
                 floatingUpdateCardLayer
             }
             #endif
@@ -527,6 +536,7 @@ struct ContentView: View {
             isRunning: isRunning,
             isRecording: isRecording,
             showQuickComposer: showQuickComposer,
+            showURLImportSheet: showURLImportSheet,
             showTakesHistory: showTakesHistory,
             showAbout: showAbout,
             showOnboarding: showOnboarding,
@@ -538,7 +548,7 @@ struct ContentView: View {
 
     private var isFloatingUpdateCardVisible: Bool {
         #if !APP_STORE
-        guard !showSettings && !showQuickComposer && !isRunning && !isRecording else { return false }
+        guard !showSettings && !showQuickComposer && !showURLImportSheet && !isRunning && !isRecording else { return false }
         return activeUpdateCardModel != nil
         #else
         return false
@@ -661,7 +671,7 @@ struct ContentView: View {
     }
 
     private func openRambleSheet(presetID: CreatorPresetID? = nil) {
-        guard !showSettings, !showOnboarding, !showAbout, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+        guard !showSettings, !showOnboarding, !showAbout, !hasBlockingSheetPresented, !settings.directorModeEnabled, !isRunning else { return }
         tableRead.stop()
         if isRecording {
             dictation.stop()
@@ -681,7 +691,7 @@ struct ContentView: View {
     }
 
     private func openPaceCalibration() {
-        guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
+        guard !showSettings, !showOnboarding, !showAbout, !hasBlockingSheetPresented, !settings.directorModeEnabled, !isRunning else { return }
         tableRead.stop()
         DictationManager.stopAllActive()
         if isRecording {
@@ -695,6 +705,69 @@ struct ContentView: View {
         speakabilityFormatRequest = nil
         isTextFocused = false
         showPaceCalibration = true
+    }
+
+    private func openURLImportSheet(initialURL: String? = nil, folderID: UUID? = nil) {
+        guard !showSettings,
+              !showOnboarding,
+              !showAbout,
+              !hasBlockingSheetPresented,
+              !settings.directorModeEnabled,
+              !isRunning else { return }
+        if isRecording {
+            stopRecording {
+                openURLImportSheet(initialURL: initialURL, folderID: folderID)
+            }
+            return
+        }
+        tableRead.stop()
+        filmAudioMeter.stop()
+        showQuickComposer = false
+        showTakesHistory = false
+        showWPMPopover = false
+        showSpeakabilityPopover = false
+        #if !APP_STORE
+        isUpdateDropdownOpen = false
+        #endif
+        speakabilityFormatRequest = nil
+        isTextFocused = false
+        urlImportInitialString = initialURL ?? ""
+        urlImportInitialFolderID = folderID ?? activeFolderFilterID
+        urlImportSessionID = UUID()
+        showURLImportSheet = true
+    }
+
+    private func handleURLImportCommit(
+        _ result: URLImportedScriptResult,
+        folderID: UUID?,
+        switchToTalkingPoints: Bool
+    ) -> Bool {
+        guard !isRunning else { return false }
+        if service.currentFileURL != nil && service.hasUnsavedChanges {
+            guard service.confirmDiscardIfNeeded() else { return false }
+        }
+        var created = library.createScript(
+            title: result.title,
+            pages: result.pages,
+            presetID: activePreset?.id,
+            folderID: folderID,
+            pageTitles: result.pageTitles
+        )
+        if folderID == nil && created.folderID != nil {
+            library.moveScript(id: created.id, toFolderID: nil)
+            if let moved = library.activeScript, moved.id == created.id {
+                created = moved
+            }
+        }
+        if switchToTalkingPoints && result.mode == .talkingPoints {
+            settings.displayMode = .talkingPoints
+        }
+        loadScriptIntoEditor(created)
+        service.currentPageIndex = 0
+        workspaceView = .editor
+        selectStudioStage(.write)
+        showURLImportSheet = false
+        return true
     }
 
     private func openQuickComposer() {
@@ -726,7 +799,10 @@ struct ContentView: View {
             onOpenRamble: { presetID in
                 openRambleSheet(presetID: presetID)
             },
-            onDismiss: dismissQuickComposer
+            onDismiss: dismissQuickComposer,
+            onImportFromURL: { initialURL, folderID in
+                openURLImportSheet(initialURL: initialURL, folderID: folderID)
+            }
         )
     }
 
@@ -1009,6 +1085,44 @@ struct ContentView: View {
                 }
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
+            .sheet(
+                isPresented: $showURLImportSheet,
+                onDismiss: {
+                    urlImportInitialString = ""
+                    urlImportInitialFolderID = nil
+                }
+            ) {
+                let importDefaults = settings.defaultImportOptions
+                URLImportSheetView(
+                    viewModel: URLScriptImportViewModel(
+                        initialURLString: urlImportInitialString,
+                        initialFolderID: urlImportInitialFolderID,
+                        defaultSplitHeadings: importDefaults.splitMarkdownHeadings,
+                        defaultPreserveBold: importDefaults.preserveBoldEmphasis,
+                        targetWPM: library.activeScript?.targetWPM ?? settings.effectiveBaselineWPM
+                    ),
+                    folders: library.folders,
+                    currentDisplayMode: settings.displayMode,
+                    onCancel: {
+                        showURLImportSheet = false
+                    },
+                    onPasteManually: {
+                        showURLImportSheet = false
+                        DispatchQueue.main.async {
+                            openQuickComposer()
+                        }
+                    },
+                    onCommitImport: { result, folderID, switchToTalkingPoints in
+                        handleURLImportCommit(
+                            result,
+                            folderID: folderID,
+                            switchToTalkingPoints: switchToTalkingPoints
+                        )
+                    }
+                )
+                .id(urlImportSessionID)
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
     }
 
     private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
@@ -1056,7 +1170,7 @@ struct ContentView: View {
     private func withNotificationModifiers<Content: View>(_ content: Content) -> some View {
         let primary = content
             .onReceive(NotificationCenter.default.publisher(for: .startPrompter)) { _ in
-                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
+                guard !showSettings, !showOnboarding, !showQuickComposer, !hasBlockingSheetPresented, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
                 isTextFocused = false
                 run()
             }
@@ -1065,7 +1179,7 @@ struct ContentView: View {
                 triggerFormatForTeleprompter()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openQuickComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !hasBlockingSheetPresented, !settings.directorModeEnabled else { return }
                 if isRecording { stopRecording() }
                 showTakesHistory = false
                 showWPMPopover = false
@@ -1076,12 +1190,11 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openRambleComposer)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning else { return }
-                if showRambleSheet { return }
+                guard !showSettings, !showOnboarding, !showAbout, !hasBlockingSheetPresented, !settings.directorModeEnabled, !isRunning else { return }
                 openRambleSheet()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTakesHistory)) { _ in
-                guard !showSettings, !showOnboarding, !showAbout, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !isRunning, !settings.directorModeEnabled else { return }
+                guard !showSettings, !showOnboarding, !showAbout, !hasBlockingSheetPresented, !isRunning, !settings.directorModeEnabled else { return }
                 showQuickComposer = false
                 showWPMPopover = false
                 showSpeakabilityPopover = false
@@ -1095,7 +1208,7 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { _ in
-                guard !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !hasBlockingSheetPresented else { return }
                 if showSettings {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
                         showSettings = false
@@ -1105,13 +1218,13 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openAbout)) { _ in
-                guard !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !hasBlockingSheetPresented else { return }
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 showAbout = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .openOnboarding)) { _ in
-                guard !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !hasBlockingSheetPresented else { return }
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 showOnboarding = true
@@ -1126,6 +1239,7 @@ struct ContentView: View {
                 filmAudioMeter.stop()
                 if isRecording { stopRecording() }
                 showQuickComposer = false
+                showURLImportSheet = false
                 showTakesHistory = false
                 showWPMPopover = false
                 showSpeakabilityPopover = false
@@ -1169,16 +1283,16 @@ struct ContentView: View {
     private func withLibraryNotificationReceivers<Content: View>(_ content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .triggerTableRead)) { _ in
-                guard !isRunning, !settings.directorModeEnabled, hasAnyContent else { return }
+                guard !isRunning, !hasBlockingSheetPresented, !settings.directorModeEnabled, hasAnyContent else { return }
                 toggleTableReadPlayback()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openPronunciationEditor)) { _ in
-                guard !isRunning, !settings.directorModeEnabled else { return }
+                guard !isRunning, !hasBlockingSheetPresented, !settings.directorModeEnabled else { return }
                 tableRead.stop()
                 showPronunciationEditor = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .openVoiceoverStudio)) { _ in
-                guard !isRunning, !settings.directorModeEnabled, hasAnyContent else { return }
+                guard !isRunning, !hasBlockingSheetPresented, !settings.directorModeEnabled, hasAnyContent else { return }
                 tableRead.stop()
                 showVoiceoverStudio = true
             }
@@ -1197,7 +1311,7 @@ struct ContentView: View {
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
             .onReceive(NotificationCenter.default.publisher(for: .newScript)) { _ in
-                guard !showSettings, !showOnboarding, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                guard !showSettings, !showOnboarding, !hasBlockingSheetPresented else { return }
                 tableRead.stop()
                 showSpeakabilityPopover = false
                 #if !APP_STORE
@@ -1206,9 +1320,12 @@ struct ContentView: View {
                 speakabilityFormatRequest = nil
                 createNewScript()
             }
+            .onReceive(NotificationCenter.default.publisher(for: .importFromURL)) { _ in
+                openURLImportSheet()
+            }
             .onReceive(NotificationCenter.default.publisher(for: .linkLocalMarkdownFile)) { _ in
                 guard service.currentFileURL == nil,
-                      !showSettings, !showOnboarding, !showRambleSheet, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
+                      !showSettings, !showOnboarding, !hasBlockingSheetPresented else { return }
                 if isRecording { stopRecording() }
                 tableRead.stop()
                 LinkedFileActionsMac.linkNewScriptFromPicker(
@@ -1256,6 +1373,7 @@ struct ContentView: View {
                     showRehearsalStudio = false
                     showPronunciationEditor = false
                     showVoiceoverStudio = false
+                    showURLImportSheet = false
                     showTakesHistory = false
                     showWPMPopover = false
                     showSpeakabilityPopover = false
@@ -1427,6 +1545,9 @@ struct ContentView: View {
                 if showPaceCalibration {
                     showPaceCalibration = false
                 }
+                if showURLImportSheet {
+                    showURLImportSheet = false
+                }
             }
         }
         if service.currentFileURL == nil,
@@ -1453,11 +1574,7 @@ struct ContentView: View {
                 !showSettings
                     && !showOnboarding
                     && !showQuickComposer
-                    && !showRambleSheet
-                    && !showPaceCalibration
-                    && !showRehearsalStudio
-                    && !showPronunciationEditor
-                    && !showVoiceoverStudio
+                    && !hasBlockingSheetPresented
                     && !isRecording
                     && !settings.directorModeEnabled
                     && hasAnyContent
@@ -1568,6 +1685,9 @@ struct ContentView: View {
                                         isSidebarVisible = false
                                     }
                                 }
+                            },
+                            onImportFromURL: {
+                                openURLImportSheet()
                             }
                         )
                     } else {
@@ -2849,6 +2969,53 @@ struct ContentView: View {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .strokeBorder(palette.borderSubtle, lineWidth: 1)
                     )
+
+                    Menu {
+                        Button {
+                            if isRecording { stopRecording() }
+                            service.openFile()
+                        } label: {
+                            Label("Import Script or Presentation…", systemImage: "square.and.arrow.down")
+                        }
+                        Button {
+                            openURLImportSheet(folderID: activeFolderFilterID)
+                        } label: {
+                            Label("Import from URL…", systemImage: "globe")
+                        }
+                        .disabled(isRunning || settings.directorModeEnabled)
+                        if service.currentFileURL == nil {
+                            Divider()
+                            Button {
+                                NotificationCenter.default.post(name: .linkLocalMarkdownFile, object: nil)
+                            } label: {
+                                Label("Link Local Markdown File…", systemImage: "link")
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.and.arrow.down")
+                                .font(.system(size: 11, weight: .medium))
+                            Text("Import")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(palette.textTertiary)
+                        }
+                        .foregroundStyle(palette.textPrimary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel("Import script from file or URL")
+                    .accessibilityIdentifier("macLibraryImportMenu")
+                    .help("Import file, article URL, or link local Markdown")
 
                     Button {
                         showSpeakabilityPopover = false
@@ -4688,11 +4855,7 @@ struct ContentView: View {
                 && !showOnboarding
                 && !showAbout
                 && !showQuickComposer
-                && !showRambleSheet
-                && !showPaceCalibration
-                && !showRehearsalStudio
-                && !showPronunciationEditor
-                && !showVoiceoverStudio
+                && !hasBlockingSheetPresented
                 && !settings.directorModeEnabled
                 && !isRunning
                 && !isRecording
@@ -6783,6 +6946,7 @@ private struct UpdateDropdownDismissalModifier: ViewModifier {
     let isRunning: Bool
     let isRecording: Bool
     let showQuickComposer: Bool
+    let showURLImportSheet: Bool
     let showTakesHistory: Bool
     let showAbout: Bool
     let showOnboarding: Bool
@@ -6798,6 +6962,9 @@ private struct UpdateDropdownDismissalModifier: ViewModifier {
                 if active && isDropdownOpen { isDropdownOpen = false }
             }
             .onChange(of: showQuickComposer) { _, open in
+                if open && isDropdownOpen { isDropdownOpen = false }
+            }
+            .onChange(of: showURLImportSheet) { _, open in
                 if open && isDropdownOpen { isDropdownOpen = false }
             }
             .onChange(of: showTakesHistory) { _, open in

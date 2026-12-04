@@ -97,6 +97,7 @@ enum StudioModal: Identifiable, Equatable {
     case featureGuide
     case createFolder
     case editFolder(DanteFolder)
+    case importFromURL
 
     var id: String {
         switch self {
@@ -113,6 +114,7 @@ enum StudioModal: Identifiable, Equatable {
         case .featureGuide: return "featureGuide"
         case .createFolder: return "createFolder"
         case .editFolder(let folder): return "editFolder.\(folder.id.uuidString)"
+        case .importFromURL: return "importFromURL"
         }
     }
 }
@@ -142,6 +144,7 @@ enum StudioCommand: Equatable, Sendable {
     case formatForTeleprompter
     case startPrompter
     case newScript
+    case importFromURL
 }
 
 /// `#if DEBUG`-only launch and layout flags (`SEC-5`): Release binaries always use the

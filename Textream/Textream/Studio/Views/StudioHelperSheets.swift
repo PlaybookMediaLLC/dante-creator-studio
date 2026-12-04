@@ -38,6 +38,7 @@ struct KeyboardShortcutsSheetView: View {
                 ShortcutItem(keys: "⌘K", action: "Search & Command Palette"),
                 ShortcutItem(keys: "⌘N", action: "New Script"),
                 ShortcutItem(keys: "⌘O", action: "Import Script or Presentation"),
+                ShortcutItem(keys: "⇧⌘U", action: "Import from URL"),
                 ShortcutItem(keys: "⌥⌘O", action: "Link Local Markdown File"),
                 ShortcutItem(keys: "⇧⌘R", action: "Ramble Idea to Script"),
                 ShortcutItem(keys: "⇧⌘F", action: "Format for Teleprompter"),
@@ -216,7 +217,7 @@ enum FeatureGuideJourney: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .writeAndFilm: return "Draft your lines in Write, jump to Film, and read with Smart Follow."
-        case .importScript: return "Bring in Markdown, DOCX, RTF, TXT, or PowerPoint speaker notes."
+        case .importScript: return "Bring in Markdown, DOCX, RTF, TXT, PowerPoint speaker notes, or any HTTPS web article URL."
         case .rambleIdea: return "Speak your rough idea aloud and let Dante structure it into clean pages."
         case .rehearseAndPace: return "Check Speakability, listen aloud with Table Read, and set your WPM."
         case .organizeProjects: return "Group scripts into Projects, filter by tags, or recover deleted drafts."

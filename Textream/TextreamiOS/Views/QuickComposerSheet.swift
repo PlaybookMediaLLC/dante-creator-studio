@@ -16,6 +16,7 @@ struct QuickComposerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var model: AppModel
     var onOpenRamble: ((CreatorPresetID, String) -> Void)? = nil
+    var onImportFromURL: ((_ initialURLString: String?, _ folderID: UUID?) -> Void)? = nil
 
     @State private var draft = ""
     @State private var selectedPresetID: CreatorPresetID = .shortsReels
@@ -41,27 +42,41 @@ struct QuickComposerSheet: View {
         draft.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var detectedArticleURL: String? {
+        guard onImportFromURL != nil else { return nil }
+        return WebURLValidator.quickDetectedArticleURLString(in: draft)
+    }
+
     private var metrics: ScriptMetrics {
         ScriptMetrics.measure(text: draft, wordsPerMinute: model.effectiveTargetWPM(for: selectedPreset))
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            // Top breadcrumb bar
+            // Top breadcrumb bar (adaptive ViewThatFits for 375pt iPhone SE, `UX-6`)
             HStack(spacing: 6) {
-                Image(systemName: "square.stack.3d.up")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.textTertiary)
-                Text("Studio")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(palette.textSecondary)
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(palette.textTertiary)
-                Text("New script")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.stack.3d.up")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.textTertiary)
+                        Text("Studio")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.textSecondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.textTertiary)
+                        Text("New script")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                    }
+
+                    Text("New script")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                }
 
                 Spacer(minLength: 6)
 
@@ -105,17 +120,48 @@ struct QuickComposerSheet: View {
                     .accessibilityIdentifier("quickComposerRambleButton")
                 }
 
-                Button {
-                    isShowingImporter = true
-                } label: {
-                    Image(systemName: "square.and.arrow.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .background(palette.surface, in: Circle())
+                if let onImportFromURL {
+                    Menu {
+                        Button {
+                            isShowingImporter = true
+                        } label: {
+                            Label("Import File…", systemImage: "square.and.arrow.down")
+                        }
+                        Button {
+                            let targetFolder = selectedFolderID
+                            let seedURL = detectedArticleURL
+                            isFocused = false
+                            onImportFromURL(seedURL, targetFolder)
+                            dismiss()
+                        } label: {
+                            Label("Import from URL…", systemImage: "globe")
+                        }
+                    } label: {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .background(palette.surface, in: Circle())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Import script")
+                    .accessibilityIdentifier("iosQuickComposerImportMenu")
+                } else {
+                    Button {
+                        isShowingImporter = true
+                    } label: {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .background(palette.surface, in: Circle())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Import script")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Import document")
 
                 Button {
                     dismiss()
@@ -140,7 +186,7 @@ struct QuickComposerSheet: View {
             // Inline composer
             ZStack(alignment: .topLeading) {
                 if draft.isEmpty {
-                    Text("Paste or type your script, or import .md, .docx, .rtf, .txt, .pptx, or .key…")
+                    Text("Paste or type your script, drop a web article URL, or import .md, .docx, .rtf, .txt, .pptx, or .key…")
                         .font(.body)
                         .foregroundStyle(palette.textTertiary)
                         .padding(.horizontal, 18)
@@ -158,6 +204,47 @@ struct QuickComposerSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(palette.elevatedSurface)
+
+            // Smart pasted-URL detection strip (`Issue #40`, `UX-3`, `UX-6`)
+            if let detectedURL = detectedArticleURL, let onImportFromURL {
+                HStack(spacing: 10) {
+                    Image(systemName: "globe")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.accentText)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Article URL detected")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        Text("Extract clean headings or Talking Points cue cards.")
+                            .font(.caption2)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 6)
+                    Button {
+                        let targetFolder = selectedFolderID
+                        isFocused = false
+                        onImportFromURL(detectedURL, targetFolder)
+                        dismiss()
+                    } label: {
+                        Text("Import URL")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .background(palette.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("iosQuickComposerImportDetectedURLButton")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(palette.sectionHeaderBackground)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(palette.borderSubtle).frame(height: 1)
+                }
+            }
 
             // Bottom selector strip + cobalt launch button
             VStack(spacing: 10) {
@@ -286,16 +373,27 @@ struct QuickComposerSheet: View {
                     }
 
                     Button {
-                        commit(startImmediately: !trimmedDraft.isEmpty)
+                        if let detectedURL = detectedArticleURL, let onImportFromURL {
+                            let targetFolder = selectedFolderID
+                            isFocused = false
+                            onImportFromURL(detectedURL, targetFolder)
+                            dismiss()
+                        } else {
+                            commit(startImmediately: !trimmedDraft.isEmpty)
+                        }
                     } label: {
-                        Image(systemName: trimmedDraft.isEmpty ? "plus" : "play.fill")
+                        Image(systemName: detectedArticleURL != nil ? "globe" : (trimmedDraft.isEmpty ? "plus" : "play.fill"))
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 36, height: 34)
                             .background(palette.accent, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(trimmedDraft.isEmpty ? "Create blank script" : "Create and start prompter")
+                    .accessibilityLabel(
+                        detectedArticleURL != nil
+                            ? "Import article from URL"
+                            : (trimmedDraft.isEmpty ? "Create blank script" : "Create and start prompter")
+                    )
                 }
 
                 HStack {

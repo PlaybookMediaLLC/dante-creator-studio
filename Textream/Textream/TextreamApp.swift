@@ -34,6 +34,7 @@ extension Notification.Name {
     static let triggerTableRead = Notification.Name("triggerTableRead")
     static let openPronunciationEditor = Notification.Name("openPronunciationEditor")
     static let openVoiceoverStudio = Notification.Name("openVoiceoverStudio")
+    static let importFromURL = Notification.Name("importFromURL")
 }
 
 enum AppWindowCloseAction: Equatable, Sendable {
@@ -471,6 +472,13 @@ struct TextreamApp: App {
                     TextreamService.shared.openFile()
                 }
                 .keyboardShortcut("o", modifiers: .command)
+
+                Button("Import from URL…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
+                    NotificationCenter.default.post(name: .importFromURL, object: nil)
+                }
+                .keyboardShortcut("u", modifiers: [.command, .shift])
+                .disabled(service.isPrompterActive || settings.directorModeEnabled)
 
                 Button("Link Local Markdown File…") {
                     appDelegate.showMainStudioWindow(dismissSettings: true)

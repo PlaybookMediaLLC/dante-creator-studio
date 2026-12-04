@@ -134,6 +134,108 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
         assertViewLaysOut(pill, size: NSSize(width: 200, height: 32))
     }
 
+    func testURLImportModalDismissesPopoverAndSheetPhasesLayoutCleanly() async throws {
+        // 1. StudioModal.importFromURL dismisses active popover (`UX-2`)
+        let coordinator = StudioWorkspaceCoordinator(
+            initialStage: .write,
+            attachesToSharedServices: false
+        )
+        coordinator.togglePopover(.quickComposer)
+        XCTAssertEqual(coordinator.activePopover, .quickComposer)
+        coordinator.presentModal(.importFromURL)
+        XCTAssertEqual(coordinator.activeModal, .importFromURL)
+        XCTAssertNil(coordinator.activePopover)
+
+        let sampleFolders = [DanteFolder(name: "Newsletters"), DanteFolder(name: "Weekly Videos")]
+        let sizes = [NSSize(width: 560, height: 480), NSSize(width: 720, height: 640)]
+        let schemes: [ColorScheme] = [.dark, .light]
+
+        // 2. Idle & Error phases layout cleanly in Dark & Light at min and wide sizes
+        let idleVM = URLScriptImportViewModel()
+        let errorVM = URLScriptImportViewModel(initialURLString: "http://example.com/post")
+        errorVM.handleInitialURLOnAppear()
+
+        // 3. Fetching phase (cancelled right after layout)
+        struct HangingFetcher: WebArticleFetching, Sendable {
+            nonisolated func fetch(urlString: String) async throws -> FetchedWebDocument {
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+                throw CancellationError()
+            }
+        }
+        let fetchingVM = URLScriptImportViewModel(initialURLString: "https://example.com/live", fetcher: HangingFetcher())
+        fetchingVM.fetch()
+        defer { fetchingVM.cancelFetch() }
+
+        // 4. Preview LTR & RTL phases
+        struct InstantHTMLFetcher: WebArticleFetching, Sendable {
+            let html: String
+            nonisolated func fetch(urlString: String) async throws -> FetchedWebDocument {
+                let url = URL(string: urlString) ?? URL(string: "https://example.com/post")!
+                return FetchedWebDocument(finalURL: url, displayHost: url.host ?? "example.com", contentKind: .html, text: html)
+            }
+        }
+
+        let ltrHTML = """
+        <html lang="en"><head><title>Studio Script Guide</title></head><body><article>
+          <h1>Studio Script Guide</h1>
+          <h2>Opening Hook</h2>
+          <p>Start with one clear promise so viewers immediately understand why this video matters to their workflow.</p>
+          <h2>Main Takeaway</h2>
+          <p>Keep sentences conversational and punchy so Smart Follow tracks your natural voice smoothly.</p>
+        </article></body></html>
+        """
+        let ltrVM = URLScriptImportViewModel(initialURLString: "https://example.com/ltr", fetcher: InstantHTMLFetcher(html: ltrHTML))
+        ltrVM.fetch()
+        for _ in 0..<100 where ltrVM.previewResult == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertNotNil(ltrVM.previewResult)
+
+        let rtlHTML = """
+        <html lang="ar" dir="rtl"><head><title>دليل الاستوديو</title></head><body><article>
+          <h1>دليل الاستوديو</h1>
+          <p>ابدأ كل مقطع بجملة واضحة ومباشرة تجذب انتباه المشاهد خلال الثواني الأولى وتشرح الفكرة ببساطة.</p>
+        </article></body></html>
+        """
+        let rtlVM = URLScriptImportViewModel(initialURLString: "https://example.com/rtl", fetcher: InstantHTMLFetcher(html: rtlHTML))
+        rtlVM.fetch()
+        for _ in 0..<100 where rtlVM.previewResult == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertNotNil(rtlVM.previewResult)
+
+        for vm in [idleVM, errorVM, fetchingVM, ltrVM, rtlVM] {
+            for scheme in schemes {
+                for size in sizes {
+                    let sheet = URLImportSheetView(
+                        viewModel: vm,
+                        folders: sampleFolders,
+                        currentDisplayMode: .teleprompter,
+                        onCancel: {},
+                        onPasteManually: {},
+                        onCommitImport: { _, _, _ in true }
+                    ).preferredColorScheme(scheme)
+                    assertViewLaysOut(sheet, size: size)
+                }
+            }
+        }
+
+        // 5. QuickComposerOverlay with folders & URL import menu lays out cleanly at compact width
+        let quickComposer = QuickComposerOverlay(
+            settings: NotchSettings.shared,
+            scripts: [],
+            folders: sampleFolders,
+            initialFolderID: sampleFolders[0].id,
+            onCreateScript: { _, _, _, _, _ in },
+            onSelectScript: { _ in },
+            onImportFile: {},
+            onOpenRamble: { _ in },
+            onDismiss: {},
+            onImportFromURL: { _, _ in }
+        )
+        assertViewLaysOut(quickComposer, size: NSSize(width: 840, height: 540))
+    }
+
     private func assertViewLaysOut<V: View>(_ view: V, size: NSSize) {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         host.frame = NSRect(origin: .zero, size: size)

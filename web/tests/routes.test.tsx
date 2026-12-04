@@ -208,4 +208,20 @@ describe('Hash-link integrity & rendered-DOM content guards', () => {
     expect(docsSrc).toContain('Settings → Connections → OBS Studio')
     expect(docsSrc).toContain('Settings → Shortcuts &amp; Hardware')
   })
+
+  it('documents Import from URL in Creator Guide §6, shortcuts table, and Privacy Policy', () => {
+    const docs = render(<DocsPage />)
+    const docsText = docs.container.textContent ?? ''
+    expect(docsText).toContain('Import from URL')
+    expect(docsText).toContain('⇧⌘U')
+    expect(docsText).toContain('Clean Full Text')
+    expect(docsText).toContain('Talking Points')
+    cleanup()
+
+    const privacy = render(<PrivacyPage />)
+    const privacyText = privacy.container.textContent ?? ''
+    expect(privacyText).toContain('Article & Newsletter URL Imports')
+    expect(privacyText).toContain('cookieless')
+    expect(privacyText).toContain('No URL persistence')
+  })
 })

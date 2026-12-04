@@ -13,6 +13,7 @@ const SHORTCUT_ROWS: ReadonlyArray<readonly [string, string, string]> = [
   ['⌘0', 'Show Studio Window', 'Restore the main Studio window from the menu bar or Dock'],
   ['⌘/', 'Keyboard Shortcuts', 'Open the in-app shortcut cheat sheet'],
   ['⌘K', 'Search & Command Palette', 'Quick-compose, switch scripts, or run Studio commands'],
+  ['⇧⌘U', 'Import from URL', 'Extract clean script text or Talking Points cards from a public HTTPS article'],
   ['⇧⌘R', 'Ramble to Script', 'Speak freely and structure a teleprompter draft'],
   ['⇧⌘F', 'Format for Teleprompter', 'Clean up pacing, spacing, and cue formatting'],
   ['⌘E', 'Inline Edit', 'Edit the current line while the prompter is active'],
@@ -195,6 +196,17 @@ export function DocsPage() {
               PowerPoint (<code>.pptx</code>), or Keynote (<code>.key</code>)
               files directly onto the editor to turn headings or slide presenter
               notes into pages.
+            </li>
+            <li>
+              Use <strong>Import from URL…</strong> (<code>⇧⌘U</code>,{' '}
+              <strong>New Script ▾</strong>, <strong>Script Library → Import ▾</strong>,
+              or by pasting an <code>https://</code> link into Quick Composer) to
+              fetch public blog posts, press releases, and newsletters directly
+              on-device without navigation, ad, or cookie-banner noise. Choose{' '}
+              <strong>Clean Full Text</strong> (with optional heading-to-page
+              splitting) or <strong>Talking Points</strong> bullet cue cards, or
+              fall back to one-click manual paste for paywalled or JavaScript-only
+              pages.
             </li>
             <li>
               Save and share standalone scripts as <code>.dante</code> files with{' '}
