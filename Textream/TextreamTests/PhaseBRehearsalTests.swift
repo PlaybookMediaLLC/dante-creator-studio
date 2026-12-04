@@ -1226,7 +1226,7 @@ final class PhaseBRehearsalTests: XCTestCase {
         XCTAssertEqual(synthFailedCount, 0, "Idle controller preemption must not fire onSynthesisFailed (COR-6)")
 
         controller.startTableRead(scriptID: scriptID, pages: pages, autoPlay: false)
-        try await waitUntil { !controller.lifecycle.isSynthesizing }
+        try await waitUntil { !controller.lifecycle.isSynthesizing && controller.lifecycle.errorMessage != nil }
         XCTAssertNotNil(controller.lifecycle.errorMessage)
         XCTAssertFalse(controller.lifecycle.isPlaying)
         arbiter.releaseLease(recordingLease)

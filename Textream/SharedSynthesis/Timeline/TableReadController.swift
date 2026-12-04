@@ -270,6 +270,7 @@ final class TableReadController {
         }
         lifecycle.errorMessage = nil
         lifecycle.statusMessage = "Preparing narration…"
+        setSynthesizing(true)
         lifecycle.isEditPaused = false
         lifecycle.isExternalReloadStale = false
         editResumeAnchor = nil
