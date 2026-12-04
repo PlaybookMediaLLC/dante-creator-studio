@@ -626,20 +626,34 @@ final class RoughCutBuilderTests: XCTestCase {
     }
 
     func testTakeExportFormatContractFilenamesAndDispatch() {
-        // Partition check: markerAndCaptionFormats + roughCutFormats == allCases without duplicates
-        let combined = TakeExportFormat.markerAndCaptionFormats + TakeExportFormat.roughCutFormats
+        // Partition check: markerAndCaptionFormats + transcriptFormats + roughCutFormats == allCases without duplicates
+        let combined = TakeExportFormat.markerAndCaptionFormats
+            + TakeExportFormat.transcriptFormats
+            + TakeExportFormat.roughCutFormats
         XCTAssertEqual(combined.count, TakeExportFormat.allCases.count)
         XCTAssertEqual(Set(combined), Set(TakeExportFormat.allCases))
+        for format in TakeExportFormat.allCases {
+            XCTAssertFalse(format.isRoughCutFormat && format.isTranscriptFormat)
+        }
+        let allFilenames = TakeExportFormat.allCases.map {
+            $0.suggestedFilename(baseTitle: "My Video", takeNumber: 2)
+        }
+        XCTAssertEqual(Set(allFilenames).count, TakeExportFormat.allCases.count)
 
-        // Filenames never collide between marker-only and rough-cut exports
+        // Filenames never collide between marker-only, transcript, and rough-cut exports
         XCTAssertEqual(TakeExportFormat.fcpxml.suggestedFilename(baseTitle: "My Video", takeNumber: 2), "My-Video-Take-2.fcpxml")
+        XCTAssertEqual(TakeExportFormat.transcriptJSON.suggestedFilename(baseTitle: "My Video", takeNumber: 2), "My-Video-Take-2-Transcript.json")
+        XCTAssertEqual(TakeExportFormat.transcriptJSONFullTake.suggestedFilename(baseTitle: "My Video", takeNumber: 2), "My-Video-Take-2-Transcript-FullTake.json")
+        XCTAssertEqual(TakeExportFormat.premiereTranscriptJSON.suggestedFilename(baseTitle: "My Video", takeNumber: 2), "My-Video-Take-2-PremiereTranscript.json")
         XCTAssertEqual(TakeExportFormat.roughCutFCPXML.suggestedFilename(baseTitle: "My Video", takeNumber: 2), "My-Video-Take-2-RoughCut.fcpxml")
         XCTAssertEqual(TakeExportFormat.roughCutFCPXMLKeepRetakes.suggestedFilename(baseTitle: "My Video", takeNumber: 2), "My-Video-Take-2-RoughCut-WithRetakes.fcpxml")
         XCTAssertEqual(TakeExportFormat.roughCutEDL.suggestedFilename(baseTitle: "My Video"), "My-Video-RoughCut.edl")
 
-        // Enablement gating: rough cut requires word timings, NOT markers
+        // Enablement gating: rough cut and transcript JSON require word timings, NOT markers
         XCTAssertTrue(TakeExportFormat.roughCutFCPXML.isEnabled(hasCaptions: true, hasMarkers: false))
         XCTAssertFalse(TakeExportFormat.roughCutFCPXML.isEnabled(hasCaptions: false, hasMarkers: true))
+        XCTAssertTrue(TakeExportFormat.transcriptJSON.isEnabled(hasCaptions: true, hasMarkers: false))
+        XCTAssertFalse(TakeExportFormat.transcriptJSON.isEnabled(hasCaptions: false, hasMarkers: true))
         XCTAssertTrue(TakeExportFormat.fcpxml.isEnabled(hasCaptions: false, hasMarkers: true))
 
         // Render dispatch forwards .roughCutFCPXMLKeepRetakes enabled="0"

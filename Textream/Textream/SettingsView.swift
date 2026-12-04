@@ -567,6 +567,7 @@ struct SettingsView: View {
     @State var showResetConfirmation = false
     @State var activeSheet: SettingsModalSheet?
     @State var availableMics: [AudioInputDevice] = []
+    @State var availableCameras: [MacCameraDeviceDescriptor] = []
     @State var supportedLocales: [LocalizedSpeechLocale] = []
     @State var availableScreens: [NSScreen] = []
     @State var overlayScreens: [NSScreen] = []
@@ -780,6 +781,9 @@ struct SettingsView: View {
         }
         .onAppear {
             refreshMicrophones()
+            if selectedTab == .teleprompter {
+                refreshCameras()
+            }
             refreshScreens()
             refreshOverlayScreens()
             let detectedIP = BrowserServer.localIPAddress() ?? "localhost"
@@ -789,6 +793,11 @@ struct SettingsView: View {
             modelStore.refresh()
             ensureLocalModelSelection()
             syncPreviewVisibility()
+        }
+        .onChange(of: selectedTab) { _, tab in
+            if tab == .teleprompter {
+                refreshCameras()
+            }
         }
         .onDisappear {
             previewCursorTask?.cancel()
@@ -2251,6 +2260,126 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            SettingsSection(
+                title: "Framing preview",
+                palette: palette,
+                trailing: {
+                    Button {
+                        refreshCameras()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10.5, weight: .medium))
+                            Text("Refresh")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(palette.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Refresh cameras")
+                }
+            ) {
+                SettingsRow(
+                    title: "Preferred camera",
+                    subtitle: "Choose Automatic to follow macOS Continuity Camera and system defaults, or pin a specific webcam.",
+                    icon: "video",
+                    palette: palette
+                ) {
+                    SettingsStringMenuPicker(
+                        options: cameraDropdownOptions,
+                        selectedID: $settings.selectedCameraUID,
+                        placeholder: "Automatic (System Preferred)",
+                        minWidth: 168,
+                        maxWidth: 224,
+                        accessibilityTitle: "Preferred camera",
+                        palette: palette
+                    )
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsToggleRow(
+                    title: "Center crosshair",
+                    subtitle: "Overlay a subtle eye-line target across the center of the camera preview.",
+                    icon: "plus.viewfinder",
+                    isOn: $settings.framingPreviewShowCrosshair,
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsToggleRow(
+                    title: "Rule of thirds grid",
+                    subtitle: "Show balanced 3×3 composition guides with upper-third eye-line ticks.",
+                    icon: "grid",
+                    isOn: $settings.framingPreviewShowRuleOfThirds,
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsToggleRow(
+                    title: "Mirror preview",
+                    subtitle: "Flip the framing preview horizontally like a mirror. Preview only — never alters OBS or Zoom.",
+                    icon: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                    isOn: $settings.framingPreviewMirrored,
+                    palette: palette
+                )
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Dock side",
+                    subtitle: "Choose which side of the teleprompter the framing preview docks to when space permits.",
+                    icon: "sidebar.right",
+                    palette: palette
+                ) {
+                    SettingsSegmentedPill(
+                        options: CameraPreviewDockSide.allCases,
+                        selection: $settings.framingPreviewDockSide,
+                        palette: palette,
+                        labelForOption: \.label
+                    )
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsToggleRow(
+                    title: "Show during pre-roll countdown",
+                    subtitle: "Automatically open the framing preview during the pre-roll countdown before your take starts. Toggle anytime with ⌥⌘K.",
+                    icon: "video.badge.checkmark",
+                    isOn: $settings.framingPreviewAutoCheckOnPreRoll,
+                    palette: palette
+                )
+
+                if settings.framingPreviewAutoCheckOnPreRoll && !settings.preRollCountdown.isEnabled {
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsRow(
+                        title: "Pre-roll countdown is off",
+                        subtitle: "Enable a 3-second pre-roll countdown so the framing preview appears automatically before each take.",
+                        icon: "info.circle",
+                        palette: palette
+                    ) {
+                        SettingsActionButton("Enable 3s Pre-Roll", icon: "timer", palette: palette) {
+                            settings.preRollCountdown = .threeSeconds
+                        }
+                    }
+                }
+
+                if settings.framingPreviewAutoCheckOnPreRoll {
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsToggleRow(
+                        title: "Auto-hide when take starts",
+                        subtitle: "Release the camera immediately when pre-roll finishes so OBS or Zoom never face contention.",
+                        icon: "video.slash",
+                        isOn: $settings.framingPreviewAutoHideAfterPreRoll,
+                        palette: palette
+                    )
+                }
+            }
         }
     }
 
@@ -2923,6 +3052,41 @@ struct SettingsView: View {
 
     func refreshMicrophones() {
         availableMics = AudioInputDevice.allInputDevices()
+    }
+
+    private var cameraDropdownOptions: [SettingsDropdownOption] {
+        var options: [SettingsDropdownOption] = [
+            SettingsDropdownOption(id: "", label: "Automatic (System Preferred)")
+        ]
+        options.append(contentsOf: availableCameras.map { device in
+            let suffix = device.isSuspended ? "\(device.kind.label) · Suspended" : device.kind.label
+            return SettingsDropdownOption(
+                id: device.uniqueID,
+                label: "\(device.localizedName) (\(suffix))"
+            )
+        })
+        if !settings.selectedCameraUID.isEmpty,
+           !availableCameras.contains(where: { $0.uniqueID == settings.selectedCameraUID }) {
+            options.append(
+                SettingsDropdownOption(
+                    id: settings.selectedCameraUID,
+                    label: "Saved Camera (Unavailable)"
+                )
+            )
+        }
+        return options
+    }
+
+    func refreshCameras() {
+        #if BENCHMARK
+        availableCameras = []
+        #else
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            availableCameras = []
+            return
+        }
+        availableCameras = MacCameraSessionCoordinator.shared.refreshAvailableDevicesSnapshot()
+        #endif
     }
 
     func refreshScreens() {

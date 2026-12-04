@@ -215,6 +215,10 @@ struct RootView: View {
             SavedRecordingsGallery(
                 store: reviewRecordingsStore,
                 roughCutOptions: model.roughCutOptions,
+                fallbackLocaleIdentifier: model.speechLocaleIdentifier,
+                pronunciationDictionaryProvider: { [model] in
+                    await MainActor.run { model.pronunciationDictionary }
+                },
                 presentationMode: .tab
             )
             .tabItem {
@@ -327,6 +331,10 @@ struct RootView: View {
                         SavedRecordingsGallery(
                             store: reviewRecordingsStore,
                             roughCutOptions: model.roughCutOptions,
+                            fallbackLocaleIdentifier: model.speechLocaleIdentifier,
+                            pronunciationDictionaryProvider: { [model] in
+                                await MainActor.run { model.pronunciationDictionary }
+                            },
                             presentationMode: .tab
                         )
                     }

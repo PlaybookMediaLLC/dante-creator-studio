@@ -60,16 +60,56 @@ nonisolated struct TakeExportTransferable: Transferable, Sendable {
     let format: TakeExportFormat
     let frameRate: Int
     let roughCutOptions: RoughCutOptions?
+    let transcriptOptions: TranscriptExportOptions?
+    let fallbackLocaleIdentifier: String?
+    let pronunciationDictionaryProvider: (@Sendable () async -> PronunciationDictionary?)?
     let sidecarPersistence: TakeSidecarPersistence
 
-    private func writeExportedFile() throws -> SentTransferredFile {
-        guard let record = sidecarPersistence.load(for: assetIdentifier),
-              let url = sidecarPersistence.writeTemporaryExport(
-                  record: record,
-                  format: format,
-                  frameRate: frameRate,
-                  roughCutOptions: roughCutOptions
-              ) else {
+    init(
+        assetIdentifier: String,
+        format: TakeExportFormat,
+        frameRate: Int = 30,
+        roughCutOptions: RoughCutOptions? = nil,
+        transcriptOptions: TranscriptExportOptions? = nil,
+        fallbackLocaleIdentifier: String? = nil,
+        pronunciationDictionaryProvider: (@Sendable () async -> PronunciationDictionary?)? = nil,
+        sidecarPersistence: TakeSidecarPersistence
+    ) {
+        self.assetIdentifier = assetIdentifier
+        self.format = format
+        self.frameRate = frameRate
+        self.roughCutOptions = roughCutOptions
+        self.transcriptOptions = transcriptOptions
+        self.fallbackLocaleIdentifier = fallbackLocaleIdentifier
+        self.pronunciationDictionaryProvider = pronunciationDictionaryProvider
+        self.sidecarPersistence = sidecarPersistence
+    }
+
+    private func writeExportedFile() async throws -> SentTransferredFile {
+        guard let record = sidecarPersistence.load(for: assetIdentifier) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        let resolvedTranscriptOptions: TranscriptExportOptions?
+        if format.isTranscriptFormat {
+            if let transcriptOptions {
+                resolvedTranscriptOptions = transcriptOptions
+            } else {
+                let dict = await pronunciationDictionaryProvider?()
+                resolvedTranscriptOptions = TranscriptExportOptions(
+                    fallbackLocaleIdentifier: fallbackLocaleIdentifier,
+                    pronunciationDictionary: dict
+                )
+            }
+        } else {
+            resolvedTranscriptOptions = transcriptOptions
+        }
+        guard let url = sidecarPersistence.writeTemporaryExport(
+            record: record,
+            format: format,
+            frameRate: frameRate,
+            roughCutOptions: roughCutOptions,
+            transcriptOptions: resolvedTranscriptOptions
+        ) else {
             throw CocoaError(.fileWriteUnknown)
         }
         return SentTransferredFile(url, allowAccessingOriginalFile: false)
@@ -77,24 +117,33 @@ nonisolated struct TakeExportTransferable: Transferable, Sendable {
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: fcpxmlContentType) { item in
-            try item.writeExportedFile()
+            try await item.writeExportedFile()
         }
         .exportingCondition { item in
             item.format.fileExtension == "fcpxml"
         }
 
+        FileRepresentation(exportedContentType: .json) { item in
+            try await item.writeExportedFile()
+        }
+        .exportingCondition { item in
+            item.format.fileExtension == "json"
+        }
+
         FileRepresentation(exportedContentType: .commaSeparatedText) { item in
-            try item.writeExportedFile()
+            try await item.writeExportedFile()
         }
         .exportingCondition { item in
             item.format == .premiereCSV
         }
 
         FileRepresentation(exportedContentType: .data) { item in
-            try item.writeExportedFile()
+            try await item.writeExportedFile()
         }
         .exportingCondition { item in
-            item.format.fileExtension != "fcpxml" && item.format != .premiereCSV
+            item.format.fileExtension != "fcpxml"
+                && item.format.fileExtension != "json"
+                && item.format != .premiereCSV
         }
     }
 }
@@ -800,13 +849,19 @@ final class SavedRecordingsStore {
         for assetIdentifier: String,
         format: TakeExportFormat,
         frameRate: Int = 30,
-        roughCutOptions: RoughCutOptions? = nil
+        roughCutOptions: RoughCutOptions? = nil,
+        transcriptOptions: TranscriptExportOptions? = nil,
+        fallbackLocaleIdentifier: String? = nil,
+        pronunciationDictionaryProvider: (@Sendable () async -> PronunciationDictionary?)? = nil
     ) -> TakeExportTransferable {
         TakeExportTransferable(
             assetIdentifier: assetIdentifier,
             format: format,
             frameRate: frameRate,
             roughCutOptions: roughCutOptions,
+            transcriptOptions: transcriptOptions,
+            fallbackLocaleIdentifier: fallbackLocaleIdentifier,
+            pronunciationDictionaryProvider: pronunciationDictionaryProvider,
             sidecarPersistence: sidecarPersistence
         )
     }
@@ -814,13 +869,15 @@ final class SavedRecordingsStore {
     func exportURL(
         for assetIdentifier: String,
         format: TakeExportFormat,
-        roughCutOptions: RoughCutOptions? = nil
+        roughCutOptions: RoughCutOptions? = nil,
+        transcriptOptions: TranscriptExportOptions? = nil
     ) -> URL? {
         guard let record = sidecarPersistence.load(for: assetIdentifier) else { return nil }
         return sidecarPersistence.writeTemporaryExport(
             record: record,
             format: format,
-            roughCutOptions: roughCutOptions
+            roughCutOptions: roughCutOptions,
+            transcriptOptions: transcriptOptions
         )
     }
 

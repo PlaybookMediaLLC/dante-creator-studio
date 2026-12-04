@@ -46,6 +46,7 @@ struct KeyboardShortcutsSheetView: View {
             ]),
             ("Rehearsal, Filming & Export", [
                 ShortcutItem(keys: "⌘↩", action: "Start / Stop Prompter"),
+                ShortcutItem(keys: "⌥⌘K", action: "Toggle Framing Preview (Camera / Continuity Camera)"),
                 ShortcutItem(keys: "⌘E", action: "Edit Current Line Inline (while filming)"),
                 ShortcutItem(keys: "⌥⌘L", action: "Table Read Aloud"),
                 ShortcutItem(keys: "⇧⌘P", action: "Pronunciations Dictionary"),

@@ -1,3 +1,10 @@
+# [1.17.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.16.0...v1.17.0) (2026-12-04)
+
+
+### Features
+
+* **export:** exact-spelling Premiere / WhisperX word-aligned JSON transcript export ([#59](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/59)) ([#151](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/151)) ([97bc8e4](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/97bc8e4f30bcc98c88919cc80b58dba33b63cace))
+
 # [1.16.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.15.0...v1.16.0) (2026-12-04)
 
 

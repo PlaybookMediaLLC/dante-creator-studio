@@ -43,12 +43,14 @@ class NotchFrameTracker {
     var screenMidX: CGFloat = 0
     var screenMaxY: CGFloat = 0
     var menuBarHeight: CGFloat = 0
+    var onFrameUpdated: (() -> Void)?
 
     func updatePanel() {
         guard let panel else { return }
         let x = screenMidX - visibleWidth / 2
         let y = screenMaxY - visibleHeight
         panel.setFrame(NSRect(x: x, y: y, width: visibleWidth, height: visibleHeight), display: false)
+        onFrameUpdated?()
     }
 }
 
@@ -91,6 +93,9 @@ class OverlayContent {
 
     /// Transient per-take screen-share override (never persisted to UserDefaults).
     var allowScreenShareForThisTake: Bool = false
+
+    /// Live indicator for whether the docked camera framing preview panel is open (`#56`).
+    var isCameraPreviewVisible: Bool = false
 
     // Mid-take inline edit state
     var isInlineEditing: Bool = false
@@ -193,6 +198,7 @@ class OverlayContent {
     func resetForNewSession(bannerDismissedForLaunch: Bool = false) {
         isClassicPaused = false
         allowScreenShareForThisTake = false
+        isCameraPreviewVisible = false
         resetTransientHookAndPreRollState()
         showPagePicker = false
         showSmartFitPopover = false
@@ -218,10 +224,11 @@ class OverlayContent {
 class NotchOverlayController: NSObject {
     private let cursorOffset: CGFloat = 8
     private let screenEdgeMargin: CGFloat = 5
-    private var panel: NSPanel?
+    var panel: NSPanel?
     let speechRecognizer = SpeechRecognizer()
     let overlayContent = OverlayContent()
     let takeSession = TakeSessionController()
+    let cameraCoordinator: MacCameraSessionCoordinator
     private let takeHistoryStore: TakeHistoryStore
     private let dictionaryProvider: () -> PronunciationDictionary
     private let scriptLocaleProvider: (UUID?) -> String?
@@ -236,14 +243,23 @@ class NotchOverlayController: NSObject {
     private var cancellables = Set<AnyCancellable>()
     private(set) var isDismissing = false
     private var hasNotifiedSessionEnding = false
-    private var sessionGeneration: UInt64 = 0
+    var sessionGeneration: UInt64 = 0
     private var activePromptText: String = ""
-    private var frameTracker: NotchFrameTracker?
+    var frameTracker: NotchFrameTracker?
     nonisolated(unsafe) private var mouseTrackingTimer: AnyCancellable?
     nonisolated(unsafe) private var cursorTrackingTimer: AnyCancellable?
     nonisolated(unsafe) private var talkingPointsTimer: AnyCancellable?
     private var currentScreenID: UInt32 = 0
-    private var stopButtonPanel: NSPanel?
+    var stopButtonPanel: NSPanel?
+    var cameraPreviewPanel: NSPanel?
+    var cameraPreviewOpenedForPreRoll = false
+    var cameraPreviewPinnedManually = false
+    nonisolated(unsafe) var cameraPreviewRevealTask: Task<Void, Never>?
+    var lastResolvedCameraDockSide: CameraPreviewDockSide?
+    var activeSessionOverlayMode: OverlayMode = .pinned
+    var activeSessionFollowCursor: Bool = false
+    var cameraOwnerStoppedHookToken: UUID?
+    nonisolated(unsafe) var cameraParentWindowObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var keepAwakeActivity: NSObjectProtocol?
     private var pendingTakeText: String?
     nonisolated(unsafe) private var pendingDismissWorkItem: DispatchWorkItem?
@@ -265,6 +281,7 @@ class NotchOverlayController: NSObject {
         let desired = effectivePanelSharingType
         panel?.sharingType = desired
         stopButtonPanel?.sharingType = desired
+        syncCameraPreviewPanelSharingType()
     }
     private var preInlineEditMovableByBackground: Bool?
     private var preInlineEditIgnoresMouseEvents: Bool?
@@ -273,6 +290,10 @@ class NotchOverlayController: NSObject {
 
     deinit {
         pendingDismissWorkItem?.cancel()
+        cameraPreviewRevealTask?.cancel()
+        for observer in cameraParentWindowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
         mouseTrackingTimer?.cancel()
         cursorTrackingTimer?.cancel()
         talkingPointsTimer?.cancel()
@@ -314,6 +335,7 @@ class NotchOverlayController: NSObject {
         dismissGeneration &+= 1
         pendingDismissWorkItem?.cancel()
         pendingDismissWorkItem = nil
+        hideCameraPreview(reason: .appTerminating, waitForTerminationDrain: true)
         cancelPreRoll()
         removeKeyMonitor()
         MainActor.assumeIsolated {
@@ -359,6 +381,7 @@ class NotchOverlayController: NSObject {
         overlayContent.isHookResetCueActive = false
         overlayContent.preRollHeadlineOverride = nil
         overlayContent.preRollSkipTitleOverride = nil
+        handlePreRollEndedForCameraPreview()
     }
 
     func requestAccessibilityFromOverlay() {
@@ -383,7 +406,8 @@ class NotchOverlayController: NSObject {
     init(
         takeHistoryStore: TakeHistoryStore? = nil,
         dictionaryProvider: (() -> PronunciationDictionary)? = nil,
-        scriptLocaleProvider: ((UUID?) -> String?)? = nil
+        scriptLocaleProvider: ((UUID?) -> String?)? = nil,
+        cameraCoordinator: MacCameraSessionCoordinator? = nil
     ) {
         self.takeHistoryStore = takeHistoryStore ?? .shared
         self.dictionaryProvider = dictionaryProvider ?? { ScriptLibraryStore.shared.pronunciationDictionary }
@@ -391,6 +415,7 @@ class NotchOverlayController: NSObject {
             guard let id else { return nil }
             return ScriptLibraryStore.shared.scripts.first(where: { $0.id == id })?.localeIdentifier
         }
+        self.cameraCoordinator = cameraCoordinator ?? .shared
         super.init()
     }
 
@@ -509,6 +534,8 @@ class NotchOverlayController: NSObject {
         forceClose(releaseLocalModel: !keepWarmLocalModel)
 
         sessionGeneration &+= 1
+        self.activeSessionOverlayMode = settings.overlayMode
+        self.activeSessionFollowCursor = settings.followCursorWhenUndocked
         self.sessionAllowScreenShareOverride = allowScreenShareOverride
         self.activeSessionSpeechLocaleIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(speechLocaleIdentifier)
         self.isDismissing = false
@@ -569,7 +596,8 @@ class NotchOverlayController: NSObject {
             obsAnchored: obsAnchored,
             awaitingOBSStart: awaitingOBSStart,
             awaitingPreRoll: preRollDuration.isEnabled,
-            initialMarkerKind: initialMarkerKind
+            initialMarkerKind: initialMarkerKind,
+            localeIdentifier: resolvedSpeechLocale
         )
 
         let screen: NSScreen
@@ -654,6 +682,7 @@ class NotchOverlayController: NSObject {
                     }
                 )
             }
+            schedulePreRollCameraPreviewIfEligible(revealDelay: revealDelay)
         } else {
             beginActiveTake()
         }
@@ -707,6 +736,7 @@ class NotchOverlayController: NSObject {
         pendingTakeText = nil
 
         if markLiveStart {
+            handlePreRollEndedForCameraPreview()
             takeSession.markLiveStart()
         }
 
@@ -904,6 +934,7 @@ class NotchOverlayController: NSObject {
         pendingDismissWorkItem?.cancel()
         pendingDismissWorkItem = nil
         cancelPreRoll()
+        handlePreRollEndedForCameraPreview()
         isDismissing = false
         activePromptText = text
 
@@ -958,7 +989,8 @@ class NotchOverlayController: NSObject {
             targetWPM: takeSession.targetWPM,
             anchorTimestamp: anchorTimestamp,
             obsAnchored: obsAnchored,
-            initialMarkerKind: initialMarkerKind
+            initialMarkerKind: initialMarkerKind,
+            localeIdentifier: takeSession.localeIdentifier
         )
 
         if settings.listeningMode != .classic {
@@ -1461,7 +1493,9 @@ class NotchOverlayController: NSObject {
         let h = frameTracker.visibleHeight
         let x = screenFrame.midX - w / 2
         let y = screenFrame.maxY - h
+        let detachedCameraPanel = detachCameraPreviewPanelForScreenMove()
         panel.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true)
+        reattachCameraPreviewPanelAfterScreenMove(detachedCameraPanel, on: mouseScreen)
     }
 
     private func showPinned(settings: NotchSettings, screen: NSScreen) {
@@ -1480,6 +1514,9 @@ class NotchOverlayController: NSObject {
         // Set full expanded dimensions so mouse tracking uses the correct size
         tracker.visibleWidth = notchWidth
         tracker.visibleHeight = menuBarHeight + textAreaHeight
+        tracker.onFrameUpdated = { [weak self] in
+            self?.repositionCameraPreviewPanel()
+        }
         self.frameTracker = tracker
         self.currentScreenID = screen.displayID
 
@@ -1501,7 +1538,8 @@ class NotchOverlayController: NSObject {
             onPreviousCard: { [weak self] in self?.rewindTalkingPointCard() },
             onNextCard: { [weak self] in self?.advanceTalkingPointCard() },
             onRewindAction: { [weak self] in self?.triggerRewindSentence() },
-            onTogglePause: { [weak self] in self?.triggerTogglePause() }
+            onTogglePause: { [weak self] in self?.triggerTogglePause() },
+            onToggleCameraPreview: { [weak self] in self?.toggleCameraPreview() }
         )
         .preferredColorScheme(.dark)
         let contentView = NSHostingView(rootView: overlayView)
@@ -1614,7 +1652,8 @@ class NotchOverlayController: NSObject {
             onCancelInlineEdit: { [weak self] in self?.cancelInlineEdit() },
             onPreviousCard: { [weak self] in self?.rewindTalkingPointCard() },
             onNextCard: { [weak self] in self?.advanceTalkingPointCard() },
-            onTogglePause: { [weak self] in self?.triggerTogglePause() }
+            onTogglePause: { [weak self] in self?.triggerTogglePause() },
+            onToggleCameraPreview: { [weak self] in self?.toggleCameraPreview() }
         )
         .preferredColorScheme(.dark)
         let contentView = NSHostingView(rootView: fullscreenView)
@@ -1667,7 +1706,8 @@ class NotchOverlayController: NSObject {
             onTogglePause: { [weak self] in self?.triggerTogglePause() },
             onEnsureMinimumDoneHeight: { [weak self] minHeight in
                 self?.ensureFloatingMinimumDoneHeight(minHeight)
-            }
+            },
+            onToggleCameraPreview: { [weak self] in self?.toggleCameraPreview() }
         )
         .preferredColorScheme(settings.appAppearance.colorScheme)
         let contentView = NSHostingView(rootView: floatingView)
@@ -1757,8 +1797,9 @@ class NotchOverlayController: NSObject {
         talkingPointsTimer = nil
         overlayContent.showSmartFitPopover = false
 
-        // Synchronously stop pre-roll/reset-cue, global/local key monitors, and speech capture
+        // Synchronously stop pre-roll/reset-cue, camera preview, global/local key monitors, and speech capture
         cancelPreRoll()
+        hideCameraPreview(reason: .prompterDismissed)
         overlayContent.resetTransientHookAndPreRollState()
         TextreamService.shared.clearActiveHookSessionPlan()
         removeKeyMonitor()
@@ -1979,6 +2020,7 @@ class NotchOverlayController: NSObject {
         pendingDismissWorkItem = nil
         overlayContent.showSmartFitPopover = false
         cancelPreRoll()
+        hideCameraPreview(reason: .prompterForceClosed)
         overlayContent.resetTransientHookAndPreRollState()
         talkingPointsTimer?.cancel()
         talkingPointsTimer = nil
@@ -2086,7 +2128,7 @@ class NotchOverlayController: NSObject {
     private func showStopButton(on screen: NSScreen) {
         guard stopButtonPanel == nil else { return }
 
-        let pillWidth: CGFloat = 78
+        let pillWidth: CGFloat = 118
         let pillHeight: CGFloat = 36
         let margin: CGFloat = 8
         let screenFrame = screen.frame
@@ -2097,6 +2139,8 @@ class NotchOverlayController: NSObject {
 
         let stopView = NSHostingView(rootView: StopButtonView(
             content: overlayContent,
+            takeSession: takeSession,
+            onToggleCameraPreview: { [weak self] in self?.toggleCameraPreview() },
             onEditInline: { [weak self] in self?.beginInlineEdit() },
             onStop: { [weak self] in self?.dismiss() }
         ))
@@ -2120,6 +2164,9 @@ class NotchOverlayController: NSObject {
     }
 
     private func removeStopButton() {
+        if let stopPanel = stopButtonPanel, cameraPreviewPanel?.parent === stopPanel {
+            hideCameraPreview(reason: .prompterDismissed)
+        }
         stopButtonPanel?.orderOut(nil)
         stopButtonPanel = nil
     }
@@ -2136,18 +2183,51 @@ class NotchOverlayController: NSObject {
 
 struct StopButtonView: View {
     var content: OverlayContent? = nil
+    var takeSession: TakeSessionController? = nil
+    var onToggleCameraPreview: (() -> Void)? = nil
     var onEditInline: (() -> Void)? = nil
     let onStop: () -> Void
 
     private let palette = DantePalette(colorScheme: .dark)
 
     private var editDisabled: Bool {
-        guard let content else { return false }
-        return content.isPreRollActive || content.isInlineEditing
+        let arming = takeSession?.isAwaitingOBSStart ?? false
+        let contentLocked = content.map { $0.isPreRollActive || $0.isInlineEditing } ?? false
+        return arming || contentLocked
+    }
+
+    private var cameraDisabled: Bool {
+        (takeSession?.isAwaitingOBSStart ?? false) || (content?.isInlineEditing ?? false)
+    }
+
+    private var isCameraVisible: Bool {
+        content?.isCameraPreviewVisible ?? false
     }
 
     var body: some View {
         HStack(spacing: 6) {
+            if let onToggleCameraPreview {
+                Button(action: onToggleCameraPreview) {
+                    Image(systemName: isCameraVisible ? "video.fill" : "video")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(isCameraVisible ? palette.accent : palette.surface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(cameraDisabled)
+                .opacity(cameraDisabled ? 0.35 : 1)
+                .accessibilityLabel(isCameraVisible ? "Hide framing preview" : "Show framing preview")
+                .help("Toggle framing preview (⌥⌘K)")
+            }
+
             if let onEditInline {
                 Button(action: onEditInline) {
                     Image(systemName: "pencil.line")
@@ -2804,6 +2884,7 @@ struct NotchOverlayView: View {
     var onNextCard: (() -> Void)? = nil
     var onRewindAction: (() -> Void)? = nil
     var onTogglePause: (() -> Void)? = nil
+    var onToggleCameraPreview: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -2865,7 +2946,8 @@ struct NotchOverlayView: View {
         onPreviousCard: (() -> Void)? = nil,
         onNextCard: (() -> Void)? = nil,
         onRewindAction: (() -> Void)? = nil,
-        onTogglePause: (() -> Void)? = nil
+        onTogglePause: (() -> Void)? = nil,
+        onToggleCameraPreview: (() -> Void)? = nil
     ) {
         self.content = content
         self.speechRecognizer = speechRecognizer
@@ -2886,6 +2968,7 @@ struct NotchOverlayView: View {
         self.onNextCard = onNextCard
         self.onRewindAction = onRewindAction
         self.onTogglePause = onTogglePause
+        self.onToggleCameraPreview = onToggleCameraPreview
         _expansion = State(initialValue: startExpanded ? 1 : 0)
         _contentVisible = State(initialValue: startExpanded)
     }
@@ -3665,9 +3748,20 @@ struct NotchOverlayView: View {
     private var notchBottomControlDock: some View {
         let notchWidth = NotchSettings.shared.notchWidth
         let isNarrow = notchWidth < 360
+        let isMedium = notchWidth < 420
         let showingEdit = canShowPausedEditButton
-        let waveformWidth: CGFloat = showingEdit ? 44 : (isNarrow ? 56 : 88)
-        let waveformBars: Int = showingEdit ? 10 : (isNarrow ? 12 : 18)
+        let hasPriorityStatus = hasTerminalSpeechError
+            || !NotchSettings.shared.hideFromScreenShare
+            || content.allowScreenShareForThisTake
+        let showWaveform = !takeSession.isAwaitingOBSStart
+            && !(isNarrow && (showingEdit || hasPriorityStatus))
+        let waveformWidth: CGFloat = isNarrow
+            ? 34
+            : (isMedium ? ((showingEdit || hasPriorityStatus) ? 36 : 52) : (showingEdit ? 40 : 72))
+        let waveformBars: Int = isNarrow
+            ? 8
+            : (isMedium ? ((showingEdit || hasPriorityStatus) ? 8 : 12) : (showingEdit ? 9 : 16))
+        let buttonSpacing: CGFloat = isNarrow ? 3 : (isMedium ? 4 : 5)
         let dockProgress: Double = isTalkingPoints
             ? Double(content.activeCardIndex + 1) / Double(max(1, content.talkingPointsDeck?.cards.count ?? 1))
             : (totalCharCount > 0 ? Double(effectiveCharCount) / Double(totalCharCount) : 0)
@@ -3678,8 +3772,8 @@ struct NotchOverlayView: View {
                 .frame(height: 1)
                 .padding(.horizontal, 12)
 
-            HStack(alignment: .center, spacing: isNarrow ? 5 : 8) {
-                if !takeSession.isAwaitingOBSStart {
+            HStack(alignment: .center, spacing: isNarrow ? 4 : (isMedium ? 6 : 8)) {
+                if showWaveform {
                     OverlayWaveformLeaf(
                         speechRecognizer: speechRecognizer,
                         progress: dockProgress,
@@ -3691,8 +3785,9 @@ struct NotchOverlayView: View {
                 }
 
                 if NotchSettings.shared.showPacingCoach,
-                   notchWidth >= 380,
-                   !(showingEdit && isNarrow),
+                   notchWidth >= 420,
+                   !showingEdit,
+                   !hasPriorityStatus,
                    !takeSession.isAwaitingOBSStart,
                    let snapshot = takeSession.paceSnapshot,
                    snapshot.rollingWPM > 0 {
@@ -3701,7 +3796,7 @@ struct NotchOverlayView: View {
 
                 notchStatusReadout
 
-                HStack(spacing: 5) {
+                HStack(spacing: buttonSpacing) {
                     notchControlButtons
                 }
             }
@@ -3943,6 +4038,24 @@ struct NotchOverlayView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(isTalkingPoints ? "Edit current card" : "Edit current line")
             .help(isTalkingPoints ? "Edit current card (E / ⌘E)" : "Edit current line (E / ⌘E)")
+        }
+
+        if let onToggleCameraPreview {
+            let cameraLocked = armingLocked || content.isInlineEditing
+            Button {
+                onToggleCameraPreview()
+            } label: {
+                StudioOverlayIconButton(
+                    systemImage: content.isCameraPreviewVisible ? "video.fill" : "video",
+                    isActive: content.isCameraPreviewVisible,
+                    palette: palette
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(cameraLocked)
+            .opacity(cameraLocked ? 0.35 : 1)
+            .accessibilityLabel(content.isCameraPreviewVisible ? "Hide framing preview" : "Show framing preview")
+            .help("Toggle framing preview (⌥⌘K)")
         }
 
         if content.isPreRollActive {
@@ -4225,6 +4338,7 @@ struct FloatingOverlayView: View {
     var onRewindAction: (() -> Void)? = nil
     var onTogglePause: (() -> Void)? = nil
     var onEnsureMinimumDoneHeight: ((CGFloat) -> Void)? = nil
+    var onToggleCameraPreview: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -4282,7 +4396,8 @@ struct FloatingOverlayView: View {
         onNextCard: (() -> Void)? = nil,
         onRewindAction: (() -> Void)? = nil,
         onTogglePause: (() -> Void)? = nil,
-        onEnsureMinimumDoneHeight: ((CGFloat) -> Void)? = nil
+        onEnsureMinimumDoneHeight: ((CGFloat) -> Void)? = nil,
+        onToggleCameraPreview: (() -> Void)? = nil
     ) {
         self.content = content
         self.speechRecognizer = speechRecognizer
@@ -4304,6 +4419,7 @@ struct FloatingOverlayView: View {
         self.onRewindAction = onRewindAction
         self.onTogglePause = onTogglePause
         self.onEnsureMinimumDoneHeight = onEnsureMinimumDoneHeight
+        self.onToggleCameraPreview = onToggleCameraPreview
         _appeared = State(initialValue: startExpanded)
     }
 
@@ -5042,10 +5158,25 @@ struct FloatingOverlayView: View {
     }
 
     private var floatingBottomControlDock: some View {
-        let isNarrow = NotchSettings.shared.notchWidth < 380
+        let liveWidth = prompterViewportSize.width > 1
+            ? prompterViewportSize.width
+            : NotchSettings.shared.notchWidth
+        let isVeryNarrow = liveWidth < 330
+        let isNarrow = liveWidth < 380
+        let isMedium = liveWidth < 420
         let showingEdit = canShowPausedEditButton
-        let waveformWidth: CGFloat = (showingEdit && isNarrow) ? 64 : (isNarrow ? 80 : 128)
-        let waveformBars: Int = (showingEdit && isNarrow) ? 14 : (isNarrow ? 16 : 26)
+        let hasPriorityStatus = hasTerminalSpeechError
+            || !NotchSettings.shared.hideFromScreenShare
+            || content.allowScreenShareForThisTake
+        let showWaveform = !takeSession.isAwaitingOBSStart
+            && !(isVeryNarrow && (showingEdit || hasPriorityStatus))
+        let waveformWidth: CGFloat = isVeryNarrow
+            ? 32
+            : (isMedium && (showingEdit || hasPriorityStatus) ? 36 : (isNarrow ? 64 : (showingEdit ? 68 : 112)))
+        let waveformBars: Int = isVeryNarrow
+            ? 7
+            : (isMedium && (showingEdit || hasPriorityStatus) ? 8 : (isNarrow ? 14 : (showingEdit ? 14 : 24)))
+        let buttonSpacing: CGFloat = isVeryNarrow ? 3 : 4
         let dockProgress: Double = isTalkingPoints
             ? Double(content.activeCardIndex + 1) / Double(max(1, content.talkingPointsDeck?.cards.count ?? 1))
             : (totalCharCount > 0 ? Double(effectiveCharCount) / Double(totalCharCount) : 0)
@@ -5055,8 +5186,8 @@ struct FloatingOverlayView: View {
                 .fill(palette.borderSubtle)
                 .frame(height: 1)
 
-            HStack(alignment: .center, spacing: isNarrow ? 6 : 8) {
-                if !takeSession.isAwaitingOBSStart {
+            HStack(alignment: .center, spacing: isVeryNarrow ? 4 : (isNarrow ? 6 : 8)) {
+                if showWaveform {
                     OverlayWaveformLeaf(
                         speechRecognizer: speechRecognizer,
                         progress: dockProgress,
@@ -5069,12 +5200,12 @@ struct FloatingOverlayView: View {
 
                 floatingStatusReadout
 
-                HStack(spacing: 4) {
+                HStack(spacing: buttonSpacing) {
                     floatingControlButtons
                 }
             }
             .frame(height: 28)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, isVeryNarrow ? 10 : 14)
             .padding(.vertical, 8)
             .background(palette.surface.opacity(NotchSettings.shared.floatingGlassEffect && !reduceTransparency ? 0.72 : 1.0))
         }
@@ -5289,6 +5420,25 @@ struct FloatingOverlayView: View {
         }
 
         if !followingCursor {
+            if let onToggleCameraPreview {
+                let cameraLocked = armingLocked || content.isInlineEditing
+                Button {
+                    onToggleCameraPreview()
+                } label: {
+                    StudioOverlayIconButton(
+                        systemImage: content.isCameraPreviewVisible ? "video.fill" : "video",
+                        isActive: content.isCameraPreviewVisible,
+                        palette: palette,
+                        surfaceOverride: palette.elevatedSurface
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(cameraLocked)
+                .opacity(cameraLocked ? 0.35 : 1)
+                .accessibilityLabel(content.isCameraPreviewVisible ? "Hide framing preview" : "Show framing preview")
+                .help("Toggle framing preview (⌥⌘K)")
+            }
+
             if content.isPreRollActive {
                 Button {
                     onSkipPreRoll?()

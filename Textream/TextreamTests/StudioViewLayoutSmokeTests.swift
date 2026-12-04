@@ -245,6 +245,110 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
         assertViewLaysOut(quickComposer, size: NSSize(width: 840, height: 540))
     }
 
+    func testCameraFramingPreviewViewsAndMinimumWidthOverlaysLayoutCleanly() {
+        let suiteName = "dante.test.camera.smoke.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let sharedSettings = NotchSettings.shared
+        let savedNotchWidth = sharedSettings.notchWidth
+        let savedShowPacingCoach = sharedSettings.showPacingCoach
+        defer {
+            sharedSettings.notchWidth = savedNotchWidth
+            sharedSettings.showPacingCoach = savedShowPacingCoach
+        }
+
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+        let coordinator = MacCameraSessionCoordinator()
+
+        // Compact & expanded drawer in dark and light appearances
+        for preset in CameraPreviewSizePreset.allCases {
+            settings.framingPreviewSizePreset = preset
+            for usesDark in [true, false] {
+                let drawer = MacCameraPreviewDrawerView(
+                    coordinator: coordinator,
+                    settings: settings,
+                    usesDarkSurfaceOnly: usesDark,
+                    usesGlassSurface: false,
+                    onClose: {}
+                )
+                assertViewLaysOut(drawer, size: preset.panelSize)
+            }
+        }
+
+        // Film stage preflight framing card (collapsed at 680pt + expanded at narrow 480pt studio width)
+        let darkPalette = DantePalette(colorScheme: .dark)
+        let collapsedFilmCard = FilmStageFramingPreflightCard(
+            settings: settings,
+            coordinator: coordinator,
+            isPrompterActive: false,
+            palette: darkPalette
+        )
+        assertViewLaysOut(collapsedFilmCard, size: NSSize(width: 680, height: 140))
+
+        // Under XCTest headless guard, `start(owner: .filmPreflight)` transitions cleanly to `.permissionDenied`
+        // without hardware/TCC prompts, exercising the expanded narrow-width card layout.
+        coordinator.start(owner: .filmPreflight, preferredCameraUID: "")
+        let expandedNarrowFilmCard = FilmStageFramingPreflightCard(
+            settings: settings,
+            coordinator: coordinator,
+            isPrompterActive: false,
+            palette: darkPalette
+        )
+        assertViewLaysOut(expandedNarrowFilmCard, size: NSSize(width: 480, height: 240))
+        coordinator.stopAll(reason: .userToggledOff)
+
+        // Follow-Cursor 3-button StopButtonView at 118x36
+        let stopContent = OverlayContent()
+        stopContent.isCameraPreviewVisible = true
+        let stopPill = StopButtonView(
+            content: stopContent,
+            takeSession: TakeSessionController(),
+            onToggleCameraPreview: {},
+            onEditInline: {},
+            onStop: {}
+        )
+        assertViewLaysOut(stopPill, size: NSSize(width: 118, height: 36))
+
+        // Worst-case 7-button NotchOverlayView at minimum notch width (310pt) and medium width (380pt with Pacing Coach)
+        let notchContent = OverlayContent()
+        notchContent.applyScriptText("Welcome back to the studio. Let's check framing before we roll.", hasNextPage: true)
+        notchContent.pageCount = 3
+        notchContent.isClassicPaused = true
+        notchContent.isCameraPreviewVisible = true
+        let recognizer = SpeechRecognizer()
+        let tracker = NotchFrameTracker()
+
+        sharedSettings.showPacingCoach = true
+        for width in [CGFloat(310), CGFloat(380)] {
+            sharedSettings.notchWidth = width
+            let notch = NotchOverlayView(
+                content: notchContent,
+                speechRecognizer: recognizer,
+                menuBarHeight: 37,
+                frameTracker: tracker,
+                startExpanded: true,
+                onRequestInlineEdit: {},
+                onToggleCameraPreview: {}
+            )
+            assertViewLaysOut(notch, size: NSSize(width: width, height: 150))
+        }
+
+        // Worst-case 7-button FloatingOverlayView at minimum floating panel width (280pt) and medium width (380pt)
+        for width in [CGFloat(280), CGFloat(380)] {
+            sharedSettings.notchWidth = width
+            let floating = FloatingOverlayView(
+                content: notchContent,
+                speechRecognizer: recognizer,
+                baseHeight: 150,
+                startExpanded: true,
+                onRequestInlineEdit: {},
+                onToggleCameraPreview: {}
+            )
+            assertViewLaysOut(floating, size: NSSize(width: width, height: 150))
+        }
+    }
+
     private func assertViewLaysOut<V: View>(_ view: V, size: NSSize) {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         host.frame = NSRect(origin: .zero, size: size)
