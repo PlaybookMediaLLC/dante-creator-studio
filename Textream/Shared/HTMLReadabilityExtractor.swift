@@ -90,8 +90,25 @@ nonisolated enum HTMLReadabilityExtractor {
         var h1 = 0, h2 = 0, h3 = 0, h4Plus = 0
         var wordCount = 0
 
+        let firstMarkdownH1: String? = extracted.blocks.first(where: {
+            if case .heading(let level, let title) = $0, level == 1 {
+                return !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return false
+        }).flatMap { block in
+            if case .heading(_, let title) = block { return title }
+            return nil
+        }
+
+        let preferredTitle: String
+        if extracted.title.isEmpty || extracted.title == fallbackTitle {
+            preferredTitle = firstMarkdownH1 ?? fallbackTitle
+        } else {
+            preferredTitle = extracted.title
+        }
+
         let resolvedTitle = WebTextSanitizer.sanitizeSingleLine(
-            extracted.title.isEmpty ? fallbackTitle : extracted.title,
+            preferredTitle,
             maxCharacters: 200,
             maxUTF8Bytes: 240
         )
@@ -235,15 +252,17 @@ nonisolated enum HTMLReadabilityExtractor {
             aggressiveClassPruning: true
         )
 
-        // Pass 2 fallback (`COR-4`): if aggressive pruning yielded < 80 words, retry without unlikely-class pruning.
-        if extracted.wordCount < 80 {
+        // Pass 2 fallback (`COR-4`): only rescue pages where aggressive unlikely-class pruning
+        // stripped the main article (`< 40` words and relaxed pass substantially recovers >= max(40, 2x) words),
+        // preventing clean short articles/newsletters from re-introducing pruned footer/cookie/sidebar copy.
+        if extracted.wordCount < 40 {
             let relaxed = runExtractionPass(
                 parsed: parsed,
                 stats: nodeStats,
                 meta: meta,
                 aggressiveClassPruning: false
             )
-            if relaxed.wordCount > extracted.wordCount {
+            if relaxed.wordCount >= max(40, extracted.wordCount * 2) {
                 extracted = relaxed
             }
         }

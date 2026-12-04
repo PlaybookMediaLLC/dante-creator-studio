@@ -64,9 +64,10 @@ private nonisolated final class MockArticleURLProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        Self.requestsLock.withLock { $0.append(request) }
+        let incomingRequest = request
+        Self.requestsLock.withLock { $0.append(incomingRequest) }
         guard let handler = Self.handlerLock.withLock({ $0 }),
-              let url = request.url else {
+              let url = incomingRequest.url else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
@@ -402,8 +403,9 @@ final class URLArticleImporterTests: XCTestCase {
         for (status, extraHeaders, body, expected) in cases {
             var headers = ["Content-Type": "text/html; charset=utf-8"]
             for (k, v) in extraHeaders { headers[k] = v }
+            let responseHeaders = headers
             MockArticleURLProtocol.install { _ in
-                MockURLReply(statusCode: status, headers: headers, body: Data(body.utf8))
+                MockURLReply(statusCode: status, headers: responseHeaders, body: Data(body.utf8))
             }
             do {
                 _ = try await fetcher.fetch(urlString: "https://example.com/status-\(status)")
