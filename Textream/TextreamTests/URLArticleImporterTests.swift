@@ -1239,7 +1239,7 @@ final class URLArticleImporterTests: XCTestCase {
             options: URLScriptImportOptions(mode: .cleanFullText, splitOnHeadings: true)
         )
         let combined = result.pages.joined(separator: "\n")
-        XCTAssertTrue(combined.contains("Opening Beat"))
+        XCTAssertEqual(result.pageTitles, ["Opening Beat", "Middle Structure"])
         XCTAssertTrue(combined.contains("concrete visual promise"))
         XCTAssertTrue(combined.contains("three concise stories"))
         XCTAssertTrue(combined.contains("natural eye level"))
@@ -1250,6 +1250,7 @@ final class URLArticleImporterTests: XCTestCase {
             options: URLScriptImportOptions(mode: .cleanFullText, splitOnHeadings: false)
         )
         XCTAssertEqual(unsplit.pages.count, 1)
+        XCTAssertTrue(unsplit.pages[0].contains("Opening Beat"))
         XCTAssertTrue(unsplit.pages[0].contains("concrete visual promise"))
         XCTAssertTrue(unsplit.pages[0].contains("three concise stories"))
     }
