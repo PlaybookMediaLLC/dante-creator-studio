@@ -132,8 +132,10 @@ final class MacCameraSessionCoordinator {
 
     func start(
         owner: CameraPreviewOwner,
-        preferredCameraUID: String = NotchSettings.shared.selectedCameraUID
+        preferredCameraUID: String? = nil
     ) {
+        let resolvedPreferredUID = preferredCameraUID ?? NotchSettings.shared.selectedCameraUID
+
         // Preempt any different owner cleanly through the single serial captureQueue.
         var preemptedOwner: CameraPreviewOwner? = nil
         if let existingOwner = activeOwner, existingOwner != owner {
@@ -148,7 +150,7 @@ final class MacCameraSessionCoordinator {
         sessionGeneration &+= 1
         let expectedGeneration = sessionGeneration
         activeOwner = owner
-        currentPreferredUID = preferredCameraUID
+        currentPreferredUID = resolvedPreferredUID
         statusBannerMessage = nil
 
         if let preemptedOwner {

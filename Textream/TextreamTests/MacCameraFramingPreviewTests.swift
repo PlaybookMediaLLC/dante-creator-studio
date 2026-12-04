@@ -283,7 +283,7 @@ final class MacCameraFramingPreviewTests: XCTestCase {
 
     func testFramingGuideGeometryHandlesAspectRatiosOverridesAndDegenerateInputs() {
         XCTAssertTrue(MacFramingGuideGeometry.compute(in: .zero).isEmpty)
-        XCTAssertTrue(MacFramingGuideGeometry.compute(in: CGSize(width: .nan, height: 126)).isEmpty)
+        XCTAssertTrue(MacFramingGuideGeometry.compute(in: CGSize(width: CGFloat.nan, height: 126)).isEmpty)
 
         // Standard 16:9 container (224x126) without override
         let landscape = MacFramingGuideGeometry.compute(in: CGSize(width: 224, height: 126))
@@ -319,7 +319,7 @@ final class MacCameraFramingPreviewTests: XCTestCase {
         // Degenerate / non-finite override falls back to container bounds
         let fallback = MacFramingGuideGeometry.compute(
             in: CGSize(width: 224, height: 126),
-            videoRectOverride: CGRect(x: .nan, y: 0, width: 100, height: 100)
+            videoRectOverride: CGRect(x: CGFloat.nan, y: 0, width: 100, height: 100)
         )
         XCTAssertEqual(fallback.activeRect, CGRect(x: 0, y: 0, width: 224, height: 126))
     }
@@ -726,7 +726,7 @@ final class MacCameraFramingPreviewTests: XCTestCase {
         controller.toggleCameraPreview()
         XCTAssertTrue(controller.isCameraPreviewPanelVisible)
         XCTAssertTrue(controller.overlayContent.isCameraPreviewVisible)
-        XCTAssertEqual(controller.currentCameraPreviewPanelSharingType, .none)
+        XCTAssertEqual(controller.currentCameraPreviewPanelSharingType, NSWindow.SharingType.none)
         XCTAssertEqual(coordinator.activeOwner, .prompterOverlay)
         XCTAssertEqual(backend.startCallCount, 1)
 
@@ -745,7 +745,7 @@ final class MacCameraFramingPreviewTests: XCTestCase {
 
         settings.hideFromScreenShare = true
         controller.syncActivePanelSharingType()
-        XCTAssertEqual(controller.currentCameraPreviewPanelSharingType, .none)
+        XCTAssertEqual(controller.currentCameraPreviewPanelSharingType, NSWindow.SharingType.none)
 
         // AC-3: dismiss() MUST release the camera session SYNCHRONOUSLY before the 0.4s delayed teardown timer
         let stopsBeforeDismiss = backend.stopCallCount
@@ -809,7 +809,7 @@ final class MacCameraFramingPreviewTests: XCTestCase {
         XCTAssertTrue(controller.overlayContent.isPreRollActive)
         XCTAssertEqual(controller.panel?.sharingType, .readOnly, "Per-take screen-share override applies to main prompter panel")
         XCTAssertTrue(controller.isCameraPreviewPanelVisible)
-        XCTAssertEqual(controller.currentCameraPreviewPanelSharingType, .none, "Camera preview stays unconditionally .none when hideFromScreenShare is true")
+        XCTAssertEqual(controller.currentCameraPreviewPanelSharingType, NSWindow.SharingType.none, "Camera preview stays unconditionally .none when hideFromScreenShare is true")
         XCTAssertEqual(coordinator.state, .running(cam))
 
         // 2. Skipping pre-roll starts the active take and immediately auto-releases the camera
