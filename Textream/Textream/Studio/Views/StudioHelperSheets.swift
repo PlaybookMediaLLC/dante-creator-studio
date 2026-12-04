@@ -46,7 +46,8 @@ struct KeyboardShortcutsSheetView: View {
             ("Rehearsal, Filming & Export", [
                 ShortcutItem(keys: "⌘↩", action: "Start / Stop Prompter"),
                 ShortcutItem(keys: "⌘E", action: "Edit Current Line Inline (while filming)"),
-                ShortcutItem(keys: "⌥⌘L", action: "Table Read Aloud"),
+                ShortcutItem(keys: "⌥⌘L", action: "Table Read (Play / Pause)"),
+                ShortcutItem(keys: "⇧⌥⌘L", action: "Stop Table Read"),
                 ShortcutItem(keys: "⇧⌘P", action: "Pronunciations Dictionary"),
                 ShortcutItem(keys: "⌥⌘V", action: "Voiceover Studio"),
                 ShortcutItem(keys: "⇧⌘T", action: "Takes History / Review"),

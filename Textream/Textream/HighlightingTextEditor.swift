@@ -803,6 +803,18 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
         }
 
+        private var cachedCueUTF16Snapshot: (textHash: Int, utf16Length: Int, ranges: [NSRange])?
+
+        private func cachedCueUTF16Ranges(for text: String, length: Int) -> [NSRange] {
+            let hash = text.hashValue
+            if let snap = cachedCueUTF16Snapshot, snap.textHash == hash, snap.utf16Length == length {
+                return snap.ranges
+            }
+            let ranges = StageCueParser.cueUTF16Ranges(in: text)
+            cachedCueUTF16Snapshot = (hash, length, ranges)
+            return ranges
+        }
+
         private func paintPlaybackTemporaryAttributes(
             on layoutManager: NSLayoutManager,
             range: NSRange,
@@ -811,8 +823,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
             guard let textStorage = textView.textStorage,
                   Self.isValidRange(range, length: textStorage.length) else { return }
             let accent = playbackAccentColor(for: textView)
+            let increaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
             let attrs: [NSAttributedString.Key: Any] = [
-                .backgroundColor: accent.withAlphaComponent(0.22),
+                .backgroundColor: accent.withAlphaComponent(increaseContrast ? 0.34 : 0.22),
                 .underlineStyle: NSUnderlineStyle.thick.rawValue,
                 .underlineColor: accent,
             ]
@@ -894,7 +907,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
                     forCharacterRange: clipped
                 )
             }
-            let cueRanges = StageCueParser.cueUTF16Ranges(in: textStorage.string)
+            let cueRanges = cachedCueUTF16Ranges(for: textStorage.string, length: storageLength)
             for cueRange in cueRanges {
                 let clipped = NSIntersectionRange(cueRange, dirtyRange)
                 if clipped.length > 0 {
@@ -931,8 +944,21 @@ struct HighlightingTextEditor: NSViewRepresentable {
             paintPlaybackTemporaryAttributes(on: layoutManager, range: activeRange, textView: textView)
             appliedPlaybackRange = activeRange
 
-            // Non-animated scroll keeps the active phrase visible even under Reduce Motion.
-            textView.scrollRangeToVisible(activeRange)
+            // Scroll only when the active word exits the comfortable visible margin band (`PERF-6`)
+            if let textContainer = textView.textContainer {
+                let glyphRange = layoutManager.glyphRange(forCharacterRange: activeRange, actualCharacterRange: nil)
+                var wordRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+                wordRect.origin.x += textView.textContainerOrigin.x
+                wordRect.origin.y += textView.textContainerOrigin.y
+                let visible = textView.visibleRect
+                let marginY = min(44.0, max(12.0, visible.height * 0.18))
+                let comfortableBand = visible.insetBy(dx: 0, dy: marginY)
+                if !comfortableBand.contains(wordRect) {
+                    textView.scrollRangeToVisible(activeRange)
+                }
+            } else {
+                textView.scrollRangeToVisible(activeRange)
+            }
         }
 
         func handleIMEUnmarkText(_ textView: SpeakabilityTextView) {

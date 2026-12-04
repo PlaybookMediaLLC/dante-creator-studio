@@ -841,7 +841,9 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         }
 
         /// Renders non-mutating Table-Read playback highlight overlays on UIKit using `selectionRects(for:)`
-        /// without touching `textStorage` or `selectedRange` (IME- and VoiceOver-safe, `#96`).
+        /// without touching `textStorage` or `selectedRange` (IME- and VoiceOver-safe, `#96`, `#45`).
+        /// Reuses pooled `UIView` overlays and scrolls only when the active word exits the comfortable
+        /// visible margin band (`PERF-6`, `UX-6`).
         private func applyPlaybackTemporaryHighlight(
             to textView: UITextView,
             range: NSRange?,
@@ -851,7 +853,9 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
 
             let sanitizedRange: NSRange?
             if let range, range.length > 0, SpeakabilityUTF16Range.isValid(range, withinUTF16Length: storageLen) {
-                sanitizedRange = range
+                let nsText = textView.textStorage.string as NSString
+                let composed = nsText.rangeOfComposedCharacterSequences(for: range)
+                sanitizedRange = composed.length > 0 ? composed : nil
             } else {
                 sanitizedRange = nil
             }
@@ -862,13 +866,25 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 return
             }
 
-            clearPlaybackOverlays()
+            guard let activeRange = sanitizedRange else {
+                for overlay in playbackOverlayViews {
+                    overlay.isHidden = true
+                }
+                appliedPlaybackRange = nil
+                lastPlaybackLayoutSignature = layoutSignature
+                return
+            }
 
-            guard let activeRange = sanitizedRange else { return }
-            textView.layoutIfNeeded()
+            if lastPlaybackLayoutSignature != layoutSignature || textView.bounds.width <= 0 {
+                textView.layoutIfNeeded()
+            }
             guard let startPos = textView.position(from: textView.beginningOfDocument, offset: activeRange.location),
                   let endPos = textView.position(from: startPos, offset: activeRange.length),
                   let textRange = textView.textRange(from: startPos, to: endPos) else {
+                for overlay in playbackOverlayViews {
+                    overlay.isHidden = true
+                }
+                appliedPlaybackRange = nil
                 return
             }
 
@@ -890,32 +906,67 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                 }
             }
 
-            let resolvedBorderColor = playbackAccent
-                .resolvedColor(with: textView.traitCollection)
-                .withAlphaComponent(increaseContrast ? 0.85 : 0.55)
+            let resolvedAccent = playbackAccent.resolvedColor(with: textView.traitCollection)
+            let resolvedBorderColor = resolvedAccent
+                .withAlphaComponent(increaseContrast ? 0.90 : 0.60)
                 .cgColor
 
-            for rect in rects {
-                let highlight = UIView(frame: rect.insetBy(dx: -2, dy: -1))
-                highlight.backgroundColor = playbackAccent.withAlphaComponent(increaseContrast ? 0.28 : 0.20)
+            // Reuse pooled UIViews rather than tearing down & allocating subviews on every word tick (`PERF-6`)
+            for (idx, rect) in rects.enumerated() {
+                let highlight: UIView
+                if idx < playbackOverlayViews.count {
+                    highlight = playbackOverlayViews[idx]
+                    if highlight.superview !== textView {
+                        textView.insertSubview(highlight, at: 0)
+                    }
+                } else {
+                    highlight = UIView()
+                    highlight.isUserInteractionEnabled = false
+                    highlight.isAccessibilityElement = false
+                    let underline = UIView()
+                    underline.tag = 9001
+                    underline.isUserInteractionEnabled = false
+                    underline.isAccessibilityElement = false
+                    highlight.addSubview(underline)
+                    textView.insertSubview(highlight, at: 0)
+                    playbackOverlayViews.append(highlight)
+                }
+                let frame = rect.insetBy(dx: -2, dy: -1)
+                highlight.frame = frame
+                highlight.isHidden = false
+                highlight.backgroundColor = resolvedAccent.withAlphaComponent(increaseContrast ? 0.32 : 0.20)
                 highlight.layer.cornerRadius = 5
                 highlight.layer.borderWidth = increaseContrast ? 1.5 : 1.0
                 highlight.layer.borderColor = resolvedBorderColor
-                highlight.isUserInteractionEnabled = false
-                highlight.isAccessibilityElement = false
-
-                textView.insertSubview(highlight, at: 0)
-                playbackOverlayViews.append(highlight)
+                if let underline = highlight.viewWithTag(9001) {
+                    let barH: CGFloat = increaseContrast ? 3.0 : 2.0
+                    underline.frame = CGRect(x: 2, y: max(0, frame.height - barH), width: max(0, frame.width - 4), height: barH)
+                    underline.backgroundColor = resolvedAccent
+                }
             }
+            if rects.count < playbackOverlayViews.count {
+                for idx in rects.count..<playbackOverlayViews.count {
+                    playbackOverlayViews[idx].isHidden = true
+                }
+            }
+
             appliedPlaybackRange = activeRange
             lastPlaybackLayoutSignature = layoutSignature
 
-            if UIAccessibility.isReduceMotionEnabled {
-                UIView.performWithoutAnimation {
-                    textView.scrollRangeToVisible(activeRange)
+            // Scroll only when the highlighted word exits the comfortable visible margin band (`PERF-6`)
+            if let firstRect = rects.first {
+                let visible = CGRect(origin: textView.contentOffset, size: textView.bounds.size)
+                let marginY = min(56.0, max(16.0, visible.height * 0.18))
+                let comfortableBand = visible.insetBy(dx: 0, dy: marginY)
+                if !comfortableBand.contains(firstRect) {
+                    if UIAccessibility.isReduceMotionEnabled {
+                        UIView.performWithoutAnimation {
+                            textView.scrollRangeToVisible(activeRange)
+                        }
+                    } else {
+                        textView.scrollRangeToVisible(activeRange)
+                    }
                 }
-            } else {
-                textView.scrollRangeToVisible(activeRange)
             }
         }
 

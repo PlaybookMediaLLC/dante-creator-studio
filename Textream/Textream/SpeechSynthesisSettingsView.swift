@@ -94,21 +94,46 @@ struct SpeechSynthesisSettingsView: View {
             // 2. Voice & Playback Defaults
             SettingsSection(
                 title: "Default voice & pacing",
-                subtitle: "Applies to Table-Read reference playback and Rehearsal Studio.",
+                subtitle: "Applies to Table Read and Rehearsal Studio. Table Read automatically uses each script's Target WPM.",
                 palette: palette
             ) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Synthesis Voice")
+                            Text("Table Read Voice (100% Offline)")
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(palette.textPrimary)
-                            Text("Curated Apache-2.0 Kokoro English stock voices (zero voice cloning).")
+                            Text("Automatically picks your highest-quality installed offline Apple Neural voice (Premium/Enhanced) or downloaded Kokoro voice.")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(palette.textSecondary)
                         }
                         Spacer()
-                        Picker("Synthesis Voice", selection: $settings.synthesisVoiceID) {
+                        SynthesisVoicePickerMenu(
+                            localeIdentifier: settings.speechLocale,
+                            preferredProvider: $settings.preferredSynthesisProvider,
+                            selectedKokoroVoiceID: $settings.synthesisVoiceID,
+                            selectedAppleVoiceID: $settings.appleSynthesisVoiceID,
+                            compact: false
+                        )
+                    }
+                    .padding(14)
+
+                    SettingsRowDivider(palette: palette)
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Kokoro Stock Voice (Optional Pack)")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                            Text("Curated Apache-2.0 Kokoro English stock voices used on Apple Silicon when the local pack is installed.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        Spacer()
+                        Picker("Kokoro Stock Voice", selection: $settings.synthesisVoiceID) {
+                            if !kokoroVoices.contains(where: { $0.id == SpeechVoiceCatalog.defaultKokoroEnglishVoiceID }) {
+                                Text("Heart · American English").tag(SpeechVoiceCatalog.defaultKokoroEnglishVoiceID)
+                            }
                             ForEach(kokoroVoices) { voice in
                                 Text("\(voice.displayName) · \(voice.accentLabel)").tag(voice.id)
                             }
@@ -122,10 +147,10 @@ struct SpeechSynthesisSettingsView: View {
 
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Reference Speaking Rate")
+                            Text("Reference Speaking Rate (Rehearsal & Voiceover)")
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(palette.textPrimary)
-                            Text("Target speed multiplier for synthetic read-throughs (0.75× – 1.50×).")
+                            Text("Fallback speed multiplier (0.75× – 1.50×). Table Read calibrates directly to each script's Target WPM (90 – 240 WPM).")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(palette.textSecondary)
                         }
