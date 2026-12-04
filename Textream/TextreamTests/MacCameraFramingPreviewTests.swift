@@ -736,14 +736,20 @@ final class MacCameraFramingPreviewTests: XCTestCase {
         XCTAssertFalse(controller.overlayContent.isCameraPreviewVisible)
         XCTAssertEqual(coordinator.state, .idle)
 
-        // Reopen and verify live hideFromScreenShare sync
+        // Reopen with hideFromScreenShare == false to verify initial `.readOnly` creation,
+        // then verify live `.readOnly -> .none` lockdown via `syncActivePanelSharingType()`.
+        // (Note: on macOS 14+, AppKit's `NSWindow.sharingType` getter on borderless nonactivating
+        // panels continues returning `.none` after a `.none -> .readOnly` mutation even though
+        // `setSharingType:` updates WindowServer live, so we verify initial `.readOnly`,
+        // live `.readOnly -> .none`, and `effectiveCameraPreviewSharingType` directly.)
+        settings.hideFromScreenShare = false
+        XCTAssertEqual(controller.effectiveCameraPreviewSharingType, .readOnly)
         controller.toggleCameraPreview()
         XCTAssertTrue(controller.isCameraPreviewPanelVisible)
-        settings.hideFromScreenShare = false
-        controller.syncActivePanelSharingType()
         XCTAssertEqual(controller.currentCameraPreviewPanelSharingType, .readOnly)
 
         settings.hideFromScreenShare = true
+        XCTAssertEqual(controller.effectiveCameraPreviewSharingType, NSWindow.SharingType.none)
         controller.syncActivePanelSharingType()
         XCTAssertEqual(controller.currentCameraPreviewPanelSharingType, NSWindow.SharingType.none)
 
