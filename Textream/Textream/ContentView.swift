@@ -109,6 +109,7 @@ struct ContentView: View {
     @State private var lastMeasuredWindowHeight: CGFloat = 720
     @AppStorage("dante.packagingHeaderExpanded") private var isPackagingHeaderExpanded = false
     @State private var packagingFocusRequestID: UUID? = nil
+    @State private var showPackagingThumbnailLightbox = false
 
     #if !APP_STORE
     init(
@@ -1015,28 +1016,37 @@ struct ContentView: View {
             }
     }
 
+    private var framingModalState: StudioFilmFramingGate.ModalState {
+        StudioFilmFramingGate.ModalState(
+            showSettings: showSettings,
+            showOnboarding: showOnboarding,
+            showAbout: showAbout,
+            showQuickComposer: showQuickComposer,
+            showRambleSheet: showRambleSheet,
+            showPaceCalibration: showPaceCalibration,
+            showRehearsalStudio: showRehearsalStudio,
+            showPronunciationEditor: showPronunciationEditor,
+            showVoiceoverStudio: showVoiceoverStudio,
+            showTakesHistory: showTakesHistory,
+            showSnippetsManager: showSnippetsManager,
+            showFolderEditorSheet: showFolderEditorSheet,
+            hasPendingImportRequest: pendingImportRequest != nil,
+            showKeyboardShortcutsSheet: showKeyboardShortcutsSheet,
+            showWhatMovedSheet: showWhatMovedSheet,
+            showFeatureGuideSheet: showFeatureGuideSheet,
+            showPackagingThumbnailLightbox: showPackagingThumbnailLightbox
+        )
+    }
+
     private var isFilmFramingEligible: Bool {
-        workspaceView == .editor
-            && studioCoordinator.activeStage == .film
-            && !isRunning
-            && !isRecording
-            && !showSettings
-            && !settings.directorModeEnabled
-            && !showQuickComposer
-            && !showRambleSheet
-            && !showPaceCalibration
-            && !showRehearsalStudio
-            && !showPronunciationEditor
-            && !showVoiceoverStudio
-            && !showOnboarding
-            && !showAbout
-            && !showTakesHistory
-            && !showSnippetsManager
-            && !showFolderEditorSheet
-            && pendingImportRequest == nil
-            && !showKeyboardShortcutsSheet
-            && !showWhatMovedSheet
-            && !showFeatureGuideSheet
+        StudioFilmFramingGate.isEligibleForFilmPreflight(
+            isInEditor: workspaceView == .editor,
+            isOnFilmStage: studioCoordinator.activeStage == .film,
+            isRunning: isRunning,
+            isRecording: isRecording,
+            isDirectorModeEnabled: settings.directorModeEnabled,
+            modals: framingModalState
+        )
     }
 
     private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
@@ -1051,6 +1061,12 @@ struct ContentView: View {
             .onChange(of: service.isPrompterActive) { _, isActive in
                 if isActive {
                     filmAudioMeter.stop()
+                    showPackagingThumbnailLightbox = false
+                }
+            }
+            .onChange(of: activePackagingSnapshot?.thumbnailAssetID) { _, newAssetID in
+                if newAssetID == nil {
+                    showPackagingThumbnailLightbox = false
                 }
             }
             .onChange(of: isFilmFramingEligible) { _, eligible in
@@ -1096,7 +1112,7 @@ struct ContentView: View {
     private func withNotificationModifiers<Content: View>(_ content: Content) -> some View {
         let primary = content
             .onReceive(NotificationCenter.default.publisher(for: .startPrompter)) { _ in
-                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
+                guard !showSettings, !showOnboarding, !showQuickComposer, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio, !showPackagingThumbnailLightbox, !settings.directorModeEnabled, !isRunning, !isRecording, hasAnyContent else { return }
                 isTextFocused = false
                 run()
             }
@@ -1175,30 +1191,18 @@ struct ContentView: View {
                 showSpeakabilityPopover = false
                 speakabilityFormatRequest = nil
                 showAbout = false
+                showPackagingThumbnailLightbox = false
             }
             .onReceive(NotificationCenter.default.publisher(for: .toggleFramingPreview)) { _ in
                 if isRunning {
                     service.overlayController.toggleCameraPreview()
                     return
                 }
-                guard !showSettings,
-                      !showOnboarding,
-                      !showAbout,
-                      !showQuickComposer,
-                      !showRambleSheet,
-                      !showPaceCalibration,
-                      !showRehearsalStudio,
-                      !showPronunciationEditor,
-                      !showVoiceoverStudio,
-                      !showTakesHistory,
-                      !showSnippetsManager,
-                      !showFolderEditorSheet,
-                      pendingImportRequest == nil,
-                      !showKeyboardShortcutsSheet,
-                      !showWhatMovedSheet,
-                      !showFeatureGuideSheet,
-                      !isRecording,
-                      !settings.directorModeEnabled else { return }
+                guard StudioFilmFramingGate.canHandleToggleFramingShortcut(
+                    isRecording: isRecording,
+                    isDirectorModeEnabled: settings.directorModeEnabled,
+                    modals: framingModalState
+                ) else { return }
                 let coordinator = MacCameraSessionCoordinator.shared
                 if coordinator.activeOwner == .filmPreflight && coordinator.state != .idle {
                     coordinator.stop(owner: .filmPreflight, reason: .userToggledOff)
@@ -1277,6 +1281,24 @@ struct ContentView: View {
                     handleFeatureGuideJourney(journey)
                 }
                 .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $showPackagingThumbnailLightbox) {
+                if let snapshot = activePackagingSnapshot, snapshot.hasThumbnail {
+                    PackagingThumbnailLightboxView(
+                        snapshot: snapshot,
+                        thumbnailStore: library.thumbnailStore,
+                        hydrationRevision: library.thumbnailHydrationRevision,
+                        palette: palette,
+                        onRequestHydrateThumbnail: { assetID in
+                            library.hydrateThumbnailIfNeeded(assetID: assetID)
+                        },
+                        onClose: { showPackagingThumbnailLightbox = false }
+                    )
+                    .frame(minWidth: 560, idealWidth: 720, minHeight: 380, idealHeight: 460)
+                    .preferredColorScheme(settings.appAppearance.colorScheme)
+                } else {
+                    EmptyView()
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .newScript)) { _ in
                 guard !showSettings, !showOnboarding, !showRambleSheet, !showPaceCalibration, !showRehearsalStudio, !showPronunciationEditor, !showVoiceoverStudio else { return }
@@ -1512,6 +1534,9 @@ struct ContentView: View {
                 }
                 if showPaceCalibration {
                     showPaceCalibration = false
+                }
+                if showPackagingThumbnailLightbox {
+                    showPackagingThumbnailLightbox = false
                 }
             }
         }
@@ -1765,7 +1790,12 @@ struct ContentView: View {
                                 onEditPackaging: { openPackagingEditor() },
                                 onAttachThumbnailData: { data in attachThumbnailFromData(data, autoExpandOnSuccess: true) },
                                 onRequestHydrateThumbnail: { assetID in library.hydrateThumbnailIfNeeded(assetID: assetID) },
-                                onPackagingError: { message in showTrashNotice(message: message, restoreScriptID: nil, isWarning: true) }
+                                onPackagingError: { message in showTrashNotice(message: message, restoreScriptID: nil, isWarning: true) },
+                                onPreviewPackagingThumbnail: {
+                                    if activePackagingSnapshot?.hasThumbnail == true {
+                                        showPackagingThumbnailLightbox = true
+                                    }
+                                }
                             )
                             .padding(.trailing, 8)
                             .padding(.bottom, 8)
@@ -1889,7 +1919,7 @@ struct ContentView: View {
                     packagingSnapshot: activePackagingSnapshot,
                     thumbnailStore: library.thumbnailStore,
                     thumbnailHydrationRevision: library.thumbnailHydrationRevision,
-                    onEditPackaging: { openPackagingEditor() },
+                    onEditPackaging: (isRunning || isRecording) ? nil : { openPackagingEditor() },
                     onRequestHydrateThumbnail: { assetID in library.hydrateThumbnailIfNeeded(assetID: assetID) }
                 )
             case .film:
@@ -3734,6 +3764,11 @@ struct ContentView: View {
                     },
                     onPackagingError: { message in
                         showTrashNotice(message: message, restoreScriptID: nil, isWarning: true)
+                    },
+                    onPreviewPackagingThumbnail: {
+                        if activePackagingSnapshot?.hasThumbnail == true {
+                            showPackagingThumbnailLightbox = true
+                        }
                     },
                     onSelectHookVariant: { index in
                         guard service.hookVariants.indices.contains(index) else { return }

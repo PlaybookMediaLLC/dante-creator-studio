@@ -22,6 +22,7 @@ struct PackagingInspectorCard: View {
     var onAttachThumbnailData: (@MainActor (Data) -> Void)? = nil
     var onRequestHydrateThumbnail: (@MainActor (String) -> Void)? = nil
     var onErrorMessage: (@MainActor (String) -> Void)? = nil
+    var onPreviewThumbnail: (@MainActor () -> Void)? = nil
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var loadedCGImage: CGImage?
@@ -54,7 +55,11 @@ struct PackagingInspectorCard: View {
                 // 16:9 Thumbnail preview & drop zone
                 Button {
                     if loadedCGImage != nil {
-                        isShowingLightbox = true
+                        if let onPreviewThumbnail {
+                            onPreviewThumbnail()
+                        } else {
+                            isShowingLightbox = true
+                        }
                     } else if !isDisabled {
                         onEditPackaging?()
                     }

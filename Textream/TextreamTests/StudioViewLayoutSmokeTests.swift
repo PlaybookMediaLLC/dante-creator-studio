@@ -345,6 +345,95 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
         }
     }
 
+    func testFilmStageWithPackagingAndFramingPreflightLayoutsCleanly() {
+        let suiteName = "dante.test.film.packaging.framing.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dante-film-smoke-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+        let coordinator = MacCameraSessionCoordinator()
+        let audioMeter = MacAudioMeterMonitor()
+        let thumbStore = ScriptThumbnailStore(directoryURL: tempDir)
+        let packaging = ScriptPackaging(
+            workingTitles: ["I Tested Every Framing Layout in Dante Studio"],
+            selectedWorkingTitleIndex: 0,
+            viewerPromise: "Verify packaging click promise and camera framing coexist cleanly before rolling."
+        )
+        let snapshot = PackagingReferenceSnapshot(packaging: packaging)
+        let metrics = ScriptMetrics.measure(
+            text: "Welcome back to the studio. Let's verify both packaging and framing.",
+            wordsPerMinute: 150
+        )
+
+        for scheme in [ColorScheme.dark, ColorScheme.light] {
+            let palette = DantePalette(colorScheme: scheme)
+            for size in [NSSize(width: 520, height: 600), NSSize(width: 900, height: 760)] {
+                let collapsedStage = StudioFilmStageView(
+                    scriptTitle: "Studio Framing Test",
+                    metrics: metrics,
+                    pageCount: 2,
+                    settings: settings,
+                    audioMeter: audioMeter,
+                    cameraCoordinator: coordinator,
+                    isPrompterActive: false,
+                    isRecordingDictation: false,
+                    hasPlayableContent: true,
+                    isOBSTwoWayArmed: false,
+                    isOBSConnected: false,
+                    browserViewerCount: 0,
+                    directorClientCount: 0,
+                    showOnScreenShareThisTakeOnly: .constant(false),
+                    startHelpText: "Start Prompter",
+                    palette: palette,
+                    onStartOrStopPrompter: {},
+                    onOpenSettingsTab: { _ in },
+                    onBackToWrite: {},
+                    packagingSnapshot: snapshot,
+                    thumbnailStore: thumbStore,
+                    thumbnailHydrationRevision: 0,
+                    onEditPackaging: {},
+                    onRequestHydrateThumbnail: { _ in }
+                )
+                assertViewLaysOut(collapsedStage, size: size)
+            }
+
+            // Exercise expanded framing card (headless `.permissionDenied` path) + dictation-disabled banner
+            coordinator.start(owner: .filmPreflight, preferredCameraUID: "")
+            let expandedStage = StudioFilmStageView(
+                scriptTitle: "Studio Framing Test",
+                metrics: metrics,
+                pageCount: 2,
+                settings: settings,
+                audioMeter: audioMeter,
+                cameraCoordinator: coordinator,
+                isPrompterActive: false,
+                isRecordingDictation: true,
+                hasPlayableContent: true,
+                isOBSTwoWayArmed: false,
+                isOBSConnected: false,
+                browserViewerCount: 1,
+                directorClientCount: 0,
+                showOnScreenShareThisTakeOnly: .constant(false),
+                startHelpText: "Stop dictation to start prompter",
+                palette: palette,
+                onStartOrStopPrompter: {},
+                onOpenSettingsTab: { _ in },
+                onBackToWrite: {},
+                packagingSnapshot: snapshot,
+                thumbnailStore: thumbStore,
+                thumbnailHydrationRevision: 0,
+                onEditPackaging: {},
+                onRequestHydrateThumbnail: { _ in }
+            )
+            assertViewLaysOut(expandedStage, size: NSSize(width: 520, height: 640))
+            coordinator.stopAll(reason: .userToggledOff)
+        }
+    }
+
     private func assertViewLaysOut<V: View>(_ view: V, size: NSSize) {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         host.frame = NSRect(origin: .zero, size: size)

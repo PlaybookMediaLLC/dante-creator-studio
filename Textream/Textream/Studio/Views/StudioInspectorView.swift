@@ -38,6 +38,7 @@ struct StudioInspectorView: View {
     var onAttachThumbnailData: (@MainActor (Data) -> Void)? = nil
     var onRequestHydrateThumbnail: (@MainActor (String) -> Void)? = nil
     var onPackagingError: (@MainActor (String) -> Void)? = nil
+    var onPreviewPackagingThumbnail: (@MainActor () -> Void)? = nil
 
     @State private var newTagDraft = ""
 
@@ -93,7 +94,8 @@ struct StudioInspectorView: View {
                             onEditPackaging: onEditPackaging,
                             onAttachThumbnailData: onAttachThumbnailData,
                             onRequestHydrateThumbnail: onRequestHydrateThumbnail,
-                            onErrorMessage: onPackagingError
+                            onErrorMessage: onPackagingError,
+                            onPreviewThumbnail: onPreviewPackagingThumbnail
                         )
                     }
 

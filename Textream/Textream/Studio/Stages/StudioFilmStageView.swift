@@ -14,6 +14,74 @@
 import AVFoundation
 import SwiftUI
 
+nonisolated enum StudioFilmFramingGate {
+    nonisolated struct ModalState: Equatable, Sendable {
+        var showSettings: Bool = false
+        var showOnboarding: Bool = false
+        var showAbout: Bool = false
+        var showQuickComposer: Bool = false
+        var showRambleSheet: Bool = false
+        var showPaceCalibration: Bool = false
+        var showRehearsalStudio: Bool = false
+        var showPronunciationEditor: Bool = false
+        var showVoiceoverStudio: Bool = false
+        var showTakesHistory: Bool = false
+        var showSnippetsManager: Bool = false
+        var showFolderEditorSheet: Bool = false
+        var hasPendingImportRequest: Bool = false
+        var showKeyboardShortcutsSheet: Bool = false
+        var showWhatMovedSheet: Bool = false
+        var showFeatureGuideSheet: Bool = false
+        var showPackagingThumbnailLightbox: Bool = false
+
+        var hasBlockingModal: Bool {
+            showSettings
+                || showOnboarding
+                || showAbout
+                || showQuickComposer
+                || showRambleSheet
+                || showPaceCalibration
+                || showRehearsalStudio
+                || showPronunciationEditor
+                || showVoiceoverStudio
+                || showTakesHistory
+                || showSnippetsManager
+                || showFolderEditorSheet
+                || hasPendingImportRequest
+                || showKeyboardShortcutsSheet
+                || showWhatMovedSheet
+                || showFeatureGuideSheet
+                || showPackagingThumbnailLightbox
+        }
+    }
+
+    static func isEligibleForFilmPreflight(
+        isInEditor: Bool,
+        isOnFilmStage: Bool,
+        isRunning: Bool,
+        isRecording: Bool,
+        isDirectorModeEnabled: Bool,
+        modals: ModalState
+    ) -> Bool {
+        isInEditor
+            && isOnFilmStage
+            && !isRunning
+            && !isRecording
+            && !isDirectorModeEnabled
+            && !modals.hasBlockingModal
+    }
+
+    static func canHandleToggleFramingShortcut(
+        isRecording: Bool,
+        isDirectorModeEnabled: Bool,
+        modals: ModalState
+    ) -> Bool {
+        !isRecording
+            && !isDirectorModeEnabled
+            && !modals.hasBlockingModal
+    }
+}
+
 struct StudioFilmStageView: View {
     let scriptTitle: String
     let metrics: ScriptMetrics
@@ -112,7 +180,7 @@ struct StudioFilmStageView: View {
                         palette: palette,
                         compact: false,
                         onRequestHydrateThumbnail: onRequestHydrateThumbnail,
-                        onAction: isPrompterActive ? nil : onEditPackaging,
+                        onAction: (isPrompterActive || isRecordingDictation) ? nil : onEditPackaging,
                         actionLabel: "Edit"
                     )
                     .accessibilityIdentifier("macFilmPackagingBanner")

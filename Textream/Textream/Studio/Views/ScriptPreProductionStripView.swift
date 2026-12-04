@@ -36,6 +36,7 @@ struct ScriptPreProductionStripView: View {
     let onRemoveThumbnail: () -> Void
     let onRequestHydrateThumbnail: (String) -> Void
     let onPackagingError: (String) -> Void
+    var onPreviewPackagingThumbnail: (() -> Void)? = nil
 
     let onSelectHookVariant: (Int) -> Void
     let onAddHookVariant: () -> Void
@@ -166,7 +167,8 @@ struct ScriptPreProductionStripView: View {
                     onAttachThumbnailData: onAttachThumbnailData,
                     onRemoveThumbnail: onRemoveThumbnail,
                     onRequestHydrateThumbnail: onRequestHydrateThumbnail,
-                    onErrorMessage: onPackagingError
+                    onErrorMessage: onPackagingError,
+                    onPreviewThumbnail: onPreviewPackagingThumbnail
                 )
 
                 HookVariantsStripView(

@@ -1235,4 +1235,75 @@ final class ScriptPackagingTests: XCTestCase {
         let decodedHugeBlankPromise = try decoder.decode([DanteScript].self, from: Data(hugeBlankPromiseJSON.utf8))
         XCTAssertThrowsError(try StudioRemotePayloadValidator.validateSyncScripts(decodedHugeBlankPromise).get())
     }
+
+    func testFilmFramingGateBlocksWhenPackagingLightboxIsPresented() {
+        let cleanModals = StudioFilmFramingGate.ModalState()
+        XCTAssertFalse(cleanModals.hasBlockingModal)
+        XCTAssertTrue(
+            StudioFilmFramingGate.isEligibleForFilmPreflight(
+                isInEditor: true,
+                isOnFilmStage: true,
+                isRunning: false,
+                isRecording: false,
+                isDirectorModeEnabled: false,
+                modals: cleanModals
+            )
+        )
+        XCTAssertTrue(
+            StudioFilmFramingGate.canHandleToggleFramingShortcut(
+                isRecording: false,
+                isDirectorModeEnabled: false,
+                modals: cleanModals
+            )
+        )
+
+        var lightboxOpen = StudioFilmFramingGate.ModalState()
+        lightboxOpen.showPackagingThumbnailLightbox = true
+        XCTAssertTrue(lightboxOpen.hasBlockingModal)
+        XCTAssertFalse(
+            StudioFilmFramingGate.isEligibleForFilmPreflight(
+                isInEditor: true,
+                isOnFilmStage: true,
+                isRunning: false,
+                isRecording: false,
+                isDirectorModeEnabled: false,
+                modals: lightboxOpen
+            ),
+            "Opening PackagingThumbnailLightboxView over Film stage must invalidate camera preflight eligibility"
+        )
+        XCTAssertFalse(
+            StudioFilmFramingGate.canHandleToggleFramingShortcut(
+                isRecording: false,
+                isDirectorModeEnabled: false,
+                modals: lightboxOpen
+            ),
+            "⌥⌘K Toggle Framing Preview must be a safe no-op while packaging lightbox is presented"
+        )
+
+        // Verify non-Film stage, dictation, prompter running, and director mode all remain gated
+        XCTAssertFalse(
+            StudioFilmFramingGate.isEligibleForFilmPreflight(
+                isInEditor: true,
+                isOnFilmStage: false,
+                isRunning: false,
+                isRecording: false,
+                isDirectorModeEnabled: false,
+                modals: cleanModals
+            )
+        )
+        XCTAssertFalse(
+            StudioFilmFramingGate.canHandleToggleFramingShortcut(
+                isRecording: true,
+                isDirectorModeEnabled: false,
+                modals: cleanModals
+            )
+        )
+        XCTAssertFalse(
+            StudioFilmFramingGate.canHandleToggleFramingShortcut(
+                isRecording: false,
+                isDirectorModeEnabled: true,
+                modals: cleanModals
+            )
+        )
+    }
 }

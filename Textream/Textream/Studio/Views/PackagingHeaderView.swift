@@ -188,6 +188,7 @@ struct PackagingHeaderView: View {
     let onRemoveThumbnail: () -> Void
     let onRequestHydrateThumbnail: (String) -> Void
     var onErrorMessage: ((String) -> Void)? = nil
+    var onPreviewThumbnail: (() -> Void)? = nil
 
     private enum FocusTarget: Hashable {
         case title(Int)
@@ -494,6 +495,14 @@ struct PackagingHeaderView: View {
 
     // MARK: - Thumbnail Drop Zone
 
+    private func openThumbnailPreview() {
+        if let onPreviewThumbnail {
+            onPreviewThumbnail()
+        } else {
+            isShowingLightbox = true
+        }
+    }
+
     private func thumbnailDropZone(width: CGFloat, height: CGFloat) -> some View {
         let hasRemoteHash = normalizedPackaging?.thumbnailAssetID != nil
 
@@ -501,7 +510,7 @@ struct PackagingHeaderView: View {
             ZStack(alignment: .topTrailing) {
                 Button {
                     if loadedCGImage != nil {
-                        isShowingLightbox = true
+                        openThumbnailPreview()
                     } else if let url = PackagingDropHelperMac.chooseImageURLFromPanel() {
                         onAttachThumbnailURL(url)
                     }
@@ -562,7 +571,7 @@ struct PackagingHeaderView: View {
                     Menu {
                         if loadedCGImage != nil {
                             Button("Preview Full Size") {
-                                isShowingLightbox = true
+                                openThumbnailPreview()
                             }
                         }
                         Button(loadedCGImage != nil || hasRemoteHash ? "Replace Image…" : "Choose Image…") {
@@ -597,7 +606,7 @@ struct PackagingHeaderView: View {
             }
             .contextMenu {
                 if loadedCGImage != nil {
-                    Button("Preview Full Size") { isShowingLightbox = true }
+                    Button("Preview Full Size") { openThumbnailPreview() }
                 }
                 Button("Choose Image…") {
                     if let url = PackagingDropHelperMac.chooseImageURLFromPanel() {
