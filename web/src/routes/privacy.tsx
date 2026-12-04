@@ -116,16 +116,27 @@ export function PrivacyPage() {
             </li>
           </ul>
 
-          <h2>4. Camera &amp; Photos Library (iPhone &amp; iPad, coming soon)</h2>
+          <h2>4. Camera &amp; Photos Library</h2>
           <p>
-            The iPhone and iPad app is not on the App Store yet. When it ships,
-            Dante on iPhone and iPad requests Camera, Microphone, and Photos
-            add-only write permission solely to record presenter-only videos and
-            save finished clips directly to your Photos library. If you open the
-            in-app saved-recordings gallery to preview, trim, or delete
-            Dante-created takes, iOS may request read/write Photos access scoped
-            to managing those clips. Dante never indexes or uploads your Photos
-            library to {SITE.company}.
+            <strong>macOS (optional Framing Preview):</strong> Dante for
+            Creators on Mac requests Camera permission only if you explicitly
+            open the Framing Preview (built-in Mac camera, USB webcam, or iPhone
+            Continuity Camera). Live frames are rendered strictly in memory on
+            your Mac to help you check eye-line and composition — video is never
+            recorded, saved to disk, analyzed in the cloud, or transmitted, and
+            the camera session is released immediately when you hide the preview
+            or dismiss the prompter.
+          </p>
+          <p>
+            <strong>iPhone &amp; iPad (coming soon):</strong> The iPhone and
+            iPad app is not on the App Store yet. When it ships, Dante on iPhone
+            and iPad requests Camera, Microphone, and Photos add-only write
+            permission solely to record presenter-only videos and save finished
+            clips directly to your Photos library. If you open the in-app
+            saved-recordings gallery to preview, trim, or delete Dante-created
+            takes, iOS may request read/write Photos access scoped to managing
+            those clips. Dante never indexes or uploads your Photos library to{' '}
+            {SITE.company}.
           </p>
 
           <h2>5. Local-Network Modes (Browser Monitor, Director Console &amp; OBS)</h2>

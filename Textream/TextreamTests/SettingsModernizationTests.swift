@@ -129,6 +129,12 @@ final class SettingsModernizationTests: XCTestCase {
         let roughCutPaddingResults = SettingsSearchIndex.search("breath pad room tone")
         XCTAssertTrue(roughCutPaddingResults.contains(where: { $0.id == "general.roughCutPadding" && $0.tab == .general }))
 
+        let framingPreviewResults = SettingsSearchIndex.search("continuity camera rule of thirds")
+        XCTAssertTrue(framingPreviewResults.contains(where: { $0.id == "teleprompter.framingPreview" && $0.tab == .teleprompter }))
+
+        let framingPreRollResults = SettingsSearchIndex.search("pre-roll framing obs release")
+        XCTAssertTrue(framingPreRollResults.contains(where: { $0.id == "teleprompter.framingPreRoll" && $0.tab == .teleprompter }))
+
         let noResults = SettingsSearchIndex.search("nonexistent-xyz-token-12345")
         XCTAssertTrue(noResults.isEmpty)
         XCTAssertTrue(SettingsSearchIndex.matchingTabs(for: "nonexistent-xyz-token-12345").isEmpty)
@@ -290,6 +296,14 @@ final class SettingsModernizationTests: XCTestCase {
         settings.rambleLocalLLMEndpoint = "http://192.168.1.44:11434/v1/chat/completions"
         settings.rambleLocalLLMModel = "qwen2.5:7b"
         settings.calibratedBaselineWPM = 176
+        settings.selectedCameraUID = "iphone-16-continuity"
+        settings.framingPreviewShowCrosshair = false
+        settings.framingPreviewShowRuleOfThirds = false
+        settings.framingPreviewMirrored = false
+        settings.framingPreviewDockSide = .leading
+        settings.framingPreviewSizePreset = .expanded
+        settings.framingPreviewAutoCheckOnPreRoll = true
+        settings.framingPreviewAutoHideAfterPreRoll = false
 
         // Verify custom sizes & max OBS port 65535 round-trip across reload before reset
         let reloadedBeforeReset = NotchSettings(defaults: defaults, notifyServices: false)
@@ -315,6 +329,14 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(reloadedBeforeReset.calibratedBaselineWPM, 176)
         XCTAssertEqual(reloadedBeforeReset.appleSynthesisVoiceID, "com.apple.voice.enhanced.en-US.Zoe")
         XCTAssertEqual(reloadedBeforeReset.preferredSynthesisProvider, "apple")
+        XCTAssertEqual(reloadedBeforeReset.selectedCameraUID, "iphone-16-continuity")
+        XCTAssertFalse(reloadedBeforeReset.framingPreviewShowCrosshair)
+        XCTAssertFalse(reloadedBeforeReset.framingPreviewShowRuleOfThirds)
+        XCTAssertFalse(reloadedBeforeReset.framingPreviewMirrored)
+        XCTAssertEqual(reloadedBeforeReset.framingPreviewDockSide, .leading)
+        XCTAssertEqual(reloadedBeforeReset.framingPreviewSizePreset, .expanded)
+        XCTAssertTrue(reloadedBeforeReset.framingPreviewAutoCheckOnPreRoll)
+        XCTAssertFalse(reloadedBeforeReset.framingPreviewAutoHideAfterPreRoll)
 
         settings.resetToDefaults()
 
@@ -394,6 +416,14 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertFalse(settings.rambleLocalLLMAllowLAN)
         XCTAssertEqual(settings.rambleLocalLLMEndpoint, NotchSettings.defaultRambleLocalLLMEndpoint)
         XCTAssertEqual(settings.rambleLocalLLMModel, NotchSettings.defaultRambleLocalLLMModel)
+        XCTAssertEqual(settings.selectedCameraUID, "")
+        XCTAssertTrue(settings.framingPreviewShowCrosshair)
+        XCTAssertTrue(settings.framingPreviewShowRuleOfThirds)
+        XCTAssertTrue(settings.framingPreviewMirrored)
+        XCTAssertEqual(settings.framingPreviewDockSide, .trailing)
+        XCTAssertEqual(settings.framingPreviewSizePreset, .compact)
+        XCTAssertFalse(settings.framingPreviewAutoCheckOnPreRoll)
+        XCTAssertTrue(settings.framingPreviewAutoHideAfterPreRoll)
 
         let reloadedAfterReset = NotchSettings(defaults: defaults, notifyServices: false)
         XCTAssertNil(reloadedAfterReset.calibratedBaselineWPM)

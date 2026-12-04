@@ -383,6 +383,29 @@ class EntitlementAndManifestTests(unittest.TestCase):
             6,
         )
 
+    def test_macos_entitlements_and_pbxproj_declare_camera_framing_preview_access(self):
+        for rel in (
+            "Textream/Textream/Textream.entitlements",
+            "Textream/Textream/Textream-AppStore.entitlements",
+            "Textream/Textream/Textream-DeveloperID.entitlements",
+        ):
+            ent = self._load_plist(rel)
+            self.assertTrue(
+                ent.get("com.apple.security.device.camera"),
+                f"{rel} must enable com.apple.security.device.camera for Continuity Camera & webcam framing preview",
+            )
+
+        pbxproj = (ROOT / "Textream/Textream.xcodeproj/project.pbxproj").read_text()
+        self.assertGreaterEqual(
+            pbxproj.count("INFOPLIST_KEY_NSCameraUsageDescription ="),
+            6,
+            "All 6 macOS app build configurations (Textream + TextreamAppStore × Debug/Release/AppStore) must declare INFOPLIST_KEY_NSCameraUsageDescription",
+        )
+        self.assertGreaterEqual(
+            pbxproj.count("Video is never recorded or transmitted."),
+            6,
+        )
+
     def test_privacy_manifests_remain_valid_plists(self):
         for rel in (
             "Textream/Textream/PrivacyInfo.xcprivacy",

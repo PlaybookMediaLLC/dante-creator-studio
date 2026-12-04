@@ -1232,6 +1232,73 @@ class NotchSettings {
         didSet { defaults.set(rambleLocalLLMModel, forKey: "dante.mac.rambleLocalLLMModel") }
     }
 
+    // MARK: - Inline Camera / Continuity Camera Framing Preview (`#56`)
+
+    /// Selected camera `AVCaptureDevice.uniqueID`; empty string means Automatic (System Preferred / Continuity Camera).
+    var selectedCameraUID: String {
+        didSet {
+            defaults.set(selectedCameraUID, forKey: "dante.mac.selectedCameraUID")
+            if notifyServices && oldValue != selectedCameraUID {
+                let targetUID = selectedCameraUID
+                Task { @MainActor in
+                    let coordinator = MacCameraSessionCoordinator.shared
+                    if coordinator.activeOwner != nil {
+                        coordinator.switchCamera(to: targetUID)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Shows a center eye-line crosshair overlay on the live framing preview (preview-only).
+    var framingPreviewShowCrosshair: Bool {
+        didSet { defaults.set(framingPreviewShowCrosshair, forKey: "dante.mac.framingPreviewShowCrosshair") }
+    }
+
+    /// Shows a 3x3 rule-of-thirds composition grid on the live framing preview (preview-only).
+    var framingPreviewShowRuleOfThirds: Bool {
+        didSet { defaults.set(framingPreviewShowRuleOfThirds, forKey: "dante.mac.framingPreviewShowRuleOfThirds") }
+    }
+
+    /// Mirrors the live framing preview horizontally (preview-only; never flips OBS or recordings).
+    var framingPreviewMirrored: Bool {
+        didSet { defaults.set(framingPreviewMirrored, forKey: "dante.mac.framingPreviewMirrored") }
+    }
+
+    /// Preferred side (`.trailing` / `.leading`) to dock the camera preview beside the teleprompter overlay.
+    var framingPreviewDockSide: CameraPreviewDockSide {
+        didSet {
+            defaults.set(framingPreviewDockSide.rawValue, forKey: "dante.mac.framingPreviewDockSide")
+            if notifyServices {
+                Task { @MainActor in
+                    TextreamService.shared.overlayController.repositionCameraPreviewPanel(resetHysteresis: true)
+                }
+            }
+        }
+    }
+
+    /// Compact vs. Expanded 16:9 size preset for the docked framing preview strip.
+    var framingPreviewSizePreset: CameraPreviewSizePreset {
+        didSet {
+            defaults.set(framingPreviewSizePreset.rawValue, forKey: "dante.mac.framingPreviewSizePreset")
+            if notifyServices {
+                Task { @MainActor in
+                    TextreamService.shared.overlayController.repositionCameraPreviewPanel()
+                }
+            }
+        }
+    }
+
+    /// Opt-in: automatically open the docked framing preview during the pre-roll countdown.
+    var framingPreviewAutoCheckOnPreRoll: Bool {
+        didSet { defaults.set(framingPreviewAutoCheckOnPreRoll, forKey: "dante.mac.framingPreviewAutoCheckOnPreRoll") }
+    }
+
+    /// Automatically hide and release the camera session as soon as pre-roll finishes (avoids OBS/Zoom contention).
+    var framingPreviewAutoHideAfterPreRoll: Bool {
+        didSet { defaults.set(framingPreviewAutoHideAfterPreRoll, forKey: "dante.mac.framingPreviewAutoHideAfterPreRoll") }
+    }
+
     var font: NSFont {
         fontFamilyPreset.font(size: teleprompterFontSize)
     }
@@ -1513,6 +1580,18 @@ class NotchSettings {
         self.rambleLocalLLMAllowLAN = defaults.object(forKey: "dante.mac.rambleLocalLLMAllowLAN") as? Bool ?? false
         self.rambleLocalLLMEndpoint = defaults.string(forKey: "dante.mac.rambleLocalLLMEndpoint") ?? Self.defaultRambleLocalLLMEndpoint
         self.rambleLocalLLMModel = defaults.string(forKey: "dante.mac.rambleLocalLLMModel") ?? Self.defaultRambleLocalLLMModel
+        self.selectedCameraUID = defaults.string(forKey: "dante.mac.selectedCameraUID") ?? ""
+        self.framingPreviewShowCrosshair = defaults.object(forKey: "dante.mac.framingPreviewShowCrosshair") as? Bool ?? true
+        self.framingPreviewShowRuleOfThirds = defaults.object(forKey: "dante.mac.framingPreviewShowRuleOfThirds") as? Bool ?? true
+        self.framingPreviewMirrored = defaults.object(forKey: "dante.mac.framingPreviewMirrored") as? Bool ?? true
+        self.framingPreviewDockSide = CameraPreviewDockSide(
+            rawValue: defaults.string(forKey: "dante.mac.framingPreviewDockSide") ?? ""
+        ) ?? .trailing
+        self.framingPreviewSizePreset = CameraPreviewSizePreset(
+            rawValue: defaults.string(forKey: "dante.mac.framingPreviewSizePreset") ?? ""
+        ) ?? .compact
+        self.framingPreviewAutoCheckOnPreRoll = defaults.object(forKey: "dante.mac.framingPreviewAutoCheckOnPreRoll") as? Bool ?? false
+        self.framingPreviewAutoHideAfterPreRoll = defaults.object(forKey: "dante.mac.framingPreviewAutoHideAfterPreRoll") as? Bool ?? true
     }
 
     static let defaultRambleLocalLLMEndpoint = "http://127.0.0.1:11434"
@@ -1609,5 +1688,13 @@ class NotchSettings {
         rambleLocalLLMAllowLAN = false
         rambleLocalLLMEndpoint = Self.defaultRambleLocalLLMEndpoint
         rambleLocalLLMModel = Self.defaultRambleLocalLLMModel
+        selectedCameraUID = ""
+        framingPreviewShowCrosshair = true
+        framingPreviewShowRuleOfThirds = true
+        framingPreviewMirrored = true
+        framingPreviewDockSide = .trailing
+        framingPreviewSizePreset = .compact
+        framingPreviewAutoCheckOnPreRoll = false
+        framingPreviewAutoHideAfterPreRoll = true
     }
 }
