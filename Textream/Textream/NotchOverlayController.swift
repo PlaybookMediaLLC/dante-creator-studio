@@ -569,7 +569,8 @@ class NotchOverlayController: NSObject {
             obsAnchored: obsAnchored,
             awaitingOBSStart: awaitingOBSStart,
             awaitingPreRoll: preRollDuration.isEnabled,
-            initialMarkerKind: initialMarkerKind
+            initialMarkerKind: initialMarkerKind,
+            localeIdentifier: resolvedSpeechLocale
         )
 
         let screen: NSScreen
@@ -958,7 +959,8 @@ class NotchOverlayController: NSObject {
             targetWPM: takeSession.targetWPM,
             anchorTimestamp: anchorTimestamp,
             obsAnchored: obsAnchored,
-            initialMarkerKind: initialMarkerKind
+            initialMarkerKind: initialMarkerKind,
+            localeIdentifier: takeSession.localeIdentifier
         )
 
         if settings.listeningMode != .classic {

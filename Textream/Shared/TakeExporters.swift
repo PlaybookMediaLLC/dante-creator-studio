@@ -17,12 +17,16 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
     case fcpxml
     case edl
     case premiereCSV
+    case transcriptJSON
+    case transcriptJSONFullTake
+    case premiereTranscriptJSON
     case roughCutFCPXML
     case roughCutFCPXMLKeepRetakes
     case roughCutEDL
 
     static let supportedFrameRates: [Int] = [24, 25, 30, 60]
     static let markerAndCaptionFormats: [TakeExportFormat] = [.srt, .vtt, .fcpxml, .edl, .premiereCSV]
+    static let transcriptFormats: [TakeExportFormat] = [.transcriptJSON, .transcriptJSONFullTake, .premiereTranscriptJSON]
     static let roughCutFormats: [TakeExportFormat] = [.roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL]
 
     static func normalizedFrameRate(_ frameRate: Int) -> Int {
@@ -35,14 +39,27 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
         switch self {
         case .roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL:
             return true
-        case .srt, .vtt, .fcpxml, .edl, .premiereCSV:
+        case .srt, .vtt, .fcpxml, .edl, .premiereCSV,
+             .transcriptJSON, .transcriptJSONFullTake, .premiereTranscriptJSON:
+            return false
+        }
+    }
+
+    var isTranscriptFormat: Bool {
+        switch self {
+        case .transcriptJSON, .transcriptJSONFullTake, .premiereTranscriptJSON:
+            return true
+        case .srt, .vtt, .fcpxml, .edl, .premiereCSV,
+             .roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL:
             return false
         }
     }
 
     var requiresWordTimings: Bool {
         switch self {
-        case .srt, .vtt, .roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL:
+        case .srt, .vtt,
+             .transcriptJSON, .transcriptJSONFullTake, .premiereTranscriptJSON,
+             .roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL:
             return true
         case .fcpxml, .edl, .premiereCSV:
             return false
@@ -56,6 +73,9 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
         case .fcpxml:                    return "Final Cut Pro Markers (.fcpxml)"
         case .edl:                       return "DaVinci Resolve Markers (.edl)"
         case .premiereCSV:               return "Premiere Pro Markers (.csv)"
+        case .transcriptJSON:            return "Transcript JSON — Clean Pass (.json)"
+        case .transcriptJSONFullTake:    return "Transcript JSON — Full Take (.json)"
+        case .premiereTranscriptJSON:    return "Premiere Pro Transcript (.json)"
         case .roughCutFCPXML:            return "Rough Cut Timeline (.fcpxml)"
         case .roughCutFCPXMLKeepRetakes: return "Rough Cut + Disabled Retakes (.fcpxml)"
         case .roughCutEDL:               return "Rough Cut Timeline (.edl)"
@@ -69,6 +89,9 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
         case .fcpxml:                    return "FCPXML"
         case .edl:                       return "EDL"
         case .premiereCSV:               return "CSV"
+        case .transcriptJSON:            return ".JSON"
+        case .transcriptJSONFullTake:    return "Full JSON"
+        case .premiereTranscriptJSON:    return "Premiere JSON"
         case .roughCutFCPXML:            return "Cut XML"
         case .roughCutFCPXMLKeepRetakes: return "Cut XML +R"
         case .roughCutEDL:               return "Cut EDL"
@@ -83,6 +106,8 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
             return "fcpxml"
         case .edl, .roughCutEDL:                        return "edl"
         case .premiereCSV:                              return "csv"
+        case .transcriptJSON, .transcriptJSONFullTake, .premiereTranscriptJSON:
+            return "json"
         }
     }
 
@@ -135,6 +160,12 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
         }
         let variantSuffix: String
         switch self {
+        case .transcriptJSON:
+            variantSuffix = "-Transcript"
+        case .transcriptJSONFullTake:
+            variantSuffix = "-Transcript-FullTake"
+        case .premiereTranscriptJSON:
+            variantSuffix = "-PremiereTranscript"
         case .roughCutFCPXML, .roughCutEDL:
             variantSuffix = "-RoughCut"
         case .roughCutFCPXMLKeepRetakes:
@@ -148,7 +179,8 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
     func render(
         record: TakeTranscriptRecord,
         frameRate: Int = 30,
-        roughCutOptions: RoughCutOptions? = nil
+        roughCutOptions: RoughCutOptions? = nil,
+        transcriptOptions: TranscriptExportOptions? = nil
     ) -> String {
         let safeFPS = Self.normalizedFrameRate(frameRate)
         switch self {
@@ -162,6 +194,15 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
             return NLEMarkerExporter.exportDaVinciEDL(from: record, frameRate: safeFPS)
         case .premiereCSV:
             return NLEMarkerExporter.exportPremiereCSV(from: record, frameRate: safeFPS)
+        case .transcriptJSON:
+            let resolved = (transcriptOptions ?? .default).withMode(.cleanPass)
+            return TranscriptJSONExporter.exportWordAlignedJSON(from: record, options: resolved)
+        case .transcriptJSONFullTake:
+            let resolved = (transcriptOptions ?? .default).withMode(.fullTake)
+            return TranscriptJSONExporter.exportWordAlignedJSON(from: record, options: resolved)
+        case .premiereTranscriptJSON:
+            let resolved = (transcriptOptions ?? .default).withMode(.cleanPass)
+            return TranscriptJSONExporter.exportPremiereProJSON(from: record, options: resolved)
         case .roughCutFCPXML:
             let base = roughCutOptions ?? .default
             let resolved = RoughCutOptions(
@@ -183,6 +224,36 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
         case .roughCutEDL:
             let resolved = roughCutOptions ?? .default
             return RoughCutBuilder.exportEDL(from: record, options: resolved, frameRate: safeFPS)
+        }
+    }
+
+    /// Direct UTF-8 `Data` renderer avoiding `Data -> String -> Data` copies on large JSON transcript exports.
+    func renderData(
+        record: TakeTranscriptRecord,
+        frameRate: Int = 30,
+        roughCutOptions: RoughCutOptions? = nil,
+        transcriptOptions: TranscriptExportOptions? = nil
+    ) -> Data {
+        switch self {
+        case .transcriptJSON:
+            let resolved = (transcriptOptions ?? .default).withMode(.cleanPass)
+            return TranscriptJSONExporter.renderWordAlignedUTF8Data(from: record, options: resolved)
+        case .transcriptJSONFullTake:
+            let resolved = (transcriptOptions ?? .default).withMode(.fullTake)
+            return TranscriptJSONExporter.renderWordAlignedUTF8Data(from: record, options: resolved)
+        case .premiereTranscriptJSON:
+            let resolved = (transcriptOptions ?? .default).withMode(.cleanPass)
+            return TranscriptJSONExporter.renderPremiereProUTF8Data(from: record, options: resolved)
+        case .srt, .vtt, .fcpxml, .edl, .premiereCSV,
+             .roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL:
+            return Data(
+                render(
+                    record: record,
+                    frameRate: frameRate,
+                    roughCutOptions: roughCutOptions,
+                    transcriptOptions: transcriptOptions
+                ).utf8
+            )
         }
     }
 }
@@ -1508,6 +1579,7 @@ nonisolated struct TakeSidecarPersistence: Sendable {
         format: TakeExportFormat,
         frameRate: Int = 30,
         roughCutOptions: RoughCutOptions? = nil,
+        transcriptOptions: TranscriptExportOptions? = nil,
         rootDirectory: URL? = nil
     ) -> URL? {
         let filename = format.suggestedFilename(baseTitle: record.scriptTitle)
@@ -1526,8 +1598,12 @@ nonisolated struct TakeSidecarPersistence: Sendable {
                 attributes: [.posixPermissions: 0o700]
             )
             let destination = exportDir.appendingPathComponent(filename)
-            let content = format.render(record: record, frameRate: frameRate, roughCutOptions: roughCutOptions)
-            let data = Data(content.utf8)
+            let data = format.renderData(
+                record: record,
+                frameRate: frameRate,
+                roughCutOptions: roughCutOptions,
+                transcriptOptions: transcriptOptions
+            )
             #if os(iOS)
             try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             #else

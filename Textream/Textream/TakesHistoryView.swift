@@ -623,6 +623,47 @@ struct TakesHistoryView: View {
             Spacer(minLength: 4)
 
             Menu {
+                ForEach(TakeExportFormat.transcriptFormats) { format in
+                    Button(format.label) {
+                        if let record = store.loadRecord(for: entry.id) {
+                            onRequestExport(
+                                record,
+                                format,
+                                settings.takeExportFrameRate,
+                                exportBaseTitle,
+                                takeNumber
+                            )
+                        } else {
+                            store.refreshSidecarAvailability()
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text("JSON")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 7.5, weight: .bold))
+                }
+                .foregroundStyle(palette.textPrimary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3.5)
+                .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("Export Take \(takeNumber) Transcript JSON")
+            .accessibilityHint("Choose Clean Pass JSON, Full Take JSON, or Premiere Pro Static Transcript JSON")
+            .help("Export exact-spelling word-aligned transcript (.json)")
+
+            Menu {
                 ForEach(TakeExportFormat.roughCutFormats) { format in
                     Button(format.label) {
                         if let record = store.loadRecord(for: entry.id) {

@@ -472,7 +472,9 @@ final class PromptSessionController {
         timelineRecorder.makeRecord(
             at: nowClock(),
             scriptTitle: activeScene?.title ?? configuration.scriptTitle,
-            targetWPM: configuration.targetWPM
+            targetWPM: configuration.targetWPM,
+            scriptID: configuration.scriptID,
+            localeIdentifier: configuration.speechLocaleIdentifier
         )
     }
 

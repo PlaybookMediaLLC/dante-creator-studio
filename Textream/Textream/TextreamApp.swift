@@ -518,6 +518,15 @@ struct TextreamApp: App {
 
                     Divider()
 
+                    ForEach(TakeExportFormat.transcriptFormats) { format in
+                        Button(format.label) {
+                            service.exportLastTake(format: format)
+                        }
+                        .disabled(!format.isEnabled(hasCaptions: hasCaptions, hasMarkers: hasMarkers))
+                    }
+
+                    Divider()
+
                     ForEach(TakeExportFormat.roughCutFormats) { format in
                         Button(format.label) {
                             service.exportLastTake(format: format)

@@ -133,6 +133,8 @@ nonisolated enum KineticCaptionPlanner {
         var nextGlobalWordIndex = 0
         var totalDuration: Double = 0
 
+        var stitchedLocaleIdentifier: String? = nil
+
         for (segIdx, segment) in segments.enumerated() {
             let segStart = segment.timelineStartSeconds
             let segDuration = segment.durationSeconds
@@ -152,9 +154,12 @@ nonisolated enum KineticCaptionPlanner {
             }
 
             let segmentWordOffset = nextGlobalWordIndex
-            let resolvedWords: [(text: String, start: Double, end: Double)]
+            let resolvedWords: [(text: String, start: Double, end: Double, speaker: String?, confidence: Double?)]
 
             if let record = segment.transcriptRecord {
+                if stitchedLocaleIdentifier == nil, let loc = record.localeIdentifier {
+                    stitchedLocaleIdentifier = loc
+                }
                 let cleanTimings = record.resolvedWordTimings(cleanPassOnly: true)
                 if !cleanTimings.isEmpty {
                     resolvedWords = cleanTimings.compactMap { sample in
@@ -166,14 +171,14 @@ nonisolated enum KineticCaptionPlanner {
                         let rawLocalEnd = sample.endSeconds.isFinite ? sample.endSeconds : localStart + minimumWordDuration
                         let localEnd = min(segDuration, max(localStart + minimumWordDuration, rawLocalEnd))
                         guard localEnd > localStart else { return nil }
-                        return (cleanText, segStart + localStart, segStart + localEnd)
+                        return (cleanText, segStart + localStart, segStart + localEnd, sample.speaker, sample.confidence)
                     }
                 } else {
                     resolvedWords = distributeFallbackWords(
                         spokenText: segment.spokenText,
                         segStart: segStart,
                         segDuration: segDuration
-                    )
+                    ).map { ($0.text, $0.start, $0.end, nil, nil) }
                 }
 
                 // Shift non-start markers from the recorded take into stitched timeline space.
@@ -193,7 +198,7 @@ nonisolated enum KineticCaptionPlanner {
                     spokenText: segment.spokenText,
                     segStart: segStart,
                     segDuration: segDuration
-                )
+                ).map { ($0.text, $0.start, $0.end, nil, nil) }
             }
 
             for item in resolvedWords {
@@ -203,7 +208,9 @@ nonisolated enum KineticCaptionPlanner {
                         text: item.text,
                         startSeconds: item.start,
                         endSeconds: item.end,
-                        passIndex: 0
+                        passIndex: 0,
+                        speaker: item.speaker,
+                        confidence: item.confidence
                     )
                 )
                 nextGlobalWordIndex += 1
@@ -320,7 +327,8 @@ nonisolated enum KineticCaptionPlanner {
             targetWPM: ScriptMetrics.clampedWPM(targetWPM),
             wordTimings: stitchedSamples,
             markers: stitchedMarkers,
-            scriptID: scriptID
+            scriptID: scriptID,
+            localeIdentifier: stitchedLocaleIdentifier
         )
 
         return KineticCaptionPlan(
