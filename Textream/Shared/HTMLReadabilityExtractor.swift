@@ -442,6 +442,7 @@ nonisolated enum HTMLReadabilityExtractor {
         var scriptTagCount = 0
         var bodyTextSample = ""
         var bodyTailChunks: [String] = []
+        var bodyTailHead = 0
         var bodyTailBytes = 0
         var inBody = false
         var hiddenDepth = 0
@@ -476,8 +477,13 @@ nonisolated enum HTMLReadabilityExtractor {
                     : decoded
                 bodyTailChunks.append(tailSlice)
                 bodyTailBytes += tailSlice.utf8.count
-                while bodyTailBytes > 4_096 && bodyTailChunks.count > 1 {
-                    bodyTailBytes -= bodyTailChunks.removeFirst().utf8.count
+                while bodyTailBytes > 4_096 && (bodyTailChunks.count - bodyTailHead) > 1 {
+                    bodyTailBytes -= bodyTailChunks[bodyTailHead].utf8.count
+                    bodyTailHead += 1
+                }
+                if bodyTailHead >= 512 && bodyTailHead * 2 >= bodyTailChunks.count {
+                    bodyTailChunks.removeFirst(bodyTailHead)
+                    bodyTailHead = 0
                 }
             }
 
@@ -881,7 +887,7 @@ nonisolated enum HTMLReadabilityExtractor {
             hasSPAShellRoot: hasSPAShellRoot,
             scriptTagCount: scriptTagCount,
             bodyTextSample: bodyTextSample,
-            bodyTailSample: bodyTailChunks.joined(separator: " ")
+            bodyTailSample: bodyTailChunks[bodyTailHead...].joined(separator: " ")
         )
     }
 
@@ -1251,11 +1257,12 @@ nonisolated enum HTMLReadabilityExtractor {
             let nextInsideBQ = item.insideBlockquote || isBQ
             if let tag = node.tagName {
                 let shouldScoreBlockquote = isBQ && !item.insideBlockquote
-                if tag == "p" || shouldScoreBlockquote || tag == "li" || isTextHeavyDivOrCell(idx: idx, nodes: nodes, isPruned: isPruned) {
+                let isScorableFigcaption = tag == "figcaption"
+                if tag == "p" || shouldScoreBlockquote || tag == "li" || isScorableFigcaption || isTextHeavyDivOrCell(idx: idx, nodes: nodes, isPruned: isPruned) {
                     // Bound visible-text extraction to 2,048 chars during scoring to prevent O(depth * N) amplification (`SEC-M3`).
                     let text = directVisibleText(of: idx, nodes: nodes, isPruned: isPruned, maxChars: 2_048)
                     let trimmedLen = text.count
-                    if trimmedLen >= 25 {
+                    if trimmedLen >= 25 && (!isScorableFigcaption || !looksLikePhotoCreditCaption(text)) {
                         let commas = text.reduce(0) { $0 + (($1 == "," || $1 == "、" || $1 == "，" || $1 == ";") ? 1 : 0) }
                         let baseScore = 1.0 + Double(commas) + min(Double(trimmedLen) / 100.0, 3.0)
                         // Propagate up 4 ancestor levels (`p -> td -> tr -> tbody -> table`, `COR-4`).
@@ -1577,7 +1584,7 @@ nonisolated enum HTMLReadabilityExtractor {
            nodes[parent].tagName == "tr",
            nodes[parent].parent >= 0 {
             let tableParent = nodes[parent].parent
-            let threshold = max(2.0, winnerRawScore * 0.20)
+            let threshold = max(0.5, winnerRawScore * 0.15)
             var qualifyingRows: [Int] = []
             for siblingRow in nodes[tableParent].children {
                 guard !isPruned[siblingRow], nodes[siblingRow].tagName == "tr" else { continue }
@@ -1585,8 +1592,10 @@ nonisolated enum HTMLReadabilityExtractor {
                     qualifyingRows.append(siblingRow)
                     continue
                 }
+                guard stats[siblingRow].linkDensity < 0.45 else { continue }
                 let rowScore = max(scores[siblingRow] ?? 0, nodes[siblingRow].children.compactMap({ scores[$0] }).max() ?? 0)
-                if rowScore >= threshold && stats[siblingRow].linkDensity < 0.45 && stats[siblingRow].textChars >= 40 {
+                if (rowScore >= threshold && stats[siblingRow].textChars >= 25)
+                    || containsNonPrunedHeading(root: siblingRow, nodes: nodes, isPruned: isPruned) {
                     qualifyingRows.append(siblingRow)
                 }
             }
@@ -1612,6 +1621,29 @@ nonisolated enum HTMLReadabilityExtractor {
         }
 
         return [winner]
+    }
+
+    private static func containsNonPrunedHeading(
+        root: Int,
+        nodes: [DOMNode],
+        isPruned: [Bool]
+    ) -> Bool {
+        var stack: [Int] = nodes[root].children
+        var visited = 0
+        while let idx = stack.popLast(), visited < 128 {
+            visited += 1
+            if isPruned[idx] { continue }
+            if let tag = nodes[idx].tagName {
+                if tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6" {
+                    return true
+                }
+                if tag == "table" { continue }
+            }
+            for child in nodes[idx].children {
+                stack.append(child)
+            }
+        }
+        return false
     }
 
     // MARK: - Block Extraction & Inline Styled Emission (`COR-4`, `COR-8`)
@@ -1970,6 +2002,9 @@ nonisolated enum HTMLReadabilityExtractor {
         var i = 0
         var inInlineCode = false
         var inCodeFence = false
+        // Memoize EOF misses so repeated unclosed `<script>` or unterminated `<script ` cannot trigger O(n^2) scans (`SEC-NEW-B1`).
+        var missingClosingTags: Set<String> = []
+        var hasNoClosingAngleBracket = false
 
         while i < n {
             // Respect Markdown fenced code blocks (```) and inline backticks (`<script>`).
@@ -1991,9 +2026,14 @@ nonisolated enum HTMLReadabilityExtractor {
                 inInlineCode = false
             }
 
-            if !inCodeFence && !inInlineCode && bytes[i] == 0x3C /* '<' */ {
-                if let tag = matchRawTagOpener(bytes: bytes, at: i, names: ["script", "style"]) {
-                    if tag.selfClosing {
+            if !inCodeFence && !inInlineCode && !hasNoClosingAngleBracket && bytes[i] == 0x3C /* '<' */ {
+                if let tag = matchRawTagOpener(
+                    bytes: bytes,
+                    at: i,
+                    names: ["script", "style"],
+                    hasNoClosingAngleBracket: &hasNoClosingAngleBracket
+                ) {
+                    if tag.selfClosing || missingClosingTags.contains(tag.name) {
                         i = tag.afterOpenOffset
                         continue
                     }
@@ -2001,6 +2041,7 @@ nonisolated enum HTMLReadabilityExtractor {
                         i = closePos.afterCloseOffset
                         continue
                     } else {
+                        missingClosingTags.insert(tag.name)
                         i = tag.afterOpenOffset
                         continue
                     }
@@ -2012,7 +2053,12 @@ nonisolated enum HTMLReadabilityExtractor {
         return String(decoding: out, as: UTF8.self)
     }
 
-    private static func matchRawTagOpener(bytes: [UInt8], at start: Int, names: [String]) -> (name: String, afterOpenOffset: Int, selfClosing: Bool)? {
+    private static func matchRawTagOpener(
+        bytes: [UInt8],
+        at start: Int,
+        names: [String],
+        hasNoClosingAngleBracket: inout Bool
+    ) -> (name: String, afterOpenOffset: Int, selfClosing: Bool)? {
         let n = bytes.count
         for name in names {
             let target = Array(name.utf8)
@@ -2028,7 +2074,10 @@ nonisolated enum HTMLReadabilityExtractor {
                 if bytes[after] == 0x3E || isASCIIWhitespace(bytes[after]) || bytes[after] == 0x2F {
                     var j = after
                     while j < n && bytes[j] != 0x3E { j += 1 }
-                    guard j < n else { return nil }
+                    guard j < n else {
+                        hasNoClosingAngleBracket = true
+                        return nil
+                    }
                     let selfClosing = j > after && bytes[j - 1] == 0x2F
                     return (name, j + 1, selfClosing)
                 }

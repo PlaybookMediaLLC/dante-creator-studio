@@ -1365,9 +1365,9 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
             let blockedEncodings: Set<CFStringEncoding> = [
                 CFStringConvertIANACharSetNameToEncoding("utf-7" as CFString),
                 CFStringConvertIANACharSetNameToEncoding("utf-7-imap" as CFString),
-                CFStringEncoding(kCFStringEncodingUTF32),
-                CFStringEncoding(kCFStringEncodingUTF32BE),
-                CFStringEncoding(kCFStringEncodingUTF32LE),
+                CFStringBuiltInEncodings.UTF32.rawValue,
+                CFStringBuiltInEncodings.UTF32BE.rawValue,
+                CFStringBuiltInEncodings.UTF32LE.rawValue,
             ]
             if blockedEncodings.contains(cfEncoding) {
                 return nil
@@ -1717,16 +1717,24 @@ nonisolated final class URLSessionWebArticleFetcher: WebArticleFetching, Sendabl
             //    any HTTP status, redirect, 403/503 snippet, or error so rebound private IPs cannot
             //    leak internal status codes or act as a port/HTTP oracle (`SEC-B1`, `SEC-B2`).
             if !allowEmptyRemoteAddressMetricsForTesting {
-                if snapshot.sawNonProxyLoad {
-                    for remoteOpt in snapshot.directAddresses {
-                        guard let remote = remoteOpt, WebURLValidator.isPublicIPString(remote) else {
+                // 2a. Any observed direct remoteAddress MUST be a verified public IP — even on TCP/TLS errors.
+                var verifiedDirectPublicIP = false
+                for remoteOpt in snapshot.directAddresses {
+                    if let remote = remoteOpt {
+                        guard WebURLValidator.isPublicIPString(remote) else {
                             snapshot.cont.resume(throwing: URLImportError.privateOrBlockedHost)
                             return
                         }
+                        verifiedDirectPublicIP = true
                     }
-                } else if snapshot.response != nil || snapshot.forcedError != nil {
-                    // Require confirmed static proxy usage when no verified direct public remoteAddress exists.
-                    guard usesSystemProxy && snapshot.sawProxyLoad else {
+                }
+                // 2b. Whenever any HTTP response, redirect, header-abort, or non-error completion occurred,
+                //     require either a verified public direct IP or confirmed static-proxy routing.
+                //     Pre-connect CFNetwork transport errors (`response == nil && forcedError == nil && error != nil`
+                //     with `remoteAddress == nil`) fall through to `mapURLError` (`.timedOut` / `.offlineOrDNSFailure`).
+                if snapshot.response != nil || snapshot.forcedError != nil || error == nil {
+                    let verifiedViaStaticProxy = usesSystemProxy && snapshot.sawProxyLoad && !snapshot.sawNonProxyLoad
+                    guard verifiedDirectPublicIP || verifiedViaStaticProxy else {
                         snapshot.cont.resume(throwing: URLImportError.privateOrBlockedHost)
                         return
                     }

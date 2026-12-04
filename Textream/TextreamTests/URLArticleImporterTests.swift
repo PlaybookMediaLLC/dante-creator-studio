@@ -1239,21 +1239,53 @@ final class URLArticleImporterTests: XCTestCase {
             options: URLScriptImportOptions(mode: .cleanFullText, splitOnHeadings: true)
         )
         let combined = result.pages.joined(separator: "\n")
+        XCTAssertTrue(combined.contains("Opening Beat"))
         XCTAssertTrue(combined.contains("concrete visual promise"))
         XCTAssertTrue(combined.contains("three concise stories"))
         XCTAssertTrue(combined.contains("natural eye level"))
         XCTAssertFalse(article.isLikelyTruncatedByPaywall)
+
+        let unsplit = try URLArticleScriptConverter.convert(
+            article,
+            options: URLScriptImportOptions(mode: .cleanFullText, splitOnHeadings: false)
+        )
+        XCTAssertEqual(unsplit.pages.count, 1)
+        XCTAssertTrue(unsplit.pages[0].contains("concrete visual promise"))
+        XCTAssertTrue(unsplit.pages[0].contains("three concise stories"))
     }
 
     @MainActor
     func testLinearTimeAdversarialStressTalkingPointsCapAndViewModelCancelCleanup() async throws {
         // 1. O(n) stress on ScriptImporter.parseMarkdown (`unwrapMarkdownLinks` + `restoreEscapedTokens`)
         let linkStress = String(repeating: "[label](unclosed ", count: 5_000) + "Final clean spoken line."
+        let bracketStress = String(repeating: "[", count: 20_000) + "]x]( Final clean bracket line."
         let escapeStress = String(repeating: "\\*", count: 5_000) + " Clean spoken text."
-        let parsedLinks = try ScriptImporter.parseMarkdown(linkStress)
-        XCTAssertFalse(parsedLinks.pages.isEmpty)
-        let parsedEscapes = try ScriptImporter.parseMarkdown(escapeStress)
-        XCTAssertFalse(parsedEscapes.pages.isEmpty)
+        let puaEscapeStress = String(repeating: "\u{E000}", count: 20_000) + "\\* Clean PUA escape line."
+        XCTAssertFalse(try ScriptImporter.parseMarkdown(linkStress).pages.isEmpty)
+        XCTAssertFalse(try ScriptImporter.parseMarkdown(bracketStress).pages.isEmpty)
+        XCTAssertFalse(try ScriptImporter.parseMarkdown(escapeStress).pages.isEmpty)
+        XCTAssertFalse(try ScriptImporter.parseMarkdown(puaEscapeStress).pages.isEmpty)
+
+        // 1b. O(n) stress on `HTMLReadabilityExtractor.stripRawHTMLScriptAndStyle` (`<script>` & `<script ` floods)
+        let unclosedScriptFlood = "# Script Flood\n\n" + String(repeating: "<script>", count: 20_000) + "\n\nClean spoken body text with enough words to extract cleanly."
+        let unclosedScriptDoc = FetchedWebDocument(
+            finalURL: try XCTUnwrap(URL(string: "https://example.com/script-flood.md")),
+            displayHost: "example.com",
+            contentKind: .markdown,
+            text: unclosedScriptFlood
+        )
+        let scriptFloodArticle = try HTMLReadabilityExtractor.extract(from: unclosedScriptDoc)
+        XCTAssertEqual(scriptFloodArticle.title, "Script Flood")
+
+        let unterminatedOpenerFlood = "# Opener Flood\n\n" + String(repeating: "<script ", count: 20_000) + "\n\nClean spoken body text with enough words to extract cleanly."
+        let unterminatedOpenerDoc = FetchedWebDocument(
+            finalURL: try XCTUnwrap(URL(string: "https://example.com/opener-flood.md")),
+            displayHost: "example.com",
+            contentKind: .markdown,
+            text: unterminatedOpenerFlood
+        )
+        let openerFloodArticle = try HTMLReadabilityExtractor.extract(from: unterminatedOpenerDoc)
+        XCTAssertEqual(openerFloodArticle.title, "Opener Flood")
 
         // 2. O(n) stress on `stripLeadingMarkdownBlockPrefix` (`"> "` x 20k) + nested blockquotes + 24-card Talking Points cap + Jaccard dedup
         let quotePrefix = String(repeating: "> ", count: 20_000) + "Spoken insight survives deep quote stripping cleanly."
