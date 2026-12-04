@@ -20,13 +20,50 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
 
     public static let canonicalSampleRateHz: Int = 24_000
     public static let defaultRenderTimeoutSeconds: TimeInterval = 12.0
+    public static let maxMarkersPerUtterance: Int = 8_192
+
+    public struct RawNativeMarker: Equatable, Sendable {
+        public let byteSampleOffset: Int
+        public let utf16Location: Int
+        public let utf16Length: Int
+
+        public init(byteSampleOffset: Int, utf16Location: Int, utf16Length: Int) {
+            self.byteSampleOffset = byteSampleOffset
+            self.utf16Location = utf16Location
+            self.utf16Length = utf16Length
+        }
+    }
+
+    public struct NativeBufferByteSegment: Equatable, Sendable {
+        public let sourceByteStart: Int
+        public let sourceByteEnd: Int
+        public let canonicalSampleStart: Int
+        public let canonicalSampleEnd: Int
+
+        public init(
+            sourceByteStart: Int,
+            sourceByteEnd: Int,
+            canonicalSampleStart: Int,
+            canonicalSampleEnd: Int
+        ) {
+            self.sourceByteStart = sourceByteStart
+            self.sourceByteEnd = sourceByteEnd
+            self.canonicalSampleStart = canonicalSampleStart
+            self.canonicalSampleEnd = canonicalSampleEnd
+        }
+    }
+
+    private struct RenderedUtterancePayload: Sendable {
+        let samples: [Float]
+        let wordMarkers: [SpeechWordMarker]
+    }
 
     private final class ActiveRenderHandle: @unchecked Sendable {
-        private let stateLock = OSAllocatedUnfairLock<(finished: Bool, continuation: CheckedContinuation<[Float], Error>?, timeoutTask: Task<Void, Never>?)>(
+        private let stateLock = OSAllocatedUnfairLock<(finished: Bool, continuation: CheckedContinuation<RenderedUtterancePayload, Error>?, timeoutTask: Task<Void, Never>?)>(
             initialState: (false, nil, nil)
         )
 
-        func attach(continuation: CheckedContinuation<[Float], Error>, timeoutTask: Task<Void, Never>) {
+        func attach(continuation: CheckedContinuation<RenderedUtterancePayload, Error>, timeoutTask: Task<Void, Never>) {
             let earlyCancel = stateLock.withLock { st -> Bool in
                 if st.finished { return true }
                 st.continuation = continuation
@@ -39,8 +76,8 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
             }
         }
 
-        func finish(_ result: Result<[Float], Error>) {
-            let extracted = stateLock.withLock { st -> (CheckedContinuation<[Float], Error>?, Task<Void, Never>?) in
+        func finish(_ result: Result<RenderedUtterancePayload, Error>) {
+            let extracted = stateLock.withLock { st -> (CheckedContinuation<RenderedUtterancePayload, Error>?, Task<Void, Never>?) in
                 guard !st.finished else { return (nil, nil) }
                 st.finished = true
                 let cont = st.continuation
@@ -52,7 +89,7 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
             extracted.1?.cancel()
             if let cont = extracted.0 {
                 switch result {
-                case .success(let samples): cont.resume(returning: samples)
+                case .success(let payload): cont.resume(returning: payload)
                 case .failure(let error): cont.resume(throwing: error)
                 }
             }
@@ -102,7 +139,8 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
     }
 
     public func capabilities() async -> SpeechSynthesisCapabilities {
-        let locales = Array(Set(AVSpeechSynthesisVoice.speechVoices().map(\.language))).sorted()
+        let voices = await AppleVoiceCatalogStore.shared.voices()
+        let locales = Array(Set(voices.map(\.localeIdentifier))).sorted()
         return SpeechSynthesisCapabilities(
             providerID: .appleSystemSpeech,
             supportedLocales: locales.isEmpty ? ["en-US"] : locales,
@@ -138,25 +176,28 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
                 throw SpeechSynthesisError.cancelled
             }
             let utterance = Self.buildUtterance(for: request)
-            let samples = try await self.renderPCM(utterance: utterance, requestID: request.id)
+            let spokenNormalizedText = utterance.attributedSpeechString.string
+            let resolvedVoiceID = utterance.voice?.identifier ?? request.voiceID
+            let payload = try await self.renderPCM(utterance: utterance, requestID: request.id)
             let chunk = SpeechSynthesisChunk(
                 requestID: request.id,
                 chunkIndex: 0,
-                pcmSamples: samples,
+                pcmSamples: payload.samples,
                 sampleRateHz: Self.canonicalSampleRateHz,
-                normalizedText: trimmed,
+                normalizedText: spokenNormalizedText.isEmpty ? trimmed : spokenNormalizedText,
                 phonemes: nil,
                 droppedLeadingSilenceFrames: 0,
                 timingProvenance: .segmentEstimated,
-                isFinal: true
+                isFinal: true,
+                wordMarkers: payload.wordMarkers
             )
             return SpeechSynthesisResult(
-                pcmSamples: samples,
+                pcmSamples: payload.samples,
                 sampleRateHz: Self.canonicalSampleRateHz,
                 channelCount: 1,
                 provider: .appleSystemSpeech,
-                modelRevision: "apple-avspeech-system",
-                voiceID: request.voiceID,
+                modelRevision: "apple-avspeech-system-v2",
+                voiceID: resolvedVoiceID,
                 chunks: [chunk],
                 timingProvenance: .segmentEstimated
             )
@@ -305,16 +346,17 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
             utterance = AVSpeechUtterance(attributedString: attributed)
         }
 
-        if !request.voiceID.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: request.voiceID) {
-            utterance.voice = voice
-        } else if let localeVoice = AVSpeechSynthesisVoice(language: request.localeIdentifier) {
-            utterance.voice = localeVoice
-        } else {
-            utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
-        }
+        utterance.voice = SpeechVoiceCatalog.bestAppleVoice(
+            preferredIdentifier: request.voiceID.isEmpty ? nil : request.voiceID,
+            localeIdentifier: request.localeIdentifier
+        )
 
-        let mappedRate = Float(AVSpeechUtteranceDefaultSpeechRate) * Float(request.speakingRate)
-        utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, mappedRate))
+        utterance.rate = SpeechRateCalibration.appleUtteranceRate(
+            forSpeakingRate: request.speakingRate,
+            minRate: AVSpeechUtteranceMinimumSpeechRate,
+            defaultRate: AVSpeechUtteranceDefaultSpeechRate,
+            maxRate: AVSpeechUtteranceMaximumSpeechRate
+        )
         return utterance
     }
 
@@ -496,16 +538,75 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
         )
     }
 
-    // MARK: - Offline PCM Rendering via AVSpeechSynthesizer.write(_:toBufferCallback:)
+    // MARK: - Native Marker Interpolation & Offline PCM Rendering
 
-    private func renderPCM(utterance: AVSpeechUtterance, requestID: UUID) async throws -> [Float] {
+    /// Maps native `AVSpeechSynthesisMarker.byteSampleOffset` coordinates into canonical 24 kHz
+    /// sample offsets using the recorded per-buffer byte→canonical-sample interpolation table.
+    public static func mapNativeMarkersToCanonical(
+        _ rawMarkers: [RawNativeMarker],
+        bufferSegments: [NativeBufferByteSegment],
+        totalCanonicalSamples: Int
+    ) -> [SpeechWordMarker] {
+        guard !rawMarkers.isEmpty, !bufferSegments.isEmpty, totalCanonicalSamples > 0 else {
+            return []
+        }
+        var resolved: [SpeechWordMarker] = []
+        resolved.reserveCapacity(rawMarkers.count)
+
+        for marker in rawMarkers {
+            guard marker.utf16Location >= 0, marker.utf16Length > 0 else { continue }
+            let byteOffset = max(0, marker.byteSampleOffset)
+            let canonicalSample: Int
+            if byteOffset <= bufferSegments[0].sourceByteStart {
+                canonicalSample = bufferSegments[0].canonicalSampleStart
+            } else if byteOffset >= bufferSegments[bufferSegments.count - 1].sourceByteEnd {
+                canonicalSample = bufferSegments[bufferSegments.count - 1].canonicalSampleEnd
+            } else {
+                var lo = 0
+                var hi = bufferSegments.count - 1
+                var matchIndex = 0
+                while lo <= hi {
+                    let mid = (lo + hi) >> 1
+                    let seg = bufferSegments[mid]
+                    if byteOffset < seg.sourceByteStart {
+                        hi = mid - 1
+                    } else if byteOffset > seg.sourceByteEnd {
+                        lo = mid + 1
+                    } else {
+                        matchIndex = mid
+                        break
+                    }
+                    matchIndex = min(bufferSegments.count - 1, max(0, lo))
+                }
+                let seg = bufferSegments[matchIndex]
+                let spanBytes = max(1, seg.sourceByteEnd - seg.sourceByteStart)
+                let clampedDelta = min(spanBytes, max(0, byteOffset - seg.sourceByteStart))
+                let fraction = Double(clampedDelta) / Double(spanBytes)
+                let sampleSpan = max(0, seg.canonicalSampleEnd - seg.canonicalSampleStart)
+                canonicalSample = seg.canonicalSampleStart + Int((fraction * Double(sampleSpan)).rounded())
+            }
+            resolved.append(
+                SpeechWordMarker(
+                    canonicalSampleOffset: min(totalCanonicalSamples, max(0, canonicalSample)),
+                    utf16Location: marker.utf16Location,
+                    utf16Length: marker.utf16Length
+                )
+            )
+        }
+        return resolved
+    }
+
+    private func renderPCM(utterance: AVSpeechUtterance, requestID: UUID) async throws -> RenderedUtterancePayload {
         let handle = ActiveRenderHandle()
         let timeoutSec = renderTimeoutSeconds
 
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[Float], Error>) in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RenderedUtterancePayload, Error>) in
                 final class RenderAccumulator: @unchecked Sendable {
                     var samples: [Float] = []
+                    var rawMarkers: [RawNativeMarker] = []
+                    var bufferSegments: [NativeBufferByteSegment] = []
+                    var cumulativeSourceBytes: Int = 0
                     var converter: AVAudioConverter?
                     var sourceFormat: AVAudioFormat?
                 }
@@ -543,49 +644,107 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
                     return
                 }
 
-                synth.write(utterance) { [weak self] buffer in
-                    guard let self else {
-                        handle.finish(.failure(SpeechSynthesisError.cancelled))
-                        return
-                    }
-                    let stillValid = self.lock.withLock { st in
-                        st.generation == generation && st.activeRequestID == requestID
-                    }
-                    guard stillValid else {
-                        handle.finish(.failure(SpeechSynthesisError.cancelled))
-                        return
-                    }
-
-                    guard let pcm = buffer as? AVAudioPCMBuffer else {
-                        handle.finish(.failure(SpeechSynthesisError.audioConversionFailed("Non-PCM buffer returned by AVSpeechSynthesizer.")))
-                        return
-                    }
-
-                    if pcm.frameLength == 0 {
-                        let collected = accumulator.withLockUnchecked { $0.samples }
-                        self.clearRenderHandleIfCurrent(requestID: requestID, generation: generation)
-                        if collected.isEmpty {
-                            handle.finish(.failure(SpeechSynthesisError.audioConversionFailed("AVSpeechSynthesizer produced 0 audio frames.")))
-                        } else {
-                            handle.finish(.success(collected))
+                synth.write(
+                    utterance,
+                    toBufferCallback: { [weak self] buffer in
+                        guard let self else {
+                            handle.finish(.failure(SpeechSynthesisError.cancelled))
+                            return
                         }
-                        return
-                    }
+                        let stillValid = self.lock.withLock { st in
+                            st.generation == generation && st.activeRequestID == requestID
+                        }
+                        guard stillValid else {
+                            handle.finish(.failure(SpeechSynthesisError.cancelled))
+                            return
+                        }
 
-                    do {
-                        try accumulator.withLockUnchecked { acc in
-                            let normalized = try Self.normalizeToCanonicalMonoFloat32(
-                                pcm,
-                                cachedConverter: &acc.converter,
-                                cachedSourceFormat: &acc.sourceFormat
+                        guard let pcm = buffer as? AVAudioPCMBuffer else {
+                            handle.finish(.failure(SpeechSynthesisError.audioConversionFailed("Non-PCM buffer returned by AVSpeechSynthesizer.")))
+                            return
+                        }
+
+                        if pcm.frameLength == 0 {
+                            let (collected, rawMarkers, segments) = accumulator.withLockUnchecked { acc in
+                                (acc.samples, acc.rawMarkers, acc.bufferSegments)
+                            }
+                            self.clearRenderHandleIfCurrent(requestID: requestID, generation: generation)
+                            if collected.isEmpty {
+                                handle.finish(.failure(SpeechSynthesisError.audioConversionFailed("AVSpeechSynthesizer produced 0 audio frames.")))
+                            } else {
+                                let resolvedMarkers = Self.mapNativeMarkersToCanonical(
+                                    rawMarkers,
+                                    bufferSegments: segments,
+                                    totalCanonicalSamples: collected.count
+                                )
+                                handle.finish(.success(RenderedUtterancePayload(samples: collected, wordMarkers: resolvedMarkers)))
+                            }
+                            return
+                        }
+
+                        do {
+                            try accumulator.withLockUnchecked { acc in
+                                let canonicalStart = acc.samples.count
+                                let normalized = try Self.normalizeToCanonicalMonoFloat32(
+                                    pcm,
+                                    cachedConverter: &acc.converter,
+                                    cachedSourceFormat: &acc.sourceFormat
+                                )
+                                acc.samples.append(contentsOf: normalized)
+                                let canonicalEnd = acc.samples.count
+                                let bytesPerFrame = max(1, Int(pcm.format.streamDescription.pointee.mBytesPerFrame))
+                                let sourceBytes = Int(pcm.frameLength) * bytesPerFrame
+                                let segStart = acc.cumulativeSourceBytes
+                                let segEnd = segStart + sourceBytes
+                                acc.cumulativeSourceBytes = segEnd
+                                acc.bufferSegments.append(
+                                    NativeBufferByteSegment(
+                                        sourceByteStart: segStart,
+                                        sourceByteEnd: segEnd,
+                                        canonicalSampleStart: canonicalStart,
+                                        canonicalSampleEnd: canonicalEnd
+                                    )
+                                )
+                            }
+                        } catch {
+                            self.clearRenderHandleIfCurrent(requestID: requestID, generation: generation)
+                            handle.finish(.failure(error))
+                        }
+                    },
+                    toMarkerCallback: { [weak self] markers in
+                        guard let self, !markers.isEmpty else { return }
+                        let stillValid = self.lock.withLock { st in
+                            st.generation == generation && st.activeRequestID == requestID
+                        }
+                        guard stillValid else { return }
+
+                        var extracted: [RawNativeMarker] = []
+                        extracted.reserveCapacity(markers.count)
+                        for marker in markers {
+                            guard marker.mark == .word,
+                                  marker.textRange.location != NSNotFound,
+                                  marker.textRange.length > 0
+                            else { continue }
+                            extracted.append(
+                                RawNativeMarker(
+                                    byteSampleOffset: marker.byteSampleOffset,
+                                    utf16Location: marker.textRange.location,
+                                    utf16Length: marker.textRange.length
+                                )
                             )
-                            acc.samples.append(contentsOf: normalized)
                         }
-                    } catch {
-                        self.clearRenderHandleIfCurrent(requestID: requestID, generation: generation)
-                        handle.finish(.failure(error))
+                        guard !extracted.isEmpty else { return }
+                        accumulator.withLockUnchecked { acc in
+                            let remaining = Self.maxMarkersPerUtterance - acc.rawMarkers.count
+                            guard remaining > 0 else { return }
+                            if extracted.count <= remaining {
+                                acc.rawMarkers.append(contentsOf: extracted)
+                            } else {
+                                acc.rawMarkers.append(contentsOf: extracted.prefix(remaining))
+                            }
+                        }
                     }
-                }
+                )
             }
         } onCancel: { [weak self] in
             self?.cancel(requestID: requestID)

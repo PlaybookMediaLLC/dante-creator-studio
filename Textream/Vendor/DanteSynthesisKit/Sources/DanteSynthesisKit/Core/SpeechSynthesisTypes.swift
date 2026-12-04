@@ -166,6 +166,112 @@ public struct SpeechSynthesisRequest: Equatable, Sendable {
     }
 }
 
+// MARK: - Word Markers, Voice Quality & Target-WPM Calibration
+
+/// Value-type word boundary marker resolved into canonical PCM sample coordinates (24 kHz).
+public struct SpeechWordMarker: Codable, Equatable, Hashable, Sendable {
+    public let canonicalSampleOffset: Int
+    public let utf16Location: Int
+    public let utf16Length: Int
+
+    public init(canonicalSampleOffset: Int, utf16Location: Int, utf16Length: Int) {
+        self.canonicalSampleOffset = max(0, canonicalSampleOffset)
+        self.utf16Location = max(0, utf16Location)
+        self.utf16Length = max(0, utf16Length)
+    }
+}
+
+/// Quality tier of an installed offline voice, ordered standard < enhanced < premium.
+public enum SpeechVoiceQualityTier: String, Codable, Hashable, Comparable, Sendable {
+    case standard
+    case enhanced
+    case premium
+
+    public var sortRank: Int {
+        switch self {
+        case .premium: return 2
+        case .enhanced: return 1
+        case .standard: return 0
+        }
+    }
+
+    public var displayBadge: String {
+        switch self {
+        case .premium: return "Premium"
+        case .enhanced: return "Enhanced"
+        case .standard: return "Standard"
+        }
+    }
+
+    public static func < (lhs: SpeechVoiceQualityTier, rhs: SpeechVoiceQualityTier) -> Bool {
+        lhs.sortRank < rhs.sortRank
+    }
+}
+
+/// Pure, deterministic speech rate calibration mapping script `targetWPM` (90...240 WPM, baseline 150 WPM)
+/// to linear speaking rate (0.5...2.0) and a monotonic piecewise-linear `AVSpeechUtterance.rate` curve
+/// calibrated around Apple's non-linear `AVSpeechUtteranceDefaultSpeechRate` (~180 WPM at 0.50).
+public enum SpeechRateCalibration: Sendable {
+    public static let baselineWPM: Double = 150.0
+    public static let minTargetWPM: Int = 90
+    public static let maxTargetWPM: Int = 240
+
+    private static let appleCurveAnchors: [(speakingRate: Double, normalizedUtteranceRate: Double)] = [
+        (0.50, 0.25), // 75 WPM
+        (0.60, 0.30), // 90 WPM
+        (1.00, 0.44), // 150 WPM (calm baseline)
+        (1.20, 0.50), // 180 WPM (Apple default 0.50)
+        (1.60, 0.62), // 240 WPM (crisp, natural fast delivery)
+        (2.00, 0.72), // 300 WPM (monotonic upper bound)
+    ]
+
+    public static func clampedTargetWPM(_ targetWPM: Int) -> Int {
+        min(maxTargetWPM, max(minTargetWPM, targetWPM))
+    }
+
+    public static func speakingRate(
+        forTargetWPM targetWPM: Int,
+        baselineWPM: Double = Self.baselineWPM
+    ) -> Double {
+        let clamped = Double(clampedTargetWPM(targetWPM))
+        let ratio = clamped / max(1.0, baselineWPM)
+        return min(SpeechSynthesisRequest.maxSpeakingRate, max(SpeechSynthesisRequest.minSpeakingRate, ratio))
+    }
+
+    public static func targetWPM(
+        forSpeakingRate speakingRate: Double,
+        baselineWPM: Double = Self.baselineWPM
+    ) -> Int {
+        let clamped = min(SpeechSynthesisRequest.maxSpeakingRate, max(SpeechSynthesisRequest.minSpeakingRate, speakingRate))
+        return clampedTargetWPM(Int((clamped * max(1.0, baselineWPM)).rounded()))
+    }
+
+    public static func appleUtteranceRate(
+        forSpeakingRate speakingRate: Double,
+        minRate: Float = 0.0,
+        defaultRate: Float = 0.5,
+        maxRate: Float = 1.0
+    ) -> Float {
+        let clampedRate = min(
+            SpeechSynthesisRequest.maxSpeakingRate,
+            max(SpeechSynthesisRequest.minSpeakingRate, speakingRate)
+        )
+        var interpolated = appleCurveAnchors[appleCurveAnchors.count - 1].normalizedUtteranceRate
+        for idx in 0..<(appleCurveAnchors.count - 1) {
+            let lo = appleCurveAnchors[idx]
+            let hi = appleCurveAnchors[idx + 1]
+            if clampedRate <= hi.speakingRate {
+                let t = (clampedRate - lo.speakingRate) / max(1e-6, hi.speakingRate - lo.speakingRate)
+                interpolated = lo.normalizedUtteranceRate + t * (hi.normalizedUtteranceRate - lo.normalizedUtteranceRate)
+                break
+            }
+        }
+        let scale = defaultRate > 0 ? Double(defaultRate) / 0.5 : 1.0
+        let mapped = Float(interpolated * scale)
+        return min(maxRate, max(minRate, mapped))
+    }
+}
+
 public struct SpeechSynthesisChunk: Sendable, Equatable {
     public let requestID: UUID
     public let chunkIndex: Int
@@ -178,6 +284,7 @@ public struct SpeechSynthesisChunk: Sendable, Equatable {
     public let droppedLeadingSilenceFrames: Int
     public let timingProvenance: TimingProvenance
     public let isFinal: Bool
+    public let wordMarkers: [SpeechWordMarker]
 
     public var durationSeconds: Double {
         guard sampleRateHz > 0 else { return 0 }
@@ -195,7 +302,8 @@ public struct SpeechSynthesisChunk: Sendable, Equatable {
         phonemes: String? = nil,
         droppedLeadingSilenceFrames: Int = 0,
         timingProvenance: TimingProvenance,
-        isFinal: Bool
+        isFinal: Bool,
+        wordMarkers: [SpeechWordMarker] = []
     ) {
         self.requestID = requestID
         self.chunkIndex = chunkIndex
@@ -208,6 +316,7 @@ public struct SpeechSynthesisChunk: Sendable, Equatable {
         self.droppedLeadingSilenceFrames = droppedLeadingSilenceFrames
         self.timingProvenance = timingProvenance
         self.isFinal = isFinal
+        self.wordMarkers = wordMarkers
     }
 }
 
