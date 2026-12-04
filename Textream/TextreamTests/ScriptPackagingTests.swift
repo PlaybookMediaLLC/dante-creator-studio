@@ -847,18 +847,30 @@ final class ScriptPackagingTests: XCTestCase {
             XCTAssertEqual(error, .fileTooLarge(maxBytes: ScriptThumbnailStore.maxInputFileBytes))
         }
 
-        // 3. Synthetic 20000x20000 PNG decompression bomb is rejected from header before pixel allocation
+        // 3a. Valid 16500x10 PNG (>16384 max dimension, tiny uncompressed footprint) triggers ScriptThumbnailStore's dimension guard
+        let oversizeDimensionPNG = try makeTestPNGData(width: 16_500, height: 10)
+        let expectedDimensionError = ScriptThumbnailError.imageDimensionsTooLarge(
+            maxDimension: Int(ScriptThumbnailStore.maxInputPixelDimension),
+            maxMegapixels: Int(ScriptThumbnailStore.maxInputPixelCount / 1_000_000)
+        )
+        do {
+            _ = try await store.ingestImage(data: oversizeDimensionPNG)
+            XCTFail("16500x10 PNG exceeding maxInputPixelDimension must be rejected")
+        } catch let error as ScriptThumbnailError {
+            XCTAssertEqual(error, expectedDimensionError)
+        }
+
+        // 3b. Synthetic 69-byte 20000x20000 PNG decompression bomb is rejected immediately without allocating 1.2 GB
+        // (macOS 26 ImageIO rejects extreme uncompressed-to-file-size ratios inside InitializePluginData with decodeFailed;
+        // older ImageIO versions pass IHDR dimensions through to ScriptThumbnailStore's imageDimensionsTooLarge guard).
         let bombData = Self.makeSyntheticPNGHeader(width: 20_000, height: 20_000)
         do {
             _ = try await store.ingestImage(data: bombData)
             XCTFail("20000x20000 PNG header bomb must be rejected")
         } catch let error as ScriptThumbnailError {
-            XCTAssertEqual(
-                error,
-                .imageDimensionsTooLarge(
-                    maxDimension: Int(ScriptThumbnailStore.maxInputPixelDimension),
-                    maxMegapixels: Int(ScriptThumbnailStore.maxInputPixelCount / 1_000_000)
-                )
+            XCTAssertTrue(
+                error == expectedDimensionError || error == .decodeFailed,
+                "Expected imageDimensionsTooLarge or ImageIO bomb decodeFailed, got \(error)"
             )
         }
 
