@@ -114,8 +114,8 @@ export function DocsPage() {
             </li>
             <li>
               <strong>Review (<code>⌘4</code>):</strong> inspect your Take
-              Summary, browse Recent Takes, and export markers, captions, and
-              auto-rough-cut timelines.
+              Summary, browse Recent Takes, and export markers, captions,
+              word-aligned JSON transcripts, and auto-rough-cut timelines.
             </li>
           </ul>
 
@@ -250,6 +250,12 @@ export function DocsPage() {
             <li>
               <code>.srt</code> &amp; <code>.vtt</code> — word-timed captions
               built from the clean pass, skipping retakes.
+            </li>
+            <li>
+              <code>.json</code> — exact-spelling word-aligned transcripts
+              (clean pass, full take, and Premiere Pro Static Transcript) using
+              your script casing, punctuation, and Pronunciation Dictionary
+              terms.
             </li>
           </ul>
           <p>

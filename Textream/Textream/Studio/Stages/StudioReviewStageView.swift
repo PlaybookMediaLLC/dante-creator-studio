@@ -27,10 +27,10 @@ struct StudioReviewStageView: View {
                     Text("Review & Export")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(palette.textPrimary)
-                    Text("Inspect recent takes for \"\(scriptTitle)\", copy pacing summaries, and export SRT/VTT captions or FCPXML/EDL/Premiere timelines.")
+                    Text("Inspect recent takes for \"\(scriptTitle)\", copy pacing summaries, and export SRT/VTT captions, word-aligned JSON transcripts, or FCPXML/EDL/Premiere timelines.")
                         .font(.callout)
                         .foregroundStyle(palette.textSecondary)
-                        .lineLimit(2)
+                        .lineLimit(3)
                 }
                 Spacer()
                 Button("Edit Script") { onEditScript() }

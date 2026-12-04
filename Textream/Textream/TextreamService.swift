@@ -130,14 +130,30 @@ class TextreamService: NSObject, ObservableObject {
         externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
     }
 
+    private let transcriptDictionaryProvider: () -> PronunciationDictionary
+    private let transcriptScriptLocaleProvider: (UUID) -> String?
+    private let transcriptGlobalLocaleProvider: () -> String
+
     internal init(
         takeHistoryStore: TakeHistoryStore? = nil,
-        obsClient: OBSWebSocketClient? = nil
+        obsClient: OBSWebSocketClient? = nil,
+        transcriptDictionaryProvider: (() -> PronunciationDictionary)? = nil,
+        transcriptScriptLocaleProvider: ((UUID) -> String?)? = nil,
+        transcriptGlobalLocaleProvider: (() -> String)? = nil
     ) {
         let resolvedStore = takeHistoryStore ?? .shared
         self.takeHistoryStore = resolvedStore
         self.overlayController = NotchOverlayController(takeHistoryStore: resolvedStore)
         self.obsClient = obsClient ?? OBSWebSocketClient()
+        self.transcriptDictionaryProvider = transcriptDictionaryProvider ?? {
+            ScriptLibraryStore.shared.pronunciationDictionary
+        }
+        self.transcriptScriptLocaleProvider = transcriptScriptLocaleProvider ?? { id in
+            ScriptLibraryStore.shared.scripts.first(where: { $0.id == id && !$0.isDeleted })?.localeIdentifier
+        }
+        self.transcriptGlobalLocaleProvider = transcriptGlobalLocaleProvider ?? {
+            NotchSettings.shared.speechLocale
+        }
         super.init()
         configureTakeHistoryCallbacks()
         configureOBSSyncCoordinator()
@@ -1984,13 +2000,30 @@ class TextreamService: NSObject, ObservableObject {
         lastTakeRecord = record
     }
 
+    func resolvedTranscriptExportOptions(
+        for record: TakeTranscriptRecord,
+        explicit: TranscriptExportOptions? = nil
+    ) -> TranscriptExportOptions {
+        if let explicit {
+            return explicit
+        }
+        let matchedScriptLocale = record.scriptID.flatMap { transcriptScriptLocaleProvider($0) }
+        let fallbackLocale = ScriptLanguageVariants.normalizeLocaleIdentifier(matchedScriptLocale)
+            ?? ScriptLanguageVariants.normalizeLocaleIdentifier(transcriptGlobalLocaleProvider())
+        return TranscriptExportOptions(
+            fallbackLocaleIdentifier: fallbackLocale,
+            pronunciationDictionary: transcriptDictionaryProvider()
+        )
+    }
+
     func exportTake(
         _ record: TakeTranscriptRecord,
         format: TakeExportFormat,
         frameRate: Int? = nil,
         suggestedBaseTitle: String? = nil,
         takeNumber: Int? = nil,
-        roughCutOptions: RoughCutOptions? = nil
+        roughCutOptions: RoughCutOptions? = nil,
+        transcriptOptions: TranscriptExportOptions? = nil
     ) {
         let normalizedFPS = TakeExportFormat.normalizedFrameRate(
             frameRate ?? NotchSettings.shared.takeExportFrameRate
@@ -2003,6 +2036,9 @@ class TextreamService: NSObject, ObservableObject {
             resolvedTitle = record.scriptTitle
         }
         let exportRecord = record.withScriptTitle(resolvedTitle)
+        let resolvedTranscriptOptions: TranscriptExportOptions? = format.isTranscriptFormat
+            ? resolvedTranscriptExportOptions(for: exportRecord, explicit: transcriptOptions)
+            : transcriptOptions
         let suggestedName = format.suggestedFilename(
             baseTitle: resolvedTitle,
             takeNumber: takeNumber
@@ -2023,15 +2059,16 @@ class TextreamService: NSObject, ObservableObject {
 
             let handleSaveResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
                 guard response == .OK, let url = panel.url else { return }
-                let content = format.render(
+                let data = format.renderData(
                     record: exportRecord,
                     frameRate: normalizedFPS,
-                    roughCutOptions: resolvedRoughCutOptions
+                    roughCutOptions: resolvedRoughCutOptions,
+                    transcriptOptions: resolvedTranscriptOptions
                 )
                 let didAccess = url.startAccessingSecurityScopedResource()
                 defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
                 do {
-                    try content.write(to: url, atomically: true, encoding: .utf8)
+                    try data.write(to: url, options: .atomic)
                     self?.rememberDocumentURL(url)
                 } catch {
                     let alert = NSAlert()

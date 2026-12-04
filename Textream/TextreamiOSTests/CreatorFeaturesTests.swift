@@ -625,6 +625,172 @@ struct CreatorFeaturesTests {
         #expect(relaxedSummary.keptClipCount == 2)
         #expect(tightSummary.silenceSecondsRemoved > relaxedSummary.silenceSecondsRemoved)
     }
+
+    @MainActor
+    @Test
+    func transcriptJSONExportsRoundTripDictionaryPremiereAndTransferableOnIOS() async throws {
+        let suiteName = "CreatorFeaturesTests.TranscriptJSON.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteiOSTranscriptJSON-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let scriptID = UUID()
+        let personalEntry = PronunciationEntry(term: "dantefx", localeIdentifier: "en-US", scope: .personal)
+        let projectEntry = PronunciationEntry(term: "DanteFX", localeIdentifier: "en-US", scope: .project(scriptID))
+        let multiWordEntry = PronunciationEntry(term: "DaVinci Resolve", localeIdentifier: "en-US", scope: .personal)
+        let dictionary = PronunciationDictionary(entries: [personalEntry, projectEntry, multiWordEntry])
+
+        // 1. Verify PromptSessionController.makeTakeRecord() stamps scriptID & localeIdentifier for project-scoped dictionary overrides
+        let config = PromptSessionConfiguration(
+            script: "Welcome to dantefx inside davinci resolve.",
+            sessionMode: .read,
+            cameraEnabled: false,
+            followMode: .classic,
+            mirrorEnabled: false,
+            mirrorAxis: .horizontal,
+            readingPosition: .nearCamera,
+            scrollSpeed: 3.0,
+            fontFamily: .sans,
+            fontSize: .lg,
+            textColor: .white,
+            cueColor: .white,
+            cueBrightness: .medium,
+            overlayOpacity: 0.5,
+            speechLocaleIdentifier: "en-GB",
+            scriptTitle: "iOS Exact Spelling Take",
+            pages: ["Welcome to dantefx inside davinci resolve."],
+            scriptID: scriptID,
+            pronunciationDictionary: dictionary
+        )
+        let session = PromptSessionController(configuration: config)
+        let captured = session.makeTakeRecord()
+        #expect(captured.scriptID == scriptID)
+        #expect(captured.localeIdentifier == "en-GB")
+
+        // 2. Round-trip clean-pass, full-take, and strict Adobe Premiere Pro v1.0.0 JSON on iOS
+        let record = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "iOS Studio Transcript",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_123.789),
+            durationSeconds: 7.5,
+            targetWPM: 155,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Welcome", startSeconds: 0.5, endSeconds: 0.9, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "stumble", startSeconds: 1.0, endSeconds: 1.4, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "to", startSeconds: 1.8, endSeconds: 2.0, passIndex: 1),
+                WordTimingSample(wordIndex: 2, text: "dantefx", startSeconds: 2.0, endSeconds: 2.6, passIndex: 1),
+                WordTimingSample(wordIndex: 3, text: "in", startSeconds: 2.6, endSeconds: 2.8, passIndex: 1),
+                WordTimingSample(wordIndex: 4, text: "davinci", startSeconds: 2.8, endSeconds: 3.3, passIndex: 1),
+                WordTimingSample(wordIndex: 5, text: "resolve!", startSeconds: 3.3, endSeconds: 4.0, passIndex: 1),
+            ],
+            markers: [TakeMarker(kind: .chapter, timestampSeconds: 0.0, label: "Intro", wordIndex: 0)],
+            scriptID: scriptID,
+            localeIdentifier: "en-GB"
+        )
+
+        let sidecarPersistence = TakeSidecarPersistence(directoryURL: tempDir)
+        let store = SavedRecordingsStore(
+            defaults: defaults,
+            defaultsKey: "ios.savedRecordings.transcriptJSON",
+            sidecarPersistence: sidecarPersistence
+        )
+        let assetID = "PHAsset/TRANSCRIPT-JSON:L0/001"
+        store.remember(assetIdentifier: assetID)
+        store.saveTakeRecord(record, for: assetID)
+
+        // Verify SavedRecordingsStore.exportURL respects mode override for .transcriptJSONFullTake
+        let sharedCleanOpts = TranscriptExportOptions(mode: .cleanPass, pronunciationDictionary: dictionary)
+        let cleanURL = try #require(store.exportURL(for: assetID, format: .transcriptJSON, transcriptOptions: sharedCleanOpts))
+        let fullURL = try #require(store.exportURL(for: assetID, format: .transcriptJSONFullTake, transcriptOptions: sharedCleanOpts))
+        let premiereURL = try #require(store.exportURL(for: assetID, format: .premiereTranscriptJSON, transcriptOptions: sharedCleanOpts))
+        defer {
+            try? FileManager.default.removeItem(at: cleanURL.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: fullURL.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: premiereURL.deletingLastPathComponent())
+        }
+
+        #expect(cleanURL.pathExtension == "json")
+        #expect(fullURL.lastPathComponent.hasSuffix("-Transcript-FullTake.json"))
+        #expect(premiereURL.lastPathComponent.hasSuffix("-PremiereTranscript.json"))
+
+        let decoder = TranscriptJSONExporter.makeDecoder()
+        let cleanDoc = try decoder.decode(WordAlignedTranscriptDocument.self, from: Data(contentsOf: cleanURL))
+        let fullDoc = try decoder.decode(WordAlignedTranscriptDocument.self, from: Data(contentsOf: fullURL))
+        let premiereDoc = try decoder.decode(PremiereTranscriptDocument.self, from: Data(contentsOf: premiereURL))
+
+        #expect(cleanDoc.mode == .cleanPass)
+        #expect(cleanDoc.language == "en-GB")
+        #expect(cleanDoc.segments.flatMap(\.words).map(\.word) == ["Welcome", "to", "DanteFX", "in", "DaVinci", "Resolve!"])
+        #expect(fullDoc.mode == .fullTake)
+        #expect(fullDoc.wordCount == 7)
+        #expect(fullDoc.segments.count >= 2)
+        #expect(premiereDoc.language == "en-gb")
+        #expect(premiereDoc.segments.flatMap(\.words).map(\.text) == ["Welcome", "to", "DanteFX", "in", "DaVinci", "Resolve!"])
+
+        // 3. Verify lazy TakeExportTransferable exports as UTType.json across all 3 transcript formats
+        let transferable = store.exportTransferable(
+            for: assetID,
+            format: .transcriptJSON,
+            fallbackLocaleIdentifier: "fr-FR",
+            pronunciationDictionaryProvider: { dictionary }
+        )
+        let exportedJSONData = try await transferable.exported(as: .json)
+        let transferredDoc = try decoder.decode(WordAlignedTranscriptDocument.self, from: exportedJSONData)
+        // Recorded locale ("en-GB") MUST beat ambient fallbackLocaleIdentifier ("fr-FR")
+        #expect(transferredDoc.language == "en-GB")
+        #expect(transferredDoc.segments.flatMap(\.words).contains { $0.word == "DanteFX" })
+
+        let fullTransferable = store.exportTransferable(
+            for: assetID,
+            format: .transcriptJSONFullTake,
+            fallbackLocaleIdentifier: "fr-FR",
+            pronunciationDictionaryProvider: { dictionary }
+        )
+        let exportedFullData = try await fullTransferable.exported(as: .json)
+        let transferredFullDoc = try decoder.decode(WordAlignedTranscriptDocument.self, from: exportedFullData)
+        #expect(transferredFullDoc.mode == .fullTake)
+        #expect(transferredFullDoc.wordCount == 7)
+
+        let premiereTransferable = store.exportTransferable(
+            for: assetID,
+            format: .premiereTranscriptJSON,
+            fallbackLocaleIdentifier: "fr-FR",
+            pronunciationDictionaryProvider: { dictionary }
+        )
+        let exportedPremiereData = try await premiereTransferable.exported(as: .json)
+        let transferredPremiereDoc = try decoder.decode(PremiereTranscriptDocument.self, from: exportedPremiereData)
+        #expect(transferredPremiereDoc.language == "en-gb")
+        #expect(transferredPremiereDoc.segments.flatMap(\.words).contains { $0.text == "DanteFX" })
+
+        // 4. Verify legacy unstamped iOS sidecar uses global fallbackLocaleIdentifier (never active script override)
+        let unstampedAssetID = "PHAsset/LEGACY-UNSTAMPED:L0/002"
+        store.remember(assetIdentifier: unstampedAssetID)
+        let unstampedRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Legacy Unstamped Take",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_200),
+            durationSeconds: 2.0,
+            targetWPM: 150,
+            wordTimings: [WordTimingSample(wordIndex: 0, text: "Bonjour", startSeconds: 0.2, endSeconds: 0.8, passIndex: 0)],
+            markers: [],
+            scriptID: nil,
+            localeIdentifier: nil
+        )
+        store.saveTakeRecord(unstampedRecord, for: unstampedAssetID)
+        let unstampedTransferable = store.exportTransferable(
+            for: unstampedAssetID,
+            format: .premiereTranscriptJSON,
+            fallbackLocaleIdentifier: "fr-FR"
+        )
+        let unstampedPremiere = try decoder.decode(
+            PremiereTranscriptDocument.self,
+            from: try await unstampedTransferable.exported(as: .json)
+        )
+        #expect(unstampedPremiere.language == "fr-fr")
+    }
 }
 
 @MainActor
