@@ -498,8 +498,10 @@ struct PhaseBiOSTests {
         let metaURL = tempDir.appendingPathComponent("ios-protection-check.meta.json")
         #expect(FileManager.default.fileExists(atPath: pcmURL.path))
         #expect(FileManager.default.fileExists(atPath: metaURL.path))
-        #expect((try pcmURL.resourceValues(forKeys: [.isExcludedFromBackupKey])).isExcludedFromBackup == true)
-        #expect((try metaURL.resourceValues(forKeys: [.isExcludedFromBackupKey])).isExcludedFromBackup == true)
+        let pcmValues = try pcmURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        let metaValues = try metaURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(pcmValues.isExcludedFromBackup == true)
+        #expect(metaValues.isExcludedFromBackup == true)
         let pcmAttrs = try FileManager.default.attributesOfItem(atPath: pcmURL.path)
         let metaAttrs = try FileManager.default.attributesOfItem(atPath: metaURL.path)
         let expectedProtection = FileProtectionType.completeUntilFirstUserAuthentication
@@ -563,7 +565,8 @@ struct PhaseBiOSTests {
 
         // Out-of-bounds range hides overlays safely instead of crashing
         coordinator.applyPlaybackTemporaryHighlight(to: textView, range: NSRange(location: 999, length: 10), increaseContrast: false)
-        #expect(coordinator.playbackOverlayViews.allSatisfy(\.isHidden))
+        let allOverlaysHidden = coordinator.playbackOverlayViews.allSatisfy { $0.isHidden }
+        #expect(allOverlaysHidden)
 
         // Clear highlight leaves textStorage and caret selection untouched
         coordinator.applyPlaybackTemporaryHighlight(to: textView, range: nil, increaseContrast: false)
