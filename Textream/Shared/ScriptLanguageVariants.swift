@@ -662,7 +662,8 @@ nonisolated enum ScriptLanguageVariants {
             speakerVoiceAssignments: nil,
             linkedVariantGroupID: groupID,
             hookVariants: source.hookVariants,
-            activeHookVariantIndex: source.clampedActiveHookVariantIndex
+            activeHookVariantIndex: source.clampedActiveHookVariantIndex,
+            packaging: source.normalizedPackaging
         )
 
         allScripts.insert(newVariant, at: 0)
@@ -732,7 +733,7 @@ nonisolated enum ScriptLanguageVariants {
         return true
     }
 
-    /// Creates an independent standalone duplicate (preserving `localeIdentifier`, clearing `linkedVariantGroupID`).
+    /// Creates an independent standalone duplicate (preserving `localeIdentifier` and `packaging`, clearing `linkedVariantGroupID`).
     static func makeDuplicate(
         of existing: DanteScript,
         validFolderIDs: Set<UUID>
@@ -751,7 +752,8 @@ nonisolated enum ScriptLanguageVariants {
             speakerVoiceAssignments: existing.speakerVoiceAssignments,
             linkedVariantGroupID: nil,
             hookVariants: existing.hookVariants,
-            activeHookVariantIndex: existing.clampedActiveHookVariantIndex
+            activeHookVariantIndex: existing.clampedActiveHookVariantIndex,
+            packaging: existing.normalizedPackaging
         )
     }
 
