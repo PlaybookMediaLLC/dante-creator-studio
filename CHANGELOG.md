@@ -1,3 +1,10 @@
+# [1.16.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.15.0...v1.16.0) (2026-12-04)
+
+
+### Features
+
+* **studio:** macOS 4-stage Studio UX, WCAG AA contrast, hardened LAN servers, iOS/iPadOS parity, and Creator Guide refresh ([#147](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/147)) ([e829bae](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/e829bae10a2572fd792362507ac924383fab528e)), closes [#146](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/146)
+
 # [1.15.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.14.0...v1.15.0) (2026-12-03)
 
 
