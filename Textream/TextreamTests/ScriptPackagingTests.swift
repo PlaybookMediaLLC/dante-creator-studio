@@ -654,11 +654,17 @@ final class ScriptPackagingTests: XCTestCase {
         let decodedHugeTitle = try decoder.decode([DanteScript].self, from: Data(hugeTitleJSON.utf8))
         XCTAssertThrowsError(try StudioRemotePayloadValidator.validateSyncScripts(decodedHugeTitle).get())
 
-        // remainingSnippetByteBudget accounts for packaging bytes (`API-3`)
+        // remainingSnippetByteBudget accounts for packaging bytes (`API-3`) once combined script bytes
+        // exceed `maxSyncBatchBytes - maxSyncSnippetsBatchBytes` (6 MB - 2 MB = 4 MB).
+        let fillerPage = String(repeating: "a", count: 500_000)
+        let fillers = (0..<9).map { index in
+            DanteScript(title: "Filler \(index)", pages: [fillerPage])
+        }
         let unpackaged = DanteScript(id: validScript.id, title: validScript.title, pages: validScript.pages)
-        let budgetPlain = StudioRemotePayloadValidator.remainingSnippetByteBudget(forScripts: [unpackaged])
-        let budgetPackaged = StudioRemotePayloadValidator.remainingSnippetByteBudget(forScripts: [validScript])
+        let budgetPlain = StudioRemotePayloadValidator.remainingSnippetByteBudget(forScripts: fillers + [unpackaged])
+        let budgetPackaged = StudioRemotePayloadValidator.remainingSnippetByteBudget(forScripts: fillers + [validScript])
         XCTAssertLessThan(budgetPackaged, budgetPlain)
+        XCTAssertEqual(budgetPlain - budgetPackaged, validScript.normalizedPackaging?.estimatedUTF8Bytes)
     }
 
     // MARK: - 6. ScriptLibraryStore Lifecycle, GC, Undo Safety & Search (`AC-1`, `AC-3`)
@@ -802,6 +808,9 @@ final class ScriptPackagingTests: XCTestCase {
         withUnsafeBytes(of: &hBE) { ihdr.append(contentsOf: $0) }
         ihdr.append(contentsOf: [8, 2, 0, 0, 0]) // 8-bit RGB
         bytes.append(contentsOf: chunk("IHDR", ihdr))
+        // Minimal valid zlib IDAT chunk so ImageIO's libpng header reader does not error with "IEND: out of place"
+        // before returning IHDR dimensions to ScriptThumbnailStore's decompression-bomb guard.
+        bytes.append(contentsOf: chunk("IDAT", [0x78, 0x9C, 0x63, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01]))
         bytes.append(contentsOf: chunk("IEND", []))
         return Data(bytes)
     }
