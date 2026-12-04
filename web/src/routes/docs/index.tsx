@@ -251,6 +251,12 @@ export function DocsPage() {
               <code>.srt</code> &amp; <code>.vtt</code> — word-timed captions
               built from the clean pass, skipping retakes.
             </li>
+            <li>
+              <code>.json</code> — exact-spelling word-aligned transcripts
+              (clean pass, full take, and Premiere Pro Static Transcript) using
+              your script casing, punctuation, and Pronunciation Dictionary
+              terms.
+            </li>
           </ul>
           <p>
             Markers cover retakes, good-take starts, hook variants, page breaks,

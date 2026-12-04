@@ -7,6 +7,8 @@
 //  marker exports, and sidecar JSON persistence.
 //
 
+import AppKit
+import SwiftUI
 import XCTest
 @testable import Textream
 
@@ -911,5 +913,720 @@ final class TakeExportTests: XCTestCase {
         XCTAssertTrue(service.overlayController.overlayContent.pageTitles.isEmpty)
         XCTAssertNil(service.overlayController.overlayContent.currentPageTitle)
         XCTAssertEqual(service.overlayController.overlayContent.pageCount, 1)
+    }
+
+    // MARK: - Issue #59: Exact-Spelling Word-Aligned Transcript JSON & Premiere Pro Static Transcript
+
+    private static func isLowercaseRFC4122UUIDv4(_ value: String) -> Bool {
+        let chars = Array(value)
+        guard chars.count == 36 else { return false }
+        let dashIndices: Set<Int> = [8, 13, 18, 23]
+        for (idx, ch) in chars.enumerated() {
+            if dashIndices.contains(idx) {
+                if ch != "-" { return false }
+            } else {
+                let isLowerHex = (ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "f")
+                if !isLowerHex { return false }
+            }
+        }
+        // Version nibble = '4', RFC 4122 variant nibble in ['8', '9', 'a', 'b']
+        guard chars[14] == "4" else { return false }
+        return chars[19] == "8" || chars[19] == "9" || chars[19] == "a" || chars[19] == "b"
+    }
+
+    func testTranscriptJSONCleanPassAndFullTakeCodableRoundTripAndSchema() throws {
+        // Real PromptMatcher + TakeTimelineRecorder Smart Retake workflow
+        let scriptText = "Welcome back creators. Today we ship DanteFX transcripts."
+        let script = PromptScript(scriptText)
+        let spoken = script.words.filter { !$0.isAnnotation }
+        var matcher = PromptMatcher(source: script, smartRetakeEnabled: true)
+        var recorder = TakeTimelineRecorder(script: script, initialChapterTitle: "Opening")
+        recorder.markStart(at: 100.0)
+
+        let firstEvent = matcher.matchWithEvent(transcript: "Welcome back creators today we")
+        XCTAssertNotEqual(firstEvent, .unchanged)
+        recorder.recordProgress(characterOffset: matcher.recognizedCharacterCount, at: 102.0)
+
+        // Smart retake back to sentence 2 ("Today")
+        let sentenceTwoOffset = script.sentenceStartOffsets[1]
+        recorder.recordProgress(characterOffset: sentenceTwoOffset, at: 102.8, isRetake: true)
+        recorder.recordProgress(characterOffset: spoken.last?.characterRange.upperBound ?? script.characterCount, at: 105.6)
+
+        let fractionalCreatedAt = Date(timeIntervalSince1970: 1_700_000_123.456)
+        let record = recorder.makeRecord(
+            at: 106.2,
+            scriptTitle: "Issue 59 Round Trip",
+            targetWPM: 155,
+            createdAt: fractionalCreatedAt,
+            localeIdentifier: "en-US"
+        )
+
+        // Clean-pass round-trip equality (quantized whole-second ISO-8601 createdAt)
+        let cleanBuilt = TranscriptJSONExporter.buildWordAlignedDocument(
+            from: record,
+            options: TranscriptExportOptions(mode: .cleanPass)
+        )
+        let cleanData1 = try TranscriptJSONExporter.exportWordAlignedJSONData(
+            from: record,
+            options: TranscriptExportOptions(mode: .cleanPass)
+        )
+        let cleanData2 = try TranscriptJSONExporter.exportWordAlignedJSONData(
+            from: record,
+            options: TranscriptExportOptions(mode: .cleanPass)
+        )
+        XCTAssertEqual(cleanData1, cleanData2, "JSON export must be byte-for-byte deterministic")
+
+        let decoder = TranscriptJSONExporter.makeDecoder()
+        let cleanDecoded = try decoder.decode(WordAlignedTranscriptDocument.self, from: cleanData1)
+        XCTAssertEqual(cleanDecoded, cleanBuilt)
+        XCTAssertEqual(cleanDecoded.createdAt.timeIntervalSince1970, 1_700_000_123.0, accuracy: 0.0001)
+        XCTAssertEqual(cleanDecoded.schemaVersion, WordAlignedTranscriptDocument.currentSchemaVersion)
+        XCTAssertEqual(cleanDecoded.format, WordAlignedTranscriptDocument.formatIdentifier)
+        XCTAssertEqual(cleanDecoded.mode, .cleanPass)
+        XCTAssertEqual(cleanDecoded.language, "en-US")
+        XCTAssertEqual(
+            cleanDecoded.segments.flatMap(\.words).map(\.word),
+            ["Welcome", "back", "creators.", "Today", "we", "ship", "DanteFX", "transcripts."]
+        )
+        XCTAssertEqual(cleanDecoded.wordCount, 8)
+
+        // Raw JSON schema check for Issue #59 contract keys: { word, start, end, confidence, passIndex } + speakers
+        let rawObj = try XCTUnwrap(JSONSerialization.jsonObject(with: cleanData1) as? [String: Any])
+        let rawSpeakers = try XCTUnwrap(rawObj["speakers"] as? [[String: Any]])
+        XCTAssertEqual(rawSpeakers.count, 1)
+        XCTAssertNotNil(rawSpeakers[0]["id"] as? String)
+        XCTAssertEqual(rawSpeakers[0]["name"] as? String, "Speaker 1")
+
+        let rawSegments = try XCTUnwrap(rawObj["segments"] as? [[String: Any]])
+        XCTAssertFalse(rawSegments.isEmpty)
+        let firstRawWord = try XCTUnwrap((rawSegments[0]["words"] as? [[String: Any]])?.first)
+        XCTAssertEqual(firstRawWord["word"] as? String, "Welcome")
+        XCTAssertNotNil(firstRawWord["start"] as? Double)
+        XCTAssertNotNil(firstRawWord["end"] as? Double)
+        XCTAssertNotNil(firstRawWord["startMs"] as? Int)
+        XCTAssertNotNil(firstRawWord["endMs"] as? Int)
+        XCTAssertNotNil(firstRawWord["confidence"] as? Double)
+        XCTAssertNotNil(firstRawWord["score"] as? Double)
+        XCTAssertNotNil(firstRawWord["passIndex"] as? Int)
+
+        for seg in cleanDecoded.segments {
+            XCTAssertEqual(seg.start, Double(seg.startMs) / 1000.0, accuracy: 0.000001)
+            XCTAssertEqual(seg.end, Double(seg.endMs) / 1000.0, accuracy: 0.000001)
+            XCTAssertEqual(seg.durationMs, max(0, seg.endMs - seg.startMs))
+            for w in seg.words {
+                XCTAssertEqual(w.start, Double(w.startMs) / 1000.0, accuracy: 0.000001)
+                XCTAssertEqual(w.end, Double(w.endMs) / 1000.0, accuracy: 0.000001)
+                XCTAssertGreaterThanOrEqual(w.endMs, w.startMs)
+                XCTAssertEqual(w.confidence, w.score, accuracy: 0.000001)
+            }
+        }
+
+        // Full-take mode retains discarded pass-0 words AND splits segments across pass boundaries
+        let fullData = try TranscriptJSONExporter.exportWordAlignedJSONData(
+            from: record,
+            options: TranscriptExportOptions(mode: .fullTake)
+        )
+        let fullDecoded = try decoder.decode(WordAlignedTranscriptDocument.self, from: fullData)
+        XCTAssertEqual(fullDecoded.mode, .fullTake)
+        XCTAssertGreaterThan(fullDecoded.wordCount, cleanDecoded.wordCount)
+        XCTAssertTrue(fullDecoded.segments.allSatisfy { seg in
+            Set(seg.words.map(\.passIndex)).count == 1
+        }, "Full-take mode must split segments cleanly on passIndex transitions")
+
+        // Overlapping word burst invariant: segment.endMs == max(words.endMs) even if final word ends earlier
+        let burstRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Overlapping Burst",
+            createdAt: fractionalCreatedAt,
+            durationSeconds: 3.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "First", startSeconds: 0.200, endSeconds: 1.500, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "second", startSeconds: 0.600, endSeconds: 0.900, passIndex: 0),
+            ],
+            markers: []
+        )
+        let burstDoc = TranscriptJSONExporter.buildWordAlignedDocument(from: burstRecord)
+        XCTAssertEqual(burstDoc.segments.count, 1)
+        XCTAssertEqual(burstDoc.segments[0].startMs, 200)
+        XCTAssertEqual(burstDoc.segments[0].endMs, 1500)
+        XCTAssertEqual(burstDoc.segments[0].durationMs, 1300)
+    }
+
+    func testTranscriptJSONExactSpellingPunctuationUnicodeAndPronunciationDictionary() throws {
+        // 1. Exact casing, punctuation, abbreviations, CJK, Arabic RTL, ZWJ emoji, and Persian ZWNJ
+        let unicodeTokens = [
+            "iPhone", "16", "Pro,", "Next.js", "OAuth2", "C++", ".NET", "Dante's",
+            "\"Smart", "Follow!\"", "$99/mo", "Dr.", "Müller", "visits", "東京", "世界。",
+            "مرحبا", "بالعالم؟", "👩‍💻", "می\u{200C}خواهم"
+        ]
+        let unicodeSamples = unicodeTokens.enumerated().map { idx, tok in
+            let s = Double(idx) * 0.35
+            return WordTimingSample(wordIndex: idx, text: tok, startSeconds: s, endSeconds: s + 0.30, passIndex: 0)
+        }
+        let unicodeRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Exact Spelling & Unicode",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 10.0,
+            targetWPM: 150,
+            wordTimings: unicodeSamples,
+            markers: [],
+            localeIdentifier: "en-US"
+        )
+        let unicodeDoc = TranscriptJSONExporter.buildWordAlignedDocument(from: unicodeRecord)
+        let exportedWords = unicodeDoc.segments.flatMap(\.words)
+        XCTAssertEqual(exportedWords.map(\.word), unicodeTokens)
+        // "Dr." must NOT trigger end-of-sentence so "Dr. Müller" remains in the same segment
+        XCTAssertFalse(TranscriptJSONExporter.isEndOfSentence("Dr."))
+        XCTAssertTrue(TranscriptJSONExporter.isEndOfSentence("世界。"))
+        XCTAssertTrue(TranscriptJSONExporter.isEndOfSentence("بالعالم؟"))
+        XCTAssertTrue(TranscriptJSONExporter.isEndOfSentence("Follow!\""))
+        XCTAssertTrue(unicodeDoc.segments.contains { $0.text.contains("Dr. Müller") })
+        // Verify ZWJ emoji and Persian ZWNJ survived sanitization intact
+        XCTAssertTrue(exportedWords.contains { $0.word == "👩‍💻" })
+        XCTAssertTrue(exportedWords.contains { $0.word == "می\u{200C}خواهم" })
+
+        // 2. PronunciationDictionary canonical trie tests:
+        //    single-word, multi-word, overlapping longest-match, abbreviation, project-over-personal,
+        //    wrapper+possessive, punctuation-owning terms without double-punctuation, mid-brand retake,
+        //    ASR alias non-rewriting, comma clause barrier, and permutation determinism.
+        let scriptID = UUID()
+        let entries: [PronunciationEntry] = [
+            PronunciationEntry(term: "dantefx", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "DanteFX", localeIdentifier: "en-US", scope: .project(scriptID)),
+            PronunciationEntry(
+                term: "DaVinci Resolve",
+                asrRecognitionAliases: ["da vinci"],
+                localeIdentifier: "en-US",
+                scope: .personal
+            ),
+            PronunciationEntry(term: "Apple", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "Apple Vision", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "Apple Vision Pro", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "Dr. Müller", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "NVIDIA", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: ".NET", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "Inc.", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "Yahoo!", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "Dante's", localeIdentifier: "en-US", scope: .personal),
+        ]
+        let dictForward = PronunciationDictionary(entries: entries)
+        let dictReversed = PronunciationDictionary(entries: entries.reversed())
+
+        let dictSamples: [WordTimingSample] = [
+            // Single-word project-over-personal override
+            WordTimingSample(wordIndex: 0, text: "dantefx", startSeconds: 0.1, endSeconds: 0.4, passIndex: 0),
+            // Clean-pass mid-brand retake ("davinci" pass 0 + "resolve" pass 1 -> "DaVinci Resolve")
+            WordTimingSample(wordIndex: 1, text: "davinci", startSeconds: 0.4, endSeconds: 0.7, passIndex: 0),
+            WordTimingSample(wordIndex: 2, text: "oops", startSeconds: 0.7, endSeconds: 1.0, passIndex: 0),
+            WordTimingSample(wordIndex: 2, text: "resolve", startSeconds: 1.1, endSeconds: 1.4, passIndex: 1),
+            // Overlapping longest match: "apple vision pro" -> "Apple Vision Pro"
+            WordTimingSample(wordIndex: 3, text: "apple", startSeconds: 1.4, endSeconds: 1.6, passIndex: 1),
+            WordTimingSample(wordIndex: 4, text: "vision", startSeconds: 1.6, endSeconds: 1.8, passIndex: 1),
+            WordTimingSample(wordIndex: 5, text: "pro", startSeconds: 1.8, endSeconds: 2.0, passIndex: 1),
+            // Abbreviation entry: "dr. müller" -> "Dr. Müller"
+            WordTimingSample(wordIndex: 6, text: "dr.", startSeconds: 2.0, endSeconds: 2.2, passIndex: 1),
+            WordTimingSample(wordIndex: 7, text: "müller", startSeconds: 2.2, endSeconds: 2.4, passIndex: 1),
+            // Wrapper + possessive + trailing punctuation: "(nvidia's)," -> "(NVIDIA's),"
+            WordTimingSample(wordIndex: 8, text: "(nvidia's),", startSeconds: 2.4, endSeconds: 2.7, passIndex: 1),
+            // Punctuation-owning canonical terms: no double punctuation
+            WordTimingSample(wordIndex: 9, text: ".net", startSeconds: 2.7, endSeconds: 2.9, passIndex: 1),
+            WordTimingSample(wordIndex: 10, text: "inc.", startSeconds: 2.9, endSeconds: 3.1, passIndex: 1),
+            WordTimingSample(wordIndex: 11, text: "yahoo!", startSeconds: 3.1, endSeconds: 3.3, passIndex: 1),
+            WordTimingSample(wordIndex: 12, text: "dante's", startSeconds: 3.3, endSeconds: 3.5, passIndex: 1),
+            // ASR alias ("da vinci") must NEVER falsely rewrite ordinary prose
+            WordTimingSample(wordIndex: 13, text: "da", startSeconds: 3.5, endSeconds: 3.7, passIndex: 1),
+            WordTimingSample(wordIndex: 14, text: "vinci", startSeconds: 3.7, endSeconds: 3.9, passIndex: 1),
+            // Comma clause barrier prevents merging "davinci, resolve"
+            WordTimingSample(wordIndex: 15, text: "davinci,", startSeconds: 3.9, endSeconds: 4.1, passIndex: 1),
+            WordTimingSample(wordIndex: 16, text: "resolve", startSeconds: 4.1, endSeconds: 4.3, passIndex: 1),
+        ]
+
+        let dictRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Dictionary Canonicalization",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 5.0,
+            targetWPM: 150,
+            wordTimings: dictSamples,
+            markers: [],
+            scriptID: scriptID,
+            localeIdentifier: "en-US"
+        )
+
+        let forwardData = try TranscriptJSONExporter.exportWordAlignedJSONData(
+            from: dictRecord,
+            options: TranscriptExportOptions(mode: .cleanPass, pronunciationDictionary: dictForward)
+        )
+        let reversedData = try TranscriptJSONExporter.exportWordAlignedJSONData(
+            from: dictRecord,
+            options: TranscriptExportOptions(mode: .cleanPass, pronunciationDictionary: dictReversed)
+        )
+        XCTAssertEqual(forwardData, reversedData, "Permuted dictionary order must yield identical JSON")
+
+        let decoded = try TranscriptJSONExporter.makeDecoder().decode(WordAlignedTranscriptDocument.self, from: forwardData)
+        let words = decoded.segments.flatMap(\.words).map(\.word)
+        XCTAssertEqual(words, [
+            "DanteFX",
+            "DaVinci", "Resolve",
+            "Apple", "Vision", "Pro",
+            "Dr.", "Müller",
+            "(NVIDIA's),",
+            ".NET", "Inc.", "Yahoo!", "Dante's",
+            "da", "vinci",
+            "davinci,", "resolve"
+        ])
+    }
+
+    func testPremiereProStaticTranscriptV1StrictSchemaLanguageAndSpeakerValidation() throws {
+        // Includes case-insensitive speaker dedup ("Host" vs "HOST"), exact 0.9->1.4 duration (0.5),
+        // standalone punctuation token ("—"), and an overlapping burst across speaker turns.
+        let record = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Premiere Strict Schema",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 6.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Hello", startSeconds: 0.9, endSeconds: 1.4, passIndex: 0, speaker: "Host", confidence: 0.97),
+                WordTimingSample(wordIndex: 1, text: "—", startSeconds: 1.4, endSeconds: 1.5, passIndex: 0, speaker: "Host", confidence: 1.0),
+                WordTimingSample(wordIndex: 2, text: "world.", startSeconds: 1.5, endSeconds: 2.8, passIndex: 0, speaker: "Host", confidence: 0.95),
+                // Overlapping speaker turn starting at 2.3s while previous word ended at 2.8s
+                WordTimingSample(wordIndex: 3, text: "Welcome", startSeconds: 2.3, endSeconds: 2.9, passIndex: 0, speaker: "Guest", confidence: 0.92),
+                WordTimingSample(wordIndex: 4, text: "back!", startSeconds: 3.1, endSeconds: 3.6, passIndex: 0, speaker: "HOST", confidence: 0.99),
+            ],
+            markers: [],
+            localeIdentifier: "en-GB"
+        )
+
+        let data = try TranscriptJSONExporter.exportPremiereProJSONData(from: record)
+        let jsonText = try XCTUnwrap(String(data: data, encoding: .utf8))
+        // Exact decimal arithmetic: 1.4 - 0.9 == 0.5 (no IEEE-754 0.5000000000000001 artifact)
+        XCTAssertFalse(jsonText.contains("0.5000000000000001"))
+
+        // Strict additionalProperties: false validator against Adobe Premiere Pro v1.0.0 schema
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(root.keys), Set(["language", "segments", "speakers"]))
+        let rootLang = try XCTUnwrap(root["language"] as? String)
+        XCTAssertEqual(rootLang, "en-gb")
+        XCTAssertTrue(PremiereLanguageCodeMapper.supportedCodes.contains(rootLang))
+
+        let speakers = try XCTUnwrap(root["speakers"] as? [[String: Any]])
+        XCTAssertEqual(speakers.count, 2, "\"Host\" and \"HOST\" must deduplicate to one speaker")
+        var speakerIDs = Set<String>()
+        for speaker in speakers {
+            XCTAssertEqual(Set(speaker.keys), Set(["id", "name"]))
+            let sid = try XCTUnwrap(speaker["id"] as? String)
+            XCTAssertTrue(Self.isLowercaseRFC4122UUIDv4(sid), "Speaker ID must be lowercase RFC 4122 UUID v4: \(sid)")
+            speakerIDs.insert(sid)
+        }
+
+        let segments = try XCTUnwrap(root["segments"] as? [[String: Any]])
+        XCTAssertEqual(segments.count, 3)
+        var previousSegmentEnd: Double = 0
+        for (idx, seg) in segments.enumerated() {
+            XCTAssertEqual(Set(seg.keys), Set(["duration", "language", "speaker", "start", "words"]))
+            let segSpeaker = try XCTUnwrap(seg["speaker"] as? String)
+            XCTAssertTrue(speakerIDs.contains(segSpeaker), "Segment speaker UUID must exist in speakers[]")
+            let segStart = try XCTUnwrap(seg["start"] as? Double)
+            let segDuration = try XCTUnwrap(seg["duration"] as? Double)
+            XCTAssertGreaterThanOrEqual(segStart, 0)
+            XCTAssertGreaterThanOrEqual(segDuration, 0)
+            if idx > 0 {
+                XCTAssertGreaterThanOrEqual(
+                    segStart + 0.0005,
+                    previousSegmentEnd,
+                    "Premiere segments must never overlap"
+                )
+            }
+            previousSegmentEnd = segStart + segDuration
+
+            let words = try XCTUnwrap(seg["words"] as? [[String: Any]])
+            XCTAssertFalse(words.isEmpty)
+            for w in words {
+                XCTAssertEqual(Set(w.keys), Set(["confidence", "duration", "eos", "start", "tags", "text", "type"]))
+                let wType = try XCTUnwrap(w["type"] as? String)
+                XCTAssertTrue(wType == "word" || wType == "punctuation")
+            }
+        }
+
+        // Verify exact decoded word values: duration 0.5, standalone punctuation type, and Host/HOST UUID match
+        let decoded = try TranscriptJSONExporter.makeDecoder().decode(PremiereTranscriptDocument.self, from: data)
+        XCTAssertEqual(decoded.segments[0].words[0].duration, 0.5, accuracy: 0.000001)
+        XCTAssertEqual(decoded.segments[0].words[0].type, "word")
+        XCTAssertEqual(decoded.segments[0].words[1].type, "punctuation")
+        XCTAssertEqual(decoded.segments[0].speaker, decoded.segments[2].speaker)
+
+        // All 30 Adobe LanguageCode enum values + regional fallbacks + "??-??" unknown fallback
+        XCTAssertEqual(PremiereLanguageCodeMapper.supportedCodes.count, 30)
+        for code in PremiereLanguageCodeMapper.supportedCodes {
+            if code == PremiereLanguageCodeMapper.unknownCode {
+                XCTAssertEqual(PremiereLanguageCodeMapper.map(nil), code)
+            } else {
+                XCTAssertEqual(PremiereLanguageCodeMapper.map(code.uppercased()), code)
+            }
+        }
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("en-AU"), "en-us")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("zh-Hans-CN"), "cmn-hans")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("zh-Hant-TW"), "cmn-hant")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("zh-HK"), "zh-hk")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("pt-PT"), "pt-pt")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("pt-BR"), "pt-br")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("nb-NO"), "nb-no")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("fil-PH"), "fil-ph")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("tr-TR"), "tr-tr")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("pl-PL"), "pl-pl")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("ar-SA"), "??-??")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map(""), "??-??")
+
+        // 0-word take emits valid schema with empty segments and default speaker
+        let emptyRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Empty Take",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 0,
+            targetWPM: 150,
+            wordTimings: [],
+            markers: [],
+            localeIdentifier: "fr-FR"
+        )
+        let emptyPremiere = TranscriptJSONExporter.buildPremiereDocument(from: emptyRecord)
+        XCTAssertEqual(emptyPremiere.language, "fr-fr")
+        XCTAssertTrue(emptyPremiere.segments.isEmpty)
+        XCTAssertEqual(emptyPremiere.speakers.count, 1)
+        XCTAssertTrue(Self.isLowercaseRFC4122UUIDv4(emptyPremiere.speakers[0].id))
+    }
+
+    func testTranscriptJSONMultiSpeakerPageRevisitsOBSRebaseAndHostileInputs() throws {
+        // 1. Multi-speaker turns & deterministic UUIDs
+        let multiSpeakerRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Podcast Interview",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 8.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Welcome", startSeconds: 0.2, endSeconds: 0.6, passIndex: 0, speaker: "Host", confidence: 0.96),
+                WordTimingSample(wordIndex: 1, text: "everyone.", startSeconds: 0.6, endSeconds: 1.1, passIndex: 0, speaker: "Host", confidence: 0.94),
+                WordTimingSample(wordIndex: 2, text: "Thanks", startSeconds: 1.3, endSeconds: 1.7, passIndex: 0, speaker: "Guest", confidence: 0.91),
+                WordTimingSample(wordIndex: 3, text: "for", startSeconds: 1.7, endSeconds: 1.9, passIndex: 0, speaker: "Guest", confidence: 0.92),
+                WordTimingSample(wordIndex: 4, text: "having", startSeconds: 1.9, endSeconds: 2.3, passIndex: 0, speaker: "Guest", confidence: 0.90),
+                WordTimingSample(wordIndex: 5, text: "me.", startSeconds: 2.3, endSeconds: 2.7, passIndex: 0, speaker: "Guest", confidence: 0.93),
+                WordTimingSample(wordIndex: 6, text: "Let's", startSeconds: 2.9, endSeconds: 3.3, passIndex: 0, speaker: "Host", confidence: 0.98),
+                WordTimingSample(wordIndex: 7, text: "begin!", startSeconds: 3.3, endSeconds: 3.8, passIndex: 0, speaker: "Host", confidence: 0.97),
+            ],
+            markers: [],
+            localeIdentifier: "en-US"
+        )
+        let multiDoc = TranscriptJSONExporter.buildWordAlignedDocument(from: multiSpeakerRecord)
+        XCTAssertEqual(multiDoc.speakers.map(\.name), ["Host", "Guest"])
+        XCTAssertEqual(multiDoc.segments.map(\.speaker), ["Host", "Guest", "Host"])
+        XCTAssertEqual(multiDoc.segments[0].speakerId, multiDoc.segments[2].speakerId)
+        XCTAssertNotEqual(multiDoc.segments[0].speakerId, multiDoc.segments[1].speakerId)
+
+        // Verify metadata preservation across record transforms and KineticCaptionPlanner
+        let obsTagged = multiSpeakerRecord.withOBSOutputFilename("clip.mov").withScriptTitle("Renamed Podcast")
+        XCTAssertEqual(obsTagged.localeIdentifier, "en-US")
+        XCTAssertEqual(obsTagged.wordTimings.first?.speaker, "Host")
+        XCTAssertEqual(obsTagged.wordTimings.first?.confidence ?? -1, 0.96, accuracy: 0.0001)
+
+        let kineticPlan = KineticCaptionPlanner.buildPlan(
+            segments: [
+                KineticCaptionSegmentInput(
+                    sceneTitle: "Scene 1",
+                    spokenText: "Welcome everyone.",
+                    timelineStartSeconds: 0.0,
+                    durationSeconds: 4.0,
+                    transcriptRecord: multiSpeakerRecord
+                )
+            ],
+            scriptTitle: "Stitched",
+            targetWPM: 150
+        )
+        XCTAssertEqual(kineticPlan.stitchedTranscriptRecord.localeIdentifier, "en-US")
+        XCTAssertEqual(kineticPlan.stitchedTranscriptRecord.wordTimings.first?.speaker, "Host")
+        XCTAssertEqual(kineticPlan.stitchedTranscriptRecord.wordTimings.first?.confidence ?? -1, 0.96, accuracy: 0.0001)
+
+        // 2. Multi-page revisit (P1 -> P2 -> P1) + OBS backward/forward rebase
+        let p1 = PromptScript("Alpha beta gamma.")
+        let p2 = PromptScript("Delta epsilon zeta.")
+        var recorder = TakeTimelineRecorder(script: p1, initialPageIndex: 0)
+        recorder.markStart(at: 50.0)
+        recorder.recordProgress(characterOffset: p1.characterCount, at: 52.0)
+        recorder.switchToPage(index: 1, script: p2, at: 53.0)
+        recorder.recordProgress(characterOffset: p2.characterCount, at: 55.0)
+        recorder.switchToPage(index: 0, script: p1, at: 56.0)
+        recorder.recordProgress(characterOffset: p1.characterCount, at: 58.0)
+        recorder.anchorStart(at: 49.0, label: "OBS Record Start", isOBSAnchored: true)
+        recorder.anchorStart(at: 51.0, label: "OBS Record Start", isOBSAnchored: true)
+        let revisitRecord = recorder.makeRecord(at: 59.0, scriptTitle: "Revisit", targetWPM: 150, localeIdentifier: "de-DE")
+        let cleanRevisit = TranscriptJSONExporter.buildWordAlignedDocument(from: revisitRecord, options: .init(mode: .cleanPass))
+        let fullRevisit = TranscriptJSONExporter.buildWordAlignedDocument(from: revisitRecord, options: .init(mode: .fullTake))
+        XCTAssertEqual(cleanRevisit.language, "de-DE")
+        XCTAssertGreaterThan(fullRevisit.wordCount, cleanRevisit.wordCount)
+        let cleanStarts = cleanRevisit.segments.flatMap(\.words).map(\.startMs)
+        for idx in 1..<cleanStarts.count {
+            XCTAssertGreaterThanOrEqual(cleanStarts[idx], cleanStarts[idx - 1])
+        }
+
+        // 3. Legacy sidecar JSON without optional speaker / confidence / localeIdentifier decodes cleanly
+        let legacyJSON = """
+        {
+          "id": "22222222-3333-4444-5555-666666666666",
+          "scriptTitle": "Legacy Sidecar",
+          "createdAt": 1700000000,
+          "durationSeconds": 4.0,
+          "targetWPM": 150,
+          "wordTimings": [
+            { "wordIndex": 0, "text": "Legacy", "startSeconds": 0.2, "endSeconds": 0.6, "passIndex": 0 }
+          ],
+          "markers": []
+        }
+        """
+        let legacyRecord = try JSONDecoder().decode(TakeTranscriptRecord.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacyRecord.localeIdentifier)
+        XCTAssertNil(legacyRecord.wordTimings.first?.speaker)
+        XCTAssertNil(legacyRecord.wordTimings.first?.confidence)
+        let legacyExport = TranscriptJSONExporter.buildWordAlignedDocument(from: legacyRecord)
+        XCTAssertEqual(legacyExport.wordCount, 1)
+        XCTAssertEqual(legacyExport.speakers.first?.name, "Speaker 1")
+
+        // 4. Hostile inputs: NaN pass 1 must NOT clobber valid pass 0; non-finite/extreme timestamps clamp;
+        //    control/RLO/line-separator/Zalgo characters sanitized; obsOutputFilename path NEVER leaks.
+        let zalgo = "Z" + String(repeating: "\u{0301}", count: 30) + "algo"
+        let hostileRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Evil\u{0007}\u{202E}Title\u{2028}Line\u{2029}Break",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: .infinity,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Survivor", startSeconds: 0.5, endSeconds: 1.0, passIndex: 0, speaker: "Host\u{202E}\u{0007}", confidence: 0.9),
+                // Corrupt NaN pass-1 sample for wordIndex 0 must be discarded so pass-0 "Survivor" wins
+                WordTimingSample(wordIndex: 0, text: "Corrupted", startSeconds: .nan, endSeconds: .infinity, passIndex: 1, speaker: "Host", confidence: .nan),
+                // Inverted/negative/huge timestamps & Zalgo word
+                WordTimingSample(wordIndex: 1, text: "\(zalgo)\u{0007}\u{202E}", startSeconds: -5.0, endSeconds: -10.0, passIndex: 0, speaker: "Host", confidence: 5.0),
+                WordTimingSample(wordIndex: 2, text: "FarFuture", startSeconds: 1e20, endSeconds: 1e20 + 1, passIndex: 0, speaker: "Host", confidence: -2.0),
+            ],
+            markers: [
+                TakeMarker(kind: .manual, timestampSeconds: 2.0, label: "Cue\u{0007}\u{202E}\u{2028}Safe", wordIndex: 0)
+            ],
+            obsOutputFilename: "/Users/victim/Desktop/../../../secret.mov",
+            localeIdentifier: "en-US"
+        )
+        let hostileWordJSON = try TranscriptJSONExporter.exportWordAlignedJSON(from: hostileRecord)
+        let hostilePremiereJSON = try TranscriptJSONExporter.exportPremiereProJSON(from: hostileRecord)
+        for payload in [hostileWordJSON, hostilePremiereJSON] {
+            XCTAssertFalse(payload.contains("\u{0007}"))
+            XCTAssertFalse(payload.contains("\u{202E}"))
+            XCTAssertFalse(payload.contains("\u{2028}"))
+            XCTAssertFalse(payload.contains("\u{2029}"))
+            XCTAssertFalse(payload.contains("secret.mov"), "Hostile obsOutputFilename must never leak into transcript JSON")
+            XCTAssertFalse(payload.contains("/Users/victim"), "Local filesystem path must never leak into transcript JSON")
+        }
+
+        let hostileDoc = try TranscriptJSONExporter.makeDecoder().decode(
+            WordAlignedTranscriptDocument.self,
+            from: Data(hostileWordJSON.utf8)
+        )
+        let cleanHostileWords = hostileDoc.segments.flatMap(\.words)
+        let survivorWord = try XCTUnwrap(cleanHostileWords.first { $0.wordIndex == 0 })
+        XCTAssertEqual(survivorWord.word, "Survivor", "NaN pass 1 must not clobber valid pass 0 word")
+        XCTAssertFalse(cleanHostileWords.contains { $0.word == "Corrupted" })
+        // Zalgo combining marks capped (original had 30 combining marks; sanitized must have far fewer)
+        let zalgoWord = try XCTUnwrap(cleanHostileWords.first { $0.wordIndex == 1 })
+        XCTAssertLessThan(zalgoWord.word.unicodeScalars.count, 16)
+        XCTAssertGreaterThanOrEqual(zalgoWord.startMs, 0)
+        XCTAssertGreaterThanOrEqual(zalgoWord.endMs, zalgoWord.startMs)
+        XCTAssertEqual(zalgoWord.confidence, 1.0, accuracy: 0.0001)
+        let farWord = try XCTUnwrap(cleanHostileWords.first { $0.wordIndex == 2 })
+        XCTAssertEqual(farWord.confidence, 0.0, accuracy: 0.0001)
+        XCTAssertLessThanOrEqual(farWord.endMs, Int((TranscriptJSONExporter.maxExportSeconds * 1000.0).rounded()))
+    }
+
+    @MainActor
+    func testTakeExportFormatTranscriptContractLocaleIsolationAndConstrainedUI() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteTranscriptContractTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Format mode enforcement: .transcriptJSONFullTake MUST emit "full_take" even if caller passes .cleanPass options
+        let sampleRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Mode Enforcement",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 6.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "First", startSeconds: 0.2, endSeconds: 0.6, passIndex: 0),
+                WordTimingSample(wordIndex: 0, text: "First", startSeconds: 1.2, endSeconds: 1.6, passIndex: 1),
+                WordTimingSample(wordIndex: 1, text: "line.", startSeconds: 1.6, endSeconds: 2.1, passIndex: 1),
+            ],
+            markers: [],
+            localeIdentifier: "en-US"
+        )
+        let cleanForcedOpts = TranscriptExportOptions(mode: .cleanPass)
+        let fullTakeRendered = TakeExportFormat.transcriptJSONFullTake.render(
+            record: sampleRecord,
+            transcriptOptions: cleanForcedOpts
+        )
+        let fullTakeData = TakeExportFormat.transcriptJSONFullTake.renderData(
+            record: sampleRecord,
+            transcriptOptions: cleanForcedOpts
+        )
+        XCTAssertEqual(fullTakeData, Data(fullTakeRendered.utf8))
+        let decodedFull = try TranscriptJSONExporter.makeDecoder().decode(
+            WordAlignedTranscriptDocument.self,
+            from: fullTakeData
+        )
+        XCTAssertEqual(decodedFull.mode, .fullTake)
+        XCTAssertEqual(decodedFull.wordCount, 3)
+
+        // 2. Strict locale precedence & isolation in TextreamService.resolvedTranscriptExportOptions
+        //    Order: record.localeIdentifier > matching record.scriptID locale > global speechLocale (never unrelated activeScript)
+        let scriptAID = UUID()
+        let scriptBID = UUID()
+        let store = TakeHistoryStore(persistence: TakeHistoryPersistence(baseDirectoryURL: tempDir))
+        let service = TextreamService(
+            takeHistoryStore: store,
+            transcriptDictionaryProvider: { PronunciationDictionary() },
+            transcriptScriptLocaleProvider: { id in
+                if id == scriptAID { return "ja-JP" }
+                if id == scriptBID { return "es-ES" }
+                return nil
+            },
+            transcriptGlobalLocaleProvider: { "fr-FR" }
+        )
+        let scriptAUnstampedTake = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Script A Take",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 2.0,
+            targetWPM: 150,
+            wordTimings: [WordTimingSample(wordIndex: 0, text: "東京", startSeconds: 0.1, endSeconds: 0.5, passIndex: 0)],
+            markers: [],
+            scriptID: scriptAID,
+            localeIdentifier: nil
+        )
+        let optsForScriptA = service.resolvedTranscriptExportOptions(for: scriptAUnstampedTake)
+        XCTAssertEqual(optsForScriptA.fallbackLocaleIdentifier, "ja-JP")
+        let docForScriptA = TranscriptJSONExporter.buildWordAlignedDocument(from: scriptAUnstampedTake, options: optsForScriptA)
+        XCTAssertEqual(docForScriptA.language, "ja-JP")
+
+        let stampedTake = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Stamped Take",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 2.0,
+            targetWPM: 150,
+            wordTimings: [WordTimingSample(wordIndex: 0, text: "Hallo", startSeconds: 0.1, endSeconds: 0.5, passIndex: 0)],
+            markers: [],
+            scriptID: scriptAID,
+            localeIdentifier: "de-DE"
+        )
+        let optsForStamped = service.resolvedTranscriptExportOptions(for: stampedTake)
+        let docForStamped = TranscriptJSONExporter.buildWordAlignedDocument(from: stampedTake, options: optsForStamped)
+        XCTAssertEqual(docForStamped.language, "de-DE", "Recorded localeIdentifier must beat script & global fallback")
+
+        let externalUnstampedTake = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "External Quick Read",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 2.0,
+            targetWPM: 150,
+            wordTimings: [WordTimingSample(wordIndex: 0, text: "Bonjour", startSeconds: 0.1, endSeconds: 0.5, passIndex: 0)],
+            markers: [],
+            scriptID: nil,
+            localeIdentifier: nil
+        )
+        let optsForExternal = service.resolvedTranscriptExportOptions(for: externalUnstampedTake)
+        XCTAssertEqual(optsForExternal.fallbackLocaleIdentifier, "fr-FR")
+
+        // 3. TakeSessionController.beginSession preserves localeIdentifier on currentRecord & finalizeAndPersist
+        let sessionScript = PromptScript("안녕하세요 크리에이터 여러분.")
+        let controller = TakeSessionController(script: sessionScript, targetWPM: 150)
+        controller.beginSession(
+            script: sessionScript,
+            pageIndex: 0,
+            scriptID: scriptAID,
+            scriptTitle: "Korean Session",
+            targetWPM: 150,
+            localeIdentifier: "ko-KR"
+        )
+        controller.recordProgress(characterOffset: sessionScript.characterCount, at: 10.0)
+        XCTAssertEqual(controller.currentRecord(at: 12.0).localeIdentifier, "ko-KR")
+        let persisted = try XCTUnwrap(controller.finalizeAndPersist(at: 12.5, store: store))
+        XCTAssertEqual(persisted.record.localeIdentifier, "ko-KR")
+        XCTAssertEqual(store.loadRecord(for: persisted.record.id)?.localeIdentifier, "ko-KR")
+
+        // 4. Constrained-width NSHostingView checks for TakesHistoryView (<= 396pt) & StudioTakeSummaryView (compact <= 278pt, full <= 384pt)
+        let worstCaseSummary = TakeSummary(
+            durationSeconds: 9_171,
+            averageWPM: 152,
+            targetWPM: 150,
+            spokenWordsCompleted: 12_000,
+            totalSpokenWords: 12_000,
+            completionRatio: 1.0,
+            retakeCount: 14,
+            longestPauseSeconds: 6.4
+        )
+        let worstCaseRoughCut = RoughCutSummary(
+            originalDurationSeconds: 9_171,
+            roughCutDurationSeconds: 5_319,
+            retakeSecondsRemoved: 2_252,
+            silenceSecondsRemoved: 1_600,
+            keptClipCount: 48,
+            discardedRetakeClipCount: 14
+        )
+        let palette = DantePalette(colorScheme: .dark)
+
+        let compactSummaryHost = NSHostingView(
+            rootView: StudioTakeSummaryView(
+                summary: worstCaseSummary,
+                takeRecord: sampleRecord,
+                palette: palette,
+                isSavedToHistory: true,
+                onRequestExport: { _, _ in },
+                roughCutSummary: worstCaseRoughCut,
+                compact: true
+            )
+            .frame(width: 278)
+        )
+        compactSummaryHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(compactSummaryHost.fittingSize.width, 278)
+        XCTAssertLessThanOrEqual(compactSummaryHost.fittingSize.height, 144)
+
+        let fullSummaryHost = NSHostingView(
+            rootView: StudioTakeSummaryView(
+                summary: worstCaseSummary,
+                takeRecord: sampleRecord,
+                palette: palette,
+                isSavedToHistory: true,
+                onRequestExport: { _, _ in },
+                roughCutSummary: worstCaseRoughCut,
+                compact: false
+            )
+            .frame(width: 384)
+        )
+        fullSummaryHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(fullSummaryHost.fittingSize.width, 384)
+
+        let uiSuiteName = "TakeExportTests.UI.\(UUID().uuidString)"
+        let uiDefaults = UserDefaults(suiteName: uiSuiteName)
+        defer { uiDefaults?.removePersistentDomain(forName: uiSuiteName) }
+        let isolatedSettings = NotchSettings(defaults: uiDefaults ?? .standard, notifyServices: false)
+        _ = store.saveTake(record: sampleRecord, summary: worstCaseSummary, scriptID: scriptAID, obsAnchored: true)
+        let historyHost = NSHostingView(
+            rootView: TakesHistoryView(
+                store: store,
+                settings: isolatedSettings,
+                scriptID: scriptAID,
+                scriptTitle: "Long Studio Episode Title",
+                onRequestExport: { _, _, _, _, _ in }
+            )
+        )
+        historyHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(historyHost.fittingSize.width, 396)
     }
 }
