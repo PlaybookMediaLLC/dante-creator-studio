@@ -816,6 +816,14 @@ class NotchSettings {
         didSet { defaults.set(synthesisVoiceID, forKey: "dante.mac.synthesisVoiceID") }
     }
 
+    var appleSynthesisVoiceID: String {
+        didSet { defaults.set(appleSynthesisVoiceID, forKey: "dante.mac.appleSynthesisVoiceID") }
+    }
+
+    var preferredSynthesisProvider: String {
+        didSet { defaults.set(preferredSynthesisProvider, forKey: "dante.mac.preferredSynthesisProvider") }
+    }
+
     var synthesisSpeakingRate: Double {
         didSet { defaults.set(synthesisSpeakingRate, forKey: "dante.mac.synthesisSpeakingRate") }
     }
@@ -1458,6 +1466,8 @@ class NotchSettings {
         self.obsAutoStartTeleprompter = defaults.object(forKey: "dante.mac.obsAutoStartTeleprompter") as? Bool ?? true
         self.obsAutoStopTeleprompter = defaults.object(forKey: "dante.mac.obsAutoStopTeleprompter") as? Bool ?? true
         self.synthesisVoiceID = defaults.string(forKey: "dante.mac.synthesisVoiceID") ?? "af_heart"
+        self.appleSynthesisVoiceID = defaults.string(forKey: "dante.mac.appleSynthesisVoiceID") ?? ""
+        self.preferredSynthesisProvider = defaults.string(forKey: "dante.mac.preferredSynthesisProvider") ?? "automatic"
         let savedSynthRate = defaults.double(forKey: "dante.mac.synthesisSpeakingRate")
         self.synthesisSpeakingRate = savedSynthRate > 0 ? min(1.5, max(0.75, savedSynthRate)) : 1.0
         self.allowDirectorSpokenCues = defaults.bool(forKey: "dante.mac.allowDirectorSpokenCues")
@@ -1646,6 +1656,8 @@ class NotchSettings {
         obsAutoStartTeleprompter = true
         obsAutoStopTeleprompter = true
         synthesisVoiceID = "af_heart"
+        appleSynthesisVoiceID = ""
+        preferredSynthesisProvider = "automatic"
         synthesisSpeakingRate = 1.0
         allowDirectorSpokenCues = false
         screenCaptureCueDisclosureAccepted = false

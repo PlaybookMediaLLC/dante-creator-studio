@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import DanteSynthesisKit
 import SwiftUI
 import XCTest
 @testable import Textream
@@ -239,6 +240,42 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
             )
             assertViewLaysOut(lightbox, size: NSSize(width: 640, height: 400))
         }
+    }
+
+    func testTableReadTransportBarAndStudioPanelLayoutCleanlyAt556ptAnd840pt() {
+        let controller = TableReadController(
+            routingCoordinator: AudioRoutingCoordinator(),
+            arbiter: SpeechResourceArbiter()
+        )
+        let compactDock = TableReadTransportBar(
+            tableRead: controller,
+            style: .compact,
+            localeIdentifier: "en-US",
+            preferredProvider: .constant("automatic"),
+            selectedKokoroVoiceID: .constant("af_heart"),
+            selectedAppleVoiceID: .constant(""),
+            onStartRequested: {},
+            onRereadFromHere: {}
+        )
+        assertViewLaysOut(compactDock, size: NSSize(width: 556, height: 44))
+        assertViewLaysOut(compactDock, size: NSSize(width: 840, height: 44))
+
+        let studioPanel = TableReadStudioPanel(
+            tableRead: controller,
+            pages: ["# Intro\n\nWelcome **creators** [pause 2s] to Dante for Creators."],
+            activeHook: "Stop guessing your pacing.",
+            localeIdentifier: "en-US",
+            canStart: true,
+            primaryButtonAccessibilityID: "macRehearseTableReadButton",
+            preferredProvider: .constant("automatic"),
+            selectedKokoroVoiceID: .constant("af_heart"),
+            selectedAppleVoiceID: .constant(""),
+            onStartRequested: {},
+            onRereadFromHere: {},
+            onEditInWrite: { _, _ in }
+        )
+        assertViewLaysOut(studioPanel, size: NSSize(width: 556, height: 420))
+        assertViewLaysOut(studioPanel, size: NSSize(width: 840, height: 420))
     }
 
     func testCameraFramingPreviewViewsAndMinimumWidthOverlaysLayoutCleanly() {

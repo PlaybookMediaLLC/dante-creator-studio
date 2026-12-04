@@ -12,7 +12,10 @@ import SwiftUI
 struct SpeechSynthesisSettingsView: View {
     @State private var modelManager = SynthesisModelManager.shared
     @State private var routingCoordinator = AudioRoutingCoordinator.shared
+    @AppStorage("ios.speechLocale") private var speechLocaleIdentifier = Locale.current.identifier
     @AppStorage("dante.ios.synthesisVoiceID") private var selectedVoiceID = SpeechVoiceCatalog.defaultKokoroEnglishVoiceID
+    @AppStorage("dante.ios.appleSynthesisVoiceID") private var appleSynthesisVoiceID = ""
+    @AppStorage("dante.ios.preferredSynthesisProvider") private var preferredSynthesisProvider = "automatic"
     @AppStorage("dante.ios.synthesisSpeakingRate") private var speakingRate = 1.0
     @AppStorage("dante.ios.livePrivateCuesOptIn") private var livePrivateCuesOptIn = false
     @AppStorage("dante.ios.usbLoopbackVerified") private var usbLoopbackVerified = false
@@ -35,7 +38,7 @@ struct SpeechSynthesisSettingsView: View {
                     )
                     .font(.subheadline.weight(.semibold))
                     Spacer()
-                    Text(capabilityDecision.kokoroEligible ? "On-Device" : "Fallback")
+                    Text(capabilityDecision.kokoroEligible ? "On-Device" : "Offline Apple")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -51,21 +54,29 @@ struct SpeechSynthesisSettingsView: View {
                 Text("All speech synthesis runs 100% on-device. Stock synthetic voices only — zero voice cloning or cloud uploads.")
             }
 
-            Section("Voice & Reference Pace") {
-                Picker("Voice", selection: $selectedVoiceID) {
-                    ForEach(SpeechVoiceCatalog.kokoroEnglishVoices(from: modelManager.catalog)) { voice in
-                        Text("\(voice.displayName) · \(voice.accentLabel)").tag(voice.id)
-                    }
+            Section {
+                LabeledContent("Table Read Voice") {
+                    SynthesisVoicePickerMenu(
+                        localeIdentifier: speechLocaleIdentifier,
+                        preferredProvider: $preferredSynthesisProvider,
+                        selectedKokoroVoiceID: $selectedVoiceID,
+                        selectedAppleVoiceID: $appleSynthesisVoiceID,
+                        compact: true
+                    )
                 }
 
                 HStack {
-                    Text("Speaking Rate")
+                    Text("Reference Rate")
                     Slider(value: $speakingRate, in: 0.75...1.50, step: 0.05)
                     Text(String(format: "%.2f×", speakingRate))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(width: 44, alignment: .trailing)
                 }
+            } header: {
+                Text("Voice & Reference Pace")
+            } footer: {
+                Text("Table Read calibrates automatically to each script's Target WPM (90–240 WPM) and uses your best installed offline Apple Neural voice.")
             }
 
             Section {

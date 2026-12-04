@@ -1,3 +1,10 @@
+# [1.18.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.17.0...v1.18.0) (2026-12-04)
+
+
+### Features
+
+* **macos:** inline Continuity Camera & webcam framing preview ([#56](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/56)) ([#152](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/152)) ([e4467e8](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/e4467e8e46e502f8e9d0fa3a29ea9e3e518da320))
+
 # [1.17.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.16.0...v1.17.0) (2026-12-04)
 
 

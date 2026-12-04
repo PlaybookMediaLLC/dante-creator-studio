@@ -12,16 +12,22 @@ import SwiftUI
 
 struct StudioRehearseStageView: View {
     let scriptTitle: String
-    let scriptText: String
+    let pages: [String]
+    let activeHook: String?
+    let localeIdentifier: String
+    let tableRead: TableReadController
+    @Bindable var settings: NotchSettings
     let speakabilitySummary: String
     let hardLineCount: Int
-    let isTableReadPlaying: Bool
     let hasCalibratedPace: Bool
     let calibratedWPM: Int?
     let hasPlayableContent: Bool
     let isExternalFile: Bool
     let palette: DantePalette
-    let onToggleTableRead: () -> Void
+    let onStartTableRead: () -> Void
+    let onRereadFromHere: () -> Void
+    let onEditInWriteAt: (Int, Int) -> Void
+    let onVoicePreferenceChanged: () -> Void
     let onOpenPronunciations: () -> Void
     let onOpenRehearsalStudio: () -> Void
     let onOpenPaceCalibration: () -> Void
@@ -76,6 +82,23 @@ struct StudioRehearseStageView: View {
                     .accessibilityIdentifier("macRehearsePackagingBanner")
                 }
 
+                // Embedded Primary Home for Audio Table Read (`#45`, `AGENTS.md §6.1`)
+                TableReadStudioPanel(
+                    tableRead: tableRead,
+                    pages: pages,
+                    activeHook: activeHook,
+                    localeIdentifier: localeIdentifier,
+                    canStart: hasPlayableContent,
+                    primaryButtonAccessibilityID: "macRehearseTableReadButton",
+                    preferredProvider: $settings.preferredSynthesisProvider,
+                    selectedKokoroVoiceID: $settings.synthesisVoiceID,
+                    selectedAppleVoiceID: $settings.appleSynthesisVoiceID,
+                    onStartRequested: onStartTableRead,
+                    onRereadFromHere: onRereadFromHere,
+                    onEditInWrite: onEditInWriteAt,
+                    onVoiceChanged: onVoicePreferenceChanged
+                )
+
                 // Plain-English Speakability card (`D29`)
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
@@ -99,19 +122,6 @@ struct StudioRehearseStageView: View {
                         .disabled(!hasPlayableContent)
                         .help("Format for Teleprompter (⇧⌘F)")
                     }
-
-                    if !scriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        let excerpt = String(scriptText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(220))
-                        let isRTL = PromptTextDirection.inferred(from: excerpt) == .rightToLeft
-                        Text(excerpt)
-                            .font(.callout)
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(3)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
-                    }
                 }
                 .padding(14)
                 .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -120,24 +130,13 @@ struct StudioRehearseStageView: View {
                         .strokeBorder(palette.borderSubtle, lineWidth: 1)
                 )
 
-                // Rehearsal tools grid
+                // Rehearsal tools grid (Table Read lives above in `TableReadStudioPanel`; zero duplicate card `SIMP-5`)
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                    toolCard(
-                        icon: isTableReadPlaying ? "stop.circle.fill" : "speaker.wave.2.fill",
-                        title: isTableReadPlaying ? "Stop Table Read" : "Table Read Aloud",
-                        shortcut: "⌥⌘L",
-                        detail: "Listen to your script read aloud with synchronized word highlighting to catch awkward phrasing.",
-                        buttonTitle: isTableReadPlaying ? "Stop Playback" : "Listen Aloud",
-                        isDisabled: !hasPlayableContent,
-                        accessibilityID: "macRehearseTableReadButton",
-                        action: onToggleTableRead
-                    )
-
                     toolCard(
                         icon: "mic.and.signal.meter",
                         title: "Practice Rehearsal",
                         shortcut: nil,
-                        detail: "Run a full spoken dry-run with live pace feedback and pause detection without saving a final take.",
+                        detail: "Speak aloud against live mic feedback for turn-by-turn shadowing and pause coaching without saving a take.",
                         buttonTitle: "Open Rehearsal Studio",
                         isDisabled: !hasPlayableContent,
                         accessibilityID: "macRehearseStudioButton",
@@ -148,7 +147,7 @@ struct StudioRehearseStageView: View {
                         icon: "character.phonetic",
                         title: "Pronunciations",
                         shortcut: "⇧⌘P",
-                        detail: "Add phonetic guides for names, brands, and technical jargon so they display cleanly during takes.",
+                        detail: "Add phonetic guides for names, brands, and technical jargon so Table Read and takes stay crisp.",
                         buttonTitle: "Edit Pronunciations",
                         isDisabled: false,
                         accessibilityID: "macRehearsePronunciationsButton",
